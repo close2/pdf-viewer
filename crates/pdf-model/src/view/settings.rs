@@ -367,35 +367,64 @@ impl ViewState {
     /// catalog states no `/Lang` is text whose language nothing determines, and the save takes
     /// the claim and says so ([`crate::pdfua::Unshown::LanguageUndetermined`]).
     ///
-    /// The language comes from whoever took the text from the person — a host's setting — and is
-    /// never guessed from the document or read from the machine's locale, which says what the
-    /// person reads menus in (ADR 4603). **An empty tag is no tag**, as an empty author is no
-    /// author. ADR 4941.
+    /// The language comes from whoever took the text from the person — a host's setting, or what
+    /// the host's platform says text is entered in — and is never guessed from the document nor
+    /// read from the language the person's menus are shown in (ADRs 4603, 4957). ADR 4941.
     ///
-    /// # Errors
-    ///
-    /// [`NotALanguageTag`] where `language` is not §14.9.2.2's tag's shape
-    /// ([`crate::pdfua::is_language_tag`]); the language the state held is kept.
-    pub fn set_typing_language(&mut self, language: Option<String>) -> Result<(), NotALanguageTag> {
-        let language = language.filter(|tag| !tag.is_empty());
-        if let Some(tag) = &language
-            && !crate::pdfua::is_language_tag(tag)
-        {
-            return Err(NotALanguageTag(tag.clone()));
-        }
+    /// A host states the tag through [`LanguageTag::stated`], which is where a tag of the wrong
+    /// shape is refused, so nothing here can fail.
+    pub fn set_typing_language(&mut self, language: Option<LanguageTag>) {
         self.typing_language = language;
-        Ok(())
     }
 
     /// The language a host last stated for what its person types, where it stated one.
     #[must_use]
     pub fn typing_language(&self) -> Option<&str> {
-        self.typing_language.as_deref()
+        self.typing_language.as_ref().map(LanguageTag::as_str)
+    }
+}
+
+/// A language identifier as a host states one for what its person types: ISO 32000-2 §14.9.2.2's
+/// "Language-Tag as defined in BCP 47", held to the tag's shape ([`crate::pdfua::is_language_tag`])
+/// when it is made, so that whatever carries one — a command, a message between processes, a call
+/// across the C ABI — carries a tag already read (ADR 4957).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LanguageTag(String);
+
+impl LanguageTag {
+    /// The tag `text` states: `None` for an empty text, **an empty tag being no tag** (§14.9.2.2's
+    /// empty identifier says the language is unknown, which is what stating nothing says here).
+    ///
+    /// # Errors
+    ///
+    /// [`NotALanguageTag`] where `text` is not a tag's shape: BCP 47's subtags of one to eight
+    /// letters or digits joined by hyphens, the first of letters alone.
+    pub fn stated(text: &str) -> Result<Option<Self>, NotALanguageTag> {
+        if text.is_empty() {
+            return Ok(None);
+        }
+        if crate::pdfua::is_language_tag(text) {
+            Ok(Some(Self(text.to_owned())))
+        } else {
+            Err(NotALanguageTag(text.to_owned()))
+        }
+    }
+
+    /// The tag as it was stated, case kept: §14.9.2.2 compares tags without it.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for LanguageTag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
 /// A host's language for what its person types that is not §14.9.2.2's language tag: BCP 47's
-/// subtags of one to eight letters or digits joined by hyphens ([`ViewState::set_typing_language`]).
+/// subtags of one to eight letters or digits joined by hyphens ([`LanguageTag::stated`]).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
     "{0:?} is not a language tag: ISO 32000-2 §14.9.2.2 makes a language identifier a BCP 47 tag"

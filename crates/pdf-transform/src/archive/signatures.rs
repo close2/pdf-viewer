@@ -70,9 +70,12 @@
 //! the file did ever turned on it, and removing it changes what no reader can see — a mechanical
 //! rewrite, [`foreign_handlers`], rather than a loss. The report names the key.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::fmt;
+use std::sync::Arc;
 
 use pdf_model::Pages;
+use pdf_model::view::QualifiedName;
 use pdf_signature::signature::{
     self, Authenticity, Coverage, Integrity, Modification, Signature, Signed,
 };
@@ -158,7 +161,7 @@ pub struct SourceSignature {
     /// Where the signature was reached.
     pub reached: Reached,
     /// What holds it: the field's fully qualified name (§12.7.4.2), or the permissions entry.
-    pub at: String,
+    pub at: SignatureAt,
     /// `/Name`, "\[t]he name of the person or authority signing the document".
     pub name: Option<String>,
     /// `/M`, the time of signing as the signer's clock wrote it.
@@ -177,6 +180,106 @@ pub struct SourceSignature {
     /// §12.8.1's second question over the source, in one sentence: does the value verify under
     /// the certificate the file carries?
     pub authenticity: String,
+}
+
+/// What holds a signature, as the report names it.
+///
+/// A field's name is §12.7.4.2's, kept as a link to its parent's ([`QualifiedName`]) and written
+/// out only where the report is: a tree of fields each naming itself by one long shared string
+/// would otherwise hold the string once per level per field (review 2496's B01, ADR 4959).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignatureAt {
+    /// A field or a widget merged with one, by its fully qualified name.
+    Field(QualifiedName),
+    /// A field or a widget that states no name, by its object.
+    Object(ObjectId),
+    /// An entry of the permissions dictionary (Table 263), in words.
+    Entry(&'static str),
+    /// A field written directly, which states no name and has no object.
+    Unnamed,
+}
+
+impl fmt::Display for SignatureAt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Field(name) => write!(f, "{name}"),
+            Self::Object(id) => write!(f, "object {id}"),
+            Self::Entry(entry) => f.write_str(entry),
+            Self::Unnamed => f.write_str("an unnamed field"),
+        }
+    }
+}
+
+/// §12.7.4.2's names of the fields one walk meets, each built once from its parent's.
+///
+/// The clause defines a field's name by its parent's, so a field's is its parent's link and its
+/// own partial name ([`QualifiedName::child`]); a partial name held in a string object many fields
+/// share is decoded once, by that object.
+#[derive(Default)]
+struct Names {
+    /// Each field met, by its object: its name, or `None` where neither it nor an ancestor
+    /// states a `/T`.
+    of_field: HashMap<ObjectId, Option<QualifiedName>>,
+    /// Each partial name held in a string object of its own, by that object.
+    partials: HashMap<ObjectId, Arc<str>>,
+}
+
+impl Names {
+    /// `field`'s fully qualified name, its object being `id` where it has one: each ancestor's
+    /// `/T`, joined with a full stop, up [`MAX_DEPTH`] links of the `/Parent` chain.
+    fn of(
+        &mut self,
+        document: &Document,
+        field: &Dictionary,
+        id: Option<ObjectId>,
+    ) -> Option<QualifiedName> {
+        // The chain from `field` up to the first ancestor already named, or to its top.
+        let mut chain: Vec<(Option<ObjectId>, Dictionary)> = Vec::new();
+        let mut above: Option<QualifiedName> = None;
+        let mut current = (id, field.clone());
+        for _ in 0..MAX_DEPTH {
+            if let Some(named) = current.0.and_then(|id| self.of_field.get(&id)) {
+                above.clone_from(named);
+                break;
+            }
+            let parent = current.1.get("Parent").and_then(Object::as_reference);
+            let parent_dict = document.get_key(&current.1, "Parent").as_dict().cloned();
+            chain.push(current);
+            let Some(parent_dict) = parent_dict else {
+                break;
+            };
+            current = (parent, parent_dict);
+        }
+        let mut name = above;
+        for (id, dict) in chain.into_iter().rev() {
+            if let Some(partial) = self.partial(document, &dict) {
+                name = Some(match name {
+                    Some(parent) => parent.child(partial),
+                    None => QualifiedName::root(partial),
+                });
+            }
+            if let Some(id) = id {
+                self.of_field.insert(id, name.clone());
+            }
+        }
+        name
+    }
+
+    /// `dict`'s partial name, Table 226's `/T` as text, decoded once per string object.
+    fn partial(&mut self, document: &Document, dict: &Dictionary) -> Option<Arc<str>> {
+        let held = dict.get("T").and_then(Object::as_reference);
+        if let Some(cached) = held.and_then(|id| self.partials.get(&id)) {
+            return Some(Arc::clone(cached));
+        }
+        let Object::String(bytes) = document.get_key(dict, "T") else {
+            return None;
+        };
+        let partial: Arc<str> = Arc::from(text_string(&bytes));
+        if let Some(id) = held {
+            self.partials.insert(id, Arc::clone(&partial));
+        }
+        Some(partial)
+    }
 }
 
 /// Every signature the source carries, where each is, and what the rewrite has to reach.
@@ -209,6 +312,7 @@ pub(super) fn find(document: &Document) -> Signatures {
         permissions: signature::permissions(document),
         seen_values: BTreeSet::new(),
         seen_fields: BTreeSet::new(),
+        names: Names::default(),
     };
     walk.form(&catalog, &mut found);
     walk.annotations(&mut found);
@@ -266,6 +370,8 @@ struct Walk<'a> {
     /// The fields and widgets visited already, so a cycle ends and a merged dictionary that
     /// is both a field and an annotation is unsigned once.
     seen_fields: BTreeSet<ObjectId>,
+    /// The names of the fields met, each built once from its parent's.
+    names: Names,
 }
 
 impl Walk<'_> {
@@ -372,7 +478,9 @@ impl Walk<'_> {
                 self.document,
                 &value,
                 reached,
-                qualified_name(self.document, dict).unwrap_or_else(|| format!("object {id}")),
+                self.names
+                    .of(self.document, dict, Some(id))
+                    .map_or(SignatureAt::Object(id), SignatureAt::Field),
                 &self.permissions,
                 self.length,
             ));
@@ -424,11 +532,11 @@ impl Walk<'_> {
                     self.document,
                     &value,
                     reached,
-                    at.to_owned(),
+                    SignatureAt::Entry(at),
                     &self.permissions,
                     self.length,
                 ),
-                None => unsigned_entry(reached, at.to_owned()),
+                None => unsigned_entry(reached, SignatureAt::Entry(at)),
             });
         }
     }
@@ -456,33 +564,12 @@ fn inherited_name(document: &Document, dict: &Dictionary, key: &str) -> Option<S
     None
 }
 
-/// §12.7.4.2's fully qualified field name: each ancestor's `/T`, joined with a full stop.
-fn qualified_name(document: &Document, field: &Dictionary) -> Option<String> {
-    let mut parts: Vec<String> = Vec::new();
-    let mut current = field.clone();
-    for _ in 0..MAX_DEPTH {
-        if let Object::String(bytes) = document.get_key(&current, "T") {
-            parts.push(text_string(&bytes));
-        }
-        let parent = document.get_key(&current, "Parent");
-        let Some(parent) = parent.as_dict() else {
-            break;
-        };
-        current = parent.clone();
-    }
-    if parts.is_empty() {
-        return None;
-    }
-    parts.reverse();
-    Some(parts.join("."))
-}
-
 /// One signature's report line, computed over the source's bytes.
 fn describe(
     document: &Document,
     value: &Signature,
     reached: Reached,
-    at: String,
+    at: SignatureAt,
     permissions: &signature::Permissions,
     length: u64,
 ) -> SourceSignature {
@@ -521,7 +608,7 @@ fn describe(
 ///
 /// Reported all the same, because the entry goes with the rest — it enforced, or granted, on
 /// the authority of a signature that was never there.
-fn unsigned_entry(reached: Reached, at: String) -> SourceSignature {
+fn unsigned_entry(reached: Reached, at: SignatureAt) -> SourceSignature {
     SourceSignature {
         reached,
         at,
@@ -729,18 +816,19 @@ fn authenticity_sentence(authenticity: &Authenticity, integrity: Integrity) -> S
 ///
 /// The same three routes as [`find`], without the verification: what is asked here is whether
 /// anything is left, and a name is enough to refuse the file with.
-pub(super) fn remaining(document: &Document) -> Vec<String> {
+pub(super) fn remaining(document: &Document) -> Vec<SignatureAt> {
     find_without_verifying(document)
 }
 
 /// [`find`]'s walk, reporting names only.
-fn find_without_verifying(document: &Document) -> Vec<String> {
+fn find_without_verifying(document: &Document) -> Vec<SignatureAt> {
     let mut out = Vec::new();
     let Ok(catalog) = document.catalog() else {
         return out;
     };
     let mut seen: BTreeSet<ObjectId> = BTreeSet::new();
-    let mut visit = |dict: &Dictionary, id: Option<ObjectId>, out: &mut Vec<String>| {
+    let mut names = Names::default();
+    let mut visit = |dict: &Dictionary, id: Option<ObjectId>, out: &mut Vec<SignatureAt>| {
         if let Some(id) = id
             && !seen.insert(id)
         {
@@ -749,12 +837,10 @@ fn find_without_verifying(document: &Document) -> Vec<String> {
         if inherited_name(document, dict, "FT").as_deref() == Some("Sig")
             && signed_value(document, dict).is_some()
         {
-            out.push(qualified_name(document, dict).unwrap_or_else(|| {
-                id.map_or_else(
-                    || "an unnamed field".to_owned(),
-                    |id| format!("object {id}"),
-                )
-            }));
+            out.push(names.of(document, dict, id).map_or_else(
+                || id.map_or(SignatureAt::Unnamed, SignatureAt::Object),
+                SignatureAt::Field,
+            ));
         }
     };
     let form = document.get_key(&catalog, "AcroForm");
@@ -800,9 +886,12 @@ fn find_without_verifying(document: &Document) -> Vec<String> {
     }
     let perms = document.get_key(&catalog, "Perms");
     if let Some(perms) = perms.as_dict() {
-        for key in ["DocMDP", "UR3"] {
+        for (key, at) in [
+            ("DocMDP", "the permissions dictionary's DocMDP entry"),
+            ("UR3", "the permissions dictionary's UR3 entry"),
+        ] {
             if perms.get(key).is_some() {
-                out.push(format!("the permissions dictionary's {key} entry"));
+                out.push(SignatureAt::Entry(at));
             }
         }
     }
@@ -905,7 +994,7 @@ mod tests {
         assert_eq!(found.each.len(), 1, "one signature, reached by two routes");
         let signature = &found.each[0];
         assert_eq!(signature.reached, Reached::Field);
-        assert_eq!(signature.at, "Signed");
+        assert_eq!(signature.at.to_string(), "Signed");
         assert_eq!(signature.name.as_deref(), Some("A Signer"));
         assert_eq!(signature.signed_at.as_deref(), Some("D:20260912"));
         assert_eq!(
@@ -930,6 +1019,86 @@ mod tests {
         assert_eq!(found.obstacle, None);
     }
 
+    /// Review 2496's B01 for this walk (ADR 4959): record 2569's chain — 4096 signed fields, each
+    /// the child of the last and each a widget its page lists, each naming itself by one shared
+    /// 64 KiB string. Written out as text per field, each name up the bounded chain is up to 32 of
+    /// those strings, and 4096 of them are 8 GiB; held as links, the string is decoded once and
+    /// every name shares it. The walk's own peak is held under 64 MiB, read from this test's
+    /// process (nextest runs each test in one of its own).
+    #[test]
+    fn a_chain_of_signed_fields_sharing_one_long_name_is_named_by_links() {
+        use std::fmt::Write as _;
+        const LEVELS: usize = 4096;
+        const PARTIAL: usize = 64 << 10;
+        const FIRST: usize = 6;
+        let mut objects: Vec<Vec<u8>> = vec![
+            format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{FIRST} 0 R] >> >>")
+                .into_bytes(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        ];
+        let annots = (0..LEVELS).fold(String::new(), |mut annots, level| {
+            let _ = write!(annots, "{} 0 R ", FIRST + level);
+            annots
+        });
+        objects.push(
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Annots [{annots}] >>")
+                .into_bytes(),
+        );
+        objects.push(format!("({})", "a".repeat(PARTIAL)).into_bytes());
+        objects.push(
+            b"<< /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 1 2 3] /Contents <00> >>".to_vec(),
+        );
+        for level in 0..LEVELS {
+            let number = FIRST + level;
+            let parent = if level == 0 {
+                String::new()
+            } else {
+                format!("/Parent {} 0 R ", number - 1)
+            };
+            let kids = if level + 1 == LEVELS {
+                String::new()
+            } else {
+                format!("/Kids [{} 0 R] ", number + 1)
+            };
+            objects.push(
+                format!(
+                    "<< /FT /Sig /T 4 0 R /V 5 0 R /Type /Annot /Subtype /Widget /Rect [0 0 1 1] \
+                     /P 3 0 R {parent}{kids}>>"
+                )
+                .into_bytes(),
+            );
+        }
+        let bodies: Vec<&[u8]> = objects.iter().map(Vec::as_slice).collect();
+        let document = Document::open(build(&bodies)).expect("the fixture opens");
+        let left = remaining(&document);
+        assert_eq!(left.len(), LEVELS, "every widget is named");
+        let shared = left.iter().all(|at| match at {
+            SignatureAt::Field(name) => {
+                name.partial().as_ptr() == {
+                    let SignatureAt::Field(first) = &left[0] else {
+                        return false;
+                    };
+                    first.partial().as_ptr()
+                }
+            }
+            _ => false,
+        });
+        assert!(shared, "one decoded string under every name");
+        let found = find(&document);
+        assert!(!found.each.is_empty(), "the shared value is reported once");
+        #[cfg(target_os = "linux")]
+        {
+            let status =
+                std::fs::read_to_string("/proc/self/status").expect("this process's status");
+            let peak_kib: usize = status
+                .lines()
+                .find_map(|line| line.strip_prefix("VmHWM:"))
+                .and_then(|value| value.trim().trim_end_matches("kB").trim().parse().ok())
+                .expect("a high-water mark");
+            assert!(peak_kib < 64 << 10, "the walk peaked at {peak_kib} KiB");
+        }
+    }
+
     #[test]
     fn a_document_with_no_signature_finds_none() {
         let objects: Vec<&[u8]> = vec![
@@ -939,7 +1108,7 @@ mod tests {
         let document = Document::open(build(&objects)).expect("the fixture opens");
         let found = find(&document);
         assert_eq!(found.each, [] as [SourceSignature; 0]);
-        assert_eq!(remaining(&document), [] as [String; 0]);
+        assert_eq!(remaining(&document), [] as [SignatureAt; 0]);
     }
 
     #[test]
@@ -947,11 +1116,8 @@ mod tests {
         let document = Document::open(signed_form()).expect("the fixture opens");
         let left = remaining(&document);
         assert_eq!(
-            left,
-            vec![
-                "Signed".to_owned(),
-                "the permissions dictionary's DocMDP entry".to_owned()
-            ]
+            left.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            ["Signed", "the permissions dictionary's DocMDP entry"]
         );
     }
 

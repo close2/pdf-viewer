@@ -281,6 +281,11 @@ impl App {
             if let Some(clock) = viewer_host::modification::before(&command) {
                 self.pump(VecDeque::from([clock]));
             }
+            // And the language the person types in, on the same way and read there for the first
+            // time (ADR 4957).
+            if let Some(language) = self.typing_language.before(&command) {
+                self.pump(VecDeque::from([language]));
+            }
             let started = std::time::Instant::now();
             // The pointer is its own topic and not `events`: 285 of the 1490 lines of the trace
             // that raised ADR 0227 were pointer moves, and they arrive faster than a person

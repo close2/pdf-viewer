@@ -269,6 +269,12 @@ pub struct Viewer {
     /// [`pdf_model::view::ViewState`] by [`Command::Author`]. `None` until a host says otherwise,
     /// under which no annotation this program writes carries the entry. ADR 4175.
     author: Option<String>,
+    /// The language the reader types in, for §14.9.2.2's `/Lang` on what a save files from it.
+    ///
+    /// Held here for `author`'s reason and pushed into each document's
+    /// [`pdf_model::view::ViewState`] by [`Command::TypingLanguage`]. `None` until a host says
+    /// otherwise. ADRs 4941, 4957.
+    typing_language: Option<pdf_model::view::LanguageTag>,
     /// Whether §10.8.3's separation simulation is what this reader has asked for.
     ///
     /// The tenth host-supplied policy value, held here for `clock`'s reason — it is a fact about
@@ -387,6 +393,7 @@ impl Viewer {
             audience: pdf_model::optional_content::Audience::NONE,
             clock: None,
             author: None,
+            typing_language: None,
             separations: false,
             guidelines: false,
             null_font_substitute: false,
@@ -631,6 +638,14 @@ impl Viewer {
                     open.view.set_annotation_author(name.clone());
                 }
                 self.author = name;
+            }
+            // ISO 14289-1 section 7.2's language, on `Command::Author`'s rule and for its reason
+            // (ADRs 4941, 4957).
+            Command::TypingLanguage(language) => {
+                for open in self.documents.values_mut() {
+                    open.view.set_typing_language(language.clone());
+                }
+                self.typing_language = language;
             }
             // §10.8.3's simulation, applied to every open document and to every one opened
             // afterwards — `Command::Restrict`'s rule, for its reason. Every page already
@@ -1400,6 +1415,9 @@ mod tests {
             Command::Audience(audience.clone()),
             Command::Clock(clock),
             Command::Author(Some("Ada Reader".to_owned())),
+            Command::TypingLanguage(
+                pdf_model::view::LanguageTag::stated("de-AT").expect("a language tag"),
+            ),
             Command::Separations(true),
             Command::Guidelines(true),
             Command::NullFontSubstitute(true),
@@ -1431,6 +1449,11 @@ mod tests {
                 open.view.annotation_author(),
                 Some("Ada Reader"),
                 "{id:?}: Table 172"
+            );
+            assert_eq!(
+                open.view.typing_language(),
+                Some("de-AT"),
+                "{id:?}: ISO 14289-1 section 7.2"
             );
             assert!(open.view.separation_simulation(), "{id:?}: §10.8.3");
             assert!(open.view.guidelines(), "{id:?}: §14.11.2.2");

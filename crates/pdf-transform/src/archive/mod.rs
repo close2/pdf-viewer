@@ -263,7 +263,7 @@ pub use report::{
     SignatureDecision, StatementPage, SuppliedFact, Unstated,
 };
 pub use rewrite::Rewrite;
-pub use signatures::{Reached, SourceSignature};
+pub use signatures::{Reached, SignatureAt, SourceSignature};
 pub use transcode::TranscodedImage;
 pub use transfer::RemovedTransferFunction;
 pub use type3_widths::RestatedType3Width;
@@ -2588,9 +2588,28 @@ fn a_signature_remains(
              output still holds {}: {}. No file is written, because the report would say the \
              cryptographic assertion was gone from a file that still states it",
             left.len(),
-            left.join(", ")
+            named(&left)
         ),
     })
+}
+
+/// The first eight of `left`, by name, and how many more: a field's name is written
+/// out here, where the refusal says it, and a file holding thousands of signed fields is refused
+/// with the count rather than with every name it holds (ADR 4959).
+fn named(left: &[SignatureAt]) -> String {
+    const NAMED_REMAINING: usize = 8;
+    let mut said: Vec<String> = left
+        .iter()
+        .take(NAMED_REMAINING)
+        .map(ToString::to_string)
+        .collect();
+    if left.len() > NAMED_REMAINING {
+        said.push(format!(
+            "and {} more",
+            left.len().saturating_sub(NAMED_REMAINING)
+        ));
+    }
+    said.join(", ")
 }
 
 /// Whether a source that already conforms is copied byte for byte rather than rewritten.

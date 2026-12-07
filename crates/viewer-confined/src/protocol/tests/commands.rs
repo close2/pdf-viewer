@@ -565,6 +565,11 @@ fn every_carried_command_round_trips() {
         // Table 172's `/T`: a name, and the host that has stated none (ADR 4175).
         Command::Author(Some("Zoë Reader".to_owned())),
         Command::Author(None),
+        // ISO 14289-1 section 7.2's language for what the reader types, and none (ADR 4957).
+        Command::TypingLanguage(
+            pdf_model::view::LanguageTag::stated("de-AT").expect("a language tag"),
+        ),
+        Command::TypingLanguage(None),
         Command::Recipient(None),
     ];
     for command in &commands {
@@ -576,6 +581,28 @@ fn every_carried_command_round_trips() {
             "a command changed on the way through"
         );
     }
+}
+
+/// A typing language that is not a BCP 47 tag's shape is refused on the way in rather than handed
+/// to a save as the reader's language (ISO 32000-2 §14.9.2.2, ADR 4957).
+#[test]
+fn a_typing_language_of_the_wrong_shape_is_refused() {
+    let command = Command::TypingLanguage(
+        pdf_model::view::LanguageTag::stated("de-AT").expect("a language tag"),
+    );
+    let mut encoded = encode_command(&command).unwrap();
+    let at = encoded
+        .windows(5)
+        .position(|window| window == b"de-AT")
+        .expect("the tag is on the wire");
+    encoded[at + 2] = b' ';
+    assert!(matches!(
+        decode_command(&encoded),
+        Err(ProtocolError::Unbuildable {
+            what: "the typing language",
+            ..
+        })
+    ));
 }
 
 /// A document open on disk crosses as its length and a descriptor, and decodes to the same

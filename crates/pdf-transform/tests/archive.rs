@@ -7653,7 +7653,7 @@ fn a_signed_source_asks_before_it_is_rewritten_even_where_no_row_names_the_signa
     // Section 3.6's line, computed over the source before anything moved.
     assert_eq!(signed.each.len(), 1);
     let signature = &signed.each[0];
-    assert_eq!(signature.at, "Approval");
+    assert_eq!(signature.at.to_string(), "Approval");
     assert_eq!(signature.name.as_deref(), Some("Test Signer"));
     assert_eq!(signature.signed_at.as_deref(), Some("D:20260912120000Z"));
     assert_eq!(signature.reason.as_deref(), Some("approval"));

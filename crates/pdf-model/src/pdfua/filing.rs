@@ -447,3 +447,84 @@ fn take(next: &mut u32) -> ObjectId {
 fn name(text: &str) -> Name {
     Name::new(text.as_bytes())
 }
+
+/// What a document says an annotation's own text is spoken in: ISO 32000-2 §14.9.2.3's hierarchy
+/// read from the element §14.7.5.4's parent tree gives for its `/StructParent` — that element's
+/// `/Lang`, its nearest ancestor's, and the catalog's — and the element itself, where the
+/// annotation is all it holds.
+pub(crate) struct Spoken {
+    /// The language the annotation's text inherits; `None` where nothing states one.
+    pub(crate) inherited: Option<Vec<u8>>,
+    /// The element, by number, where its `/K` is the one object reference to this annotation and
+    /// it states no `/Alt`, `/ActualText` or `/E` of its own — so that every text §14.9.2.1 makes
+    /// its `/Lang` the language of is the annotation's.
+    pub(crate) alone_in: Option<(ObjectId, Dictionary)>,
+}
+
+/// [`Spoken`] for `annotation`, whose dictionary is `annot`.
+pub(crate) fn spoken(document: &Document, annotation: ObjectId, annot: &Dictionary) -> Spoken {
+    let Ok(catalog) = document.catalog() else {
+        // not a repair: an unreadable catalog states no language and no tree.
+        return Spoken {
+            inherited: None,
+            alone_in: None,
+        };
+    };
+    let resolve = |object: &Object| document.resolve(object);
+    let dict_of = |id: ObjectId| document.get(id).as_dict().cloned();
+    let root = document.get_key(&catalog, "StructTreeRoot");
+    // not a repair: a root written directly has no number, and §7.5.4 makes object number 0
+    //   one that "shall always be free", which no element is, so the climb stops at none for it.
+    let root_id = catalog
+        .get("StructTreeRoot")
+        .and_then(Object::as_reference)
+        .unwrap_or(ObjectId::new(0, 0));
+    let element = annot
+        .get("StructParent")
+        .and_then(|key| resolve(key).as_integer())
+        .and_then(|key| {
+            let parent_tree = document.get_key(root.as_dict()?, "ParentTree");
+            tree::lookup_unresolved(parent_tree.as_dict()?, &TreeKey::Number(key), &resolve)
+        })
+        .and_then(|found| {
+            let id = found.as_reference()?;
+            let element = dict_of(id)?;
+            let kids = match document.get_key(&element, "K") {
+                Object::Array(items) => items.to_vec(),
+                other => vec![other],
+            };
+            let reaches = |kid: &Object| {
+                resolve(kid).as_dict().is_some_and(|reference| {
+                    reference.get("Obj").and_then(Object::as_reference) == Some(annotation)
+                })
+            };
+            kids.iter().any(reaches).then_some((id, element, kids))
+        });
+    let Some((id, element, kids)) = element else {
+        let stated = catalog
+            .get("Lang")
+            .map(resolve)
+            .and_then(|value| value.as_string().map(<[u8]>::to_vec));
+        return Spoken {
+            inherited: stated,
+            alone_in: None,
+        };
+    };
+    // The element's own `/Lang` first, then its ancestors', then the catalog's: the hierarchy
+    // `inherited_language` reads for a new child of `element`, which is where this text sits.
+    let inherited = inherited_language(&catalog, &resolve, &dict_of, &element, id, root_id);
+    let alone = kids.len() == 1
+        && ["Alt", "ActualText", "E"]
+            .iter()
+            .all(|key| element.get(key).is_none());
+    Spoken {
+        inherited,
+        alone_in: alone.then_some((id, element)),
+    }
+}
+
+/// Whether text in `language` states a change from `inherited` (§14.9.2.2: "all language tags shall
+/// be treated as case-insensitive"); an unstated inheritance is a change from nothing.
+pub(crate) fn differs(language: &str, inherited: Option<&[u8]>) -> bool {
+    inherited.is_none_or(|inherited| !inherited.eq_ignore_ascii_case(language.as_bytes()))
+}

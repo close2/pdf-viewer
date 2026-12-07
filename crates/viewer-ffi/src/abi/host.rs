@@ -851,6 +851,44 @@ pub unsafe extern "C" fn quorra_annotation_author(
     Status::Ok.code()
 }
 
+/// The language the reader types in, for the text a save writes from what they typed.
+///
+/// ISO 14289-1 section 7.2: "Natural language shall be declared", and "\[c]hanges in natural
+/// language shall be declared". A note the reader types into a document claiming the part is filed
+/// under an element of its own, which a save writes ISO 32000-2 §14.9.2.2's `/Lang` on where what
+/// it inherits says another language or none. What a person types in is the caller's to know —
+/// its own preference, or what its platform says text is entered in, the keyboard's input language
+/// and never the menus' — so it is stated here. `tag` is a BCP 47 language tag; null or empty
+/// states none, which is what a caller that never calls this gets, and a typed note in a document
+/// whose catalog states no `/Lang` then takes the part's claim, by name. ADRs 4941, 4957.
+///
+/// **This takes no struct by value**, so [`crate::abi::layouts::QUORRA_ABI_VERSION`] does not move.
+///
+/// # Safety
+///
+/// See the module documentation. `tag` is null or NUL-terminated UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_typing_language(
+    viewer: *mut Session,
+    tag: *const c_char,
+    events: *mut *mut Events,
+) -> c_int {
+    let (Some(viewer), Some(events)) = (viewer.as_mut(), events.as_mut()) else {
+        return Status::NullArgument.code();
+    };
+    let Ok(tag) = owned_text(tag) else {
+        return Status::NotUtf8.code();
+    };
+    // A tag of the wrong shape names no language, as a word a print job does not know names no
+    // setting: `OutOfRange`, and nothing is stated.
+    let Ok(language) = pdf_model::view::LanguageTag::stated(tag.as_deref().unwrap_or_default())
+    else {
+        return Status::OutOfRange.code();
+    };
+    *events = Box::into_raw(Box::new(viewer.typing_language(language)));
+    Status::Ok.code()
+}
+
 /// The name a document opened **beside** the one showing would be called by.
 ///
 /// ISO 32000-2 Table 203's `/NewWindow` (§12.6.4.3's remote go-to) and Table 204's (§12.6.4.4's

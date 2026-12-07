@@ -73,7 +73,7 @@ pub use scripts::{
     Committed, Displayed, FocusRequest, FormAction, FormOverride, FormOverrideMode, Resumed,
     ScriptEvent, ScriptResult, ScriptRunner,
 };
-pub use settings::NotALanguageTag;
+pub use settings::{LanguageTag, NotALanguageTag};
 
 /// When an interpretation reads §14.9's statements a structure element makes over its content:
 /// as it runs, or never, its readback left provisional ([`ViewState::set_structure_deferred`]).
@@ -384,7 +384,7 @@ pub struct ViewState {
     /// The language a host says its person types in, for the `/Lang` of the element a save files
     /// a typed annotation under in a document claiming PDF/UA. `None` until a host says it. ADR
     /// 4941.
-    typing_language: Option<String>,
+    typing_language: Option<LanguageTag>,
     /// How many object numbers this state has handed out since it last held nothing added.
     ///
     /// One counter for annotations and attachments alike, and it only ever grows while anything

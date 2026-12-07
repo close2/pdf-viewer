@@ -739,8 +739,9 @@ fn a_note_added_by_the_viewer_is_filed_and_its_unembedded_font_takes_the_claim()
 fn a_typed_note_s_element_states_the_host_s_language_where_the_catalog_states_another() {
     let lang_of_filed = |document: &Document, typing: Option<&str>| {
         let mut view = crate::view::ViewState::of(document);
-        view.set_typing_language(typing.map(str::to_owned))
-            .expect("a language tag");
+        view.set_typing_language(
+            typing.and_then(|tag| crate::view::LanguageTag::stated(tag).expect("a language tag")),
+        );
         let note = view
             .add_free_text(
                 document,
@@ -794,8 +795,9 @@ fn a_typed_note_without_a_catalog_language_takes_the_host_s_or_the_claim() {
     let document = part_1_stating("", "", "/P <</MCID 0>> BDC EMC", "", &[]);
     let save = |typing: Option<&str>| {
         let mut view = crate::view::ViewState::of(&document);
-        view.set_typing_language(typing.map(str::to_owned))
-            .expect("a language tag");
+        view.set_typing_language(
+            typing.and_then(|tag| crate::view::LanguageTag::stated(tag).expect("a language tag")),
+        );
         view.add_free_text(
             &document,
             PAGE,
@@ -838,11 +840,180 @@ fn a_typed_note_without_a_catalog_language_takes_the_host_s_or_the_claim() {
         ),
         "the element states it"
     );
+    assert!(crate::view::LanguageTag::stated("en GB").is_err());
+    assert_eq!(
+        crate::view::LanguageTag::stated(""),
+        Ok(None),
+        "an empty tag is no tag"
+    );
+}
+
+/// A part 1 file whose page holds one annotation the producer wrote, `annot` (object 10), filed
+/// under an element of its own (object 11) of type `element` stating `element_extra`, under a
+/// catalog stating `/Lang (en-GB)` and `catalog_extra`.
+fn with_a_producers_annotation(
+    annot: &str,
+    element: &str,
+    element_extra: &str,
+    catalog_extra: &str,
+) -> Document {
+    let content = "/P <</MCID 0>> BDC EMC";
+    file_of(&[
+        format!(
+            "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R /StructTreeRoot 5 0 R /MarkInfo << \
+             /Marked true >> /ViewerPreferences << /DisplayDocTitle true >> /Lang (en-GB) \
+             {catalog_extra}>>"
+        ),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /StructParents 0 /Contents 8 0 R \
+         /Tabs /S /Annots [10 0 R] >>"
+            .to_owned(),
+        format!(
+            "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{PART_1}\nendstream",
+            PART_1.len()
+        ),
+        "<< /Type /StructTreeRoot /K 6 0 R /ParentTree 7 0 R /ParentTreeNextKey 2 >>".to_owned(),
+        "<< /Type /StructElem /S /Document /P 5 0 R /K [9 0 R 11 0 R] >>".to_owned(),
+        "<< /Nums [0 [9 0 R] 1 11 0 R] >>".to_owned(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+        "<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K 0 >>".to_owned(),
+        annot.to_owned(),
+        format!(
+            "<< /Type /StructElem /S /{element} /P 6 0 R /Pg 3 0 R /K << /Type /OBJR /Obj 10 0 R \
+             /Pg 3 0 R >> {element_extra}>>"
+        ),
+    ])
+}
+
+/// The `/Lang` object 11 states in `saved`, and the content of the normal appearance object 10
+/// draws there.
+fn element_language_and_appearance(saved: &Document) -> (Option<Vec<u8>>, Vec<u8>) {
+    let element = saved.get(ObjectId::new(11, 0));
+    let lang = element.as_dict().and_then(|element| {
+        saved
+            .get_key(element, "Lang")
+            .as_string()
+            .map(<[u8]>::to_vec)
+    });
+    let annot = saved.get(ObjectId::new(10, 0));
+    let appearance = annot
+        .as_dict()
+        .map(|annot| saved.get_key(annot, "AP"))
+        .and_then(|ap| ap.as_dict().map(|ap| saved.get_key(ap, "N")))
+        .and_then(|normal| match normal {
+            Object::Stream(stream) => Some(stream.data.to_vec()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    (lang, appearance)
+}
+
+/// The marked-content sequence §14.9.2.1 states a language for text with, as the viewer's
+/// save writes it around an appearance.
+fn span_of(language: &str) -> Vec<u8> {
+    format!("/Span <</Lang ({language})>> BDC").into_bytes()
+}
+
+/// Whether `haystack` holds `needle`.
+fn holds(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+/// ADR 4958: a value a person types into a field of a document claiming part 1, in a language
+/// other than the one the widget's `Form` element inherits, states the change where the text is
+/// drawn — a `Span` marked-content sequence with `/Lang` around the appearance (ISO 32000-2
+/// §14.9.2.1, §14.9.2.3; ISO 14289-1 section 7.2: "\[c]hanges in natural language shall be
+/// declared") — and the producer's element is left as it was. The same language in another case is
+/// no change.
+#[test]
+fn a_typed_field_value_states_its_language_around_its_appearance() {
+    let document = with_a_producers_annotation(
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Name) /TU (Your name) /Rect [20 20 120 40] \
+         /F 4 /P 3 0 R /StructParent 1 >>",
+        "Form",
+        "",
+        "/AcroForm << /Fields [10 0 R] /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv << /Type /Font \
+         /Subtype /Type1 /BaseFont /Helvetica >> >> >> >> ",
+    );
+    let saved_with = |typing: &str| {
+        let mut view = crate::view::ViewState::of(&document);
+        view.set_typing_language(crate::view::LanguageTag::stated(typing).expect("a tag"));
+        assert_eq!(
+            view.set_field(
+                &document,
+                "Name",
+                &crate::view::Entered::Text("Grüß Gott".into())
+            ),
+            1
+        );
+        let written = view.save(&document).expect("it can be written");
+        Document::open(written.bytes).expect("what was written opens")
+    };
+    let (lang, appearance) = element_language_and_appearance(&saved_with("de-AT"));
+    assert!(
+        holds(&appearance, &span_of("de-AT")),
+        "the change is stated"
+    );
+    assert!(holds(&appearance, b"/Tx BMC"), "§12.7.4.3's sequence stays");
+    assert_eq!(lang, None, "the producer's element is as it was");
+    let (_, appearance) = element_language_and_appearance(&saved_with("EN-gb"));
+    assert!(
+        !holds(&appearance, b"/Span"),
+        "the inherited language is no change"
+    );
+}
+
+/// ADR 4958: a producer's text note a person retypes, filed under an element that holds it alone,
+/// states the person's language on that element, whose every text §14.9.2.1 gives the entry's
+/// language to is now theirs; an element stating a description of its own keeps its language.
+#[test]
+fn a_retyped_producers_note_states_its_language_on_an_element_it_holds_alone() {
+    let note = "<< /Type /Annot /Subtype /Text /Rect [20 20 40 40] /Contents (A note) /P 3 0 R \
+                /StructParent 1 >>";
+    let retyped = |element_extra: &str| {
+        let document = with_a_producers_annotation(note, "Annot", element_extra, "");
+        let mut view = crate::view::ViewState::of(&document);
+        view.set_typing_language(crate::view::LanguageTag::stated("de-AT").expect("a tag"));
+        assert!(view.set_note_text(&document, ObjectId::new(10, 0), "Ein Hinweis"));
+        let written = view.save(&document).expect("it can be written");
+        let saved = Document::open(written.bytes).expect("what was written opens");
+        element_language_and_appearance(&saved).0
+    };
+    assert_eq!(retyped("").as_deref(), Some(&b"de-AT"[..]));
+    assert_eq!(retyped("/Alt (The producer's note) ").as_deref(), None);
+}
+
+/// ADR 4958: a producer's free text a person retypes states their language around the appearance
+/// the save draws for it, as a field's value does.
+#[test]
+fn a_retyped_producers_free_text_states_its_language_around_its_appearance() {
+    let document = with_a_producers_annotation(
+        "<< /Type /Annot /Subtype /FreeText /Rect [20 20 120 60] /Contents (A note) \
+         /DA (/Helv 12 Tf 0 g) /P 3 0 R /StructParent 1 >>",
+        "Annot",
+        "/Alt (A note) ",
+        "/AcroForm << /Fields [] /DR << /Font << /Helv << /Type /Font /Subtype /Type1 /BaseFont \
+         /Helvetica >> >> >> >> ",
+    );
     let mut view = crate::view::ViewState::of(&document);
-    assert!(view.set_typing_language(Some("en GB".to_owned())).is_err());
-    assert_eq!(view.typing_language(), None);
-    assert!(view.set_typing_language(Some(String::new())).is_ok());
-    assert_eq!(view.typing_language(), None, "an empty tag is no tag");
+    view.set_typing_language(crate::view::LanguageTag::stated("de-AT").expect("a tag"));
+    assert!(view.set_free_text(&document, ObjectId::new(10, 0), "Ein Hinweis"));
+    let written = view.save(&document).expect("it can be written");
+    let saved = Document::open(written.bytes).expect("what was written opens");
+    let (lang, appearance) = element_language_and_appearance(&saved);
+    assert!(
+        holds(&appearance, &span_of("de-AT")),
+        "the change is stated"
+    );
+    assert_eq!(
+        lang, None,
+        "an element with a description of its own keeps its language"
+    );
 }
 
 /// A highlight a person adds is filed too, and states no `/Contents`: part 1 section 7.18.1's

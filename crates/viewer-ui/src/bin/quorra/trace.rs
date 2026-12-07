@@ -379,6 +379,11 @@ pub(crate) fn describe_command(command: &Command) -> String {
             Some(_) => "annotation author stated".to_owned(),
             None => "annotation author: nothing stated".to_owned(),
         },
+        // ISO 14289-1 section 7.2's language, a tag and no person's text (ADR 4957).
+        Command::TypingLanguage(language) => match language {
+            Some(tag) => format!("typing language {tag}"),
+            None => "typing language: nothing stated".to_owned(),
+        },
         Command::Separations(simulate) => format!("separation simulation {simulate}"),
         Command::Guidelines(shown) => format!("page-boundary guidelines {shown}"),
         Command::NullFontSubstitute(substitute) => {

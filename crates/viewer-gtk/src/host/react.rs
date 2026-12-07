@@ -35,6 +35,11 @@ impl Host {
                 if let Some(clock) = viewer_host::modification::before(&command) {
                     self.run(clock, &mut queue);
                 }
+                // And the language the person types in, on the same way and read there for the
+                // first time (ADR 4957).
+                if let Some(language) = self.state.preferences.before(&command) {
+                    self.run(language, &mut queue);
+                }
                 self.run(command, &mut queue);
             }
             self.ask_for_windows();

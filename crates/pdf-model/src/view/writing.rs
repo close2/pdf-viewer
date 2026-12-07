@@ -242,6 +242,7 @@ impl ViewState {
                 self.displayed(widget),
                 self.scripted(widget),
             );
+            self.speak_typed_value(document, widget, &dict, &mut update);
             if toggling {
                 update.write_state(document, widget, &dict, value, entered.value.as_ref());
             }
@@ -902,9 +903,26 @@ impl ViewState {
             }
             dict.insert(Name::new(&b"Contents"[..]), contents_string(text));
             update.stamp(&mut dict);
+            // The person's language where the note's text inherits another (ADR 4958): on the
+            // producer's element where it holds this note alone, and around the text its new
+            // appearance draws.
+            let change = self
+                .typed_change(document, *annotation, &dict)
+                .filter(|_| !text.is_empty());
+            if let Some((language, spoken)) = &change
+                && let Some((element, _)) = &spoken.alone_in
+                && let Some(mut current) = update.current(document, *element)
+            {
+                current.insert(
+                    Name::new(&b"Lang"[..]),
+                    Object::String(language.as_bytes().to_vec().into()),
+                );
+                update.put(*element, Object::Dictionary(current));
+            }
+            let language = change.map(|(language, _)| language);
             // A text note's appearance is its icon, which §12.5.6.4 draws whatever the note says,
             // so the producer's `/AP` stays (`ViewState::set_note_text`).
-            if free_text && !write_retyped_appearance(document, update, &mut dict, text) {
+            if free_text && !write_retyped_appearance(document, update, &mut dict, text, language) {
                 unappeared.push(*annotation);
             }
             update.put(*annotation, Object::Dictionary(dict));
@@ -1080,7 +1098,11 @@ impl ViewState {
             // What the person typed is theirs, in the language their host says; an imported
             // comment's text is the other file's, which no host here was told the language of.
             let typed = !added.imported && self.typed_text(added);
-            let language = self.typing_language.as_deref().filter(|_| typed);
+            let language = self
+                .typing_language
+                .as_ref()
+                .map(super::LanguageTag::as_str)
+                .filter(|_| typed);
             if !crate::pdfua::kept_out_of_tree(document, &added.dict, &subtype, part_2)
                 && crate::pdfua::file_annotation(
                     document,
@@ -1122,6 +1144,37 @@ impl ViewState {
             if appearance_names_an_unembedded_font(document, update, &written) {
                 update.unshown(crate::pdfua::Unshown::AppearanceFontNotEmbedded);
             }
+        }
+    }
+
+    /// The language the person's text in `annotation` is to state, where it states a change: the
+    /// host said one, the document claims ISO 14289 — whose section 7.2 asks that "\[c]hanges in
+    /// natural language shall be declared" — and the annotation's text inherits another language
+    /// or none (ISO 32000-2 §14.9.2.3, [`crate::pdfua::spoken`]). With it, what the document says
+    /// of the annotation's element. ADR 4958.
+    fn typed_change(
+        &self,
+        document: &Document,
+        annotation: ObjectId,
+        dict: &Dictionary,
+    ) -> Option<(&str, crate::pdfua::Spoken)> {
+        let language = self.typing_language.as_ref()?.as_str();
+        crate::pdfua::Claim::of(document)?;
+        let spoken = crate::pdfua::spoken(document, annotation, dict);
+        crate::pdfua::differs(language, spoken.inherited.as_deref()).then_some((language, spoken))
+    }
+
+    /// States the person's language around the appearance this update wrote for the value they
+    /// typed into `widget`, where its text inherits another (ADR 4958, [`Self::typed_change`]).
+    fn speak_typed_value(
+        &self,
+        document: &Document,
+        widget: ObjectId,
+        dict: &Dictionary,
+        update: &mut Update,
+    ) {
+        if let Some((language, _)) = self.typed_change(document, widget, dict) {
+            update.speak(document, widget, language);
         }
     }
 
@@ -1660,6 +1713,39 @@ impl Update {
         self.put(widget, Object::Dictionary(widget_dict));
     }
 
+    /// Wraps each appearance stream this update wrote for `widget` — Table 170's `/N`, `/R` and
+    /// `/D` where each is a stream — in [`spoken_in`]'s sequence. A stream the update did not
+    /// write is the producer's, and is left as it is.
+    fn speak(&mut self, document: &Document, widget: ObjectId, language: &str) {
+        let Some(widget_dict) = self.current(document, widget) else {
+            return;
+        };
+        let Some(appearances) = widget_dict.get("AP").and_then(Object::as_dict) else {
+            return;
+        };
+        for key in ["N", "R", "D"] {
+            let Some(id) = appearances.get(key).and_then(Object::as_reference) else {
+                continue;
+            };
+            let Some(Object::Stream(stream)) = self.replacements.get(&id) else {
+                continue;
+            };
+            let mut content = stream.data.to_vec();
+            spoken_in(&mut content, language);
+            let mut dict = stream.dict.clone();
+            dict.insert(
+                Name::new(&b"Length"[..]),
+                Object::Integer(i64::try_from(content.len()).unwrap_or(i64::MAX)),
+            );
+            let spoken = Object::Stream(std::sync::Arc::new(pdf_syntax::Stream {
+                dict,
+                data: content.into(),
+                decryption_failed: false,
+            }));
+            self.put(id, spoken);
+        }
+    }
+
     /// Writes a toggling button's constructed states as its appearance dictionary's (ADR 1676).
     ///
     /// Table 170 gives `/N` "either a single appearance stream or an appearance subdictionary",
@@ -2085,6 +2171,23 @@ pub(super) fn contents_string(text: &str) -> Object {
     Object::String(pdf_syntax::text_string::encode_text_string(&paragraphs).into())
 }
 
+/// Wraps an appearance's `content` in ISO 32000-2 §14.9.2.1's marked-content sequence "with a Span
+/// tag" whose property list states `language`: "\[a] language identifier attached to a
+/// marked-content sequence with the Span tag specifies the language for all text in the sequence"
+/// (§14.9.2.3). Outside §12.7.4.3's `/Tx` sequence, which stays whole inside it.
+///
+/// The marks are the person's text and the producer's element is left as it was: the sequence
+/// carries no `/MCID`, so it is no content item of the structure tree, and within the element that
+/// references the annotation a nested marked-content sequence's specification is the one that
+/// applies (§14.9.2.3's second item). `language` is a tag's shape, letters, digits and hyphens,
+/// so it is written into the literal string as it is. ADR 4958.
+fn spoken_in(content: &mut Vec<u8>, language: &str) {
+    let mut wrapped = format!("/Span <</Lang ({language})>> BDC\n").into_bytes();
+    wrapped.append(content);
+    wrapped.extend_from_slice(b"\nEMC\n");
+    *content = wrapped;
+}
+
 /// Replaces the appearance of a free text annotation whose `/Contents` a person retyped.
 ///
 /// [`ViewState::write_retypings`] carries the argument for replacing rather than splicing and for
@@ -2106,6 +2209,7 @@ fn write_retyped_appearance(
     update: &mut Update,
     dict: &mut Dictionary,
     text: &str,
+    language: Option<&str>,
 ) -> bool {
     let Some(rect) = crate::annotation::rectangle(document, dict, "Rect") else {
         return false;
@@ -2130,12 +2234,15 @@ fn write_retyped_appearance(
         crate::variable_text::for_a_file_in(document, &built.resources, &mut update.subset_names)
             .ok();
     let unwritten = resources.is_none();
-    let (Some(content), Some(resources)) = (built.content, resources) else {
+    let (Some(mut content), Some(resources)) = (built.content, resources) else {
         // Table 177 makes `/AP` decisive over `/DA`, so a stream that draws the producer's text is
         // exactly what an annotation that no longer says it must not keep.
         dict.remove("AP");
         return !unwritten && built.report.is_none();
     };
+    if let Some(language) = language {
+        spoken_in(&mut content, language);
+    }
     let resources = promote_resource_streams(update, resources);
     // A new object, as a widget's is (ADR 3953): another note may name the producer's stream.
     let id = update.allocate();

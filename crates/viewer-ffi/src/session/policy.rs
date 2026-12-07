@@ -175,6 +175,13 @@ impl Session {
         self.handle(Command::Author(name))
     }
 
+    /// ISO 14289-1 section 7.2's language for what the reader types: the tag a save states as
+    /// §14.9.2.2's `/Lang` on the element it files a typed note under, `None` for none (ADRs
+    /// 4941, 4957).
+    pub fn typing_language(&mut self, language: Option<pdf_model::view::LanguageTag>) -> Events {
+        self.handle(Command::TypingLanguage(language))
+    }
+
     /// ISO 32000-2 §10.8.3's separation simulation, as this reader has asked for it.
     pub fn separations(&mut self, simulate: bool) -> Events {
         self.handle(Command::Separations(simulate))

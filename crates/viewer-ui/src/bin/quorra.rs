@@ -353,6 +353,7 @@ fn main() {
         .with(viewer_host::ActLevel::PrintLosses(print_losses));
     let archive = reader.archive.clone();
     let trusting = reader.trusting();
+    let typing_language = reader.typing_language.clone();
     // One look for the sound helper, which only the first sound starts (ADR 3417).
     let hearing = viewer_host::sound::Hearing::of_a_playing_window();
     let policies = Policies {
@@ -441,6 +442,7 @@ fn main() {
         remote_documents,
         archive,
         trusting,
+        typing_language,
         separations,
         chrome,
         opening: Some(opening),

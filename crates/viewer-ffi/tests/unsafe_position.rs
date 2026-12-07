@@ -159,11 +159,12 @@ fn every_unsafe_token_in_this_crate_is_in_one_file_and_is_one_of_three_forms() {
     // for its native colour, and 4709 one for its spool budget, and 4741 four for a page's field
     // names as links, and 4797 two for a dialogue's job held on its losses, and 4903 four for
     // where a print job's pages land: its scale, pages a sheet, collation and tray. ADR 4933 adds
-    // a fourth helper and no entry point: a qualified name written from its link.
-    assert_eq!(no_mangle, 451, "one `#[unsafe(no_mangle)]` per entry point");
+    // a fourth helper and no entry point: a qualified name written from its link. ADR 4957 adds
+    // one for the language the reader types in.
+    assert_eq!(no_mangle, 452, "one `#[unsafe(no_mangle)]` per entry point");
     assert_eq!(
-        signatures, 433,
-        "429 `unsafe` entry points and four helpers"
+        signatures, 434,
+        "430 `unsafe` entry points and four helpers"
     );
 }
 

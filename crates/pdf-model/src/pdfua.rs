@@ -82,6 +82,7 @@ mod xobjects;
 pub(crate) use annotation_semantics::{
     contents_unmet, is_markup, kept_out_of_tree, refused_type, rich_text_differs,
 };
+pub(crate) use filing::{Spoken, differs, spoken};
 pub use filing::{Unfiled, file_annotation};
 pub use fonts::FontRule;
 pub use headers::HeaderBreach;

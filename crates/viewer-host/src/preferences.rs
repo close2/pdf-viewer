@@ -20,6 +20,13 @@
 //! file and nothing is read from one at launch: `CLAUDE.md` section 2 forbids configuration
 //! scanning on the launch path, and a stored author's name would be a name some later launch writes
 //! into a file without the reader having said it that day (ADR 4191).
+//!
+//! # And one the dialogue does not hold
+//!
+//! The language this reader types in ([`crate::typing`]) is held here too, from the command line's
+//! word or the platform's reading, and sent before each save ([`Preferences::before`]); the
+//! dialogue has no field for it yet, so a window started without the word states the platform's
+//! (ADR 4957).
 
 use viewer_core::Command;
 
@@ -38,6 +45,9 @@ pub struct Preferences {
     /// The document memo's budget in bytes: `None` for the default,
     /// `pdf_model::content::MEMO_BUDGET` (ADR 4171).
     memo: Option<usize>,
+    /// Where the language a save states for what this reader types comes from: the command
+    /// line's word, or the platform's reading at the first save (ADR 4957).
+    typing: crate::typing::Typing,
     /// Whether the dialogue has set them since the launch read the command line, so that the
     /// opening thread's viewer, which heard only the command line, is told again when it is
     /// joined.
@@ -54,6 +64,7 @@ impl Preferences {
                 .clone()
                 .filter(|name| !name.is_empty()),
             memo: words.document_memo,
+            typing: words.typing_language.clone(),
             moved: false,
         }
     }
@@ -89,6 +100,14 @@ impl Preferences {
         self.memo = Some(bytes);
         self.moved = true;
         Ok((self.commands(), self.sentence()))
+    }
+
+    /// The command a host runs before `command`: the language this reader types in, before a
+    /// save, which is where it is first needed and so where the platform's is first read (ADR
+    /// 4957, [`crate::typing::Typing::before`]).
+    #[must_use]
+    pub fn before(&self, command: &Command) -> Option<Command> {
+        self.typing.before(command)
     }
 
     /// What the opening thread's viewer did not hear: both commands where the dialogue moved

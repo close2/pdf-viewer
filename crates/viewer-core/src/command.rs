@@ -396,6 +396,23 @@ pub enum Command {
     /// Applies to every open document and to every one opened afterwards, until it is sent
     /// again — [`Self::Restrict`]'s rule. ADR 4175.
     Author(Option<String>),
+    /// The language the reader types in, for the text a save writes from what they typed into a
+    /// document that claims ISO 14289: ISO 14289-1 section 7.2's "Natural language shall be
+    /// declared", stated as ISO 32000-2 §14.9.2.2's `/Lang` on the element the save files a typed
+    /// annotation under, where what that element inherits says another language or none.
+    ///
+    /// **[`Self::Author`]'s shape, for its reason.** What a person types in is a fact about the
+    /// reader that nothing in this crate can know, so it is a host's statement: a preference the
+    /// reader set, or what the host's platform says text is entered in, read where it is first
+    /// needed — never the language the menus are shown in, and never a guess from the document
+    /// (ADRs 4603, 4957). The tag was read when it was made ([`pdf_model::view::LanguageTag`]),
+    /// so nothing here refuses one.
+    ///
+    /// `None` states nothing, which is what every host that never sends this gets; a typed note
+    /// in a document whose catalog states no `/Lang` then takes the claim, by name. Nothing drawn
+    /// depends on it. Applies to every open document and to every one opened afterwards, until it
+    /// is sent again — [`Self::Restrict`]'s rule. ADR 4941.
+    TypingLanguage(Option<pdf_model::view::LanguageTag>),
     /// Whether ISO 32000-2 §10.8.3's separation simulation is what this reader is asking for.
     ///
     /// **The tenth host-supplied policy value, and the same shape as [`Self::Trust`],

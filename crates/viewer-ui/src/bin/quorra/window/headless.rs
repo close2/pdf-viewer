@@ -90,6 +90,7 @@ fn window_on(path: &Path, reader: viewer_host::ReaderWords) -> App {
         remote_documents: viewer_host::RemoteDocuments::Refuse,
         archive: None,
         trusting,
+        typing_language: viewer_host::typing::Typing::default(),
         separations: false,
         chrome: None,
         opening: Some(opening),

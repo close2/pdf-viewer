@@ -3148,7 +3148,7 @@ fn transfer_to_json(removed: &super::RemovedTransferFunction) -> Value {
 /// the bytes belong together, and not who the signer is.
 fn describe_signature(signature: &SourceSignature) -> String {
     use std::fmt::Write as _;
-    let mut out = signature.at.clone();
+    let mut out = signature.at.to_string();
     out.push_str(if signature.timestamp {
         ", a document timestamp"
     } else if signature.permitted.is_some() {
@@ -3294,7 +3294,7 @@ impl SignatureDecision {
 fn signature_to_json(signature: &SourceSignature) -> Value {
     Value::Object(vec![
         ("reached".to_owned(), Value::text(signature.reached.word())),
-        ("at".to_owned(), Value::text(signature.at.clone())),
+        ("at".to_owned(), Value::text(signature.at.to_string())),
         (
             "name".to_owned(),
             signature

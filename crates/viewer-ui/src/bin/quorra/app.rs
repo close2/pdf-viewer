@@ -731,6 +731,9 @@ pub(crate) struct App {
     /// holds the *answer* it was last given and this is the window's record of what it told it,
     /// so a toggle knows which way to go and the menu knows what to show. `--separations=` sets
     /// what it starts at (ADR 1228).
+    /// Where the language a save states for what this reader types comes from: `--typing-language`,
+    /// or the platform's reading at the first save (ADR 4957).
+    pub(crate) typing_language: viewer_host::typing::Typing,
     pub(crate) separations: bool,
     /// Whether §14.11.2.2's guidelines are on, held for `separations`' reason; off when the window
     /// opens (ADR 2440).
@@ -869,6 +872,8 @@ pub(crate) struct Launching {
     pub(crate) archive: Option<viewer_core::Archiving>,
     /// [`App::trusting`]'s value.
     pub(crate) trusting: viewer_host::Trusting,
+    /// [`App::typing_language`]'s value.
+    pub(crate) typing_language: viewer_host::typing::Typing,
     /// [`App::separations`]' value.
     pub(crate) separations: bool,
     /// The panel's fonts, where they loaded.
@@ -908,6 +913,7 @@ impl App {
             remote_documents,
             archive,
             trusting,
+            typing_language,
             separations,
             chrome,
             opening,
@@ -1012,6 +1018,7 @@ impl App {
             kept: viewer_host::password::Kept::new(),
             converter: viewer_host::archiving::Converter::new(),
             trusting,
+            typing_language,
             refresher: viewer_host::trusted_list_fetch::Refresher::new(),
             asked: None,
             held: std::collections::VecDeque::new(),

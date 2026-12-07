@@ -1331,6 +1331,13 @@ int32_t quorra_separations(quorra_viewer *viewer, bool simulate, quorra_events *
  * the entry; it is never written over an annotation an import carried. */
 int32_t quorra_annotation_author(quorra_viewer *viewer, const char *name, quorra_events **events);
 
+/* The language the reader types in (ISO 14289-1 section 7.2): a save states it as ISO 32000-2
+ * section 14.9.2.2's /Lang on the element a typed note is filed under, where what that element
+ * inherits says another language or none. The caller's to know: its own preference, or its
+ * platform's input language, never the menus'. `tag` is a BCP 47 language tag; null or empty
+ * states none. QUORRA_OUT_OF_RANGE for a tag of the wrong shape, and nothing is stated. */
+int32_t quorra_typing_language(quorra_viewer *viewer, const char *tag, quorra_events **events);
+
 /* The name a document opened *beside* the one showing would be called by.
  *
  * Table 203's /NewWindow (12.6.4.3's remote go-to) and Table 204's (12.6.4.4's embedded one) each

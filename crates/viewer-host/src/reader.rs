@@ -71,6 +71,10 @@ pub struct ReaderWords {
     /// 172's `/T` on the annotations this reader adds. `None` where none was, which is the
     /// default `doc/questions/A1346` chose (ADR 4175).
     pub annotation_author: Option<String>,
+    /// What [`crate::typing::TYPING_LANGUAGE`] stated, the last one typed where it was typed
+    /// twice: the language a save states for what this reader types. The platform's reading,
+    /// taken at the first save, where it was not typed (ADR 4957).
+    pub typing_language: crate::typing::Typing,
     /// The bytes [`DOCUMENT_MEMO`] named, the last one typed where it was typed twice; `None`
     /// where it was not, which is `pdf_model::content::MEMO_BUDGET` (ADR 4171).
     pub document_memo: Option<usize>,
@@ -189,6 +193,11 @@ impl ReaderWords {
     /// swallowed the word would answer every signature's third question with *nobody*, draw every
     /// proxy, or choose layers for an audience nobody named, while the person who typed it
     /// believed otherwise.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one branch of a line or two per reader word, and the count is the words'. \
+                  Splitting it would make two parsers of one command line"
+    )]
     pub fn take<W: Into<OsString>>(
         &mut self,
         word: &OsStr,
@@ -265,6 +274,8 @@ impl ReaderWords {
                 .map(|value| value.into().to_string_lossy().into_owned())
                 .ok_or_else(|| format!("{} wants http://host:port", crate::submit::reach::PROXY))?;
             self.proxy = Some(crate::submit::reach::proxy(&value)?);
+        } else if word == crate::typing::TYPING_LANGUAGE {
+            self.typing_language = crate::typing::Typing::after(rest.next())?;
         } else if word == ANNOTATION_AUTHOR {
             self.annotation_author = Some(
                 rest.next()
@@ -475,6 +486,33 @@ mod tests {
                  in that order: {other:?}"
             ),
         }
+    }
+
+    /// The typing-language word is what a window's save states for what the reader types, sent
+    /// before the save and never at launch (ADR 4957); not typed, the platform's is read then.
+    #[test]
+    fn the_typing_language_word_reaches_the_save_and_not_the_launch() {
+        let (words, left) =
+            read(&["--typing-language", "de-AT", "doc.pdf"]).expect("a tag and a document");
+        assert_eq!(left, ["doc.pdf"]);
+        assert!(
+            !words
+                .commands()
+                .commands
+                .iter()
+                .any(|command| matches!(command, viewer_core::Command::TypingLanguage(_))),
+            "nothing about it at launch"
+        );
+        assert!(matches!(
+            crate::Preferences::stated(&words).before(&viewer_core::Command::Save),
+            Some(viewer_core::Command::TypingLanguage(Some(tag))) if tag.as_str() == "de-AT"
+        ));
+        assert_eq!(
+            read(&["doc.pdf"]).expect("a document").0.typing_language,
+            crate::typing::Typing::Platform
+        );
+        let complaint = read(&["--typing-language", "de AT"]).expect_err("not a tag");
+        assert!(complaint.contains("--typing-language"), "{complaint}");
     }
 
     /// The author word names the reader on the annotations they add, and only where it was typed

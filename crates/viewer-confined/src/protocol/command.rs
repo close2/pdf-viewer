@@ -193,6 +193,9 @@ pub(super) mod command_kind {
     // names it with, and the profile's name. The conversion itself runs in
     // `quorra-transform-worker`, started by the window (ADR 4444).
     pub(in crate::protocol) const ARCHIVE: u8 = 65;
+    // ISO 14289-1 section 7.2's language for what the reader types: crosses for `AUTHOR`'s
+    // reason, the worker writing the update and the host holding the preference (ADR 4957).
+    pub(in crate::protocol) const TYPING_LANGUAGE: u8 = 66;
 }
 
 /// How [`Command::Open`]'s document is held, on the wire.
@@ -519,6 +522,13 @@ pub(crate) fn encode_command(command: &Command) -> Result<Vec<u8>, Uncarried> {
                 .u8(k::AUTHOR)
                 .bool(name.is_some())
                 .str(name.as_deref().unwrap_or_default());
+        }
+        Command::TypingLanguage(language) => {
+            writer.u8(k::TYPING_LANGUAGE).str(
+                language
+                    .as_ref()
+                    .map_or("", pdf_model::view::LanguageTag::as_str),
+            );
         }
         Command::Separations(simulate) => {
             writer.u8(k::SEPARATIONS).bool(*simulate);
@@ -1083,6 +1093,16 @@ pub(crate) fn decode_command_holding(
             let name = reader.string("the annotation author")?;
             Command::Author(stated.then_some(name))
         }
+        // The empty text is §14.9.2.2's own "language is unknown", which is stating none; a tag of
+        // the wrong shape is no host's preference and refused as the value it is not.
+        k::TYPING_LANGUAGE => Command::TypingLanguage(
+            pdf_model::view::LanguageTag::stated(&reader.string("the typing language")?).map_err(
+                |_| ProtocolError::Unbuildable {
+                    what: "the typing language",
+                    why: "it is not a BCP 47 language tag's shape (ISO 32000-2 §14.9.2.2)",
+                },
+            )?,
+        ),
         k::SEPARATIONS => Command::Separations(reader.bool("whether separations are simulated")?),
         k::GUIDELINES => Command::Guidelines(reader.bool("whether guidelines are shown")?),
         k::NULL_FONT_SUBSTITUTE => Command::NullFontSubstitute(

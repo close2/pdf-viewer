@@ -199,6 +199,8 @@ impl Viewer {
         open.view.set_modification_time(self.clock);
         // Table 172's `/T`, on the same rule (ADR 4175).
         open.view.set_annotation_author(self.author.clone());
+        // ISO 14289-1 section 7.2's language, on the same rule (ADRs 4941, 4957).
+        open.view.set_typing_language(self.typing_language.clone());
         // §10.8.3's simulation, on the same rule: a reader who asked for it asked about every
         // document this window will show. Off where nothing was said, which is every host by
         // default.
