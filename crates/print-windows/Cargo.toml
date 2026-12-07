@@ -30,6 +30,9 @@ serde_json.workspace = true
 raster-compare.workspace = true
 # `--password-stdin`'s test encrypts a fixture with §7.6.4's standard security handler (ADR 4544).
 pdf-syntax.workspace = true
+# `tests/placement.rs` reads the package's own parts, inflated, rather than through the reader
+# that shares the writer's convention (ADR 4869).
+flate2.workspace = true
 
 # Microsoft's own bindings, for Windows alone (ADR 4525): the version the lock already holds for
 # `wgpu-hal`, `gpu-allocator` and `cpal`, and only the features whose calls `src/abi/` makes —

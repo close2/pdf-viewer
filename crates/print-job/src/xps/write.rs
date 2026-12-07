@@ -173,13 +173,17 @@ pub enum WriteError {
     /// The archive could not be written.
     #[error(transparent)]
     Zip(#[from] ZipError),
+    /// A sheet names a page the job does not hold, or a page is on no sheet or on two (ADR 4869).
+    #[error("page {0} is not on exactly one sheet")]
+    Placement(usize),
 }
 
 /// ECMA-388 section 18.2's Table 18–1: "Total number of elements in all resource dictionaries of an
 /// individual page", 10 000.
 const MOST_RESOURCES: usize = 10_000;
 
-/// Writes `pages` as one XPS package with `ticket` as its job's `PrintTicket`, as `options` asks.
+/// Writes `pages` as one XPS package with `ticket` as its job's `PrintTicket`, as `options` asks:
+/// each page on a sheet of its own size, at its own size.
 ///
 /// # Errors
 ///
@@ -190,15 +194,273 @@ pub fn write(
     ticket: &Ticket,
     options: &Options,
 ) -> Result<Written, WriteError> {
-    if pages.is_empty() {
+    let sheets: Vec<SheetToWrite> = pages
+        .iter()
+        .enumerate()
+        .map(|(index, page)| SheetToWrite::own(index, page.list))
+        .collect();
+    write_sheets(pages, &sheets, ticket, options)
+}
+
+/// One sheet of paper: its size, the pages placed on it, and the paper it asks for (ADR 4869).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SheetToWrite {
+    /// The sheet's width and height in points: its `FixedPage`'s, in 1/96 inch.
+    pub size: (f32, f32),
+    /// The pages on it, in the order they are drawn.
+    pub cells: Vec<PlacedPage>,
+    /// The paper its own `PrintTicket` asks for, where the job takes each page's paper from the
+    /// page (`--paper=auto`, ADR 4870); `None` leaves the job's.
+    pub media: Option<crate::ticket::MediaSize>,
+}
+
+/// One page on a sheet: which page, where, and at what scale — [`crate::sheet::cell`]'s answer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlacedPage {
+    /// The index into the job's pages.
+    pub page: usize,
+    /// Where the page's lower-left corner lands, in points from the sheet's lower-left corner.
+    pub origin: (f32, f32),
+    /// How large the page is drawn: §12.5.6.22's B without rotation, 1 at its own size.
+    pub scale: f32,
+}
+
+impl SheetToWrite {
+    /// The page at index `page` alone, on a sheet of its own size, at its own size.
+    #[must_use]
+    pub fn own(page: usize, list: &DisplayList) -> Self {
+        Self {
+            size: (list.page_size.width, list.page_size.height),
+            cells: vec![PlacedPage {
+                page,
+                origin: (0.0, 0.0),
+                scale: 1.0,
+            }],
+            media: None,
+        }
+    }
+
+    /// Whether this is a page on its own paper at its own size, the identity placement.
+    fn is_own(&self, pages: &[PageToWrite<'_>]) -> bool {
+        match self.cells.as_slice() {
+            [cell] => {
+                cell.origin == (0.0, 0.0)
+                    && cell.scale.to_bits() == 1.0_f32.to_bits()
+                    && pages.get(cell.page).is_some_and(|page| {
+                        self.size == (page.list.page_size.width, page.list.page_size.height)
+                    })
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Page `index` and its glyph table, taken: [`each_page_once`] has held every page to one sheet,
+/// so a table already taken is a page named twice.
+fn page_and_table<'p, 'a>(
+    pages: &'p [PageToWrite<'a>],
+    tables: &mut [Option<PageGlyphs>],
+    index: usize,
+) -> Result<(&'p PageToWrite<'a>, PageGlyphs), WriteError> {
+    let page = pages.get(index).ok_or(WriteError::Placement(index))?;
+    let table = tables.get_mut(index).and_then(Option::take);
+    Ok((page, table.ok_or(WriteError::Placement(index))?))
+}
+
+/// Points in page units, 1/96 inch.
+fn units(points: f32) -> f64 {
+    f64::from(points) * names::UNITS_PER_POINT
+}
+
+/// Each relationship once, in the order first named: a sheet relates a part once, however many of
+/// its pages name it.
+fn once(relationships: &mut Vec<(&'static str, String)>) {
+    let mut seen = BTreeSet::new();
+    relationships.retain(|relationship| seen.insert(relationship.clone()));
+}
+
+/// A page's counts added to the job's: its colours, its glyphs and its images, each by the page.
+fn tally_page(
+    index: usize,
+    written: &WrittenPage,
+    (colours, glyphs, passed): (&mut ColoursSent, &mut GlyphsAsPaths, &mut ImagesPassed),
+) {
+    colours.native = colours.native.saturating_add(written.native);
+    for (reason, count) in &written.as_srgb {
+        colours.as_srgb.push((index, *reason, *count));
+    }
+    glyphs.in_runs = glyphs.in_runs.saturating_add(written.in_runs);
+    for (reason, count) in &written.as_paths {
+        glyphs.as_paths.push((index, *reason, *count));
+    }
+    passed.as_jpeg = passed.as_jpeg.saturating_add(written.as_jpeg);
+    for (reason, count) in &written.as_png {
+        passed.as_png.push((index, *reason, *count));
+    }
+}
+
+/// The parts a page requires, as its sheet's relationships: its fonts (each marked used), its
+/// images and its profiles.
+fn required(
+    written: &WrittenPage,
+    font_parts: &[(String, Vec<u8>)],
+    fonts_used: &mut BTreeSet<usize>,
+    profiles: &ProfileParts,
+) -> Vec<(&'static str, String)> {
+    let mut relationships = Vec::new();
+    for font in &written.fonts {
+        if let Some((name, _)) = font_parts.get(*font) {
+            relationships.push((names::REQUIRED_RESOURCE, name.clone()));
+            fonts_used.insert(*font);
+        }
+    }
+    for name in &written.images {
+        relationships.push((names::REQUIRED_RESOURCE, format!("/{name}")));
+    }
+    // [M2.10]: "The profile URI MUST be added as a Required Resource relationship to the
+    // FixedPage part".
+    for profile in &written.profiles {
+        if let Some(name) = profiles.name(*profile) {
+            relationships.push((names::REQUIRED_RESOURCE, name.to_owned()));
+        }
+    }
+    relationships
+}
+
+/// A sheet's `FixedPage` part and its relationships part. Every page relates a ticket, its own or
+/// the empty one, so every page has the relationships part.
+fn page_parts(
+    number: usize,
+    markup: String,
+    relationships: &[(&'static str, String)],
+) -> [(Entry, bool); 2] {
+    [
+        (
+            Entry {
+                name: names::page(number).trim_start_matches('/').to_owned(),
+                data: markup.into_bytes(),
+            },
+            false,
+        ),
+        (
+            Entry {
+                name: names::page_relationships(number),
+                data: relationships_part(relationships).into_bytes(),
+            },
+            false,
+        ),
+    ]
+}
+
+/// Every page of the job on exactly one sheet, and no sheet naming a page the job does not hold.
+fn each_page_once(pages: usize, sheets: &[SheetToWrite]) -> Result<(), WriteError> {
+    let mut named = vec![0_usize; pages];
+    for cell in sheets.iter().flat_map(|sheet| &sheet.cells) {
+        let count = named
+            .get_mut(cell.page)
+            .ok_or(WriteError::Placement(cell.page))?;
+        *count = count.saturating_add(1);
+    }
+    match named.iter().position(|count| *count != 1) {
+        Some(page) => Err(WriteError::Placement(page)),
+        None => Ok(()),
+    }
+}
+
+/// A sheet's `FixedPage`: its size and content box in page units, its pages' keyed geometries in
+/// its one dictionary, and their root canvases.
+fn fixed_page((width, height): (f64, f64), content: &str, resources: &str, bodies: &str) -> String {
+    let mut markup = format!(
+        "<FixedPage xmlns=\"{}\" xmlns:x=\"{}\" xml:lang=\"und\" Width=\"{width}\" \
+         Height=\"{height}\" ContentBox=\"{content}\">",
+        names::NAMESPACE,
+        names::KEY_NAMESPACE,
+    );
+    if !resources.is_empty() {
+        markup.push_str("<FixedPage.Resources><ResourceDictionary>");
+        markup.push_str(resources);
+        markup.push_str("</ResourceDictionary></FixedPage.Resources>");
+    }
+    markup.push_str(bodies);
+    markup.push_str("</FixedPage>");
+    markup
+}
+
+/// Where one page's root canvas puts it, and its share of its sheet's limits.
+#[derive(Debug, Clone, Copy)]
+struct Root {
+    /// Page units per point of the page: [`names::UNITS_PER_POINT`] times the page's scale.
+    scale: f64,
+    /// The page's lower-left corner, in page units from the sheet's left.
+    left: f64,
+    /// The same corner, in page units from the sheet's top.
+    top: f64,
+    /// The first resource key the page may take.
+    first_key: usize,
+    /// How many keys it may take: its share of section 18.2's 10 000.
+    most_resources: usize,
+    /// How many elements it may write: its share of section 18.2's 1 000 000.
+    most_elements: usize,
+}
+
+impl Root {
+    /// The root of `placed` on a sheet `height` page units tall, one of `share` pages on it whose
+    /// keys start at `first_key`; `None` is a page alone on its own paper at its own size, the
+    /// flip and the whole of section 18.2's limits.
+    fn of(placed: Option<PlacedPage>, height: f64, first_key: usize, share: usize) -> Self {
+        let Some(cell) = placed else {
+            return Self {
+                scale: names::UNITS_PER_POINT,
+                left: 0.0,
+                top: height,
+                first_key: 0,
+                most_resources: MOST_RESOURCES,
+                most_elements: MOST_ELEMENTS,
+            };
+        };
+        let share = share.max(1);
+        Self {
+            scale: names::UNITS_PER_POINT * f64::from(cell.scale),
+            left: f64::from(cell.origin.0) * names::UNITS_PER_POINT,
+            top: height - f64::from(cell.origin.1) * names::UNITS_PER_POINT,
+            first_key,
+            most_resources: MOST_RESOURCES.checked_div(share).unwrap_or(MOST_RESOURCES),
+            most_elements: MOST_ELEMENTS.checked_div(share).unwrap_or(MOST_ELEMENTS),
+        }
+    }
+}
+
+/// Writes `sheets` of `pages` as one XPS package with `ticket` as its job's `PrintTicket`, as
+/// `options` asks (ADR 4869).
+///
+/// Each sheet is one `FixedPage` of its own size, and each page on it is a root canvas whose
+/// `RenderTransform` takes the page's default user space to the sheet's page units through the
+/// page's placement. The pages of one sheet share its one resource dictionary, each its own run
+/// of keys, and section 18.2's per-page limits are divided between them, so that a sheet of four
+/// is held to what a page of one is.
+///
+/// # Errors
+///
+/// [`WriteError`]: no pages or no sheets, a sheet naming a page the job does not hold or a page
+/// named twice or not at all, a list naming a table entry it does not hold, a fallback the oracle
+/// refused to draw, or a package past what a ZIP without ZIP64 states.
+pub fn write_sheets(
+    pages: &[PageToWrite<'_>],
+    sheets: &[SheetToWrite],
+    ticket: &Ticket,
+    options: &Options,
+) -> Result<Written, WriteError> {
+    if pages.is_empty() || sheets.is_empty() {
         return Err(WriteError::NoPages);
     }
+    each_page_once(pages.len(), sheets)?;
     let mut parts: Vec<(Entry, bool)> = Vec::new();
     let mut fallbacks = Vec::new();
     let mut document = format!("<FixedDocument xmlns=\"{}\">", names::NAMESPACE);
     let mut images = ImageParts::default();
     let marks: Vec<&[pdf_render::GlyphMark]> = pages.iter().map(|page| page.glyphs).collect();
     let (fonts, tables) = runs::collect(&marks);
+    let mut tables: Vec<Option<PageGlyphs>> = tables.into_iter().map(Some).collect();
     let mut glyphs = GlyphsAsPaths::default();
     let mut fonts_used = BTreeSet::new();
     let mut verdicts = Verdicts::new(options.jpeg_passthrough);
@@ -206,76 +468,71 @@ pub fn write(
     let mut profiles = ProfileParts::default();
     let mut colours = ColoursSent::default();
     let mut page_tickets = Vec::new();
-    for ((index, page), table) in pages.iter().enumerate().zip(tables) {
-        let number = index.saturating_add(1);
-        let written = PageWriter::page(
-            index,
-            page,
-            (&mut images, &mut verdicts),
-            table,
-            &fonts.parts,
-            options.native_colour.then_some(&mut profiles),
-            options.context_colour_in_runs,
-        )?;
-        colours.native = colours.native.saturating_add(written.native);
-        for (reason, count) in &written.as_srgb {
-            colours.as_srgb.push((index, *reason, *count));
+    for (sheet_index, sheet) in sheets.iter().enumerate() {
+        let number = sheet_index.saturating_add(1);
+        let (width, height) = (units(sheet.size.0), units(sheet.size.1));
+        let (own, share) = (sheet.is_own(pages), sheet.cells.len().max(1));
+        let (mut bodies, mut resources) = (String::new(), String::new());
+        let (mut next_key, mut boxes) = (0_usize, Vec::new());
+        // §14.11.5 selects one intent for a page; a sheet's device profile is its pages' one, and
+        // none where they name two, or where one of them names none.
+        let mut device_profile: Option<Option<usize>> = None;
+        let mut relationships = Vec::new();
+        for cell in &sheet.cells {
+            let (page, table) = page_and_table(pages, &mut tables, cell.page)?;
+            let root = Root::of((!own).then_some(*cell), height, next_key, share);
+            let written = PageWriter::page(
+                (cell.page, root),
+                page,
+                (&mut images, &mut verdicts),
+                table,
+                &fonts.parts,
+                options.native_colour.then_some(&mut profiles),
+                options.context_colour_in_runs,
+            )?;
+            next_key = next_key.saturating_add(written.resources.1);
+            tally_page(
+                cell.page,
+                &written,
+                (&mut colours, &mut glyphs, &mut passed),
+            );
+            relationships.extend(required(&written, &fonts.parts, &mut fonts_used, &profiles));
+            device_profile = Some(match device_profile {
+                Some(sheet) if sheet != written.device_profile => None,
+                _ => written.device_profile,
+            });
+            if !own {
+                boxes.push(placed_box(page.list, root, width, height));
+            }
+            resources.push_str(&written.resources.0);
+            bodies.push_str(&written.markup);
+            fallbacks.extend(written.fallbacks);
         }
-        glyphs.in_runs = glyphs.in_runs.saturating_add(written.in_runs);
-        for (reason, count) in written.as_paths {
-            glyphs.as_paths.push((index, reason, count));
+        if !own {
+            once(&mut relationships);
         }
-        passed.as_jpeg = passed.as_jpeg.saturating_add(written.as_jpeg);
-        for (reason, count) in written.as_png {
-            passed.as_png.push((index, reason, count));
-        }
-        let (width, height) = page_units(page.list);
+        let alone = own
+            .then(|| sheet.cells.first().and_then(|cell| pages.get(cell.page)))
+            .flatten();
+        let content = alone.map_or_else(
+            || union_box(&boxes, width, height),
+            |page| content_box(page.list, width, height),
+        );
+        let markup = fixed_page((width, height), &content, &resources, &bodies);
         // Writing to a `String` cannot fail.
         let _ = write!(
             document,
             "<PageContent Source=\"{}\" Width=\"{width}\" Height=\"{height}\"/>",
             names::reference(names::DOCUMENT, &names::page(number))
         );
-        let mut relationships = Vec::new();
-        for font in &written.fonts {
-            if let Some((name, _)) = fonts.parts.get(*font) {
-                relationships.push((names::REQUIRED_RESOURCE, name.clone()));
-                fonts_used.insert(*font);
-            }
-        }
-        for name in written.images {
-            relationships.push((names::REQUIRED_RESOURCE, format!("/{name}")));
-        }
-        // [M2.10]: "The profile URI MUST be added as a Required Resource relationship to the
-        // FixedPage part".
-        for profile in &written.profiles {
-            if let Some(name) = profiles.name(*profile) {
-                relationships.push((names::REQUIRED_RESOURCE, name.to_owned()));
-            }
-        }
-        let profile = written.device_profile.and_then(|at| profiles.name(at));
-        let (relationship, ticket) = page_ticket(number, profile);
+        let profile = device_profile.flatten().and_then(|at| profiles.name(at));
+        let (relationship, ticket) = page_ticket(number, profile, sheet.media);
         if let Some(ticket) = ticket {
             page_tickets.push(relationship.1.clone());
             parts.push(ticket);
         }
         relationships.push(relationship);
-        parts.push((
-            Entry {
-                name: names::page(number).trim_start_matches('/').to_owned(),
-                data: written.markup.into_bytes(),
-            },
-            false,
-        ));
-        // Every page relates a ticket, its own or the empty one, so every page has the part.
-        parts.push((
-            Entry {
-                name: names::page_relationships(number),
-                data: relationships_part(&relationships).into_bytes(),
-            },
-            false,
-        ));
-        fallbacks.extend(written.fallbacks);
+        parts.extend(page_parts(number, markup, &relationships));
     }
     document.push_str("</FixedDocument>");
     let mut package = sequence_parts(*ticket, document, &page_tickets);
@@ -378,12 +635,13 @@ fn fonts_parts(
 fn page_ticket(
     number: usize,
     profile: Option<&str>,
+    media: Option<crate::ticket::MediaSize>,
 ) -> ((&'static str, String), Option<(Entry, bool)>) {
-    let Some(profile) = profile else {
+    if profile.is_none() && media.is_none() {
         return ((names::PRINT_TICKET, names::EMPTY_TICKET.to_owned()), None);
-    };
+    }
     let name = names::page_ticket(number);
-    let entry = part(&name, crate::ticket::device_profile(profile));
+    let entry = part(&name, crate::ticket::page(profile, media));
     ((names::PRINT_TICKET, name), Some((entry, false)))
 }
 
@@ -457,11 +715,55 @@ fn relationships_part(relationships: &[(&str, String)]) -> String {
 
 /// The page's size in section 10.3's units, 1/96 inch, as `f64` so that the reader's conversion
 /// back to points returns the list's `f32` exactly.
-fn page_units(list: &DisplayList) -> (f64, f64) {
-    (
-        f64::from(list.page_size.width) * names::UNITS_PER_POINT,
-        f64::from(list.page_size.height) * names::UNITS_PER_POINT,
-    )
+/// The rectangle a page placed by `root` covers on a sheet `width` by `height` page units, as
+/// `x, y, width, height` from the sheet's top left: its content clip where it has one, else the
+/// page, and no more of it than the sheet holds (ADR 4869).
+fn placed_box(list: &DisplayList, root: Root, width: f64, height: f64) -> [f64; 4] {
+    let (min, max) = list.content_clip().map_or(
+        (
+            (0.0, 0.0),
+            (
+                f64::from(list.page_size.width),
+                f64::from(list.page_size.height),
+            ),
+        ),
+        |clip| {
+            (
+                (f64::from(clip.min.x), f64::from(clip.min.y)),
+                (f64::from(clip.max.x), f64::from(clip.max.y)),
+            )
+        },
+    );
+    // The root canvas's own arithmetic: x to the right from `left`, y down from `top`.
+    let left = (root.left + min.0 * root.scale).clamp(0.0, width);
+    let right = (root.left + max.0 * root.scale).clamp(0.0, width);
+    let top = (root.top - max.1 * root.scale).clamp(0.0, height);
+    let bottom = (root.top - min.1 * root.scale).clamp(0.0, height);
+    [left, top, right, bottom]
+}
+
+/// Section 10.3.2's `ContentBox` of a sheet holding pages that cover `boxes`: the smallest
+/// rectangle holding them all, or the sheet where they cover it or admit nothing (ADR 4869).
+fn union_box(boxes: &[[f64; 4]], width: f64, height: f64) -> String {
+    let whole = format!("0,0,{width},{height}");
+    let admitted: Vec<&[f64; 4]> = boxes
+        .iter()
+        .filter(|[left, top, right, bottom]| left < right && top < bottom)
+        .collect();
+    let Some(first) = admitted.first() else {
+        return whole;
+    };
+    let [mut left, mut top, mut right, mut bottom] = **first;
+    for [l, t, r, b] in admitted {
+        left = left.min(*l);
+        top = top.min(*t);
+        right = right.max(*r);
+        bottom = bottom.max(*b);
+    }
+    if left <= 0.0 && top <= 0.0 && right >= width && bottom >= height {
+        return whole;
+    }
+    format!("{left},{top},{},{}", right - left, bottom - top)
 }
 
 /// Section 10.3.2's `ContentBox` of a page `width` by `height` units: "the area of the page that
@@ -664,7 +966,11 @@ impl ImageParts {
 
 /// One page's markup, the image parts it names and its fallbacks.
 struct WrittenPage {
+    /// The page's root canvas and everything in it.
     markup: String,
+    /// Its keyed geometries, each a `PathGeometry`, for the sheet's one dictionary, and how many
+    /// keys they took from its [`Root::first_key`].
+    resources: (String, usize),
     images: Vec<String>,
     fallbacks: Vec<Fallback>,
     /// The job's fonts its runs name.
@@ -716,7 +1022,12 @@ struct PageWriter<'a> {
     index: usize,
     list: &'a DisplayList,
     target: TargetSpec,
+    /// Where the page's root canvas puts it on its sheet, and its share of the sheet's limits.
+    root: Root,
     out: String,
+    /// The keyed geometries, written into the sheet's dictionary rather than into `out`.
+    resources: String,
+    keys: usize,
     images: Vec<String>,
     image_parts: &'a mut ImageParts,
     verdicts: &'a mut Verdicts,
@@ -749,7 +1060,7 @@ struct PageWriter<'a> {
 
 impl<'a> PageWriter<'a> {
     fn page(
-        index: usize,
+        (index, root): (usize, Root),
         page: &PageToWrite<'a>,
         (image_parts, verdicts): (&'a mut ImageParts, &'a mut Verdicts),
         table: PageGlyphs,
@@ -768,7 +1079,10 @@ impl<'a> PageWriter<'a> {
             index,
             list: page.list,
             target: page.target,
+            root,
             out: String::new(),
+            resources: String::new(),
+            keys: 0,
             images: Vec::new(),
             image_parts,
             verdicts,
@@ -830,6 +1144,7 @@ impl<'a> PageWriter<'a> {
             native: writer.native,
             as_srgb: as_srgb.into_iter().collect(),
             markup: writer.out,
+            resources: (writer.resources, writer.keys),
             images: writer.images,
             fallbacks: writer.fallbacks,
             fonts: writer.fonts,
@@ -1004,10 +1319,8 @@ impl<'a> PageWriter<'a> {
             }
         }
         self.assign_keys();
-        let (width, height) = page_units(self.list);
-        self.open_page(width, height);
         self.write_resources();
-        self.open_root(height);
+        self.open_root();
         let mut stack: Vec<Link> = Vec::new();
         for item in plan {
             match item {
@@ -1027,43 +1340,37 @@ impl<'a> PageWriter<'a> {
             }
         }
         self.close_clips(&mut stack, 0);
-        self.out.push_str("</Canvas></FixedPage>");
-        Ok(self.elements <= MOST_ELEMENTS)
+        self.out.push_str("</Canvas>");
+        Ok(self.elements <= self.root.most_elements)
     }
 
     /// The whole page as one raster.
     fn whole_page(&mut self, construct: Construct) -> Result<(), WriteError> {
-        let (width, height) = page_units(self.list);
-        self.open_page(width, height);
-        self.open_root(height);
+        self.resources.clear();
+        self.keys = 0;
+        self.open_root();
         let last = self.list.commands().len().saturating_sub(1);
         let pixels = [0, 0, self.target.width, self.target.height];
         self.region(last, construct, pixels, true)?;
-        self.out.push_str("</Canvas></FixedPage>");
+        self.out.push_str("</Canvas>");
         Ok(())
     }
 
-    fn open_page(&mut self, width: f64, height: f64) {
-        let _ = write!(
-            self.out,
-            "<FixedPage xmlns=\"{}\" xmlns:x=\"{}\" xml:lang=\"und\" Width=\"{width}\" Height=\"{height}\" \
-             ContentBox=\"{}\">",
-            names::NAMESPACE,
-            names::KEY_NAMESPACE,
-            content_box(self.list, width, height)
-        );
-        self.elements = self.elements.saturating_add(1);
-    }
-
     /// The root canvas: the list's space into page units, and the content clip.
-    fn open_root(&mut self, height: f64) {
-        let scale = names::UNITS_PER_POINT;
+    ///
+    /// On a page of its own at its own size the transform is the flip alone; placed on a sheet it
+    /// is the flip scaled by the page's scale and moved to its cell (ADR 4869).
+    fn open_root(&mut self) {
+        let Root {
+            scale, left, top, ..
+        } = self.root;
         let _ = write!(
             self.out,
-            "<Canvas RenderTransform=\"{scale},0,0,{},0,{height}\">",
+            "<Canvas RenderTransform=\"{scale},0,0,{},{left},{top}\">",
             -scale
         );
-        self.elements = self.elements.saturating_add(1);
+        // The sheet's `FixedPage` element, counted by each page on it as a page of its own counts it.
+        self.elements = self.elements.saturating_add(2);
         if let Some(clip) = self.list.content_clip() {
             let mut path = Path::new();
             path.push(PathCommand::MoveTo(clip.min));
@@ -1127,7 +1434,9 @@ impl<'a> PageWriter<'a> {
     }
 
     fn assign_keys(&mut self) {
-        let mut next = 0_usize;
+        let first = self.root.first_key;
+        let last = first.saturating_add(self.root.most_resources);
+        let mut next = first;
         let mut buckets: Vec<(&u64, &mut Vec<Shared>)> = self.shared.iter_mut().collect();
         // A total order, so that the same list writes the same bytes: the map's own order is
         // seeded afresh for every map, and two outlines of one length used to fall in it
@@ -1140,7 +1449,7 @@ impl<'a> PageWriter<'a> {
         });
         for (_, bucket) in buckets {
             for entry in bucket.iter_mut() {
-                if entry.uses > 1 && next < MOST_RESOURCES {
+                if entry.uses > 1 && next < last {
                     entry.key = Some(next);
                     next = next.saturating_add(1);
                 }
@@ -1170,13 +1479,12 @@ impl<'a> PageWriter<'a> {
             return;
         }
         keyed.sort_by_key(|(key, _)| *key);
-        self.out
-            .push_str("<FixedPage.Resources><ResourceDictionary>");
         for (_, markup) in &keyed {
-            self.out.push_str(markup);
+            self.resources.push_str(markup);
         }
-        self.out
-            .push_str("</ResourceDictionary></FixedPage.Resources>");
+        self.keys = keyed.len();
+        // The dictionary's own two elements, counted by each page on the sheet as a page of its
+        // own counts them.
         self.elements = self.elements.saturating_add(keyed.len().saturating_add(2));
     }
 

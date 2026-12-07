@@ -3,13 +3,17 @@
 use std::num::NonZeroU64;
 use std::time::Duration;
 
-use print_windows::job::{DPI_RANGE, Level, page_ranges, paper_named, spool_size};
+use print_windows::job::{
+    DPI_RANGE, Level, PagesPerSheet, Scaling, Tray, page_ranges, paper_named, spool_size,
+};
 use print_windows::wait::DEFAULT_CEILING;
 use print_windows::{Duplex, Paper};
 
 /// The usage line, printed for `--help` and after a usage error.
 pub(crate) const USAGE: &str = "usage: quorra-print [--printer NAME] [--choose] [--copies N] \
-     [--duplex none|long|short] [--pages 1-3,7] [--paper A3|A4|A5|Letter|Legal|Tabloid] \
+     [--collate] [--duplex none|long|short] [--pages 1-3,7] \
+     [--paper A3|A4|A5|Letter|Legal|Tabloid|auto] [--tray auto|manual|cassette|tractor|sheet-feeder] \
+     [--scale fit|actual|shrink] [--n-up 1|2|4] \
      [--dpi N] [--jpeg-passthrough] [--native-colour] [--restrictions off|warn|ask|on] [--wait[=SECONDS]] \
      [--max-spool SIZE] [--no-fallback] [--password-stdin] [--dry-run OUT] [--report text|json] \
      FILE.pdf...\n\
@@ -33,6 +37,16 @@ pub(crate) struct Options {
     pub(crate) pages: Option<Vec<(usize, usize)>>,
     /// `--paper`.
     pub(crate) paper: Option<Paper>,
+    /// `--paper=auto`: each page on paper of its own size (ADR 4870).
+    pub(crate) paper_by_page: bool,
+    /// `--collate` (ADR 4870).
+    pub(crate) collate: bool,
+    /// `--tray` (ADR 4870).
+    pub(crate) tray: Option<Tray>,
+    /// `--scale` (ADR 4869).
+    pub(crate) scaling: Option<Scaling>,
+    /// `--n-up` (ADR 4869).
+    pub(crate) per_sheet: PagesPerSheet,
     /// `--dpi`: the resolution of fallback regions.
     pub(crate) dpi: Option<f32>,
     /// `--jpeg-passthrough` (ADR 4493).
@@ -82,18 +96,9 @@ pub(crate) enum Refusal {
 /// The longest `--wait=SECONDS` takes: a day, past which a job is not waited for but forgotten.
 const MAX_WAIT_SECONDS: u64 = 86_400;
 
-/// The options RFC 0017 section 4.2 states that a later phase of RFC 0017 section 6 builds, with that phase.
-const LATER: [(&str, u8); 9] = [
-    ("--raster", 3),
-    ("--route", 3),
-    ("--uri", 3),
-    ("--pdl", 3),
-    ("--collate", 3),
-    ("--tray", 3),
-    ("--scale", 3),
-    ("--n-up", 3),
-    ("--paper=auto", 3),
-];
+/// The options RFC 0017 section 4.2 states that a later phase of RFC 0017 section 6 builds, with that
+/// phase: the transports past native XPS, each with its reason in ADR 4869.
+const LATER: [(&str, u8); 4] = [("--raster", 3), ("--route", 3), ("--uri", 3), ("--pdl", 3)];
 
 /// Reads `arguments` (without the program's name).
 ///
@@ -138,6 +143,9 @@ pub(crate) fn parse(arguments: &[String]) -> Result<Options, Refusal> {
                 option: (*option).to_owned(),
                 phase: *phase,
             });
+        }
+        if placement(name, &value, &mut options)? {
+            continue;
         }
         let bad = || Refusal::Usage(format!("{name} does not take {value:?}"));
         match name {
@@ -185,8 +193,30 @@ pub(crate) fn parse(arguments: &[String]) -> Result<Options, Refusal> {
             _ => return Err(Refusal::Usage(format!("{name} is not an option"))),
         }
     }
+    consistent(options)
+}
+
+/// `options` where they make one job, else the usage error that says why not.
+fn consistent(options: Options) -> Result<Options, Refusal> {
     if options.files.is_empty() {
         return Err(Refusal::Usage("no document named".to_owned()));
+    }
+    // `--paper=auto` and `--tray auto` both give each page paper of its own size (§12.2 Table
+    // 147's `/PickTrayByPDFSize`), which one named paper contradicts, and which leaves no one
+    // paper for `--n-up` to divide.
+    let by_page = options.paper_by_page || options.tray == Some(Tray::Auto);
+    if by_page && options.paper.is_some() {
+        return Err(Refusal::Usage(
+            "--paper=auto and --tray auto take each page's paper from the page, so they take no \
+             named --paper"
+                .to_owned(),
+        ));
+    }
+    if by_page && options.per_sheet != PagesPerSheet::One {
+        return Err(Refusal::Usage(
+            "--n-up divides one paper, and --paper=auto and --tray auto give each page its own"
+                .to_owned(),
+        ));
     }
     if options.dry_run.is_some() && options.files.len() > 1 {
         return Err(Refusal::Usage(
@@ -202,12 +232,50 @@ pub(crate) fn parse(arguments: &[String]) -> Result<Options, Refusal> {
     Ok(options)
 }
 
+/// Sets the option `name` names where it is one of ADRs 4869 and 4870's — where each page lands,
+/// and on what paper from which tray — and answers whether it was one.
+fn placement(name: &str, value: &str, options: &mut Options) -> Result<bool, Refusal> {
+    let bad = || Refusal::Usage(format!("{name} does not take {value:?}"));
+    match name {
+        "--paper" if value.eq_ignore_ascii_case("auto") => options.paper_by_page = true,
+        "--tray" => {
+            options.tray = Some(match value {
+                "auto" => Tray::Auto,
+                "manual" => Tray::Manual,
+                "cassette" => Tray::Cassette,
+                "tractor" => Tray::Tractor,
+                "sheet-feeder" => Tray::SheetFeeder,
+                _ => return Err(bad()),
+            });
+        }
+        "--scale" => {
+            options.scaling = Some(match value {
+                "fit" => Scaling::FitToPage,
+                "actual" => Scaling::ActualSize,
+                "shrink" => Scaling::ShrinkToFit,
+                _ => return Err(bad()),
+            });
+        }
+        "--n-up" => {
+            options.per_sheet = match value {
+                "1" => PagesPerSheet::One,
+                "2" => PagesPerSheet::Two,
+                "4" => PagesPerSheet::Four,
+                _ => return Err(bad()),
+            };
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
 /// Sets the option `name` names where it is a flag — `--wait` alone is a flag and with `=SECONDS`
 /// a ceiling — and answers whether it was one.
 fn flag(name: &str, inline: Option<&str>, options: &mut Options) -> Result<bool, Refusal> {
     match (name, inline) {
         ("--jpeg-passthrough", None) => options.jpeg_passthrough = true,
         ("--native-colour", None) => options.native_colour = true,
+        ("--collate", None) => options.collate = true,
         ("--choose", None) => options.choose = true,
         ("--password-stdin", None) => options.password_stdin = true,
         ("--no-fallback", None) => options.no_fallback = true,
@@ -301,12 +369,42 @@ mod tests {
             })
         );
         assert_eq!(
-            parse(&words("--paper auto a.pdf")).err(),
+            parse(&words("--route=gdi a.pdf")).err(),
             Some(Refusal::NotBuilt {
-                option: "--paper=auto".to_owned(),
+                option: "--route".to_owned(),
                 phase: 3
             })
         );
+    }
+
+    #[test]
+    fn the_placement_paper_tray_and_collation_options_are_read() {
+        let Ok(options) = parse(&words(
+            "--scale fit --n-up=4 --collate --tray cassette --paper A4 a.pdf",
+        )) else {
+            unreachable!("the line is well formed")
+        };
+        assert_eq!(options.scaling, Some(Scaling::FitToPage));
+        assert_eq!(options.per_sheet, PagesPerSheet::Four);
+        assert!(options.collate);
+        assert_eq!(options.tray, Some(Tray::Cassette));
+        let Ok(auto) = parse(&words("--paper auto a.pdf")) else {
+            unreachable!("the line is well formed")
+        };
+        assert!(auto.paper_by_page && auto.paper.is_none());
+        for line in [
+            "--paper=auto --paper A4 a.pdf",
+            "--tray auto --paper Letter a.pdf",
+            "--tray auto --n-up 2 a.pdf",
+            "--n-up 3 a.pdf",
+            "--scale half a.pdf",
+            "--tray drawer a.pdf",
+        ] {
+            assert!(
+                matches!(parse(&words(line)), Err(Refusal::Usage(_))),
+                "{line}"
+            );
+        }
     }
 
     #[test]

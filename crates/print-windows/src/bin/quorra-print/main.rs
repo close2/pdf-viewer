@@ -127,6 +127,11 @@ fn job(
     job.set_duplex(options.duplex);
     job.set_pages(options.pages.clone());
     job.set_paper(options.paper);
+    job.set_paper_by_page(options.paper_by_page);
+    job.set_tray(options.tray);
+    job.set_collate(options.collate.then_some(true));
+    job.set_scaling(options.scaling);
+    job.set_pages_per_sheet(options.per_sheet);
     if job.set_dpi(options.dpi).is_err() {
         // `options::parse` holds `--dpi` to the same range, so this is a usage error it already
         // refused; said rather than assumed.

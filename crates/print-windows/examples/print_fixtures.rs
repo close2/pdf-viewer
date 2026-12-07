@@ -29,6 +29,9 @@ fn main() {
     std::fs::create_dir_all(directory).expect("the directory is made");
     std::fs::write(directory.join("filled-form.pdf"), fixtures::filled_form())
         .expect("the form is written");
+    // A Letter page and a turned one, two to a sheet in CI's placement run (ADR 4869).
+    std::fs::write(directory.join("two-sizes.pdf"), fixtures::two_sizes(""))
+        .expect("the two page sizes are written");
     std::fs::write(directory.join("vector-page.pdf"), fixtures::vector_page())
         .expect("the vector page is written");
     std::fs::write(directory.join("type3-text.pdf"), fixtures::type3_text())

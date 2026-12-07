@@ -1,6 +1,7 @@
 //! The package's parts where ECMA-388 recommends what a producer writes beside the pages: the
 //! empty `PrintTicket` (section 17.1, ADR 4806), the page's `ContentBox` (section 10.3.2, ADR
-//! 4807) and where a resource part is named (section 9.1.11, ADR 4811).
+//! 4807) and where a resource part is named (section 9.1.11, ADR 4811); and a sheet holding
+//! pages placed on it, with the paper it asks for in its own ticket (ADRs 4869 and 4870).
 #![expect(
     clippy::expect_used,
     clippy::indexing_slicing,
@@ -16,8 +17,8 @@ use pdf_render::{
     Command, DisplayList, FillRule, Image, ImageSource, Path, PathCommand, Point, Rect,
     SampleAlpha, Size, TargetSpec, Transform,
 };
-use print_job::ticket::Ticket;
-use print_job::xps::{self, Limits, PageToWrite, Written};
+use print_job::ticket::{MediaSize, Ticket};
+use print_job::xps::{self, Limits, PageToWrite, PlacedPage, SheetToWrite, Written};
 
 /// A 200 × 100 point page clipped to `clip`, holding one filled square.
 fn page(clip: Rect) -> DisplayList {
@@ -279,5 +280,170 @@ fn an_image_is_named_under_its_documents_resources() {
             .iter()
             .all(|name| name.starts_with("Documents/1/Resources/Images/")),
         "{images:?}"
+    );
+}
+
+fn to_write<'a>(lists: &[&'a DisplayList]) -> Vec<PageToWrite<'a>> {
+    lists
+        .iter()
+        .map(|list| PageToWrite {
+            list,
+            target: TargetSpec::for_page(list, 150.0 / 72.0, 1 << 26)
+                .expect("a small page has a target"),
+            glyphs: &[],
+            images: &[],
+            colours: &[],
+        })
+        .collect()
+}
+
+/// The numbers of a comma-separated attribute.
+fn numbers(text: &str) -> Vec<f64> {
+    text.split(',')
+        .map(|number| number.parse().expect("a number"))
+        .collect()
+}
+
+fn near(got: &[f64], want: &[f64]) -> bool {
+    got.len() == want.len()
+        && got
+            .iter()
+            .zip(want)
+            .all(|(got, want)| (got - want).abs() < 1e-3)
+}
+
+/// Two 200 by 100 point pages at half size on one 200 by 100 point sheet, side by side and
+/// centred in height: each page's lower-left corner is at (0, 25) and (100, 25) points.
+///
+/// The numbers are ECMA-388's: section 10.3's page units are 1/96 inch, so a point is 4/3 of one
+/// and the sheet is 266.667 by 133.333; and each root canvas's `RenderTransform` takes the page's
+/// y-up points to the sheet's y-down units — x' = (2/3)·x + left and y' = −(2/3)·y + top, where
+/// 2/3 is the half scale times 4/3, left is the corner's 0 or 100 points in units (0 or 133.333),
+/// and top is the sheet's height less the corner's 25 points, 75 points or 100 units.
+#[test]
+fn pages_placed_on_one_sheet_are_one_fixed_page_each_page_its_own_flip_into_its_place() {
+    let (left, right) = (page(whole()), page(whole()));
+    let sheet = SheetToWrite {
+        size: (200.0, 100.0),
+        cells: vec![
+            PlacedPage {
+                page: 0,
+                origin: (0.0, 25.0),
+                scale: 0.5,
+            },
+            PlacedPage {
+                page: 1,
+                origin: (100.0, 25.0),
+                scale: 0.5,
+            },
+        ],
+        media: None,
+    };
+    let written = xps::write_sheets(
+        &to_write(&[&left, &right]),
+        &[sheet],
+        &Ticket::default(),
+        &xps::Options::default(),
+    )
+    .expect("the job writes");
+    let items = items(&written);
+    assert!(
+        !items
+            .iter()
+            .any(|(name, _)| name == "Documents/1/Pages/2.fpage"),
+        "one sheet is one FixedPage"
+    );
+    let (_, markup) = item(&items, "Documents/1/Pages/1.fpage");
+    let width = numbers(attribute(markup, "Width").expect("a width"));
+    let height = numbers(attribute(markup, "Height").expect("a height"));
+    assert!(
+        near(&width, &[266.666_667]) && near(&height, &[133.333_333]),
+        "{markup}"
+    );
+    let roots: Vec<Vec<f64>> = markup
+        .match_indices("<Canvas RenderTransform=\"")
+        .map(|(at, _)| numbers(attribute(&markup[at..], "RenderTransform").expect("stated")))
+        .filter(|matrix| matrix.len() == 6 && matrix[1] == 0.0 && matrix[2] == 0.0)
+        .collect();
+    assert_eq!(roots.len(), 2, "{markup}");
+    let third = 2.0 / 3.0;
+    assert!(
+        near(&roots[0], &[third, 0.0, 0.0, -third, 0.0, 100.0]),
+        "{:?}",
+        roots[0]
+    );
+    assert!(
+        near(&roots[1], &[third, 0.0, 0.0, -third, 133.333_333, 100.0]),
+        "{:?}",
+        roots[1]
+    );
+    // Section 10.3.2's box: the two pages cover x 0 to 266.667 and y 33.333 to 100 units.
+    let content = numbers(attribute(markup, "ContentBox").expect("a content box"));
+    assert!(
+        near(&content, &[0.0, 33.333_333, 266.666_667, 66.666_667]),
+        "{content:?}"
+    );
+    // Each page reads back in its own space, both on the one sheet.
+    let read = xps::read_pages(&written.package, &Limits::default()).expect("the package reads");
+    assert_eq!(
+        read.iter().map(|page| page.sheet).collect::<Vec<_>>(),
+        [0, 0]
+    );
+}
+
+/// A page on no sheet, or on two, is not written.
+#[test]
+fn every_page_is_on_exactly_one_sheet() {
+    let one = page(whole());
+    let pages = to_write(&[&one]);
+    let twice = SheetToWrite {
+        size: (200.0, 100.0),
+        cells: vec![
+            PlacedPage {
+                page: 0,
+                origin: (0.0, 0.0),
+                scale: 0.5,
+            };
+            2
+        ],
+        media: None,
+    };
+    let refused = xps::write_sheets(
+        &pages,
+        &[twice],
+        &Ticket::default(),
+        &xps::Options::default(),
+    );
+    assert!(matches!(refused, Err(xps::WriteError::Placement(0))));
+}
+
+/// A sheet that takes its paper from its page asks for it in its own `PrintTicket` (ADR 4870): the
+/// Print Schema's `PageMediaSize`, in microns — 11 by 8.5 inches is 279 400 by 215 900 at 25 400 to
+/// the inch — and a named size where the sheet is one, portrait.
+#[test]
+fn a_sheet_by_its_pages_size_asks_for_that_paper_in_its_own_ticket() {
+    let wide = DisplayList::new(Size::new(792.0, 612.0));
+    let letter = DisplayList::new(Size::new(612.0, 792.0));
+    let mut sheets = vec![SheetToWrite::own(0, &wide), SheetToWrite::own(1, &letter)];
+    sheets[0].media = Some(MediaSize::of_sheet(792.0, 612.0));
+    sheets[1].media = Some(MediaSize::of_sheet(612.0, 792.0));
+    let written = xps::write_sheets(
+        &to_write(&[&wide, &letter]),
+        &sheets,
+        &Ticket::default(),
+        &xps::Options::default(),
+    )
+    .expect("the job writes");
+    let items = items(&written);
+    let (_, wide_ticket) = item(&items, "Documents/1/Metadata/Page1_PT.xml");
+    assert!(wide_ticket.contains("psk:CustomMediaSize"), "{wide_ticket}");
+    assert!(
+        wide_ticket.contains(">279400</psf:Value>") && wide_ticket.contains(">215900</psf:Value>"),
+        "{wide_ticket}"
+    );
+    let (_, letter_ticket) = item(&items, "Documents/1/Metadata/Page2_PT.xml");
+    assert!(
+        letter_ticket.contains("psk:NorthAmericaLetter"),
+        "{letter_ticket}"
     );
 }

@@ -139,6 +139,10 @@ pub struct ReadPage {
     /// The profile part the page's own `PrintTicket` names as ECMA-388 section 15.1.7's
     /// output-ready profile, by its part name; `None` where the page has no ticket (ADR 4705).
     pub device_profile: Option<String>,
+    /// The sheet — the `FixedPage`, counted from zero — the page is on: its own index where every
+    /// page is on a sheet of its own, and shared where pages are placed several to a sheet (ADR
+    /// 4869), each of which is read as a page of its own in its own space.
+    pub sheet: usize,
 }
 
 /// A part's XML as a tree: the element's local name (with any `x:` prefix kept, as `x:Key`),
@@ -268,6 +272,7 @@ pub fn read_pages(bytes: &[u8], limits: &Limits) -> Result<Vec<ReadPage>, ReadEr
     let profiles = std::cell::RefCell::default();
     let profile = |name: &str| read_profile(&parts, &part, &profiles, name);
     let mut lists = Vec::new();
+    let mut sheets = 0_usize;
     for content in &document.children {
         if content.name != "PageContent" {
             return Err(ReadError::Unexpected(content.name.clone()));
@@ -294,17 +299,22 @@ pub fn read_pages(bytes: &[u8], limits: &Limits) -> Result<Vec<ReadPage>, ReadEr
         };
         let page_fonts = |uri: &str| font(&resolve(&page_name, uri)?);
         let page_profiles = |uri: &str| profile(&resolve(&page_name, uri)?);
-        let mut read = PageReader::read(&page, &images, &page_fonts, &page_profiles)?;
-        read.device_profile = page_ticket(&page_name, &part)?;
-        lists.push(read);
+        let device_profile = page_ticket(&page_name, &part)?;
+        let sheet = sheets;
+        sheets = sheets.saturating_add(1);
+        for mut read in PageReader::read(&page, &images, &page_fonts, &page_profiles)? {
+            read.device_profile.clone_from(&device_profile);
+            read.sheet = sheet;
+            lists.push(read);
+        }
     }
     Ok(lists)
 }
 
 /// The part name page `page_name`'s `PrintTicket` gives `PageDeviceColorSpaceProfileURI` under
-/// `PageDeviceColorSpaceUsage`'s `MatchToDefault` (`crate::ticket::device_profile`), or `None`
-/// where the page relates no ticket or the empty one. A ticket holding anything else is not this
-/// writer's.
+/// `PageDeviceColorSpaceUsage`'s `MatchToDefault` (`crate::ticket::page`), or `None`
+/// where the page relates no ticket, the empty one, or one stating only its paper (ADR 4870). A
+/// ticket holding anything else is not this writer's.
 fn page_ticket(
     page_name: &str,
     part: &dyn Fn(&str) -> Result<Element, ReadError>,
@@ -332,8 +342,27 @@ fn page_ticket(
         return Ok(None);
     }
     let unexpected = || ReadError::Unexpected(format!("the page ticket {name}"));
-    let [usage, profile] = ticket.children.as_slice() else {
-        return Err(unexpected());
+    // A sheet's paper (ADR 4870): `PageMediaSize`, and a custom size's two parameters, which name
+    // no part and are the writer's to have stated, not the reader's to check.
+    let paper = |element: &&Element| {
+        (element.name == "psf:Feature" && element.attribute("name") == Some("psk:PageMediaSize"))
+            || (element.name == "psf:ParameterInit"
+                && matches!(
+                    element.attribute("name"),
+                    Some("psk:PageMediaSizeMediaSizeWidth" | "psk:PageMediaSizeMediaSizeHeight")
+                ))
+    };
+    let rest: Vec<&Element> = ticket
+        .children
+        .iter()
+        .filter(|child| !paper(child))
+        .collect();
+    let [usage, profile] = rest.as_slice() else {
+        return if rest.is_empty() {
+            Ok(None)
+        } else {
+            Err(unexpected())
+        };
     };
     let matched = usage.name == "psf:Feature"
         && usage.attribute("name") == Some("psk:PageDeviceColorSpaceUsage")
@@ -564,7 +593,7 @@ impl<'a> PageReader<'a> {
         images: &'a Images<'a>,
         fonts: &'a Fonts<'a>,
         profiles: &'a Profiles<'a>,
-    ) -> Result<ReadPage, ReadError> {
+    ) -> Result<Vec<ReadPage>, ReadError> {
         if page.name != "FixedPage" {
             return Err(ReadError::Unexpected(page.name.clone()));
         }
@@ -589,49 +618,76 @@ impl<'a> PageReader<'a> {
             profiles,
             glyphs: Vec::new(),
         };
-        let mut root = None;
+        let mut roots = Vec::new();
         for child in &page.children {
             match child.name.as_str() {
-                "FixedPage.Resources" => reader.resources(child)?,
-                "Canvas" if root.is_none() => root = Some(child),
+                "FixedPage.Resources" if roots.is_empty() => reader.resources(child)?,
+                "Canvas" => roots.push(child),
                 _ => return Err(ReadError::Unexpected(child.name.clone())),
             }
         }
-        let root = root.ok_or_else(|| ReadError::Missing("the page's root canvas".to_owned()))?;
-        root.only(&["RenderTransform"])?;
-        let height = f64::from(reader.list.page_size.height) * names::UNITS_PER_POINT;
-        let expected = [
-            names::UNITS_PER_POINT,
-            0.0,
-            0.0,
-            -names::UNITS_PER_POINT,
-            0.0,
-            height,
-        ];
-        let stated: Vec<f64> = root
-            .required("RenderTransform")?
-            .split(',')
-            .map(str::parse::<f64>)
-            .collect::<Result<_, _>>()
-            .map_err(|_| markup::syntax("the root transform", "RenderTransform"))?;
-        let flips = stated.len() == 6
-            && stated.iter().zip(expected).all(|(stated, expected)| {
+        if roots.is_empty() {
+            return Err(ReadError::Missing("the page's root canvas".to_owned()));
+        }
+        let sheet = reader.list.page_size;
+        let height = f64::from(sheet.height) * names::UNITS_PER_POINT;
+        let mut pages = Vec::new();
+        for root in roots {
+            root.only(&["RenderTransform"])?;
+            let stated: Vec<f64> = root
+                .required("RenderTransform")?
+                .split(',')
+                .map(str::parse::<f64>)
+                .collect::<Result<_, _>>()
+                .map_err(|_| markup::syntax("the root transform", "RenderTransform"))?;
+            // The page's flip into page units, scaled by the page's own scale and moved to its
+            // place on the sheet (ADR 4869): `a,0,0,-a,left,top` with `a` above zero.
+            let [scale, 0.0, 0.0, flipped, left, top] = stated[..] else {
+                return Err(ReadError::Unexpected(
+                    "a root canvas that is not a page's flip into page units".to_owned(),
+                ));
+            };
+            let close = |stated: f64, expected: f64| {
                 (stated - expected).abs() <= 1e-6 * expected.abs().max(1.0)
+            };
+            if !(scale.is_finite()
+                && scale > 0.0
+                && close(flipped, -scale)
+                && left.is_finite()
+                && top.is_finite())
+            {
+                return Err(ReadError::Unexpected(
+                    "a root canvas that is not a page's flip into page units".to_owned(),
+                ));
+            }
+            let own =
+                close(scale, names::UNITS_PER_POINT) && close(left, 0.0) && close(top, height);
+            // A page at its own size on its own sheet is the sheet's size; a placed one holds what
+            // of the sheet lies above and to the right of its own origin, in its own units.
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "the writer's own f32 sizes, scaled and scaled back"
+            )]
+            let size = if own {
+                sheet
+            } else {
+                let width = f64::from(sheet.width) * names::UNITS_PER_POINT;
+                Size::new(((width - left) / scale) as f32, (top / scale) as f32)
+            };
+            reader.list = DisplayList::new(size);
+            reader.glyphs = Vec::new();
+            let commands = reader.root(root)?;
+            for command in commands {
+                reader.list.push(command);
+            }
+            pages.push(ReadPage {
+                list: std::mem::replace(&mut reader.list, DisplayList::new(sheet)),
+                glyphs: std::mem::take(&mut reader.glyphs),
+                device_profile: None,
+                sheet: 0,
             });
-        if !flips {
-            return Err(ReadError::Unexpected(
-                "a root canvas that is not the page's flip into page units".to_owned(),
-            ));
         }
-        let commands = reader.root(root)?;
-        for command in commands {
-            reader.list.push(command);
-        }
-        Ok(ReadPage {
-            list: reader.list,
-            glyphs: reader.glyphs,
-            device_profile: None,
-        })
+        Ok(pages)
     }
 
     fn resources(&mut self, element: &Element) -> Result<(), ReadError> {

@@ -250,6 +250,31 @@ fn each_status_is_rfc_0017s() {
     );
 }
 
+/// `--n-up` divides one paper (ADR 4869): two pages on A4 are one sheet, and with no paper to
+/// divide — a dry run has no queue to state one — it is a usage error, status 2.
+#[test]
+fn two_pages_a_sheet_are_one_sheet_and_need_a_paper() {
+    let directory = scratch("n-up");
+    let two = file(&directory, "two.pdf", &fixtures::two_sizes(""));
+    let out = directory.join("two.xps").to_string_lossy().into_owned();
+    let (status, report, errors) = run(&[
+        "--n-up",
+        "2",
+        "--paper",
+        "A4",
+        "--scale",
+        "fit",
+        "--collate",
+        "--dry-run",
+        &out,
+        &two,
+    ]);
+    assert_eq!(status, 0, "{report}{errors}");
+    assert!(report.contains("2 pages on 1 sheets"), "{report}");
+    let (status, _, errors) = run(&["--n-up", "2", "--dry-run", &out, &two]);
+    assert_eq!(status, 2, "{errors}");
+}
+
 #[test]
 fn an_encrypted_document_opens_with_the_password_on_standard_input_and_no_other() {
     let directory = scratch("password");

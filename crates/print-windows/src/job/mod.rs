@@ -28,6 +28,7 @@
 //! handed the package's bytes, the ticket, and names, as before (ADR 4585 point 3).
 #![forbid(unsafe_code)]
 
+mod arrange;
 mod report;
 mod steps;
 
@@ -37,6 +38,9 @@ use std::time::Duration;
 pub use print_job::job::{Level, Loss};
 pub use report::REPORT_SCHEMA;
 use viewer_core::Secret;
+
+pub use print_job::sheet::{PagesPerSheet, Scaling};
+pub use print_job::ticket::Tray;
 
 use crate::{Duplex, Paper, Spooled};
 
@@ -249,6 +253,11 @@ struct Settings {
     interactive: bool,
     max_spool: Option<NonZeroU64>,
     no_fallback: bool,
+    scaling: Option<Scaling>,
+    per_sheet: PagesPerSheet,
+    collate: Option<bool>,
+    tray: Option<Tray>,
+    paper_by_page: bool,
 }
 
 impl Settings {
@@ -340,6 +349,36 @@ impl PrintJob {
     /// The paper; the queue's where `None`.
     pub fn set_paper(&mut self, paper: Option<Paper>) {
         self.settings.paper = paper;
+    }
+
+    /// Each page on paper of its own size, which its sheet asks for in its own `PrintTicket`
+    /// (RFC 0017 section 4.2's `--paper=auto`; §12.2 Table 147's `/PickTrayByPDFSize`, ADR 4870).
+    /// Where `false`, the document's `/PickTrayByPDFSize` true still asks it of a silent job that
+    /// names no paper and no tray.
+    pub fn set_paper_by_page(&mut self, by_page: bool) {
+        self.settings.paper_by_page = by_page;
+    }
+
+    /// How large each page is drawn on its sheet (`--scale`, ADR 4869); Table 147's
+    /// `/PrintScaling` where `None` — `None` is actual size, `AppDefault` shrink to fit.
+    pub fn set_scaling(&mut self, scaling: Option<Scaling>) {
+        self.settings.scaling = scaling;
+    }
+
+    /// How many pages go on one sheet (`--n-up`, ADR 4869).
+    pub fn set_pages_per_sheet(&mut self, per_sheet: PagesPerSheet) {
+        self.settings.per_sheet = per_sheet;
+    }
+
+    /// Whether the copies are collated (`--collate`, ADR 4870); the queue's where `None`.
+    pub fn set_collate(&mut self, collate: Option<bool>) {
+        self.settings.collate = collate;
+    }
+
+    /// The input bin (`--tray`, ADR 4870); the queue's where `None`. [`Tray::Auto`] chooses each
+    /// sheet's bin by its page's size, so it sets each page's paper from the page as well.
+    pub fn set_tray(&mut self, tray: Option<Tray>) {
+        self.settings.tray = tray;
     }
 
     /// The resolution fallback regions are drawn at; the printer's, held to 150–600, where `None`

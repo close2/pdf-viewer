@@ -21,5 +21,8 @@ pub use native::{ColourAsSrgb, ColoursSent};
 pub use passthrough::{ImageAsPng, ImagesPassed, MarkersRefused};
 pub use read::{Limits, ReadError, ReadGlyph, ReadPage, read, read_pages};
 pub use runs::{GlyphAsPath, GlyphsAsPaths};
-pub use write::{Fallback, Options, PageToWrite, WriteError, Written, write};
+pub use write::{
+    Fallback, Options, PageToWrite, PlacedPage, SheetToWrite, WriteError, Written, write,
+    write_sheets,
+};
 pub use zip::ZipError;

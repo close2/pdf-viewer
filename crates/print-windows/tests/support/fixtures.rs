@@ -37,6 +37,21 @@ fn stream(entries: &str, content: &str) -> String {
     )
 }
 
+/// Two pages, a Letter page and a Letter page turned (§7.7.3.3's `/MediaBox`), each one blue square
+/// (§8.5.3), under a catalog whose `/ViewerPreferences` (§12.2, Table 147) are `preferences`.
+#[must_use]
+pub(crate) fn two_sizes(preferences: &str) -> Vec<u8> {
+    document(&[
+        format!("<< /Type /Catalog /Pages 2 0 R /ViewerPreferences << {preferences} >> >>"),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> /Contents 5 0 R >>"
+            .to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 792 612] /Resources << >> /Contents 5 0 R >>"
+            .to_owned(),
+        stream("", "0 0 1 rg 100 100 200 200 re f"),
+    ])
+}
+
 /// The standard 14 font every page here names (§9.6.2.2).
 const HELVETICA: &str = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica \
                          /Encoding /WinAnsiEncoding >>";

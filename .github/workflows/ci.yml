@@ -784,6 +784,33 @@ jobs:
           $said = (& "$bin/quorra-print.exe" --printer 'Quorra print check vector-page' --no-fallback (Join-Path $work 'multiplied.pdf')) -join "`n"
           if ($LASTEXITCODE -ne 5) { throw "--no-fallback over a fallback region exited $LASTEXITCODE, not 5" }
           if ($said -notmatch 'refused: fallback:') { throw "--no-fallback did not name the region: $said" }
+          # Placement and paper (ADRs 4869 and 4870). `--paper=auto` puts the Letter form on paper
+          # of its own size, asked for in its page's own PrintTicket under JobInputBin AutoSelect,
+          # so the printed page is the original's and `printed_check` reads it whole. `--n-up 2`
+          # puts the two-sizes document's Letter page and its turned page into the two cells of one
+          # Letter sheet, with JobCollateAllDocuments: the spooler must take the job and the driver
+          # write the sheet.
+          foreach ($run in @(@{ name = 'paper-auto'; options = @('--paper=auto', '--collate') }, @{ name = 'two-up'; options = @('--paper', 'Letter', '--n-up', '2', '--scale', 'fit', '--collate') })) {
+            $out = Join-Path $work "$($run.name).printed.pdf"
+            $printer = "Quorra print check $($run.name)"
+            Add-PrinterPort -Name $out
+            Add-Printer -Name $printer -DriverName $driver.Name -PortName $out
+            $options = $run.options
+            $document = if ($run.name -eq 'two-up') { 'two-sizes.pdf' } else { 'filled-form.pdf' }
+            & "$bin/quorra-print.exe" @options --dry-run (Join-Path $work "$($run.name).xps") (Join-Path $work $document) | Out-Null
+            & "$bin/quorra-print.exe" --printer $printer @options (Join-Path $work $document)
+            if ($LASTEXITCODE -ne 0) { throw "quorra-print exited $LASTEXITCODE for $($run.name)" }
+            $waited = 0
+            while (-not ((Test-Path $out) -and (Get-Item $out).Length -gt 0) -and $waited -lt 120) {
+              Start-Sleep -Seconds 2; $waited += 2
+            }
+            if (-not (Test-Path $out)) { throw "no PDF was printed for $($run.name) in $waited s" }
+            do { $size = (Get-Item $out).Length; Start-Sleep -Seconds 2 } while ($size -ne (Get-Item $out).Length)
+            if ($run.name -eq 'paper-auto') {
+              & "$bin/examples/printed_check.exe" (Join-Path $work 'filled-form.pdf') $out
+              if ($LASTEXITCODE -ne 0) { throw "--paper=auto did not print the form as it is" }
+            }
+          }
           # A later phase's option says so rather than doing something else (ADR 4527). `--choose`
           # is built now and would open the system's dialog on this runner, so `--raster` stands in.
           & "$bin/quorra-print.exe" --raster (Join-Path $work 'filled-form.pdf')

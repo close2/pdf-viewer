@@ -13,12 +13,14 @@ use std::num::NonZeroU64;
 use pdf_model::restriction::Operation;
 use pdf_render::Rasterizer as _;
 use print_job::job::{Decision, Level, Loss, Mode};
+use print_job::ticket::Tray;
 use render_cpu::CpuRasterizer;
 use viewer_core::{
     Answer, Command, DocumentId, Event, PrintPage, Printing, Query, Rendered, RestrictionLevel,
     RestrictionPolicy, RestrictionScope, Secret, Sheet, Viewer,
 };
 
+use super::arrange::{self, SheetPaper};
 use super::{Output, Question, Restriction, Settings, Status, Stop, Treatment};
 use crate::devmode::{Devmode, PaperSize, Seed, fallback_dpi};
 use crate::dialog::{Answer as DialogAnswer, chosen_ranges, offered_ranges};
@@ -134,8 +136,15 @@ pub(super) struct Plan {
     /// Paper; a dialog's paper this tree has no name for is reported by its number and left to the
     /// `DEVMODE`.
     paper: Chosen<PaperSize>,
-    /// Collation, which only a dialog states.
+    /// Collation: `--collate`, or the dialog's.
     collate: Chosen<bool>,
+    /// Each page on paper of its own size: `--paper=auto` or `--tray auto`, else a silent job's
+    /// Table 147 `/PickTrayByPDFSize` (ADR 4870).
+    by_page: Chosen<bool>,
+    /// The input bin.
+    tray: Chosen<Tray>,
+    /// The paper the queue states, which the sheets are where nothing names one.
+    queue_paper: Option<PaperSize>,
     /// The dialog's `DEVMODE`, for a chosen job.
     devmode: Option<Vec<u8>>,
     /// The resolution fallback regions are drawn at, and where it came from.
@@ -179,6 +188,12 @@ pub(super) fn prepare(
         preferences,
         page_count,
     } = document;
+    if settings.paper.is_some() && (settings.paper_by_page || settings.tray == Some(Tray::Auto)) {
+        return Err(stop(
+            Status::Usage,
+            "each page's paper from the page and one named paper contradict each other",
+        ));
+    }
     let plan = if let Some(plan) = plan {
         plan
     } else {
@@ -204,6 +219,7 @@ pub(super) fn prepare(
     let Started {
         pages: page_count_started,
         asked,
+        scaling_held,
     } = start(&mut viewer, plan.dpi.0, mode, record)?;
     if page_count_started != page_count {
         return Err(stop(
@@ -232,15 +248,20 @@ pub(super) fn prepare(
             record.notes.push((page.page, report.clone()));
         }
     }
+    let sheets = arrangement(settings, &plan, &preferences, scaling_held, &pages, record)?;
+    let by_page = plan.by_page.value == Some(true);
     let ticket = print_job::ticket::Ticket {
         copies: plan.copies.value,
         duplex: plan.duplex.value,
+        // Each sheet asks for its own paper where the pages choose it.
         paper: match plan.paper.value {
-            Some(PaperSize::Named(paper)) => Some(paper),
+            Some(PaperSize::Named(paper)) if !by_page => Some(paper),
             _ => None,
         },
+        collate: plan.collate.value,
+        tray: plan.tray.value,
     };
-    let (package, written_losses) = package(&pages, ticket, settings, record)?;
+    let (package, written_losses) = package(&pages, &sheets, ticket, settings, record)?;
     let mut losses = losses_of(&pages);
     losses.extend(written_losses);
     let question = decide(losses, &asked, settings.level, mode, record)?;
@@ -256,6 +277,55 @@ pub(super) fn prepare(
         },
         question,
     ))
+}
+
+/// The sheets the pages go onto (ADR 4869): the scale from `--scale`, else Table 147's
+/// `/PrintScaling`, held where the document enforces it and the reader's level obeys; the paper
+/// each page's own where the plan takes it from the page, else the paper named — by `--paper`, the
+/// dialog, or the queue — else none known; and `--n-up`'s pages a sheet.
+fn arrangement(
+    settings: &Settings,
+    plan: &Plan,
+    preferences: &pdf_model::viewer_preferences::ViewerPreferences,
+    scaling_held: bool,
+    pages: &[Box<PrintPage>],
+    record: &mut Record,
+) -> Result<Vec<print_job::xps::SheetToWrite>, Stop> {
+    let (scaling, held) = arrange::scaling(
+        settings.scaling,
+        preferences.print_scaling,
+        preferences.enforce_print_scaling,
+        scaling_held,
+    );
+    if let Some(held) = held {
+        record.say(held);
+    }
+    let scale = scaling.value.unwrap_or_default();
+    record.say(match scaling.from {
+        // Neither the reader nor the document chose: Table 147's `AppDefault`, this program's own.
+        Source::Queue => format!(
+            "scale: {} (this program's default, Table 147's AppDefault)",
+            arrange::word(scale)
+        ),
+        from => setting("scale", Some(arrange::word(scale).to_owned()), from),
+    });
+    record.say(format!("pages a sheet: {}", settings.per_sheet.count()));
+    let named = plan.paper.value.or(plan.queue_paper);
+    let paper = if plan.by_page.value == Some(true) {
+        SheetPaper::ByPage
+    } else if let Some(PaperSize::Named(paper)) = named {
+        SheetPaper::One(paper.points())
+    } else {
+        record.say(
+            "sheets: no paper this job knows the size of, so each page is a sheet of its own \
+             size, at its own size, and the printer places it",
+        );
+        SheetPaper::Unknown
+    };
+    let lists: Vec<&pdf_render::DisplayList> =
+        pages.iter().map(|page| page.list.as_ref()).collect();
+    arrange::sheets(&lists, paper, scale, settings.per_sheet)
+        .map_err(|arrange::Unplaceable(why)| stop(Status::Usage, why))
 }
 
 /// The plan's report lines: the pages, each setting and where it came from, and the resolution.
@@ -280,6 +350,12 @@ fn say_plan(plan: &Plan, selected: usize, page_count: usize, record: &mut Record
             plan.paper.value.map(|paper| paper.to_string()),
             plan.paper.from,
         ),
+        setting(
+            "paper by each page's size",
+            worded(&plan.by_page),
+            plan.by_page.from,
+        ),
+        setting("tray", worded(&plan.tray), plan.tray.from),
     ] {
         record.say(line);
     }
@@ -405,6 +481,9 @@ struct Started {
     pages: usize,
     /// One sentence per restriction asked, each held for the question.
     asked: Vec<String>,
+    /// `Event::Printing`'s `scaling_held`: the reader's level obeys a `/PrintScaling` the document
+    /// enforces (ADR 2840).
+    scaling_held: bool,
 }
 
 /// The print job started at `dpi`, or the refusal of the document's restrictions.
@@ -426,9 +505,13 @@ fn start(viewer: &mut Viewer, dpi: f32, mode: Mode, record: &mut Record) -> Resu
     let mut asked = Vec::new();
     loop {
         match started(&events, mode, record) {
-            Reading::Printing(pages) => {
+            Reading::Printing(pages, scaling_held) => {
                 settle(viewer, events);
-                return Ok(Started { pages, asked });
+                return Ok(Started {
+                    pages,
+                    asked,
+                    scaling_held,
+                });
             }
             Reading::Asking(notes) => {
                 asked.extend(notes);
@@ -454,8 +537,8 @@ fn start(viewer: &mut Viewer, dpi: f32, mode: Mode, record: &mut Record) -> Resu
 
 /// What one batch of the viewer's events says about a print job.
 enum Reading {
-    /// It is printing, with this many pages.
-    Printing(usize),
+    /// It is printing, with this many pages, and whether its scaling is held to the document's.
+    Printing(usize, bool),
     /// It waits on a question, whose sentences these are.
     Asking(Vec<String>),
     /// A restriction refused it, or asked where nobody can answer, or it did not start.
@@ -467,7 +550,11 @@ fn started(events: &[Event], mode: Mode, record: &mut Record) -> Reading {
     let mut pages = None;
     for event in events {
         match event {
-            Event::Printing { pages: count, .. } => pages = Some(*count),
+            Event::Printing {
+                pages: count,
+                scaling_held,
+                ..
+            } => pages = Some((*count, *scaling_held)),
             Event::Warned { notes, .. } => {
                 for note in notes {
                     record.say(format!("restriction, printed at warn: {note}"));
@@ -491,7 +578,9 @@ fn started(events: &[Event], mode: Mode, record: &mut Record) -> Reading {
             _ => {}
         }
     }
-    pages.map_or(Reading::Refused, Reading::Printing)
+    pages.map_or(Reading::Refused, |(count, held)| {
+        Reading::Printing(count, held)
+    })
 }
 
 /// What Table 147 asks of a print dialog, as this program's types.
@@ -550,12 +639,27 @@ fn silent_plan(
         ));
     }
     let queue = destination.and_then(|destination| destination.queue.as_ref());
+    // §12.2 Table 147's `/PickTrayByPDFSize` presets the dialogue's box; a silent job has no
+    // dialogue, so the entry is its default where the reader named neither a paper nor a tray.
+    let asked = settings.paper_by_page || settings.tray == Some(Tray::Auto);
+    let named = settings.paper.is_some() || settings.tray.is_some();
+    let by_page = chosen_from(
+        asked.then_some(true),
+        (!named && preferences.pick_tray_by_pdf_size == Some(true)).then_some(true),
+    );
+    let tray = chosen_from(
+        settings.tray,
+        (by_page.value == Some(true)).then_some(Tray::Auto),
+    );
     Plan {
         ranges: chosen_from(settings.pages.clone(), document.ranges),
         copies: chosen_from(settings.copies, None),
         duplex: chosen_from(settings.duplex, document.duplex),
         paper: chosen_from(settings.paper.map(PaperSize::Named), None),
-        collate: chosen_from(None, None),
+        collate: chosen_from(settings.collate, None),
+        by_page,
+        tray,
+        queue_paper: queue.and_then(|queue| queue.devmode.settings().paper),
         devmode: None,
         dpi: resolution(
             settings.dpi,
@@ -607,7 +711,7 @@ fn ask_the_dialog(
         printer: destination.printer.clone(),
         seed: Seed {
             copies: copies.value,
-            collate: None,
+            collate: settings.collate,
             duplex: duplex.value,
             paper: paper.value,
         },
@@ -645,6 +749,14 @@ fn ask_the_dialog(
         duplex: answered(stated.duplex),
         paper: answered(stated.paper),
         collate: answered(stated.collate),
+        // The dialog has no box `/PickTrayByPDFSize` presets, so only the reader's own option
+        // takes each page's paper from the page; the dialog's paper is otherwise the person's.
+        by_page: chosen_from(
+            (settings.paper_by_page || settings.tray == Some(Tray::Auto)).then_some(true),
+            None,
+        ),
+        tray: chosen_from(settings.tray, None),
+        queue_paper: stated.paper,
         dpi: resolution(
             settings.dpi,
             Some((choice.fields, choice.resolutions.as_slice())),
@@ -672,6 +784,7 @@ fn resolution(
 /// The package written, each fallback said, and the losses check 3's text half finds in it.
 fn package(
     pages: &[Box<PrintPage>],
+    sheets: &[print_job::xps::SheetToWrite],
     ticket: print_job::ticket::Ticket,
     settings: &Settings,
     record: &mut Record,
@@ -694,8 +807,9 @@ fn package(
                 "a page is past the size a page may be drawn at this resolution".to_owned(),
             )
         })?;
-    let written = print_job::xps::write(
+    let written = print_job::xps::write_sheets(
         &to_write,
+        sheets,
         &ticket,
         &print_job::xps::Options {
             jpeg_passthrough: settings.jpeg_passthrough,
@@ -755,9 +869,10 @@ fn package(
         )
     })?;
     record.say(format!(
-        "package: {} bytes, {} pages, {} fallback regions",
+        "package: {} bytes, {} pages on {} sheets, {} fallback regions",
         written.package.len(),
         pages.len(),
+        sheets.len(),
         written.fallbacks.len()
     ));
     record.package_bytes = Some(written.package.len());
