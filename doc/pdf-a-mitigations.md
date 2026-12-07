@@ -2442,10 +2442,13 @@ ISO 19005-2 6.3.2, ISO 19005-4 6.3.2 · all six · **the `discard` built** (ADR 
   A448`, which adopts the question's own recommendation to keep it as it is): a run that states no policy does not decide what a
   document says about paper, so the site asks for the authorisation, the three keeping profiles
   answer it with `preserve`, and `refuse-any-loss` stops. **Where every such annotation makes no
-  mark the report says so beside the loss**: a `Link` stating no appearance dictionary whose
-  border Table 166 or Table 168 makes a width of 0, or whose `/C` is the empty array, prints
-  nothing with Print set or clear. The loss is still asked for; whether that case should decide
-  itself is Q2079 (ADR 4853).
+  mark the row decides itself**: a `Link` stating no appearance dictionary whose border Table 166
+  or Table 168 makes a width of 0, or whose `/C` is the empty array, prints nothing with Print set
+  or clear, so writing bit 3 loses nothing and the rewrite is mechanical with no profile at all,
+  `refuse-any-loss` included, the report saying why beside it (`doc/questions/A2079`, ADRs 4853
+  and 5013). A configured answer does not reach that case — a profile answers refusals, and a
+  `try = ["append-statement", "discard"]` would remove a link the rewrite keeps whole. Where one
+  flagless annotation may mark, A448 stands and the loss is asked for.
 - **By target** — none.
 - **From a configuration** — this is the profile question `doc/rfc/0007` section 5a.1 is built
   around, and the printing yardstick answers it per class without looking at any document: an

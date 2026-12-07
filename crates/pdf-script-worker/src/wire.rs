@@ -17,7 +17,8 @@ use pdf_script::wire::{
     self as script_wire, decode_outcome, decode_question, decode_request, encode_outcome,
     encode_question,
 };
-use pdf_script::{Outcome, Question, Request};
+use pdf_script::{Budget, Outcome, Question, Request};
+use std::time::Duration;
 
 /// The eight bytes a script worker's greeting begins with.
 ///
@@ -44,7 +45,7 @@ pub const FRAME_QUESTION: u8 = 4;
 pub const FRAME_ANSWER: u8 = 5;
 
 /// The first byte of a run.
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 
 /// Longest script, in bytes, a run carries.
 ///
@@ -72,7 +73,14 @@ pub struct Run {
     pub script: u32,
     /// The trigger, the field and the event, with an empty script: the worker supplies the text.
     pub request: Request,
+    /// The wall-clock budget the script is held to inside the worker, in whole milliseconds on the
+    /// wire: [`DEFAULT_WALL`] unless the host states another (ADR 5014). The host's own deadline
+    /// still kills a worker that does not keep it.
+    pub wall: Duration,
 }
+
+/// The wall a run is held to where the host states no other: `pdf_script::Budget::FIELD_EVENT`'s.
+pub const DEFAULT_WALL: Duration = Budget::FIELD_EVENT.wall;
 
 /// What a worker answers a run, or an answer, with.
 #[derive(Debug, Clone, PartialEq)]
@@ -130,6 +138,10 @@ pub fn encode_run(run: &Run) -> Vec<u8> {
         }
     }
     out.extend_from_slice(&run.script.to_le_bytes());
+    // A wall past `u32::MAX` milliseconds, some seven weeks, is written as that many: no run's
+    // deadline is near it.
+    let wall = u32::try_from(run.wall.as_millis()).unwrap_or(u32::MAX);
+    out.extend_from_slice(&wall.to_le_bytes());
     let request = Request {
         script: String::new(),
         ..run.request.clone()
@@ -165,6 +177,7 @@ pub fn decode_run(bytes: &[u8]) -> Result<Run, WireError> {
         _ => return Err(WireError::Invalid("new script")),
     };
     let script = reader.u32()?;
+    let wall = Duration::from_millis(u64::from(reader.u32()?));
     let length = reader.length()?;
     let request = decode_request(reader.take(length)?)?;
     if !request.script.is_empty() {
@@ -177,6 +190,7 @@ pub fn decode_run(bytes: &[u8]) -> Result<Run, WireError> {
         new_script,
         script,
         request,
+        wall,
     })
 }
 
@@ -304,6 +318,7 @@ pub(crate) mod tests {
     use pdf_model::aform::Trigger;
     use pdf_model::view::{ScriptEvent, ScriptSite};
     use pdf_script::{Ending, Outcome, Request};
+    use std::time::Duration;
 
     use super::{
         FRAME_OUTCOME, FRAME_REFUSED, Reply, Run, VERSION, WireError, decode_reply, decode_run,
@@ -342,6 +357,7 @@ pub(crate) mod tests {
             new_script: Some((7, "event.value = 'é';".to_owned())),
             script: 7,
             request: request(),
+            wall: Duration::from_secs(3),
         }
     }
 
@@ -372,7 +388,8 @@ pub(crate) mod tests {
         assert_eq!(decoded.request.script, "");
 
         let request = pdf_script::wire::encode_request(&holding.request);
-        let mut bytes = vec![VERSION, 0, 0, 0, 0, 0];
+        // The version, no new script, script 0 and a wall of 100 ms, then the request.
+        let mut bytes = vec![VERSION, 0, 0, 0, 0, 0, 100, 0, 0, 0];
         bytes.extend_from_slice(&u32::try_from(request.len()).expect("small").to_le_bytes());
         bytes.extend_from_slice(&request);
         assert_eq!(decode_run(&bytes), Err(WireError::ScriptInRequest));

@@ -60,8 +60,8 @@ use crate::form_wire::{
     MAX_VALUE_BYTES, decode_question, encode_answer as encode_form_answer, encode_form_run,
 };
 use crate::wire::{
-    FRAME_ANSWER, FRAME_RUN, IDENTITY, MAX_RUN_BYTES, MAX_SCRIPT_BYTES, Reply, Run, decode_reply,
-    encode_run,
+    DEFAULT_WALL, FRAME_ANSWER, FRAME_RUN, IDENTITY, MAX_RUN_BYTES, MAX_SCRIPT_BYTES, Reply, Run,
+    decode_reply, encode_run,
 };
 
 /// How long one trigger's run may take before its worker is killed.
@@ -191,6 +191,8 @@ pub struct ScriptWorker {
     program: Option<PathBuf>,
     /// How long a run may take.
     deadline: Duration,
+    /// The wall-clock budget each run states to the worker (ADR 5014).
+    wall: Duration,
     /// How long a question waits on the person before the runner answers it.
     answer_wait: Duration,
     /// The clock that wait is measured against, where a test holds one; [`Instant::now`] otherwise.
@@ -297,6 +299,7 @@ impl ScriptWorker {
         Self {
             program: None,
             deadline: DEADLINE,
+            wall: DEFAULT_WALL,
             answer_wait: ANSWER_WAIT,
             clock: None,
             state: Mutex::new(State::default()),
@@ -316,6 +319,19 @@ impl ScriptWorker {
     #[must_use]
     pub fn with_deadline(mut self, deadline: Duration) -> Self {
         self.deadline = deadline;
+        self
+    }
+
+    /// This runner with its scripts held inside the worker to another wall-clock budget than
+    /// [`DEFAULT_WALL`], `pdf_script::Budget::FIELD_EVENT`'s.
+    ///
+    /// For a host whose verdicts must not be a measure of the machine — a test of a count, run on
+    /// one loaded processor — as [`Self::with_deadline`] is; the deadline still kills a worker that
+    /// does not keep its wall, so a host lifting one lifts the other (ADR 5014). Every other
+    /// budget the worker holds a run to is its own.
+    #[must_use]
+    pub fn with_wall(mut self, wall: Duration) -> Self {
+        self.wall = wall;
         self
     }
 
@@ -973,6 +989,7 @@ impl ScriptWorker {
             new_script,
             script: index,
             request,
+            wall: self.wall,
         };
         let bytes = encode_run(&run);
         if bytes.len() > MAX_RUN_BYTES {

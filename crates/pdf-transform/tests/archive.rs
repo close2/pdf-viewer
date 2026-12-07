@@ -1614,14 +1614,19 @@ fn an_annotation_stating_no_flags_is_made_printable_only_with_authorisation() {
 }
 
 #[test]
-fn an_annotation_stating_no_flags_that_marks_nothing_is_named_as_costing_nothing() {
+#[expect(
+    clippy::too_many_lines,
+    reason = "three shapes at two parts, a profile that would discard, and the two that still ask"
+)]
+fn an_annotation_stating_no_flags_that_marks_nothing_is_given_print_without_a_profile() {
     // ISO 19005-2 section 6.3.2 and ISO 19005-4 section 6.3.2 require the /F entry and its Print
-    // bit, and A448 keeps writing it a loss to authorise on a run with no profile. What the file
-    // makes that loss cost is said beside it (ADR 4853): a Link states no appearance dictionary
-    // (6.3.3 exempts the subtype), so what it draws is §12.5.6.5's border — none where Table 166's
-    // /Border or Table 168's /BS /W states a width of 0 ("no border shall be drawn"), and none where
-    // /C is Table 166's empty array ("No colour; transparent"). Each is still asked for, and each
-    // asks naming that nothing is marked; authorised, the output states /F 4.
+    // bit, and A448 keeps writing it a loss to authorise wherever it may change what prints.
+    // A2079 (ADR 5013) lets the case where it cannot decide itself: a Link states no appearance
+    // dictionary (6.3.3 exempts the subtype), so what it draws is §12.5.6.5's border — none where
+    // Table 166's /Border or Table 168's /BS /W states a width of 0 ("no border shall be drawn"),
+    // and none where /C is Table 166's empty array ("No colour; transparent"). Table 167's Print
+    // bit then prints nothing, so `refuse-any-loss` — no answer to any loss — converts, the
+    // decision naming why it cost nothing.
     let named = |report: &Report| {
         conversion(report)
             .decided
@@ -1629,19 +1634,100 @@ fn an_annotation_stating_no_flags_that_marks_nothing_is_named_as_costing_nothing
             .find(|decided| decided.requirement == "annotations/flags-entry-present")
             .and_then(|decided| decided.in_this_file)
     };
-    for entries in ["/Border [0 0 0]", "/BS << /W 0 >> /Border [0 0 3]", "/C []"] {
-        let source = Conforming {
-            page: "/Annots [6 0 R]".to_owned(),
-            objects: vec![format!(
-                "<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] {entries} >>"
-            )],
-            ..Conforming::default()
+    let profiled = |source: &[u8], profile: &str, target: Target| {
+        let text = pdf_transform::profiles::named(profile)
+            .expect("a shipped profile")
+            .text;
+        let mut plan = plan_from(text, target);
+        plan.authorised = pdf_transform::archive::Configuration::read(text, target)
+            .expect("a shipped profile reads")
+            .authorisations(target);
+        convert_with_plan(source, &plan)
+    };
+    let with_links = |target: Target, links: &[&str]| {
+        let base = match target {
+            Target::Two(_) => Conforming::part_two(),
+            Target::Four(_) => Conforming::default(),
+        };
+        let numbers: Vec<String> = (6..)
+            .take(links.len())
+            .map(|number| format!("{number} 0 R"))
+            .collect();
+        Conforming {
+            page: format!("/Annots [{}]", numbers.join(" ")),
+            objects: links
+                .iter()
+                .map(|entries| {
+                    format!("<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] {entries} >>")
+                })
+                .collect(),
+            ..base
         }
-        .build();
-        let (report, output) = to_part_four(&source);
+        .build()
+    };
+    for entries in ["/Border [0 0 0]", "/BS << /W 0 >> /Border [0 0 3]", "/C []"] {
+        for target in [Target::Four(Flavour::Plain), Target::Two(Level::B)] {
+            let source = with_links(target, &[entries]);
+            let (report, output) = profiled(&source, "refuse-any-loss", target);
+            assert_eq!(
+                decision(&report, "annotations/flags-entry-present"),
+                Decision::Mechanical(Rewrite::AnnotationFlags),
+                "{entries} at {target:?}: {}",
+                conversion(&report).render()
+            );
+            assert!(
+                named(&report).is_some_and(|cost| cost.contains("marks nothing")),
+                "{entries} at {target:?}: the decision says why it asked nothing"
+            );
+            let output =
+                output.unwrap_or_else(|| panic!("{entries} at {target:?}: nothing is lost"));
+            assert_eq!(
+                holds(&output, target).verdict(),
+                Verdict::Conforms,
+                "{entries} at {target:?}"
+            );
+            assert!(
+                String::from_utf8_lossy(&output).contains("/F 4"),
+                "{entries} at {target:?}: Table 167 numbers Print at bit position 3"
+            );
+            // For veraPDF, the second reader of every archive fixture's output.
+            if let Some(directory) = std::env::var_os("PDF_ARCHIVE_ARTIFACTS") {
+                let part = match target {
+                    Target::Two(_) => "2b",
+                    Target::Four(_) => "4",
+                };
+                let name = format!("link-marking-nothing-{part}-{}.pdf", entries.len());
+                std::fs::write(std::path::Path::new(&directory).join(name), &output)
+                    .expect("the artifact is written");
+            }
+        }
+
+        // A profile answers refusals and nothing else, so one that would remove a flagless
+        // annotation and state it finds nothing refused here: the link stays, given Print.
+        let target = Target::Four(Flavour::Plain);
+        let (report, output) = profiled(&with_links(target, &[entries]), "no-data-loss", target);
+        assert_eq!(
+            decision(&report, "annotations/flags-entry-present"),
+            Decision::Mechanical(Rewrite::AnnotationFlags),
+            "{entries} under no-data-loss"
+        );
+        assert!(
+            conversion(&report).removed_annotations.is_empty(),
+            "{entries}: the link is not removed"
+        );
+        assert!(output.is_some(), "{entries} under no-data-loss");
+    }
+
+    // A width of 0 beside a /BS that states a width is not this case: Table 166 has the /BS
+    // decide, and its width of 1 strokes a border in /C's colour, so Print may change what is
+    // printed and A448's loss is asked — alone, and beside a link that marks nothing.
+    let marks = "/Border [0 0 0] /BS << /W 1 >> /C [1 0 0]";
+    for links in [&[marks][..], &["/C []", marks][..]] {
+        let target = Target::Four(Flavour::Plain);
+        let (report, output) = profiled(&with_links(target, links), "refuse-any-loss", target);
         assert!(
             output.is_none(),
-            "{entries}: A448 keeps the loss to authorise"
+            "{links:?}: a border that prints is a loss to authorise"
         );
         assert_eq!(
             decision(&report, "annotations/flags-entry-present"),
@@ -1649,61 +1735,10 @@ fn an_annotation_stating_no_flags_that_marks_nothing_is_named_as_costing_nothing
                 losses: Losses::one(Loss::AnnotationPrinting),
                 rewrite: Rewrite::AnnotationFlags,
             },
-            "{entries}"
+            "{links:?}"
         );
-        assert!(
-            named(&report).is_some_and(|cost| cost.contains("marks nothing")),
-            "{entries}: {:?}",
-            report.refused
-        );
-        assert!(
-            report
-                .refused
-                .iter()
-                .any(|declined| declined.detail.contains("in this file: every annotation")),
-            "{entries}: the refusal a person reads carries it"
-        );
-
-        let mut authorised = Authorisations::default();
-        authorised.authorise(Loss::AnnotationPrinting);
-        let target = Target::Four(Flavour::Plain);
-        let (_, output) = convert(&source, target, authorised);
-        let output = output.unwrap_or_else(|| panic!("{entries}: authorised"));
-        assert_eq!(
-            holds(&output, target).verdict(),
-            Verdict::Conforms,
-            "{entries}"
-        );
-        // For veraPDF, the second reader of every archive fixture's output.
-        if let Some(directory) = std::env::var_os("PDF_ARCHIVE_ARTIFACTS") {
-            let name = format!("link-marking-nothing-{}.pdf", entries.len());
-            std::fs::write(std::path::Path::new(&directory).join(name), &output)
-                .expect("the artifact is written");
-        }
-        assert!(
-            String::from_utf8_lossy(&output).contains("/F 4"),
-            "{entries}"
-        );
+        assert_eq!(named(&report), None, "{links:?}");
     }
-
-    // A width of 0 beside a /BS that states a width is not this case: Table 166 has the /BS
-    // decide, and its width of 1 strokes a border in /C's colour, so nothing is said.
-    let source = Conforming {
-        page: "/Annots [6 0 R]".to_owned(),
-        objects: vec![
-            "<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /Border [0 0 0] /BS << /W 1 >> \
-             /C [1 0 0] >>"
-                .to_owned(),
-        ],
-        ..Conforming::default()
-    }
-    .build();
-    let (report, output) = to_part_four(&source);
-    assert!(
-        output.is_none(),
-        "a border that prints is a loss to authorise"
-    );
-    assert_eq!(named(&report), None);
 }
 
 #[test]

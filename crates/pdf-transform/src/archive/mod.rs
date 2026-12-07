@@ -976,7 +976,10 @@ fn decide_every_failure(
         // does about the requirement, and `decide` would only restate the refusal it replaces.
         // A site `derive:<tool>:append` answered is asked first: no other configured answer
         // reaches the embedded-file rows a derivation answers.
-        let mut decision = appended_pages(remedies, judgement.id, &prepared)
+        // A requirement whose rewrite loses nothing in this document is no refusal, so nothing
+        // configured answers it (ADR 5013).
+        let mut decision = decided_by_the_file(judgement.id, &prepared)
+            .or_else(|| appended_pages(remedies, judgement.id, &prepared))
             .or_else(|| configured(plan, remedies, judgement.id, &prepared))
             .unwrap_or_else(|| {
                 let operators = |id| configured(plan, remedies, id, &prepared);
@@ -1650,17 +1653,30 @@ fn carrying_nothing(id: &str, prepared: &Prepared, composed: &preserve::Composed
 const UNLISTED_STOPPED: Decision =
     Decision::Refused(Because::NotBuiltYet(remedies::UNLISTED_STOPS));
 
-/// The sentence a decision costing `annotation-printing` carries where every annotation the rewrite
-/// gives Print marks nothing on any page (ADR 4853).
+/// The decision a requirement takes before any configured answer, because in this document its
+/// rewrite loses nothing and a configuration answers refusals only.
 ///
-/// The loss stays one to authorise — `doc/questions/A448` keeps the decision with the person or the
-/// profile — and this is what the file makes it cost, said beside it; `doc/questions/Q2079` asks
-/// whether the case should decide itself.
+/// ISO 19005-2 and ISO 19005-4 section 6.3.2's flags row, where every annotation given Print marks
+/// nothing on any page (`doc/questions/A2079`, ADR 5013): a profile that would remove such an
+/// annotation and state it, which `no-data-loss` does to a refused one, would lose a link this
+/// rewrite keeps whole.
+fn decided_by_the_file(id: &str, prepared: &Prepared) -> Option<Decision> {
+    (id == in_place::FLAGS_ENTRY_PRESENT && decision::print_marks_nothing(prepared))
+        .then_some(Decision::Mechanical(Rewrite::AnnotationFlags))
+}
+
+/// The sentence the flags row's decision carries where every annotation the rewrite gives Print
+/// marks nothing on any page (ADR 4853, ADR 5013).
+///
+/// Where the row decided itself (`doc/questions/A2079`) it says why nothing was asked, and a
+/// decision that reached the loss `annotation-printing` by another route is told what the file
+/// makes that loss cost.
 fn printing_costs_nothing(decision: &Decision, prepared: &Prepared) -> Option<&'static str> {
     let costs_printing = match decision {
         Decision::Authorised { losses, .. } | Decision::Unauthorised { losses, .. } => {
             losses.contains(Loss::AnnotationPrinting)
         }
+        Decision::Mechanical(rewrite) => *rewrite == Rewrite::AnnotationFlags,
         _ => false,
     };
     (costs_printing && prepared.flagless_annotations == FlaglessAnnotations::MarkNothing)

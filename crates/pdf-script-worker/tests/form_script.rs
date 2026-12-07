@@ -478,6 +478,32 @@ fn held_to_the_sequence_budget(language: fn(&str, &str) -> String) {
     assert!(said.contains("ran longer than their budget"), "{said}");
 }
 
+/// An activation the sequence clock stops still says what the scripts it had already run ended
+/// with: the first calculation runs and throws, the clock refuses the second, and the report
+/// carries the first one's sentence beside the clock's (ADR 5015).
+#[test]
+fn an_activation_the_clock_stops_keeps_the_sentence_a_script_it_ran_ended_with() {
+    let throws = javascript("throw new Error('the calculation said this itself');", "");
+    let template = [field("A", &throws), field("B", &throws)].concat();
+    let document = document(&template, &[("A", ""), ("B", "")]);
+    let worker = Arc::new(ScriptWorker::with_program(WORKER).with_deadline(OUT_OF_THE_WAY));
+    let mut view = ViewState::of(&document);
+    let slow: Arc<dyn ScriptRunner> = Arc::new(Slow {
+        inner: worker,
+        each: Duration::from_millis(150),
+    });
+    view.run_scripts_with(Some(slow));
+    view.hold_sequences_to(Duration::from_millis(100));
+
+    view.activate_form_on_merge(&document);
+    let said = view.script_reports().join("\n");
+    assert!(said.contains("ran longer than their budget"), "{said}");
+    assert!(
+        said.contains("the calculation said this itself"),
+        "the first run's sentence is kept: {said}"
+    );
+}
+
 /// Page 642: a person's entry made before the merge ran — the runner arrived late, as at `ask` — is
 /// kept where the calculation's `override` is `warning`, and replaced where it is `error`, as it
 /// would have been had the merge come first.

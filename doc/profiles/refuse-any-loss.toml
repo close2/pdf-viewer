@@ -28,3 +28,5 @@ catalogue = "doc/pdf-a-mitigations.md"
 default = "stop"
 
 # No [site] tables. A site absent from a configuration behaves as it does today, which is `stop`.
+# A rewrite that loses nothing is no refusal and is made under this profile too: among them Print
+# written into a flagless annotation where every such annotation marks nothing (A2079, ADR 5013).

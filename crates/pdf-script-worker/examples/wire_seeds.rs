@@ -26,7 +26,9 @@ use pdf_script::{Ending, Exceeded, Outcome, Refusal, RefusalKind, Request};
 use pdf_script_worker::form_wire::{
     Done, FormAnswer, FormQuestion, FormRun, encode_answer, encode_form_run, encode_question,
 };
-use pdf_script_worker::wire::{MAX_SCRIPT_BYTES, Reply, Run, encode_reply, encode_run};
+use pdf_script_worker::wire::{
+    DEFAULT_WALL, MAX_SCRIPT_BYTES, Reply, Run, encode_reply, encode_run,
+};
 
 /// A field as a realm is told of one.
 fn field(name: &str, kind: FieldType, value: &str) -> FieldState {
@@ -151,6 +153,7 @@ fn runs() -> Vec<(String, Vec<u8>)> {
                 new_script: Some((0, "event.value = '<' + event.value + '>';".to_owned())),
                 script: 0,
                 request: request(site, &fields, "12", "x"),
+                wall: DEFAULT_WALL,
             }),
         ));
         seeds.push((
@@ -159,6 +162,7 @@ fn runs() -> Vec<(String, Vec<u8>)> {
                 new_script: None,
                 script: 3,
                 request: request(site, &[], "", ""),
+                wall: DEFAULT_WALL,
             }),
         ));
     }
@@ -168,6 +172,7 @@ fn runs() -> Vec<(String, Vec<u8>)> {
             new_script: Some((u32::MAX, "x".repeat(MAX_SCRIPT_BYTES))),
             script: u32::MAX,
             request: request(ScriptSite::Field(Trigger::Format), &fields[..1], "1", ""),
+            wall: Duration::from_millis(u64::from(u32::MAX)),
         }),
     ));
     seeds

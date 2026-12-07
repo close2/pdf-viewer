@@ -9,7 +9,7 @@
 //! the reading and [`super::prepare`] is the document; this file is a pure function from a failed
 //! requirement's identifier to one of five answers, which is what makes the table reviewable by
 //! somebody who is not reading Rust.
-use super::prepare::Prepared;
+use super::prepare::{FlaglessAnnotations, Prepared};
 use super::rewrite::Rewrite;
 use pdf_archive::Judgement;
 use pdf_archive::survey::DeviceFamily;
@@ -2747,6 +2747,21 @@ pub(super) fn losing(losses: Losses, rewrite: Rewrite, authorised: Authorisation
 const BARE_BLEND_MODE_AS_DRAWN: Answer =
     Answer::Loses(Loss::ContentAsDrawn, Rewrite::BlendModeNormal);
 
+/// Whether ISO 19005-2 and ISO 19005-4 section 6.3.2's flags row is a mechanical rewrite in this
+/// document: every annotation stating no `/F` marks nothing on any page — a `Link` with no `/AP`
+/// whose border ISO 32000-2 Table 166 or Table 168 makes a width of 0, or whose `/C` is the empty
+/// array (ADR 4853) — and the document can take [`Rewrite::AnnotationFlags`].
+///
+/// Table 167's `Print` is a statement about paper, and on such an annotation it prints nothing, so
+/// writing it changes nothing a reader shows or prints and `doc/questions/A448`'s loss to
+/// authorise costs nothing here; `doc/questions/A2079` lets the case decide itself, and keeps the
+/// loss asked wherever one annotation may mark (ADR 5013). The same answer comes before a
+/// configured one (`super::decided_by_the_file`): a profile answers refusals, and this is none.
+pub(super) fn print_marks_nothing(prepared: &Prepared) -> bool {
+    prepared.flagless_annotations == FlaglessAnnotations::MarkNothing
+        && prepared.obstacle(Rewrite::AnnotationFlags).is_none()
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one arm per row whose answer the preparation decides, each a guard and a call; \
@@ -2949,6 +2964,14 @@ fn answer_of(answer: Answer, authorised: Authorisations, prepared: &Prepared) ->
         }
         // A loss the document cannot take is refused rather than offered: telling a user that
         // `--authorise` would allow something this file cannot have is worse than saying why.
+        // ISO 19005-2 and ISO 19005-4 section 6.3.2's Print bit, written where every annotation
+        // given it marks nothing on any page: it then prints nothing, so A448's loss costs nothing
+        // here and the rewrite decides itself (`doc/questions/A2079`, ADR 5013).
+        Answer::Loses(Loss::AnnotationPrinting, Rewrite::AnnotationFlags)
+            if print_marks_nothing(prepared) =>
+        {
+            Decision::Mechanical(Rewrite::AnnotationFlags)
+        }
         Answer::Loses(loss, rewrite) => match prepared.obstacle(rewrite) {
             Some(because) => Decision::Refused(because),
             None => losing(Losses::one(loss), rewrite, authorised),

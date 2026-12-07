@@ -119,6 +119,9 @@ remedy = "preserve"
 # An annotation that states no F at all is shown (Hidden and NoView clear), so removing it is
 # outside this profile's bound; it is kept and given the Print bit ISO 19005 section 6.3.2
 # requires, and nothing on the screen changes (ADR 1942).
+# Where every such annotation marks nothing (a Link with no /AP whose border is width 0 or whose /C is
+# empty) the row is no refusal and this answer is not asked: Print is written mechanically (A2079,
+# ADR 5013).
 
 # An annotation stating no appearance whose /DA names a font the form's /DR does not define
 # (ISO 32000-2 12.7.4.3 says it "shall match a resource name" there) is drawn by the window in the

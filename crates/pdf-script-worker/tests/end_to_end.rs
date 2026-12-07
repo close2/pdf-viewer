@@ -261,9 +261,15 @@ fn the_window_s_view_crosses_to_the_worker_and_a_change_to_it_comes_back() {
 /// The allocation a budget admits at face value runs under the ceiling, and a repeat past the
 /// loop-iteration limit is stopped by name before Boa reserves room for it — which, unstopped,
 /// was 384 MiB and the worker's abort (ADR 1609).
+///
+/// The bounds under test are counts — bytes and iterations — so the run is held off the clock:
+/// zeroing sixteen mebibytes on one loaded processor takes longer than `FIELD_EVENT`'s 100 ms of
+/// wall, and the deadline kills at 250 ms. The host states both out of the way (ADR 5014).
 #[test]
 fn what_the_budgets_admit_runs_and_what_they_refuse_is_named_not_fatal() {
-    let worker = ScriptWorker::with_program(WORKER);
+    let worker = ScriptWorker::with_program(WORKER)
+        .with_deadline(OUT_OF_THE_WAY)
+        .with_wall(OUT_OF_THE_WAY);
     let buffer = worker.run(&format_event(
         "var b = new ArrayBuffer(16777216); event.value = String(b.byteLength);",
     ));
@@ -282,6 +288,28 @@ fn what_the_budgets_admit_runs_and_what_they_refuse_is_named_not_fatal() {
     );
     assert!(worker.deaths().is_empty(), "{:?}", worker.deaths());
     assert_eq!(worker.spawns(), 1);
+}
+
+/// The wall a host states is the one the worker holds a run to (ADR 5014): a millisecond ends a
+/// loop of a few million iterations by its wall, named, and the worker lives.
+#[test]
+fn the_wall_a_host_states_is_the_one_the_worker_holds_a_run_to() {
+    let worker = ScriptWorker::with_program(WORKER)
+        .with_deadline(OUT_OF_THE_WAY)
+        .with_wall(Duration::from_millis(1));
+    let stopped = worker.run(&format_event(
+        "for (var k = 0; k < 50; k++) { for (var i = 0; i < 99999; i++) {} } \
+         event.value = 'finished';",
+    ));
+    assert_eq!(stopped.value, None, "{stopped:?}");
+    assert!(
+        stopped
+            .report
+            .iter()
+            .any(|sentence| sentence.contains("wall-time budget of 1 ms")),
+        "{stopped:?}"
+    );
+    assert!(worker.deaths().is_empty(), "{:?}", worker.deaths());
 }
 
 /// A run the engine's budgets cannot see — a native call whose callback loops just under the
@@ -764,9 +792,14 @@ fn a_late_answer_is_never_handed_to_the_question_asked_after_it() {
 /// A chain of operators with no bracket — twenty thousand terms overflowed the worker's 8 MiB
 /// stack at about eleven thousand — is stopped by name before it is parsed, and the worker lives
 /// (ADR 1626).
+///
+/// The bound is a count of nesting, so the run is held off the clock: twenty thousand terms crossing
+/// to a worker on one loaded processor took longer than the 250 ms deadline (ADR 5014).
 #[test]
 fn an_expression_past_the_depth_budget_is_stopped_and_the_worker_lives() {
-    let worker = ScriptWorker::with_program(WORKER);
+    let worker = ScriptWorker::with_program(WORKER)
+        .with_deadline(OUT_OF_THE_WAY)
+        .with_wall(OUT_OF_THE_WAY);
     for deep in [
         format!("event.value = 1{};", "+1".repeat(20_000)),
         format!("event.value = {}1;", "!".repeat(5_000)),

@@ -134,6 +134,9 @@ remedy = "preserve"
 # requires. Paper would have lost it (Table 167, Print clear), so discarding it is inside this
 # profile's bound — but a profile is a lower bound on what may be lost, never an instruction to
 # lose it, and keeping it is the closer copy: nothing on the screen changes (ADR 1942).
+# Where every such annotation marks nothing (a Link with no /AP whose border is width 0 or whose /C is
+# empty) the row is no refusal and this answer is not asked: Print is written mechanically (A2079,
+# ADR 5013).
 
 # An annotation stating no appearance whose /DA names a font the form's /DR does not define
 # (ISO 32000-2 12.7.4.3 says it "shall match a resource name" there) is drawn by the window, and

@@ -2189,10 +2189,15 @@ impl<'f, 'a, 'r> Session<'f, 'a, 'r> {
 
     /// Learns what every calculation names, by running each once on a copy of the form, because
     /// a person's entry has to find the calculations that read it before any of them has run.
+    ///
+    /// A run here that ends in a sentence is said by the cascade that runs it again on the form;
+    /// where a limit — the sequence clock among them — ends the activation before that cascade,
+    /// the sentence of each script that did run is said here, beside the limit's (ADR 5015).
     fn discover(&mut self) {
         self.known = true;
         let mut scratch = self.form.clone();
         let room = scratch.text_room();
+        let mut ended_with: Vec<(usize, String)> = Vec::new();
         for index in 0..self.calculations.len() {
             let Some(calculation) = self.calculations.get(index).cloned() else {
                 continue;
@@ -2208,6 +2213,12 @@ impl<'f, 'a, 'r> Session<'f, 'a, 'r> {
                 &calculation.language,
                 &calculation.script,
             );
+            // The run that a limit refused ends with the limit's own sentence, which `finish` says.
+            if let Err(why) = &outcome
+                && self.ended.is_none()
+            {
+                ended_with.push((calculation.node, why.clone()));
+            }
             if let (Ok(value), true) = (outcome, calculation.sets_value) {
                 let _ = scratch.set(calculation.node, value);
                 if scratch.take_text_exhausted() {
@@ -2216,6 +2227,12 @@ impl<'f, 'a, 'r> Session<'f, 'a, 'r> {
             }
             let named = scratch.take_resolved();
             self.record(index, named);
+        }
+        if self.ended.is_some() {
+            for (node, why) in ended_with {
+                let label = self.label(node);
+                self.say(format!("{label}: its calculation: {why}"));
+            }
         }
         // What the copy stored is charged to the form the activation keeps.
         self.form.limit_text(

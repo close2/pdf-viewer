@@ -84,6 +84,9 @@ keep-attachment = true
 
 [site."annotations/flags-entry-present"]
 try = ["append-statement", "discard"]
+# Where every annotation stating no F marks nothing (a Link with no /AP whose border is width 0 or
+# whose /C is empty) the row is no refusal and this is not asked: the links stay, given Print
+# mechanically, rather than removed and stated (A2079, ADR 5013).
 
 [site."annotations/printable-and-visible"]
 try = ["append-statement", "discard"]

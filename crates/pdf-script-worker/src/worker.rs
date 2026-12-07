@@ -19,6 +19,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::{Read, StdinLock, StdoutLock, Write};
 use std::rc::Rc;
+use std::time::Duration;
 
 use confined_transport::{frame, greeting};
 use pdf_sandbox::lockdown::{self, Profile};
@@ -252,15 +253,28 @@ impl Held {
     }
 }
 
+/// The document's realm and the wall-clock budget it was built under.
+struct DocumentRealm {
+    /// The realm every run of the document's scripts evaluates in.
+    realm: Realm,
+    /// The wall the first run stated, which every run of this realm is held to (ADR 5014).
+    wall: Duration,
+}
+
 /// Answers one frame, in the document's realm, which the first run constructs.
 ///
 /// One realm for the worker's whole life, because a worker serves one document: what that
 /// document's library defined at the open is what a field's script calls later (ADR 1602). A
 /// refusal is a reply rather than an error: a host that sent something this worker does not run
 /// keeps its worker, and only a broken pipe ends one.
+///
+/// **The realm is built under `Budget::FIELD_EVENT` with the first run's wall** (ADR 5014): the
+/// host states the wall, as it states the deadline it kills at, and every other budget is the
+/// worker's own. One host states one wall for a worker's life, so a run stating another is refused
+/// rather than run under a budget it did not ask for.
 fn answer(
     held: &mut Held,
-    realm: &mut Option<Realm>,
+    realm: &mut Option<DocumentRealm>,
     asker: &Rc<dyn Asker>,
     kind: u8,
     payload: &[u8],
@@ -290,13 +304,28 @@ fn answer(
         ..run.request
     };
     if realm.is_none() {
-        match Realm::with_asker(Budget::FIELD_EVENT, Rc::clone(asker)) {
-            Ok(constructed) => *realm = Some(constructed),
+        let budget = Budget {
+            wall: run.wall,
+            ..Budget::FIELD_EVENT
+        };
+        match Realm::with_asker(budget, Rc::clone(asker)) {
+            Ok(constructed) => {
+                *realm = Some(DocumentRealm {
+                    realm: constructed,
+                    wall: run.wall,
+                });
+            }
             Err(why) => return Reply::Refused(why),
         }
     }
     match realm.as_mut() {
-        Some(realm) => Reply::Outcome(realm.run(&request)),
+        Some(document) if document.wall != run.wall => Reply::Refused(format!(
+            "the run states a wall-time budget of {} ms, and this worker's realm holds every run \
+             to the {} ms its first run stated",
+            run.wall.as_millis(),
+            document.wall.as_millis()
+        )),
+        Some(document) => Reply::Outcome(document.realm.run(&request)),
         None => Reply::Refused("the realm could not be constructed".to_owned()),
     }
 }
@@ -316,7 +345,7 @@ mod tests {
         Rc::new(Nobody)
     }
     use crate::wire::tests::request;
-    use crate::wire::{FRAME_RUN, MAX_RUN_BYTES, Reply, Run, encode_run};
+    use crate::wire::{DEFAULT_WALL, FRAME_RUN, MAX_RUN_BYTES, Reply, Run, encode_run};
 
     /// A script crosses once and is run by its index after that, in this process — the part of
     /// the worker that is not its confinement.
@@ -327,6 +356,7 @@ mod tests {
             new_script: Some((0, "event.value = '<' + event.value + '>';".to_owned())),
             script: 0,
             request: request(),
+            wall: DEFAULT_WALL,
         };
         let mut realm = None;
         let Reply::Outcome(outcome) = answer(
@@ -354,6 +384,25 @@ mod tests {
         };
         assert_eq!(outcome.ending, Ending::Finished);
         assert_eq!(outcome.value.as_deref(), Some("<12>"));
+
+        // The realm holds the wall its first run stated, and one host states one wall for a
+        // worker's life, so a run stating another is refused by name rather than run under a
+        // budget it did not ask for (ADR 5014).
+        let elsewhere = Run {
+            wall: DEFAULT_WALL.saturating_mul(2),
+            ..again
+        };
+        let reply = answer(
+            &mut held,
+            &mut realm,
+            &nobody(),
+            FRAME_RUN,
+            &encode_run(&elsewhere),
+        );
+        assert!(
+            matches!(&reply, Reply::Refused(sentence) if sentence.contains("200 ms")),
+            "{reply:?}"
+        );
     }
 
     #[test]
@@ -362,6 +411,7 @@ mod tests {
             new_script: None,
             script: 3,
             request: request(),
+            wall: DEFAULT_WALL,
         };
         let reply = answer(
             &mut Held::default(),
