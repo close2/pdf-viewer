@@ -54,7 +54,8 @@ impl Host {
             | ActLevel::EmbeddedDocuments(_)
             | ActLevel::Scripts(_)
             | ActLevel::ImportedData(_)
-            | ActLevel::FullScreen(_) => {
+            | ActLevel::FullScreen(_)
+            | ActLevel::PrintLosses(_) => {
                 return;
             }
         }

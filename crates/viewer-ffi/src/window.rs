@@ -53,6 +53,8 @@ mod owed;
 mod picture_tests;
 mod pictures;
 mod placement;
+#[cfg(test)]
+mod print_losses_tests;
 mod repainted;
 mod restrictions;
 #[cfg(test)]
@@ -99,6 +101,20 @@ const SIZING: Sizing = Sizing {
     first: FirstSize::Resize,
 };
 
+/// A granted print [`viewer_host::printing::hold`] put to the person, kept until the answer: what
+/// the `PRINT` record would carry, and what a "Do not" says (ADR 4829).
+#[derive(Debug)]
+struct HeldPrint {
+    /// The document's page count, which the record carries.
+    pages: usize,
+    /// The fidelity the core granted (ADR 1180).
+    fidelity: viewer_core::Fidelity,
+    /// Whether §12.2's `/Enforce` holds the print scaling (ADR 2840).
+    scaling_held: bool,
+    /// The sentence a "Do not" says, which names every loss.
+    declined: String,
+}
+
 /// One native window's toolkit-free half, and the whole of what a `quorra_window *` points at.
 ///
 /// A plain struct with no interior mutability, for [`crate::Session`]'s reason: C owns it, every
@@ -117,6 +133,9 @@ pub struct Window {
     /// The one question at the *ask* level that is waiting for its answer: one at a time, which
     /// is `viewer_core::Command::Answer`'s own rule, so a second question replaces the first.
     question: Option<Asked>,
+    /// A granted print held on its losses at the *ask* level, waiting for the answer before its
+    /// `PRINT` record is owed (ADR 4829); `None` while no such question is out.
+    print_question: Option<HeldPrint>,
     /// Which document §7.6.4.1's prompt now out is about; `None` while no prompt is out, so that a
     /// password nobody asked for opens nothing.
     prompting: Option<DocumentId>,
@@ -211,6 +230,7 @@ impl Window {
             scale: 1.0,
             status: String::new(),
             question: None,
+            print_question: None,
             prompting: None,
             keys_told: pdf_model::view::Keys::default(),
             arrival_due: false,
@@ -694,8 +714,18 @@ impl Window {
     ///
     /// [`Status::NoAnswer`] where no question is waiting.
     pub fn answer(&mut self, proceed: bool) -> Result<(), Status> {
-        let about = self.question.take().ok_or(Status::NoAnswer)?;
-        NativeWindow::answer_the_question(self, about, proceed);
+        // The shared half's question first: it puts none while the print's is out
+        // ([`NativeWindow::question_waiting`]), so where both stand, its was owed first.
+        if let Some(about) = self.question.take() {
+            NativeWindow::answer_the_question(self, about, proceed);
+        } else {
+            let held = self.print_question.take().ok_or(Status::NoAnswer)?;
+            if proceed {
+                self.owe_the_print(held.pages, held.fidelity, held.scaling_held);
+            } else {
+                self.print_not_sent(&held.declined);
+            }
+        }
         self.settle();
         Ok(())
     }
@@ -776,6 +806,8 @@ impl Window {
         if self.state.printing.is_none() {
             return Err(Status::NoAnswer);
         }
+        // A print ended before its losses were answered leaves no question to answer later.
+        self.print_question = None;
         self.finish_the_print();
         // An arrival that waited for the job opens now (ADR 4363).
         self.open_the_next();
@@ -1123,6 +1155,44 @@ impl Window {
         self.owing.owe(Owed::Strip);
         true
     }
+
+    /// A print held on its losses and not sent: said, and the print ended as the caller's
+    /// [`Window::print_finish`] would end it, so §8.11.4.5's groups revert and an arrival that
+    /// waited opens (ADR 4363).
+    fn print_not_sent(&mut self, said: &str) {
+        self.say(said);
+        self.finish_the_print();
+        self.open_the_next();
+    }
+
+    /// The `PRINT` record a print the hold let through is owed as.
+    fn owe_the_print(&mut self, pages: usize, fidelity: viewer_core::Fidelity, scaling_held: bool) {
+        let defaults = match self.state.viewer.query(Query::Preferences) {
+            Answer::Preferences(preferences) => viewer_host::PrintDefaults::of(&preferences),
+            _ => viewer_host::PrintDefaults::of(
+                &pdf_model::viewer_preferences::ViewerPreferences::default(),
+            ),
+        };
+        // §12.2's `/Enforce` where the reader's level obeys it: said, and the record carries the
+        // scaling a C caller's own dialogue locks its control to (ADRs 2840, 2908).
+        if let Some(note) = defaults.held_note(scaling_held) {
+            self.say(note);
+        }
+        if let Some(note) = viewer_host::printing::destination_refused(fidelity) {
+            self.say(note);
+        }
+        let words = format!(
+            "printing, over {pages} page(s) — the pages on the screen are what would print until \
+             the print is finished"
+        );
+        self.owing.owe(Owed::Print {
+            pages,
+            degraded: fidelity == viewer_core::Fidelity::Degraded,
+            held: defaults.held_scaling(scaling_held),
+            words: words.clone(),
+        });
+        self.say(&words);
+    }
 }
 
 impl NativeWindow for Window {
@@ -1284,36 +1354,46 @@ impl NativeWindow for Window {
         }
     }
 
-    /// The grant, owed as one record and standing until the caller ends it: the pages on the
-    /// screen are what would print meanwhile, §8.11.4.5's `Print` event in force, as `viewer-qt`
-    /// shows them (ADRs 1180, 2121). The notes the toolkit windows say before their dialogue are
-    /// said before the record.
+    /// The grant, held on its losses and then owed as one record standing until the caller ends
+    /// it: the pages on the screen are what would print meanwhile, §8.11.4.5's `Print` event in
+    /// force, as `viewer-qt` shows them (ADRs 1180, 2121). The notes the toolkit windows say before
+    /// their dialogue are said before the record.
+    ///
+    /// **Held before the record, on every page** (ADR 4829): the record is the last thing this
+    /// library hands over before the caller prints, and the caller's own dialogue chooses the pages
+    /// after it, so the count cannot wait for that choice and covers each page a caller may print —
+    /// GTK's rule where its dialogue chose no range. The decision is
+    /// [`viewer_host::printing::hold`], the one every print route takes (ADR 4797), at the level
+    /// the restrictions menu and `QUORRA_POLICY_PRINT_LOSSES` set. An *ask* is owed as a question
+    /// and the record waits for [`Window::answer`]; a refusal, or a "Do not", ends the print here.
     fn print(&mut self, pages: usize, fidelity: viewer_core::Fidelity, scaling_held: bool) {
-        let defaults = match self.state.viewer.query(Query::Preferences) {
-            Answer::Preferences(preferences) => viewer_host::PrintDefaults::of(&preferences),
-            _ => viewer_host::PrintDefaults::of(
-                &pdf_model::viewer_preferences::ViewerPreferences::default(),
-            ),
-        };
-        // §12.2's `/Enforce` where the reader's level obeys it: said, and the record carries the
-        // scaling a C caller's own dialogue locks its control to (ADRs 2840, 2908).
-        if let Some(note) = defaults.held_note(scaling_held) {
-            self.say(note);
+        match viewer_host::printing::hold(
+            &self.state.viewer,
+            0..pages,
+            self.state.restrictions.print_losses(),
+        ) {
+            viewer_host::printing::Held::Print { said } => {
+                if let Some(said) = said {
+                    self.say(&said);
+                }
+                self.owe_the_print(pages, fidelity, scaling_held);
+            }
+            viewer_host::printing::Held::Ask { question, declined } => {
+                self.print_question = Some(HeldPrint {
+                    pages,
+                    fidelity,
+                    scaling_held,
+                    declined,
+                });
+                self.owing.owe(Owed::Question(format!(
+                    "{}\n\n{}\n\n{}",
+                    viewer_host::printing::PRINT_LOSSES_TITLE,
+                    question.reasons,
+                    question.choice
+                )));
+            }
+            viewer_host::printing::Held::Refuse(said) => self.print_not_sent(&said),
         }
-        if let Some(note) = viewer_host::printing::destination_refused(fidelity) {
-            self.say(note);
-        }
-        let words = format!(
-            "printing, over {pages} page(s) — the pages on the screen are what would print until \
-             the print is finished"
-        );
-        self.owing.owe(Owed::Print {
-            pages,
-            degraded: fidelity == viewer_core::Fidelity::Degraded,
-            held: defaults.held_scaling(scaling_held),
-            words: words.clone(),
-        });
-        self.say(&words);
     }
 
     fn to_clipboard(&mut self, text: String) {
@@ -1334,7 +1414,7 @@ impl NativeWindow for Window {
 
     /// One question at a time, as `viewer-qt`'s one dialogue holds it.
     fn question_waiting(&self) -> bool {
-        self.question.is_some()
+        self.question.is_some() || self.print_question.is_some()
     }
 
     /// Held, and owed as one record in Adobe's numbers (ADR 2060 decision 5): a dialogue of its

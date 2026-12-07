@@ -2528,6 +2528,9 @@ pub enum PolicyKind {
     ImportData = 8,
     /// Table 29's `/PageMode /FullScreen` obeyed (ADR 3991).
     FullScreen = 9,
+    /// A print job one of whose pages would leave out a mark, held before its first page (ADRs
+    /// 4797, 4829).
+    PrintLosses = 10,
 }
 
 impl PolicyKind {
@@ -2545,6 +2548,7 @@ impl PolicyKind {
             7 => Self::MediaFiles,
             8 => Self::ImportData,
             9 => Self::FullScreen,
+            10 => Self::PrintLosses,
             _ => return None,
         })
     }
@@ -2564,6 +2568,7 @@ impl PolicyKind {
             Self::MediaFiles => Policy::MediaFiles,
             Self::ImportData => Policy::ImportData,
             Self::FullScreen => Policy::FullScreen,
+            Self::PrintLosses => Policy::PrintLosses,
         }
     }
 }

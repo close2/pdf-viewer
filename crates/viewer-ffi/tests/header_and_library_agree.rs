@@ -886,6 +886,7 @@ fn the_window(expected: &mut BTreeMap<String, i64>) {
         ("MEDIA_FILES", PolicyKind::MediaFiles),
         ("IMPORT_DATA", PolicyKind::ImportData),
         ("FULL_SCREEN", PolicyKind::FullScreen),
+        ("PRINT_LOSSES", PolicyKind::PrintLosses),
     ] {
         expected.insert(format!("QUORRA_POLICY_{name}"), policy as i64);
     }

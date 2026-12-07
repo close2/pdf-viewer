@@ -513,6 +513,7 @@ internal static partial class Native
     internal const uint QUORRA_POLICY_MEDIA_FILES = 7;
     internal const uint QUORRA_POLICY_IMPORT_DATA = 8;
     internal const uint QUORRA_POLICY_FULL_SCREEN = 9;
+    internal const uint QUORRA_POLICY_PRINT_LOSSES = 10;
     internal const uint QUORRA_LEVEL_REFUSE = 0;
     internal const uint QUORRA_LEVEL_ASK = 1;
     internal const uint QUORRA_LEVEL_WARN = 2;

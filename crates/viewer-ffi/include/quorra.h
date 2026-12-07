@@ -2254,7 +2254,9 @@ typedef struct quorra_owed quorra_owed;
 #define QUORRA_OWED_SCRIPT_WITHDRAWN 15u  /* that document's script question was withdrawn
                                            * unanswered: close its dialogue */
 #define QUORRA_OWED_PRINT     16u  /* §7.6.4.2's bit 3 let a print through: the sentence;
-                                    * quorra_owed_print; quorra_window_print_finish */
+                                    * quorra_owed_print; quorra_window_print_finish. Owed only
+                                    * once the job's losses are held at QUORRA_POLICY_PRINT_LOSSES'
+                                    * level: a QUESTION first at ASK, nothing at REFUSE (ADR 4829) */
 #define QUORRA_OWED_LIST_OPENS 17u  /* display that choice field's drop-down list now: the field's
                                      * name; quorra_window_opened_list once shown (ADR 2791) */
 #define QUORRA_OWED_OPEN_FILE 18u   /* quorra_owed_text: a file's path, for the platform's opener;
@@ -2283,8 +2285,8 @@ typedef struct quorra_owed quorra_owed;
  * The reader's levels a window opens under (RFC 0010 section 5, ADR 2120), stated before it opens
  * on a handle built one call at a time — no struct crosses, so a policy added later is a constant
  * an old caller never passes. A new handle holds what a window with no command line holds: every
- * restriction off, a link, a remote document, an embedded one and a submission at ASK, scripts at
- * REFUSE (off) and the separation simulation off.
+ * restriction off, a link, a remote document, an embedded one, a submission and a print's losses
+ * at ASK, scripts at REFUSE (off) and the separation simulation off.
  *
  * quorra_settings_take and quorra_settings_take_next read a command-line word as quorra,
  * quorra-gtk, quorra-qt and quorra-confined read theirs, so a host with a command line takes the
@@ -2307,6 +2309,7 @@ typedef struct quorra_settings quorra_settings;
 #define QUORRA_POLICY_MEDIA_FILES        7u  /* clause 13: a media file handed to this machine's player */
 #define QUORRA_POLICY_IMPORT_DATA        8u  /* §12.7.6.4: a file beside the document read into its form */
 #define QUORRA_POLICY_FULL_SCREEN        9u  /* Table 29: /PageMode /FullScreen obeyed when it opens */
+#define QUORRA_POLICY_PRINT_LOSSES      10u  /* a print job that would leave out a mark (ADR 4829) */
 /* Least permissive first, each policy's own four words in their order: refuse, ask, warn, open
  * for a link; refuse ... send for a submission; off, ask, warn, on for scripts, which are the
  * QUORRA_SCRIPTS_* numbers. */
@@ -2459,7 +2462,8 @@ int32_t quorra_window_close_document(quorra_window *window, bool *last);
 /* The answer to a QUORRA_OWED_PASSWORD: the password typed, or null for a prompt closed without
  * one. QUORRA_NO_ANSWER where no prompt is out for `document`. */
 int32_t quorra_window_password(quorra_window *window, uint64_t document, const char *password);
-/* The answer to a QUORRA_OWED_QUESTION: true to go ahead. QUORRA_NO_ANSWER where none waits. */
+/* The answer to a QUORRA_OWED_QUESTION: true to go ahead — for a print held on its losses, the
+ * QUORRA_OWED_PRINT then owed (ADR 4829). QUORRA_NO_ANSWER where none waits. */
 int32_t quorra_window_answer(quorra_window *window, bool proceed);
 /* The answer to a QUORRA_OWED_ARCHIVE: the target and the profile at these indices into
  * quorra_archive_target's list and quorra_archive_profile's, or either negative for a chooser

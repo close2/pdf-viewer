@@ -163,3 +163,36 @@ fn the_count_is_over_the_pages_the_dialogue_chose() {
     operation.set_print_settings(Some(&settings));
     assert_eq!(pages_to_print(&operation, 2), vec![0, 1]);
 }
+
+/// The level is a row of the restrictions menu, under the machine's acts with its four levels, and
+/// the level picked there is the one the job is held at (ADR 4829): a window launched at `print`
+/// refuses the job once a person picks `refuse`.
+#[gtk4::test]
+fn the_level_picked_in_the_restrictions_menu_is_the_one_the_job_is_held_at() {
+    let bytes = a_stamp_with_no_appearance();
+    let host = printing("menu", &bytes, PrintLosses::Print);
+    let (me, restrictions) = {
+        let host = host.borrow();
+        (host.me.clone(), host.state.restrictions)
+    };
+    let (_, actions) = super::restrictions::restrictions_menu(&me, restrictions);
+    assert_eq!(
+        actions
+            .action_state("printlosses")
+            .and_then(|state| state.str().map(str::to_owned)),
+        Some(PrintLosses::Print.as_str().to_owned()),
+        "the menu ticks the level the window launched at"
+    );
+    actions.activate_action(
+        "printlosses",
+        Some(&PrintLosses::Refuse.as_str().to_variant()),
+    );
+    assert_eq!(
+        host.borrow().state.restrictions.print_losses(),
+        PrintLosses::Refuse
+    );
+    let Held::Refuse(said) = host.borrow().hold_the_job(vec![0]) else {
+        panic!("the level the menu set refuses the job");
+    };
+    assert!(said.contains("object 4"), "{said}");
+}

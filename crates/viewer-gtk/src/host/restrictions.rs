@@ -57,7 +57,7 @@ const MENU_ACTIONS: &str = "restrict";
 /// group's entries at a time is what keeps the nesting out of the shared crate and out of the
 /// other two windows (ADR 1145). `viewer-ui`, which draws one flat card, takes
 /// `Restrictions::rows` instead.
-fn restrictions_menu(
+pub(super) fn restrictions_menu(
     me: &Weak<RefCell<Host>>,
     restrictions: viewer_host::Restrictions,
 ) -> (gio::Menu, gio::SimpleActionGroup) {
@@ -165,6 +165,7 @@ fn act_menu(
         viewer_host::Act::HandingMedia => "media",
         viewer_host::Act::ImportingData => "import",
         viewer_host::Act::EnteringFullScreen => "fullscreen",
+        viewer_host::Act::PrintingWithLosses => "printlosses",
     };
     let action =
         gio::SimpleAction::new_stateful(name, Some(glib::VariantTy::STRING), &chosen.to_variant());

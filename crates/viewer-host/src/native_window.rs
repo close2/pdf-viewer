@@ -71,6 +71,7 @@ pub fn standing(settings: crate::Settings) -> crate::Restrictions {
         .with(crate::ActLevel::MediaFiles(settings.media_files))
         .with(crate::ActLevel::ImportedData(settings.import_data))
         .with(crate::ActLevel::FullScreen(settings.full_screen))
+        .with(crate::ActLevel::PrintLosses(settings.print_losses))
 }
 
 /// What an open sends, in the order it sends it: every policy before the document.
@@ -436,10 +437,6 @@ pub struct WindowState {
     /// on a URL and opening a PDF beside this one in this reader are two decisions, and one word
     /// for both would make each of them mean the other (ADR 1227).
     pub remote_documents: crate::RemoteDocuments,
-    /// ADR 4337 point 5: what this window's print job does with a mark one of its pages would
-    /// leave out, per `--print-losses=` — asked by `crate::printing::hold` after the print
-    /// dialogue and before the first page is drawn (ADR 4797).
-    pub print_losses: crate::printing::PrintLosses,
 }
 
 impl WindowState {
@@ -579,7 +576,6 @@ impl WindowState {
             preferences: crate::Preferences::default(),
             links: settings.links,
             remote_documents: settings.remote_documents,
-            print_losses: settings.print_losses,
         }
     }
 

@@ -209,11 +209,14 @@ pub enum Act {
     ImportingData,
     /// Table 29's `/PageMode /FullScreen` obeyed when the document opens (ADR 3991).
     EnteringFullScreen,
+    /// A print job one of whose pages would leave out a mark the document specifies — ADR 4337
+    /// point 5's losses, held before the first page (`crate::printing::PRINT_LOSSES`, ADR 4797).
+    PrintingWithLosses,
 }
 
 impl Act {
     /// Every act, in the order the menu offers them.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Submitting,
         Self::OpeningEmbedded,
         Self::RunningScripts,
@@ -221,6 +224,7 @@ impl Act {
         Self::HandingMedia,
         Self::ImportingData,
         Self::EnteringFullScreen,
+        Self::PrintingWithLosses,
     ];
 
     /// The act's name, which heads its levels and begins the sentence about each.
@@ -234,6 +238,7 @@ impl Act {
             Self::HandingMedia => "handing a media clip to this machine's player",
             Self::ImportingData => "reading a file beside the document into its form",
             Self::EnteringFullScreen => "taking the whole screen when a document opens",
+            Self::PrintingWithLosses => "printing a job that would leave out one of its marks",
         }
     }
 
@@ -262,6 +267,10 @@ impl Act {
             Self::EnteringFullScreen => {
                 "ISO 32000-2 Table 29's /PageMode FullScreen; Escape always leaves"
             }
+            Self::PrintingWithLosses => {
+                "ISO 32000-2 §6.3.2.2's page contents and §12.5.5's appearance streams; counted \
+                 before the first page is spooled"
+            }
         }
     }
 }
@@ -286,6 +295,8 @@ pub enum ActLevel {
     ImportedData(crate::ImportedData),
     /// A level of [`Act::EnteringFullScreen`].
     FullScreen(crate::FullScreen),
+    /// A level of [`Act::PrintingWithLosses`].
+    PrintLosses(crate::printing::PrintLosses),
 }
 
 impl ActLevel {
@@ -300,6 +311,7 @@ impl ActLevel {
             Self::MediaFiles(_) => Act::HandingMedia,
             Self::ImportedData(_) => Act::ImportingData,
             Self::FullScreen(_) => Act::EnteringFullScreen,
+            Self::PrintLosses(_) => Act::PrintingWithLosses,
         }
     }
 
@@ -314,6 +326,7 @@ impl ActLevel {
             Self::MediaFiles(level) => level.as_str(),
             Self::ImportedData(level) => level.as_str(),
             Self::FullScreen(level) => level.as_str(),
+            Self::PrintLosses(level) => level.as_str(),
         }
     }
 }
@@ -510,7 +523,8 @@ pub fn told(level: ActLevel) -> Option<Command> {
         | ActLevel::LaunchedDocuments(_)
         | ActLevel::MediaFiles(_)
         | ActLevel::ImportedData(_)
-        | ActLevel::FullScreen(_) => None,
+        | ActLevel::FullScreen(_)
+        | ActLevel::PrintLosses(_) => None,
         ActLevel::Scripts(level) => Some(Command::Scripts(crate::policy::scripting(level))),
     }
 }
@@ -573,6 +587,7 @@ pub struct Restrictions {
     media: MediaFiles,
     import_data: crate::ImportedData,
     full_screen: crate::FullScreen,
+    print_losses: crate::printing::PrintLosses,
 }
 
 impl Restrictions {
@@ -596,6 +611,7 @@ impl Restrictions {
             media: MediaFiles::Ask,
             import_data: crate::ImportedData::Ask,
             full_screen: crate::FullScreen::Ask,
+            print_losses: crate::printing::PrintLosses::Ask,
         }
     }
 
@@ -642,6 +658,13 @@ impl Restrictions {
         self.full_screen
     }
 
+    /// The level a print job that would leave out a mark is held at, which every print route's
+    /// `crate::printing::hold` reads (ADR 4797).
+    #[must_use]
+    pub const fn print_losses(self) -> crate::printing::PrintLosses {
+        self.print_losses
+    }
+
     /// Sets one act's level, which is what a [`Row::ActLevel`] comes to. What the viewer is told
     /// of it, where it is told anything, is [`told`]'s.
     pub const fn set(&mut self, level: ActLevel) {
@@ -653,6 +676,7 @@ impl Restrictions {
             ActLevel::MediaFiles(level) => self.media = level,
             ActLevel::ImportedData(level) => self.import_data = level,
             ActLevel::FullScreen(level) => self.full_screen = level,
+            ActLevel::PrintLosses(level) => self.print_losses = level,
         }
     }
 
@@ -667,6 +691,7 @@ impl Restrictions {
             Act::HandingMedia => MediaFiles::ALL.map(ActLevel::MediaFiles),
             Act::ImportingData => crate::ImportedData::ALL.map(ActLevel::ImportedData),
             Act::EnteringFullScreen => crate::FullScreen::ALL.map(ActLevel::FullScreen),
+            Act::PrintingWithLosses => crate::printing::PrintLosses::ALL.map(ActLevel::PrintLosses),
         };
         let stands = match act {
             Act::Submitting => ActLevel::Submissions(self.submissions),
@@ -676,6 +701,7 @@ impl Restrictions {
             Act::HandingMedia => ActLevel::MediaFiles(self.media),
             Act::ImportingData => ActLevel::ImportedData(self.import_data),
             Act::EnteringFullScreen => ActLevel::FullScreen(self.full_screen),
+            Act::PrintingWithLosses => ActLevel::PrintLosses(self.print_losses),
         };
         levels
             .into_iter()

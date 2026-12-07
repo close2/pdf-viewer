@@ -231,7 +231,11 @@ impl Host {
     /// `--print-losses=` applied, by the one decision every print route asks
     /// ([`viewer_host::printing::hold`], ADR 4797).
     pub(super) fn hold_the_job(&self, pages: Vec<usize>) -> viewer_host::printing::Held {
-        viewer_host::printing::hold(&self.state.viewer, pages, self.state.print_losses)
+        viewer_host::printing::hold(
+            &self.state.viewer,
+            pages,
+            self.state.restrictions.print_losses(),
+        )
     }
 
     /// Starts drawing one page of the job, on a thread of its own, for the print context.

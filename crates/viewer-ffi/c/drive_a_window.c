@@ -92,6 +92,8 @@ struct seen {
     char title[256];
     char said[512];
     char question[512];
+    /* How many sentences said that a held print sent nothing (ADR 4829). */
+    int not_printed;
     /* A window of this program's own for Table 147's placement: its inner size, which is the
      * viewport and a chrome of PLACED_CHROME below it, and what quorra_window_place asked of it.
      * A zero width is a scenario that measures no window, and the record is only counted. */
@@ -141,6 +143,9 @@ static int act_on_what_is_owed(quorra_window *window, struct seen *seen)
         case QUORRA_OWED_SAID:
             printf("said: %s\n", text);
             snprintf(seen->said, sizeof seen->said, "%s", text);
+            if (strncmp(text, "nothing was printed", strlen("nothing was printed")) == 0) {
+                seen->not_printed += 1;
+            }
             break;
         case QUORRA_OWED_TITLE:
             snprintf(seen->title, sizeof seen->title, "%s", text);
@@ -1602,7 +1607,46 @@ static int held_at(const char *path, uint32_t level, const char *name)
     return held && finished && early == QUORRA_NO_ANSWER && wrong == QUORRA_WRONG_KIND;
 }
 
-/* Every level, run alone as `--losses <file.pdf>`. */
+/* The same hold on the window route (ADR 4829): a window opened with QUORRA_POLICY_PRINT_LOSSES at
+ * `level`, its print key pressed, and what it owed before the answer `answer` (none where it is
+ * negative) and after it. A PRINT record is what lets this program print, so a held job owes none. */
+static int held_window(const char *path, uint32_t level, const char *name, int answer)
+{
+    quorra_settings *settings = NULL;
+    quorra_window *window = NULL;
+    struct seen seen = {0};
+    int ok = check("quorra_settings_new", quorra_settings_new(&settings))
+             && check("quorra_settings_set",
+                      quorra_settings_set(settings, QUORRA_POLICY_PRINT_LOSSES, level))
+             && check("quorra_window_open_under",
+                      quorra_window_open_under(path, NULL, settings, &window));
+    quorra_settings_free(settings);
+    uint32_t act = QUORRA_ACT_NOTHING;
+    if (!ok || !check("quorra_window_resize", quorra_window_resize(window, 800, 600, 1.0f))
+        || !act_on_what_is_owed(window, &seen) || !run_the_timer(window, &seen)
+        || !press(window, QUORRA_KEY_P, true, &act, &seen)) {
+        quorra_window_free(window);
+        return 0;
+    }
+    int asked = seen.questions;
+    int before = seen.prints;
+    int names = asked > 0 && strstr(seen.question, "object 4") != NULL;
+    if (answer >= 0 && asked > 0
+        && (!check("quorra_window_answer", quorra_window_answer(window, answer == 1))
+            || !act_on_what_is_owed(window, &seen))) {
+        quorra_window_free(window);
+        return 0;
+    }
+    printf("window held %s: %d question(s) naming the stamp %d, %d print(s) before the answer, "
+           "%d after, %d said nothing was printed\n",
+           name, asked, names, before, seen.prints, seen.not_printed);
+    int finished = seen.prints == 0
+                   || check("quorra_window_print_finish", quorra_window_print_finish(window));
+    quorra_window_free(window);
+    return finished;
+}
+
+/* Every level, run alone as `--losses <file.pdf>`: the session's hold, then the window's. */
 static int the_losses(const char *path)
 {
     static const struct {
@@ -1616,6 +1660,20 @@ static int the_losses(const char *path)
     };
     for (size_t at = 0; at < sizeof levels / sizeof levels[0]; ++at) {
         if (!held_at(path, levels[at].level, levels[at].name)) {
+            return 0;
+        }
+    }
+    static const struct {
+        uint32_t level;
+        const char *name;
+        int answer;
+    } windows[] = {
+        {QUORRA_LEVEL_REFUSE, "refuse", -1}, {QUORRA_LEVEL_ASK, "ask, no", 0},
+        {QUORRA_LEVEL_ASK, "ask, yes", 1},   {QUORRA_LEVEL_WARN, "warn", -1},
+        {QUORRA_LEVEL_PROCEED, "print", -1},
+    };
+    for (size_t at = 0; at < sizeof windows / sizeof windows[0]; ++at) {
+        if (!held_window(path, windows[at].level, windows[at].name, windows[at].answer)) {
             return 0;
         }
     }

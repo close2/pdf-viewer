@@ -122,53 +122,76 @@ fn a_choice_field_of_identical_labels_selects_in_bounded_time() {
 /// Review 2496's B11: a page of 50 000 text annotations, each with its pop-up window and each a
 /// reply to the last, whose window the page lists last. Every window looked for its thread's
 /// window in a list of every window, and found it at the end: P² for P replies, on every frame.
-/// With a set and an index (review 2498's R08) the threads are read within three seconds; the
-/// clock is read around the call alone, so the building of the file is not in it.
+/// With a set and an index (review 2498's R08) the threads are read in time linear in the page.
+///
+/// **What is asserted is the growth, not a time** (ADR 4830). A bound in seconds is a statement
+/// about the machine as much as about the code: this call took 1.5 s alone and 3.6 s while four
+/// builds shared the processors, so a three-second bound failed on load and not on the shape.
+/// Four times the replies are read in about four times the time where the read is linear and
+/// in about sixteen where it is P² — nearer twelve, since the windows' own objects are parsed
+/// on first use either way. The two sizes are read in turn, three times each, and the quickest
+/// of each kept: load that lasts through both stretches both alike and leaves their ratio where it
+/// was, and load that comes and goes is what the quickest of three leaves out. Eight is the
+/// geometric middle of the two answers, a factor of two from each.
 #[test]
-fn a_page_of_replies_to_one_note_threads_in_bounded_time() {
-    let outcome =
-        hostile_shapes::in_a_child(Bounds::new(Duration::from_secs(30), usize::MAX), || {
-            const NOTES: u32 = 50_000;
-            // Objects from 4: each note `n` is followed by its window `n + 1`; the last note is the
-            // one every other replies to.
-            let host = 4 + 2 * (NOTES - 1);
-            let mut objects = Vec::new();
-            let mut annots = String::new();
-            for at in 0..NOTES {
-                let note = 4 + 2 * at;
-                let window = note + 1;
-                let replies = if note == host {
-                    String::new()
-                } else {
-                    format!("/IRT {host} 0 R")
-                };
-                objects.push(
-                    format!(
-                        "<< /Type /Annot /Subtype /Text /Rect [0 0 10 10] /Contents (n) \
-                     /Popup {window} 0 R {replies} >>"
-                    )
-                    .into_bytes(),
-                );
-                objects.push(
-                    format!(
-                        "<< /Type /Annot /Subtype /Popup /Rect [0 0 50 50] /Parent {note} 0 R >>"
-                    )
-                    .into_bytes(),
-                );
-                let _ = write!(annots, "{note} 0 R {window} 0 R ");
+fn a_page_of_replies_to_one_note_threads_in_time_linear_in_the_page() {
+    let outcome = hostile_shapes::in_a_child(
+        Bounds::new(Duration::from_secs(60), usize::MAX),
+        || {
+            const FEW: u32 = 12_500;
+            const MANY: u32 = 4 * FEW;
+            // How long `popups` takes over a fresh page of `notes` replies, the clock read around
+            // the call alone so that the building of the file is not in it.
+            let threading_time = |notes: u32| -> Duration {
+                // Objects from 4: each note `n` is followed by its window `n + 1`; the last note
+                // is the one every other replies to.
+                let host = 4 + 2 * (notes - 1);
+                let mut objects = Vec::new();
+                let mut annots = String::new();
+                for at in 0..notes {
+                    let note = 4 + 2 * at;
+                    let window = note + 1;
+                    let replies = if note == host {
+                        String::new()
+                    } else {
+                        format!("/IRT {host} 0 R")
+                    };
+                    objects.push(
+                        format!(
+                            "<< /Type /Annot /Subtype /Text /Rect [0 0 10 10] /Contents (n) \
+                             /Popup {window} 0 R {replies} >>"
+                        )
+                        .into_bytes(),
+                    );
+                    objects.push(
+                        format!(
+                            "<< /Type /Annot /Subtype /Popup /Rect [0 0 50 50] /Parent {note} 0 R >>"
+                        )
+                        .into_bytes(),
+                    );
+                    let _ = write!(annots, "{note} 0 R {window} 0 R ");
+                }
+                let document =
+                    one_page("", &format!("/Annots [{annots}]"), objects).expect("the file opens");
+                let page = Pages::new(&document).get(0).expect("the page");
+                let view = ViewState::of(&document);
+                let started = Instant::now();
+                let popups = pdf_model::popup::popups(&document, &page, &view);
+                let took = started.elapsed();
+                assert!(!popups.is_empty(), "the thread's window is read");
+                took
+            };
+            let (mut few, mut many) = (Duration::MAX, Duration::MAX);
+            for _ in 0..3 {
+                few = few.min(threading_time(FEW));
+                many = many.min(threading_time(MANY));
             }
-            let document =
-                one_page("", &format!("/Annots [{annots}]"), objects).expect("the file opens");
-            let page = Pages::new(&document).get(0).expect("the page");
-            let view = ViewState::of(&document);
-            let started = Instant::now();
-            let popups = pdf_model::popup::popups(&document, &page, &view);
-            let took = started.elapsed();
-            assert!(!popups.is_empty(), "the thread's window is read");
-            // Read linearly this is about a second, most of it the windows' own objects parsed on
-            // first use; the scan made it about nine.
-            assert!(took < Duration::from_secs(3), "the threads took {took:?}");
-        });
+            assert!(
+                many < few.saturating_mul(8),
+                "{MANY} replies took {many:?} against {FEW} replies' {few:?}: P² rather than linear"
+            );
+        },
+    );
     outcome.assert_within_bounds();
 }
 

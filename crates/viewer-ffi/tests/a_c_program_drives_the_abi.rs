@@ -627,7 +627,9 @@ fn stamp_fixture() -> Vec<u8> {
 /// `refuse`, asks at `ask` — every loss named with its page and object, and a declined sentence —
 /// prints and says at `warn`, and prints unsaid at `print`; a page with nothing to lose prints at
 /// every level with nothing to say, which is the control (trap 13). Before a print operation
-/// there is no job to hold, and a level that is none is refused.
+/// there is no job to hold, and a level that is none is refused. A window opened under
+/// `QUORRA_POLICY_PRINT_LOSSES` holds its print key's job the same way before its `PRINT` record
+/// (ADR 4829).
 fn the_losses_hold_the_job_at_the_readers_level(program: &Path, document: &Path, lossy: bool) {
     let ran = Command::new(program)
         .arg("--losses")
@@ -674,6 +676,23 @@ fn the_losses_hold_the_job_at_the_readers_level(program: &Path, document: &Path,
             assert_eq!(line(level, "said"), NO_ANSWER, "{level}");
             assert_eq!(line(level, "reasons"), NO_ANSWER, "{level}");
         }
+    } // The window route (ADR 4829): the same hold before the `PRINT` record, which is what lets the
+    // caller print — refused and declined jobs owe none and say so, and the question names the
+    // stamp. The plain page owes its record at every level without a word (the control).
+    for (level, owed) in [
+        ("refuse", (0, 0, 0, 0, 1)),
+        ("ask, no", (1, 1, 0, 0, 1)),
+        ("ask, yes", (1, 1, 0, 1, 0)),
+        ("warn", (0, 0, 1, 1, 0)),
+        ("print", (0, 0, 1, 1, 0)),
+    ] {
+        let (questions, stamp_named, before, after, refused) =
+            if lossy { owed } else { (0, 0, 1, 1, 0) };
+        let expected = format!(
+            "window held {level}: {questions} question(s) naming the stamp {stamp_named}, {before} \
+             print(s) before the answer, {after} after, {refused} said nothing was printed"
+        );
+        assert!(said.contains(&expected), "missing {expected:?} in:\n{said}");
     }
 }
 

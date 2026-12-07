@@ -259,8 +259,11 @@ impl Host {
     /// once the C++ side ends the job; a question is handed to the C++ side, whose answer comes
     /// back as [`Self::print_answered`].
     pub(crate) fn print_hold(&mut self, pages: Vec<usize>) -> QtPrintHold {
-        let decision =
-            viewer_host::printing::hold(&self.state.viewer, pages, self.state.print_losses);
+        let decision = viewer_host::printing::hold(
+            &self.state.viewer,
+            pages,
+            self.state.restrictions.print_losses(),
+        );
         let mut hold = QtPrintHold {
             verdict: 0,
             title: viewer_host::printing::PRINT_LOSSES_TITLE.to_owned(),

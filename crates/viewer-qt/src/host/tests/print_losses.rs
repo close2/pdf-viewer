@@ -14,6 +14,30 @@ fn a_stamp_with_no_appearance() -> Vec<u8> {
     ])
 }
 
+/// `level` picked out of the restrictions menu as a person picks it: the print-loss act is a row
+/// under the machine's acts with its four levels, and the tick moves to the one chosen (ADR 4829).
+fn chosen_from_the_menu(host: &mut Host, level: viewer_host::printing::PrintLosses) {
+    let rows = host.state.restrictions.rows();
+    assert!(
+        rows.iter().any(|row| matches!(
+            row,
+            viewer_host::Row::Act { label, .. }
+                if *label == viewer_host::Act::PrintingWithLosses.label()
+        )),
+        "the act heads its levels in the menu"
+    );
+    let wanted = viewer_host::ActLevel::PrintLosses(level);
+    let index = rows
+        .iter()
+        .position(|row| matches!(row, viewer_host::Row::ActLevel(entry) if entry.level == wanted))
+        .expect("every level of the act is a row");
+    host.chose_restriction(index);
+    let menu = host.restriction_menu();
+    assert!(menu[index].chosen, "the tick is on the level chosen");
+    assert_eq!(menu[index].label, level.as_str());
+    assert_eq!(host.state.restrictions.print_losses(), level);
+}
+
 /// A window over `bytes` with a print granted and standing, at `level`.
 fn printing(label: &str, bytes: &[u8], level: viewer_host::printing::PrintLosses) -> Host {
     let directory = std::env::temp_dir().join(format!(
@@ -25,7 +49,7 @@ fn printing(label: &str, bytes: &[u8], level: viewer_host::printing::PrintLosses
     std::fs::write(&path, bytes).expect("the document is written");
     let mut host = opened(&path);
     std::fs::remove_dir_all(&directory).expect("the temporary directory is removed");
-    host.state.print_losses = level;
+    chosen_from_the_menu(&mut host, level);
     host.key(0x50, true, false);
     assert!(
         host.take_update().print_dialogue,
