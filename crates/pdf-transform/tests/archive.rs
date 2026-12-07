@@ -1049,6 +1049,50 @@ fn a_mapping_the_namespace_alone_states_is_written_into_the_role_map() {
     );
 }
 
+/// Which shipped profile takes the loss `unmapped-structure-type`, each by its own sentence
+/// (ADR 4919): `as-shown` and `as-if-printed` discard what a window or a printed page never
+/// carried, and a PDF 1.7 reader's reading of a structure type is neither; the rest leave it
+/// refused, and `append-statement` is an error, because the appended page lists no entry for it.
+#[test]
+fn the_profiles_that_take_an_unmapped_structure_type_are_the_two_that_discard_what_is_not_seen() {
+    use pdf_transform::profiles::{Contribution, named};
+    for target in [Target::Two(Level::B), Target::Two(Level::U)] {
+        let grants = |profile: &str| {
+            Contribution::read(named(profile).expect("a shipped profile").text, target)
+                .expect("a shipped profile reads")
+                .authorised
+                .grants(Loss::UnmappedStructureType)
+        };
+        assert!(grants("as-shown"), "{target:?}");
+        assert!(grants("as-if-printed"), "{target:?}");
+        for refused in [
+            "refuse-any-loss",
+            "only-metadata-loss",
+            "no-data-loss",
+            "state-every-loss",
+            "keep-everything",
+        ] {
+            assert!(!grants(refused), "{refused} at {target:?}");
+        }
+    }
+    let stated = "[profile]\nname = \"stating\"\nsentence = \"s\"\ndefault = \"stop\"\n\
+                  unmapped-structure-type = \"append-statement\"\n";
+    assert!(Contribution::read(stated, Target::Two(Level::B)).is_err());
+
+    // And the profile's answer reaches the conversion: the element the loss is about is kept.
+    let named_type = namespaced_with_pdf_1_7(
+        "Title",
+        "/RoleMap << /Heading /Title >>",
+        "/RoleMapNS << /Title [/H1 9 0 R] >>",
+    );
+    let target = Target::Two(Level::B);
+    let authorised = Contribution::read(named("as-shown").expect("shipped").text, target)
+        .expect("it reads")
+        .authorised;
+    let (report, output) = convert(&named_type.build(), target, authorised);
+    assert!(output.is_some(), "{}", conversion(&report).render());
+}
+
 #[test]
 fn a_type_no_mapping_reaches_is_a_named_loss_at_2b_and_2u_and_refused_at_2a() {
     // ADR 4718's third decision. MathML's `math` (§14.8.6.3) and a PDF 2.0 type no map in the
@@ -2259,6 +2303,107 @@ fn an_incomplete_description_goes_and_the_complete_one_beside_it_stays() {
         read.value("http://example.invalid/ns/machines/", "Serial")
             .is_some(),
         "and the property its complete description describes stays with it"
+    );
+    assert!(
+        read.value("http://example.invalid/ns/tools/", "Name")
+            .is_none()
+    );
+}
+
+/// A property typed by a name neither the XMP Specification nor its own schema description
+/// defines takes that description out, with what only it described, under the container's loss
+/// (ADR 4918).
+#[test]
+fn a_description_typing_a_property_by_an_undefined_name_goes_with_what_it_described() {
+    // ISO 19005-2 section 6.6.2.3.3 draws a property's value type from the XMP Specification or
+    // from the custom types the same extension schema defines. The tools description is complete
+    // but types its one property `mailaddress`, which neither defines; nothing in the file says
+    // what type the producer meant, so the description goes as an incomplete one does (ADR 2131)
+    // and the complete one beside it stays.
+    let tools = "<rdf:li rdf:parseType=\"Resource\">\n\
+         <pdfaSchema:schema>Tools</pdfaSchema:schema>\n\
+         <pdfaSchema:namespaceURI>http://example.invalid/ns/tools/</pdfaSchema:namespaceURI>\n\
+         <pdfaSchema:prefix>tl</pdfaSchema:prefix>\n\
+         <pdfaSchema:property><rdf:Seq><rdf:li rdf:parseType=\"Resource\">\n\
+         <pdfaProperty:name>Name</pdfaProperty:name>\n\
+         <pdfaProperty:valueType>mailaddress</pdfaProperty:valueType>\n\
+         <pdfaProperty:category>external</pdfaProperty:category>\n\
+         <pdfaProperty:description>the tool's owner</pdfaProperty:description>\n\
+         </rdf:li></rdf:Seq></pdfaSchema:property>\n\
+         </rdf:li>";
+    let whole = container_packet("pdfaSchema", "pdfaProperty", "pdfaType", "pdfaField");
+    let packet = whole
+        .replace(
+            "</rdf:li></rdf:Bag></pdfaExtension:schemas>",
+            &format!("</rdf:li>\n{tools}</rdf:Bag></pdfaExtension:schemas>"),
+        )
+        .replace(
+            "</rdf:RDF>",
+            "<rdf:Description rdf:about=\"\" xmlns:mc=\"http://example.invalid/ns/machines/\" \
+             xmlns:pt=\"http://example.invalid/ns/part/\" \
+             xmlns:tl=\"http://example.invalid/ns/tools/\">\n\
+             <mc:Serial rdf:parseType=\"Resource\"><pt:Digits>42</pt:Digits></mc:Serial>\n\
+             <tl:Name>someone@example.invalid</tl:Name>\n\
+             </rdf:Description>\n</rdf:RDF>",
+        );
+    let source = Conforming {
+        metadata: Packet::Stated(packet),
+        ..Conforming::part_two()
+    }
+    .build();
+    let target = Target::Two(Level::B);
+    let before = holds(&source, target);
+    assert!(
+        before
+            .render()
+            .contains("extension-property-value-types-are-defined"),
+        "the source fails the row: {}",
+        before.render()
+    );
+
+    // Nothing authorised: the cut is section 3.9's loss, asked of the caller.
+    let (report, output) = convert(&source, target, Authorisations::default());
+    assert!(output.is_none(), "nothing is written");
+    let decided = decision(
+        &report,
+        "metadata/extension-property-value-types-are-defined",
+    );
+    assert!(
+        matches!(
+            decided,
+            Decision::Unauthorised {
+                losses,
+                ..
+            } if losses == Losses::one(Loss::MetadataProperty)
+        ),
+        "{decided:?}"
+    );
+
+    let mut authorised = Authorisations::default();
+    authorised.authorise(Loss::MetadataProperty);
+    let (report, output) = convert(&source, target, authorised);
+    let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
+    assert_eq!(
+        holds(&output, target).verdict(),
+        Verdict::Conforms,
+        "{}",
+        holds(&output, target).render()
+    );
+    if let Some(directory) = std::env::var_os("PDF_ARCHIVE_ARTIFACTS") {
+        let path = std::path::Path::new(&directory).join("undefined-value-type.pdf");
+        std::fs::write(path, &output).expect("the artifact is written");
+    }
+    let removed: Vec<&str> = conversion(&report)
+        .removed
+        .iter()
+        .map(|property| property.spelled.as_str())
+        .collect();
+    assert_eq!(removed, vec!["pdfaExtension:schemas", "tl:Name"]);
+    let read = pdf_model::xmp::Xmp::parse(&document_packet(&output)).expect("it parses");
+    assert!(
+        read.value("http://example.invalid/ns/machines/", "Serial")
+            .is_some(),
+        "the complete description's property stays"
     );
     assert!(
         read.value("http://example.invalid/ns/tools/", "Name")

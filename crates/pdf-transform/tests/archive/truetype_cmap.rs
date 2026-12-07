@@ -826,15 +826,37 @@ fn a_symbolic_truetype_font_no_operator_shows_loses_its_encoding_without_a_progr
     let font = font_of(&document);
     assert!(font.get("Encoding").is_none(), "{font:?}");
 
-    // At level U, ISO 19005-2 section 6.2.11.7.2 exempts this font from /ToUnicode only because
-    // its /Encoding is WinAnsiEncoding, so removing the entry would make it owe a map it does not
-    // state: the route keeps its refusal there rather than writing a file that fails a rule the
-    // source met.
+    // At level U, ISO 19005-2 section 6.2.11.7.2 exempts this font from /ToUnicode only because its
+    // /Encoding is WinAnsiEncoding, so removing the entry makes it owe a map covering the glyphs
+    // the file references — of which there are none. The map written is the one the removed
+    // encoding states by §9.10.2's second method (ADR 4917): code 0x41 is WinAnsiEncoding's `A`
+    // (Annex D.2), and 0x80 its `Euro`, U+20AC.
     let (report, output) = convert(&source, Target::Two(Level::U), Authorisations::default());
-    assert!(output.is_none());
-    assert!(
-        matches!(decision(&report, STATES_AN_ENCODING), Decision::Refused(_)),
-        "{:?}",
-        decision(&report, STATES_AN_ENCODING)
+    assert_eq!(
+        decision(&report, STATES_AN_ENCODING),
+        Decision::Mechanical(Rewrite::SymbolicTrueTypeEncodingRemoved)
     );
+    let output = output.unwrap_or_else(|| panic!("{:?}", report.refused));
+    let checked = holds(&output, Target::Two(Level::U));
+    assert_eq!(checked.verdict(), Verdict::Conforms, "{}", checked.render());
+    if let Some(directory) = std::env::var_os("PDF_ARCHIVE_ARTIFACTS") {
+        let path = std::path::Path::new(&directory).join("symbolic-font-showing-nothing-2u.pdf");
+        std::fs::write(path, &output).expect("the artifact is written");
+    }
+    let document = Document::open_with_limits(output, Limits::DEFAULT).expect("output");
+    // The written map is a new object, so the output is numbered afresh: the font is reached by
+    // the name the form's /DR gives it rather than by its source number.
+    let catalog = document.catalog().expect("the catalog");
+    let form = document.get_key(&catalog, "AcroForm");
+    let resources = document.get_key(form.as_dict().expect("the form"), "DR");
+    let fonts = document.get_key(resources.as_dict().expect("/DR"), "Font");
+    let font = document
+        .get_key(fonts.as_dict().expect("/DR's fonts"), "F2")
+        .as_dict()
+        .cloned()
+        .expect("the font");
+    assert!(font.get("Encoding").is_none(), "{font:?}");
+    let map = pdf_font::to_unicode(&document, &font);
+    assert_eq!(map.char_for(0x41_u32), Some('A'));
+    assert_eq!(map.char_for(0x80_u32), Some('\u{20AC}'));
 }

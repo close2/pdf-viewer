@@ -56,6 +56,10 @@ pub(super) struct Sites {
     /// is restated under the loss `content-as-drawn` (`doc/adr/3643`). Filled only by
     /// [`blend_modes`].
     pub(super) bare: bool,
+    /// The `/ToUnicode` stream each of them is to name, and the stream, where the rewrite ends an
+    /// exemption ISO 19005-2 section 6.2.11.7.2 granted (ADR 4917). Filled only by
+    /// [`symbolic_truetype_encodings`].
+    pub(super) to_unicode: BTreeMap<ObjectId, (ObjectId, Object)>,
 }
 
 /// Every object the requirements' findings name, and whether any place named no object.
@@ -183,7 +187,7 @@ pub(super) fn rendering_intents(
     Ok(Sites {
         at,
         tables,
-        bare: false,
+        ..Sites::default()
     })
 }
 
@@ -2012,12 +2016,14 @@ pub(super) fn symbolic_truetype_encodings(
     document: &Document,
     input: &pdf_archive::Report,
     survey: &Survey,
+    spare: &mut Spare,
 ) -> Result<Sites, Because> {
     let (named, elsewhere) = objects_named(input, &["fonts/symbolic-truetype-states-no-encoding"])?;
     if elsewhere {
         return Err(Because::NotBuiltYet(TRUETYPE_ENCODING_NOT_PROVEN));
     }
     let mut at = BTreeSet::new();
+    let mut to_unicode = BTreeMap::new();
     for id in named {
         let resolved = document.get(id);
         let dict =
@@ -2025,9 +2031,18 @@ pub(super) fn symbolic_truetype_encodings(
         let (shown, complete) = shown_by(survey, id);
         // ISO 32000-2 §9.6.5.4 is about the glyph a shown code selects, so a font no operator
         // shows a code in selects none under either dictionary: there is nothing to compare, and
-        // a program to load the comparison with is not needed (ADR 4854).
-        if shown.is_empty() && complete && !forfeits_the_to_unicode_exemption(document, input, dict)
-        {
+        // a program to load the comparison with is not needed (ADR 4854). Where the removal ends
+        // the font's exemption from the `/ToUnicode` rule, the map that rule asks for is written
+        // from the encoding being removed, which no referenced code can contradict (ADR 4917).
+        if shown.is_empty() && complete {
+            if forfeits_the_to_unicode_exemption(document, input, dict) {
+                let mapping = super::to_unicode::from_stated_encoding(document, dict)
+                    .ok_or(Because::NotBuiltYet(TRUETYPE_ENCODING_NOT_PROVEN))?;
+                let stream_at = spare
+                    .take(document)
+                    .ok_or(Because::NotBuiltYet(TRUETYPE_ENCODING_NOT_PROVEN))?;
+                to_unicode.insert(id, (stream_at, super::to_unicode::cmap_stream(&mapping)));
+            }
             at.insert(id);
             continue;
         }
@@ -2044,6 +2059,7 @@ pub(super) fn symbolic_truetype_encodings(
     }
     Ok(Sites {
         at,
+        to_unicode,
         ..Sites::default()
     })
 }
@@ -2054,8 +2070,9 @@ pub(super) fn symbolic_truetype_encodings(
 /// ISO 19005-2 section 6.2.11.7.2 binds the `/ToUnicode` rule at levels A and U only, and exempts
 /// a font that uses `MacRomanEncoding`, `MacExpertEncoding` or `WinAnsiEncoding` — an exemption the
 /// font's `/Encoding` is what grants. Where the rule binds and the font states no `/ToUnicode`, the
-/// removal may end the exemption and the output fail a rule the source met, so the font is not
-/// answered without a program there and keeps the route's refusal (ADR 4854).
+/// removal may end the exemption and the output fail a rule the source met: a font no operator
+/// shows is then given the map from the encoding removed (ADR 4917), and any other is answered by
+/// the glyph comparison alone (ADR 4854).
 fn forfeits_the_to_unicode_exemption(
     document: &Document,
     input: &pdf_archive::Report,

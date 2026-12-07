@@ -1528,8 +1528,12 @@ pub(super) fn prepare_amendment(
     })
 }
 
-/// The requirement the respelling answers.
-const CONTAINER_REQUIREMENT: &str = "metadata/extension-schema-container-fields";
+/// The requirements the respelling answers: the container row, and the value-type row whose
+/// faults `pdf_archive::extension_container_fields` reads with it (ADR 4918).
+const CONTAINER_REQUIREMENTS: [&str; 2] = [
+    "metadata/extension-schema-container-fields",
+    "metadata/extension-property-value-types-are-defined",
+];
 
 /// Moves every container field's prefix to the one its table requires, in the packets that state
 /// them.
@@ -1554,7 +1558,11 @@ pub(super) fn prepare_respellings(
     let mut fields = 0usize;
     let mut removed = Vec::new();
     let mut discarded = 0usize;
-    for at in schema_packets(document, input, CONTAINER_REQUIREMENT) {
+    let named: BTreeSet<ObjectId> = CONTAINER_REQUIREMENTS
+        .iter()
+        .flat_map(|requirement| schema_packets(document, input, requirement))
+        .collect();
+    for at in named {
         // Replaced rather than edited, for [`prepare_properties`]'s reason: a fresh packet
         // describes no extension schema, so it states no container field to respell.
         if fresh.is_some_and(|fresh| fresh.packet(at).is_some()) {

@@ -49,6 +49,11 @@ recovered-structure = "discard"
 # those pages and no others. A /Kids entry naming no object is no page and costs no loss
 # (doc/questions/A727, ADR 2596).
 page-not-held = "discard"
+# A PDF 2.0 element no mapping brings to a type ISO 32000-1 defines keeps its /S and /NS at
+# PDF/A-2, the loss `unmapped-structure-type` (ADR 4815): a PDF 1.7 reader's reading of a
+# structure type, which a printed page never carried. Taken, named in the report and
+# xmpMM:History; level A refuses it whatever this says (ADR 4919).
+unmapped-structure-type = "discard"
 # No `tagging-of-preserved-marks`: this profile discards an annotation the target forbids, since
 # paper never carried one, so it appends no annotation's marks to a tagged document and the loss
 # never arises (doc/questions/A1011, ADR 3509).

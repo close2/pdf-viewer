@@ -374,6 +374,57 @@ pub(super) fn characters_for(name: &str) -> Option<String> {
     })
 }
 
+/// The code-to-text table a simple font's stated encoding gives every code it names, for a font
+/// no operator shows; `None` where the font states no encoding of the three ISO 19005-2 section
+/// 6.2.11.7.2 names, or where no code it names reaches a usable character.
+///
+/// **What it is for** (ADR 4917): section 6.2.11.7.2 exempts a font using `WinAnsiEncoding`,
+/// `MacRomanEncoding` or `MacExpertEncoding` from carrying a `/ToUnicode`, and section 6.2.11.6
+/// forbids that same entry on a symbolic TrueType font. Where nothing shows a code in the font, the
+/// map the clause asks for need cover no more than the glyphs the file references, and no glyph is
+/// referenced, so any map meets it by its words; this one carries what the removed entry said — the
+/// names the encoding gives its codes — into the entry the clause asks for, by §9.10.2's second
+/// method, so the removal states nothing new and drops nothing the producer stated. The base table
+/// is the one the encoding names (Annex D) and a `/Differences` array overlays it (§9.6.5.1), read
+/// by the one reading `pdf_archive` holds of that array.
+///
+/// A code whose name the Adobe Glyph List does not resolve is left out rather than refusing the
+/// font, unlike [`derive()`]'s rule: that rule is about a referenced code, whose omission would say
+/// a mark means nothing, and no code here is referenced.
+pub(super) fn from_stated_encoding(
+    document: &Document,
+    font: &Dictionary,
+) -> Option<BTreeMap<u8, String>> {
+    let base = pdf_font::stated::base_encoding_name(document, font)?;
+    if !matches!(
+        base.as_str(),
+        "WinAnsiEncoding" | "MacRomanEncoding" | "MacExpertEncoding"
+    ) {
+        return None;
+    }
+    let table = encoding::BaseEncoding::by_name(base.as_bytes())?;
+    let mut names: BTreeMap<u8, String> = (0..=u8::MAX)
+        .filter_map(|code| {
+            let name = table.glyph_name(code);
+            (!name.is_empty()).then(|| (code, name.to_owned()))
+        })
+        .collect();
+    for (code, name) in pdf_archive::type3_encoding(document, font) {
+        if let Ok(code) = u8::try_from(code) {
+            names.insert(code, name);
+        }
+    }
+    let mapping: BTreeMap<u8, String> = names
+        .into_iter()
+        .filter_map(|(code, name)| {
+            let text = characters_for(&name)?;
+            (!text.is_empty() && !text.chars().any(|character| UNUSABLE.contains(&character)))
+                .then_some((code, text))
+        })
+        .collect();
+    (!mapping.is_empty()).then_some(mapping)
+}
+
 /// One `/ToUnicode` `CMap` stream, in the shape §9.10.3 requires of one.
 ///
 /// The clause states three differences from an ordinary `CMap` and this writes all three: a

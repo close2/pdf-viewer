@@ -155,6 +155,15 @@ pub(super) const REMEDIES: &[Remedy] = &[
         requirement: "metadata/extension-schema-container-fields",
         answer: Answer::Mechanical(Rewrite::ExtensionSchemaSpellings),
     },
+    // ISO 19005-2 section 6.6.2.3.3's sentence below Table 4, and Table 6's `pdfaField:valueType`:
+    // a value type neither the XMP Specification nor the same schema defines is a description
+    // stating a type the file does not carry, so it is the container's cut, under the loss the
+    // container row's discard takes; the one reading `pdf_archive::extension_container_fields`
+    // returns both rows' faults, and the cut answers both (ADR 4918).
+    Remedy {
+        requirement: "metadata/extension-property-value-types-are-defined",
+        answer: Answer::Mechanical(Rewrite::ExtensionSchemaSpellings),
+    },
     // ISO 19005-2 section 6.6.2.1, ISO 19005-4 section 6.7.2.1.
     Remedy {
         requirement: "metadata/xmp-packet-header-attributes",
@@ -176,10 +185,16 @@ pub(super) const REMEDIES: &[Remedy] = &[
 ];
 
 /// This family's rows of [`super::CONDITIONAL`].
-pub(super) const CONDITIONAL: &[(&str, Conditional)] = &[(
-    "metadata/extension-schema-container-fields",
-    Conditional::PerDocument(Losses::one(Loss::MetadataProperty)),
-)];
+pub(super) const CONDITIONAL: &[(&str, Conditional)] = &[
+    (
+        "metadata/extension-schema-container-fields",
+        Conditional::PerDocument(Losses::one(Loss::MetadataProperty)),
+    ),
+    (
+        "metadata/extension-property-value-types-are-defined",
+        Conditional::PerDocument(Losses::one(Loss::MetadataProperty)),
+    ),
+];
 
 /// This family's rows of [`super::REFUSED_BY_NAME`].
 pub(super) const REFUSED_BY_NAME: &[(&str, Because)] = &[

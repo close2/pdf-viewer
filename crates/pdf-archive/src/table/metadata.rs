@@ -279,21 +279,7 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
                XMP Specification defines or one the same extension schema defines.",
         clauses: Clauses::only_two("6.6.2.3.3"),
         applies: Applies::Always,
-        check: Check::Unchecked(
-            "the row above holds every pdfaProperty:valueType present and spelled with its \
-             prefix, and reads nothing of what it names. Deciding that needs two vocabularies \
-             this crate does not hold as names: the value types the XMP Specification defines \
-             — its simple types, its derived ones, and the array and structure forms its own \
-             grammar builds from them — which `PREDEFINED` records per property as a shape and \
-             a lexical form rather than by the type's name, and the custom types the same \
-             schema's pdfaSchema:valueType entries define by their pdfaType:type. Both are \
-             countable from documents this tree holds, so what is owed is a predicate and the \
-             converter's census row that comes with one. Table 6's explanation of \
-             pdfaField:valueType states the same constraint of a structure's fields in a cell \
-             rather than in a sentence, and would come with it. The row above asks a \
-             different question of the same tables and is checked: which fields a \
-             structure carries, rather than what type each of them is",
-        ),
+        check: Check::Implemented(extension_property_value_types_are_defined),
     },
     Requirement {
         id: "metadata/schema-associated-file",
@@ -3302,12 +3288,135 @@ impl ContainerField {
 /// bytes so that a caller holding a metadata stream can ask without a document.
 /// [`properties_outside_their_schema`]'s construction, for its reason, and with its behaviour on a
 /// packet that does not parse: nothing, because that is a different requirement's finding.
+///
+/// **The value types are in the same reading** (ADR 4918): a property or a field whose `valueType`
+/// names no type the clause admits is the finding of
+/// `metadata/extension-property-value-types-are-defined` rather than of the container row, but it
+/// is the same kind of fault for a converter — a description stating something the file does not
+/// otherwise carry — and the one cut answers both, so the one reading a converter asks returns both
+/// rows' faults.
 #[must_use]
 pub fn extension_container_fields(packet: &[u8]) -> Vec<ContainerField> {
     let Ok(properties) = Xmp::parse_detail(packet) else {
         return Vec::new();
     };
-    container_faults(&properties)
+    let mut faults = container_faults(&properties);
+    faults.extend(value_type_faults(&properties));
+    faults
+}
+
+/// ISO 19005-2 section 6.6.2.3.3, the sentence below Table 4 and Table 6's explanation of
+/// `pdfaField:valueType`.
+///
+/// The section says a property's value type is drawn from the XMP Specification or is a custom
+/// value type defined within the extension schema, and Table 6 says the same of a structure's
+/// field, inside the same extension schema as the field's description. Table 4 and Table 6 type
+/// both fields an *open* choice, which is why the container row, which holds each table's closed
+/// choices (ADR 4813), reads nothing of these two: an open choice admits values outside a list,
+/// and the sentence is what draws its edge.
+///
+/// **What the XMP Specification defines** is read as [`value_type_is_defined`] says: its simple
+/// and structured types by name ([`SIMPLE_TYPES`], [`STRUCTURE_TYPES`]), a language alternative,
+/// and the forms the specification writes its own tables in from those — an array of them (`Bag`,
+/// `Seq`, `Alt` and the item type), and a choice of one (`Open Choice of` or `Closed Choice of`
+/// and the type). A custom type counts where **this** schema description's `pdfaSchema:valueType`
+/// states a `pdfaType:type` of that name, which is the clause's "within the extension schema":
+/// a type another description defines does not reach.
+///
+/// An absent `valueType` is the container row's finding (a field its table describes is left
+/// out), so it is passed over here, and so is a value that is not one text, for the same reason.
+/// Names compare as written: XMP names are case-sensitive, and no case-only witness exists to
+/// argue a restatement from (ADR 4918).
+fn extension_property_value_types_are_defined(exam: &Examination<'_>, findings: &mut Findings) {
+    for_each_packet(exam, |id, properties| {
+        for fault in value_type_faults(properties) {
+            findings.record(Where::object(id).named(fault.named), fault.complaint);
+        }
+    });
+}
+
+/// Every `pdfaProperty:valueType` and `pdfaField:valueType` in one packet's containers naming a
+/// value type neither the XMP Specification nor its own schema description defines.
+fn value_type_faults(properties: &[XmpProperty]) -> Vec<ContainerField> {
+    let mut faults = Vec::new();
+    for property in properties {
+        if property.name.namespace != EXTENSION_URI || property.name.local != "schemas" {
+            continue;
+        }
+        for schema in property.value.array().unwrap_or_default() {
+            undefined_value_types(schema, &mut faults);
+        }
+    }
+    faults
+}
+
+/// One schema description's value types held to [`value_type_is_defined`], against the custom
+/// types the same description defines.
+fn undefined_value_types(schema: &Detail, faults: &mut Vec<ContainerField>) {
+    let described = sequence(schema, SCHEMA_URI, "valueType");
+    let own: Vec<String> = described
+        .iter()
+        .filter_map(|kind| text_field(kind, TYPE_URI, "type"))
+        .collect();
+    let mut held = |stated: Option<String>, prefix: &str, what: &str| {
+        if let Some(stated) = stated
+            && !value_type_is_defined(&stated, &own)
+        {
+            faults.push(ContainerField {
+                named: format!("{prefix}:valueType"),
+                complaint: format!(
+                    "an {what} names the value type \"{stated}\", which neither the XMP \
+                     Specification nor its own extension schema defines"
+                ),
+                misspelled: false,
+                restated: None,
+            });
+        }
+    };
+    for property in sequence(schema, SCHEMA_URI, "property") {
+        held(
+            text_field(property, PROPERTY_URI, "valueType"),
+            "pdfaProperty",
+            PROPERTY_TYPE.name,
+        );
+    }
+    for kind in described {
+        for field in sequence(kind, TYPE_URI, "field") {
+            held(
+                text_field(field, FIELD_URI, "valueType"),
+                "pdfaField",
+                FIELD_TYPE.name,
+            );
+        }
+    }
+}
+
+/// Whether a stated value type is one ISO 19005-2 section 6.6.2.3.3 admits: one the XMP
+/// Specification defines, or one of `own`, the custom types the same schema description defines.
+///
+/// The specification's forms are taken off one at a time, in the order its tables write them —
+/// an array's container first (`Bag Text`), then a choice's (`Closed Choice of Text`) — and the
+/// name left is looked up. A bare `Open Choice` or `Closed Choice` is the `Choice` type itself
+/// with its openness stated, and a choice is of a simple type, so a choice of a structure is not
+/// one of the specification's forms.
+fn value_type_is_defined(stated: &str, own: &[String]) -> bool {
+    let stated = stated.trim();
+    if stated == "Lang Alt" {
+        return true;
+    }
+    let item = item_type(stated);
+    if matches!(item, "Open Choice" | "Closed Choice") {
+        return true;
+    }
+    if let Some(chosen) = ["Open Choice of ", "Closed Choice of "]
+        .iter()
+        .find_map(|choice| item.strip_prefix(choice))
+    {
+        return SIMPLE_TYPES.contains(&chosen.trim());
+    }
+    SIMPLE_TYPES.contains(&item)
+        || STRUCTURE_TYPES.contains(&item)
+        || own.iter().any(|name| name == item)
 }
 
 /// One custom value type an extension schema describes: where its fields live and what they are.
@@ -3468,11 +3577,11 @@ const DESCRIPTION_DEPTH: usize = 8;
 /// **Every other shape is passed over, each for a reason rather than for convenience.** A property
 /// whose namespace no description owns is [`extension_schemas_embedded`]'s finding; a property no
 /// schema describes is a question this row does not ask; a value type no description defines is
-/// `metadata/extension-property-value-types-are-defined`, which is `Check::Unchecked` and says
-/// why; a value type whose own description is short of a field of Table 5 or Table 6 is
-/// [`extension_schema_container_fields`]'s finding ([`CustomType::complete`]); a value that is not
-/// a structure states no fields. So a packet reaches this finding only by describing a type whole
-/// and then contradicting its own description.
+/// [`extension_property_value_types_are_defined`]'s finding (ADR 4918); a value type whose own
+/// description is short of a field of Table 5 or Table 6 is [`extension_schema_container_fields`]'s
+/// finding ([`CustomType::complete`]); a value that is not a structure states no fields. So a
+/// packet reaches this finding only by describing a type whole and then contradicting its own
+/// description.
 ///
 /// **The witness is `6-6-2-3-3-t03-fail-b`**, whose value type states no `pdfaType:field` and
 /// whose one property then carries `cvt:field1`. A029 is why the absent entry is not itself the
@@ -3718,6 +3827,7 @@ pub fn incomplete_schema_descriptions(packet: &[u8]) -> Option<Vec<usize>> {
             .filter(|(_, schema)| {
                 let mut faults = Vec::new();
                 check_schema(schema, &mut faults);
+                undefined_value_types(schema, &mut faults);
                 faults.iter().any(|fault| !fault.corrects_in_place())
             })
             .map(|(position, _)| position)
@@ -4039,12 +4149,13 @@ mod tests {
 
     use super::{
         Findings, Lexical, PREDEFINED, REQUIREMENTS, catalog_metadata_stream,
-        extension_schema_container_fields, extension_schema_structure_fields,
-        extension_schemas_embedded, identification_amendment_form,
-        identification_conformance_level, identification_declares_flavour_f,
-        identification_declares_level_a, identification_part_four, identification_part_two,
-        identification_revision_year, identification_states_no_flavour, packet_header,
-        properties_use_known_schemas, provenance_recorded_action_fields_four, states_attribute,
+        extension_property_value_types_are_defined, extension_schema_container_fields,
+        extension_schema_structure_fields, extension_schemas_embedded,
+        identification_amendment_form, identification_conformance_level,
+        identification_declares_flavour_f, identification_declares_level_a,
+        identification_part_four, identification_part_two, identification_revision_year,
+        identification_states_no_flavour, packet_header, properties_use_known_schemas,
+        provenance_recorded_action_fields_four, states_attribute, value_type_is_defined,
         xmp_packet_header_attributes, xmp_packets_meet_the_xmp_data_model,
         xmp_packets_state_one_rdf_element, xmp_packets_well_formed,
     };
@@ -4935,7 +5046,7 @@ mod tests {
     ///
     /// `DESCRIPTION` types `Serial` as `Text`, so a structure stated for it is judged by nothing
     /// here: whether `Text` is a type the XMP Specification defines is
-    /// `metadata/extension-property-value-types-are-defined`, which is `Check::Unchecked`.
+    /// [`extension_property_value_types_are_defined`]'s question.
     #[test]
     fn a_property_typed_outside_the_description_is_passed_over() {
         let file = document(&schema_packet(
@@ -4948,6 +5059,66 @@ mod tests {
             ),
         ));
         assert_eq!(found(extension_schema_structure_fields, &file), 0);
+    }
+
+    /// ISO 19005-2 section 6.6.2.3.3 draws a property's value type from the XMP Specification or
+    /// from the custom types the same extension schema defines, and Table 6 says the same of
+    /// `pdfaField:valueType` (ADR 4918).
+    ///
+    /// Calibrated both ways: each of the specification's forms its own tables use, and a custom
+    /// type the same description defines, is admitted; a name neither defines, a custom type a
+    /// letter-case away, and a choice of a structure are each named.
+    #[test]
+    fn a_value_type_is_one_the_xmp_specification_or_its_own_schema_defines() {
+        let own = ["Machine".to_owned()];
+        for admitted in [
+            "Text",
+            " Integer ",
+            "Lang Alt",
+            "Bag ProperName",
+            "Seq ResourceEvent",
+            "Alt Thumbnail",
+            "Open Choice of Integer",
+            "Closed Choice of Text",
+            "Bag Open Choice of Text",
+            "Closed Choice",
+            "Machine",
+            "Seq Machine",
+        ] {
+            assert!(value_type_is_defined(admitted, &own), "{admitted}");
+        }
+        for named in [
+            "mailaddress",
+            "machine",
+            "text",
+            "Open Choice of Dimensions",
+            "Bag",
+            "",
+        ] {
+            assert!(!value_type_is_defined(named, &own), "{named}");
+        }
+    }
+
+    /// The row reports a property typed by a name nothing defines, and a field likewise, and
+    /// nothing in the fixture's own description, whose `Serial` is `Text` (ADR 4918).
+    #[test]
+    fn an_undefined_value_type_is_named_where_it_is_stated() {
+        let clean = document(&schema_packet("ex", "http://example.test/ns/", DESCRIPTION));
+        assert_eq!(found(extension_property_value_types_are_defined, &clean), 0);
+        let undefined = DESCRIPTION.replacen(">Text<", ">mailaddress<", 1);
+        assert_ne!(
+            undefined, DESCRIPTION,
+            "the fixture states Text as an element's text"
+        );
+        let file = document(&schema_packet("ex", "http://example.test/ns/", &undefined));
+        assert_eq!(found(extension_property_value_types_are_defined, &file), 1);
+        assert_eq!(
+            incomplete_schema_descriptions(
+                schema_packet("ex", "http://example.test/ns/", &undefined).as_bytes()
+            ),
+            Some(vec![0]),
+            "the description is the converter's to cut"
+        );
     }
 
     /// The table is sorted and free of repeats, which is what makes a lookup in it answerable.

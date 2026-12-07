@@ -19,6 +19,10 @@
 # transfer-function sites keep keep-everything's answer, because a transfer function decides what
 # a screen shows and no shipped profile authorises its removal (doc/adr/1964).
 
+# The loss `unmapped-structure-type` (ADR 4815) is not answered here, so it stays refused: this
+# profile's losses are each stated on the appended page, and that page lists no entry for this one
+# yet, so the key would have to be `discard`, which takes it unstated (ADR 4919).
+
 [profile]
 name = "no-data-loss"
 sentence = "No information is lost: it is kept, moved or written out on an appended page; a presentation loss is discarded and stated."

@@ -32,6 +32,10 @@
 # The three transfer-function sites keep keep-everything's answer, because a transfer function
 # decides what a screen shows and no shipped profile authorises its removal (doc/adr/1964).
 
+# The loss `unmapped-structure-type` (ADR 4815) is not answered here, so it stays refused: this
+# profile states every loss it takes on the appended page, and that page lists no entry for this
+# one yet; `append-statement` is refused when a profile is read, not taken unstated (ADR 4919).
+
 [profile]
 name = "state-every-loss"
 sentence = "Convert whatever the window can show: keep what can be kept, and state every loss taken on an appended page."

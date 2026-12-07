@@ -474,6 +474,13 @@ impl Rewriter<'_> {
                 .is_some_and(|sites| sites.at.contains(&id))
             && out.remove("Encoding").is_some()
         {
+            // The map the removal leaves the font owing, where it owes one (`doc/adr/4917`).
+            if let Some((at, _)) = self
+                .symbolic_encodings
+                .and_then(|sites| sites.to_unicode.get(&id))
+            {
+                out.insert(Name::new(&b"ToUnicode"[..]), Object::Reference(*at));
+            }
             count(applied, Rewrite::SymbolicTrueTypeEncodingRemoved);
             changed = true;
         }

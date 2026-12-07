@@ -1641,7 +1641,7 @@ impl Prepared {
             let symbolic_encodings =
                 asked(wanted(Rewrite::SymbolicTrueTypeEncodingRemoved), || {
                     let survey = survey.ok_or(Because::NotBuiltYet(NOT_ASKED_FOR))?;
-                    sites::symbolic_truetype_encodings(document, input, survey)
+                    sites::symbolic_truetype_encodings(document, input, survey, &mut spare)
                 });
             let standard_encodings = asked(wanted(Rewrite::StandardTrueTypeEncoding), || {
                 let survey = survey.ok_or(Because::NotBuiltYet(NOT_ASKED_FOR))?;
@@ -2443,6 +2443,12 @@ impl Prepared {
         }
         if let Ok(maps) = &self.to_unicode {
             for (id, object) in &maps.written {
+                out.insert(*id, object.clone());
+            }
+        }
+        // The maps a symbolic font's removed encoding is restated as (`doc/adr/4917`).
+        if let Ok(sites) = &self.owed.symbolic_encodings {
+            for (id, object) in sites.to_unicode.values() {
                 out.insert(*id, object.clone());
             }
         }

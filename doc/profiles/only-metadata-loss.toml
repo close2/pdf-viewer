@@ -11,6 +11,9 @@
 # indexing built on the producer's metadata, may show less than the source did. Nothing on any
 # page changes.
 
+# The loss `unmapped-structure-type` (ADR 4815) is a structure loss, not a metadata one, so it stays
+# refused (ADR 4919).
+
 [profile]
 name = "only-metadata-loss"
 sentence = "Metadata may be lost. Nothing else may be."

@@ -41,6 +41,12 @@ recovered-structure = "discard"
 # PDF/A-2b and every PDF/A-4 flavour; Level A and Level U keep the refusal whatever this says
 # (doc/questions/A1011, ADR 3509). It is no site's key: the condition is the document's tree.
 tagging-of-preserved-marks = "discard"
+# A PDF 2.0 element no mapping brings to a type ISO 32000-1 defines is kept with its /S and /NS
+# when the file is written at PDF/A-2, the loss `unmapped-structure-type` (ADR 4815): what goes is
+# a PDF 1.7 reader's reading of the element's type, which no window shows of a page. This profile
+# discards what the window would not have shown, so it takes the loss, named per type in the report
+# and xmpMM:History; level A refuses it whatever this says (ADR 4919).
+unmapped-structure-type = "discard"
 
 # ---------------------------------------------------------------------------------------------
 # Attachments. Paper carries none. Note that the answer is still `preserve` wherever preserving is

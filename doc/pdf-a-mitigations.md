@@ -2141,8 +2141,10 @@ ISO 19005-2 6.2.11.6, ISO 19005-4 6.2.10.6 · all six · **built in session 962*
   the glyph every shown code reaches (ADR 0965). A font whose program the file does not carry, or
   whose shown strings outran the survey's budget, is refused instead — unless no content stream
   shows a code in it (a form's `/DR` face nobody typed in), where there is nothing to compare and
-  the entry goes without a program (ADR 4854). The *per code used* half of
-  this entry turned out to be load-bearing rather than a convenience: over all 256 codes,
+  the entry goes without a program (ADR 4854); at levels A and U, where that entry was what
+  exempted the font from section 6.2.11.7.2's `/ToUnicode`, the map is written from the encoding
+  removed, which no referenced code can contradict because none is referenced (ADR 4917). The
+  *per code used* half of this entry turned out to be load-bearing rather than a convenience: over all 256 codes,
   `StandardEncoding` and `WinAnsiEncoding` reach different glyphs at 80 of them in a full Latin
   face, so a proof over the whole domain would never once have fired.
 - **By target** — none.

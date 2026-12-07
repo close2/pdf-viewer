@@ -17,6 +17,9 @@
 # NOT-YET-IN-FORMAT. The short way is one defaulting rule, not a new mechanism: take the first
 # listed mechanism the target admits.
 
+# The loss `unmapped-structure-type` (ADR 4815) is not answered: a PDF 1.7 reader's reading of an
+# element's type is not kept anywhere by taking it, and this profile never discards (ADR 4919).
+
 [profile]
 name = "keep-everything"
 sentence = "Keep it in place, else keep it somewhere, else derive it, else stop. Never discard."
