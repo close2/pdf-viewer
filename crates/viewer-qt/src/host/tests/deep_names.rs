@@ -184,7 +184,10 @@ fn high_water_kib() -> usize {
 /// 256 MiB. Run alone in a child, whose high-water mark is this test's (review 2498's harness C8).
 #[test]
 fn a_deep_chains_bottom_control_sends_its_link() {
-    let bounds = hostile_shapes::Bounds::new(std::time::Duration::from_secs(4), usize::MAX);
+    // The high-water mark below is the claim: the bottom field's name as text is 256 MiB, past it at
+    // once. Processor time is only a guard against a hang, since a loaded machine stretches it (ADR
+    // 4990).
+    let bounds = hostile_shapes::Bounds::new(std::time::Duration::from_secs(30), usize::MAX);
     let outcome = hostile_shapes::in_a_child(bounds, || {
         let mut host = described(LEVELS);
         let before = high_water_kib();
