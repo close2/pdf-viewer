@@ -15,6 +15,8 @@
 
 use std::fmt::Write as _;
 
+use crate::capabilities::{FRAMEWORK, InputBin};
+
 /// Table 147's `/Duplex`: "The paper handling option that shall be used when printing the PDF file
 /// from the print dialogue."
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,7 +30,7 @@ pub enum Duplex {
 }
 
 /// The settings a job carries to the printer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Ticket {
     /// Table 147's `/NumCopies`, or the reader's own count; `None` leaves the printer's default.
     pub copies: Option<u32>,
@@ -44,12 +46,10 @@ pub struct Ticket {
     pub tray: Option<Tray>,
 }
 
-/// An input bin by the Print Schema's `JobInputBin` options, the five it names for every printer.
-///
-/// A printer's own bins ("Tray 2") are named only in its `PrintCapabilities`, in its own
-/// namespace, which this tree does not read; these five are the ones a ticket can state without
-/// it (ADR 4870).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// An input bin: one of the five options the Print Schema's `JobInputBin` names for every
+/// printer, which a ticket can state without reading the queue (ADR 4870), or one the queue's own
+/// `PrintCapabilities` offers ([`crate::capabilities`], ADR 4949).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Tray {
     /// `psk:AutoSelect`: "Device will automatically choose best option based on configuration" —
     /// with each sheet's own `PageMediaSize`, the bin that holds the paper the sheet asks for,
@@ -63,18 +63,31 @@ pub enum Tray {
     Tractor,
     /// `psk:AutoSheetFeeder`: an inkjet printer's sheet feeder.
     SheetFeeder,
+    /// A bin the queue's `PrintCapabilities` offers, stated under the feature that offers it: a
+    /// driver's own ("Tray 2"), or one of the five above where the queue was read for it.
+    Offered(InputBin),
 }
 
 impl Tray {
-    /// The Print Schema option that names it.
+    /// The Print Schema keyword of one of the five, without its prefix (`Cassette`); `None` for a
+    /// bin the queue offered, which is named in its own namespace.
     #[must_use]
-    pub fn keyword(self) -> &'static str {
+    pub fn keyword(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::Auto => "AutoSelect",
+            Self::Manual => "Manual",
+            Self::Cassette => "Cassette",
+            Self::Tractor => "Tractor",
+            Self::SheetFeeder => "AutoSheetFeeder",
+            Self::Offered(_) => return None,
+        })
+    }
+
+    /// The feature the ticket states it under, and the namespace its option is in.
+    fn feature(&self) -> (&'static str, &str) {
         match self {
-            Self::Auto => "psk:AutoSelect",
-            Self::Manual => "psk:Manual",
-            Self::Cassette => "psk:Cassette",
-            Self::Tractor => "psk:Tractor",
-            Self::SheetFeeder => "psk:AutoSheetFeeder",
+            Self::Offered(bin) => (bin.feature.keyword(), bin.namespace.as_str()),
+            _ => ("psk:JobInputBin", KEYWORDS),
         }
     }
 }
@@ -185,18 +198,40 @@ impl Paper {
     }
 }
 
-const FRAMEWORK: &str =
-    "http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework";
-const KEYWORDS: &str = "http://schemas.microsoft.com/windows/2003/08/printing/printschemakeywords";
+/// The Print Schema keywords' namespace, bound to `psk` in every ticket this tree writes.
+pub(crate) const KEYWORDS: &str =
+    "http://schemas.microsoft.com/windows/2003/08/printing/printschemakeywords";
+
+/// The prefix a ticket binds a queue's own bin namespace to ([`Tray::Offered`]): one the ticket
+/// uses for nothing else.
+const OFFERED: &str = "qbin";
 
 /// A Print Schema `PrintTicket` document's opening, up to its first setting.
 fn opening() -> String {
+    opening_binding(None)
+}
+
+/// [`opening`], with `offered` bound to [`OFFERED`] where it is given. The binding is made on the
+/// root, where a capabilities document makes its own (the framework's sample documents declare
+/// every namespace there), so that a consumer that resolves a name only against the root's
+/// declarations reads it too.
+fn opening_binding(offered: Option<&str>) -> String {
+    let binding = offered.map_or_else(String::new, |namespace| {
+        format!(" xmlns:{OFFERED}=\"{}\"", escaped(namespace))
+    });
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
          <psf:PrintTicket xmlns:psf=\"{FRAMEWORK}\" xmlns:psk=\"{KEYWORDS}\" \
          xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" \
-         xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\" version=\"1\">"
+         xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\"{binding} version=\"1\">"
     )
+}
+
+/// `text` as an attribute value between double quotes.
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('"', "&quot;")
 }
 
 /// A `PrintTicket` that states no setting: the empty ticket section 17.1 attaches to a part for
@@ -267,7 +302,12 @@ impl Ticket {
     /// The ticket as a Print Schema `PrintTicket` document.
     #[must_use]
     pub fn markup(&self) -> String {
-        let mut out = opening();
+        let offered = self
+            .tray
+            .as_ref()
+            .map(|tray| tray.feature().1)
+            .filter(|namespace| *namespace != KEYWORDS);
+        let mut out = opening_binding(offered);
         if let Some(copies) = self.copies {
             // Writing to a `String` cannot fail.
             let _ = write!(
@@ -307,11 +347,21 @@ impl Ticket {
                  <psf:Option name=\"{option}\"/></psf:Feature>"
             );
         }
-        if let Some(tray) = self.tray {
+        if let Some(tray) = &self.tray {
+            let (feature, namespace) = tray.feature();
+            let prefix = if namespace == KEYWORDS {
+                "psk"
+            } else {
+                OFFERED
+            };
+            let option = match tray {
+                Tray::Offered(bin) => bin.name.as_str(),
+                keyword => keyword.keyword().unwrap_or_default(),
+            };
             let _ = write!(
                 out,
-                "<psf:Feature name=\"psk:JobInputBin\"><psf:Option name=\"{}\"/></psf:Feature>",
-                tray.keyword()
+                "<psf:Feature name=\"{feature}\"><psf:Option name=\"{prefix}:{option}\"/>\
+                 </psf:Feature>"
             );
         }
         out.push_str("</psf:PrintTicket>");
@@ -356,6 +406,52 @@ mod tests {
             "{collated}"
         );
         assert!(!silent.contains("psf:Feature"), "{silent}");
+    }
+
+    /// A queue's own bin is stated under the feature its `PrintCapabilities` offers it under, its
+    /// namespace bound on the root (ADR 4949); one of the schema's own keeps `psk`.
+    #[test]
+    fn an_offered_bin_is_stated_in_its_own_namespace_under_its_own_feature() {
+        let bin = InputBin {
+            feature: crate::capabilities::BinFeature::Page,
+            namespace: "http://schemas.example.com/printing/contoso?a&b".to_owned(),
+            name: "Tray2".to_owned(),
+            written: "ns0000:Tray2".to_owned(),
+            display_name: Some("Tray 2".to_owned()),
+        };
+        let ticket = Ticket {
+            tray: Some(Tray::Offered(bin.clone())),
+            ..Ticket::default()
+        }
+        .markup();
+        assert!(
+            ticket.contains(" xmlns:qbin=\"http://schemas.example.com/printing/contoso?a&amp;b\" "),
+            "{ticket}"
+        );
+        assert!(
+            ticket.contains(
+                "<psf:Feature name=\"psk:PageInputBin\"><psf:Option name=\"qbin:Tray2\"/>"
+            ),
+            "{ticket}"
+        );
+        let keyword = Ticket {
+            tray: Some(Tray::Offered(InputBin {
+                feature: crate::capabilities::BinFeature::Job,
+                namespace: KEYWORDS.to_owned(),
+                name: "Cassette".to_owned(),
+                written: "psk:Cassette".to_owned(),
+                ..bin
+            })),
+            ..Ticket::default()
+        }
+        .markup();
+        assert!(!keyword.contains("xmlns:qbin"), "{keyword}");
+        assert!(
+            keyword.contains(
+                "<psf:Feature name=\"psk:JobInputBin\"><psf:Option name=\"psk:Cassette\"/>"
+            ),
+            "{keyword}"
+        );
     }
 
     /// ECMA-388 section 15.1.7's output-ready profile, named by its part.

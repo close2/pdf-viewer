@@ -289,7 +289,7 @@ pub unsafe extern "C" fn quorra_print_job_set_tray(
         }
         Ok(Some(word)) => match print_windows::job::tray_named(&word) {
             Some(tray) => {
-                job.set_tray(Some(tray));
+                job.set_tray(Some(print_windows::job::TrayAsked::Keyword(tray)));
                 Status::Ok.code()
             }
             None => Status::OutOfRange.code(),

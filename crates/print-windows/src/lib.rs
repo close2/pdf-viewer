@@ -73,6 +73,9 @@ pub enum Error {
         /// The system's message for it.
         message: String,
     },
+    /// The queue's `PrintCapabilities` was read and is not a document this tree reads.
+    #[error(transparent)]
+    Capabilities(#[from] print_job::capabilities::CapabilitiesError),
 }
 
 /// What a queue's own `DEVMODE` states (RFC 0017 section 4.3: the last of a silent job's three
@@ -185,6 +188,26 @@ pub fn queue_defaults(printer: &str) -> Result<QueueDefaults, Error> {
     #[cfg(windows)]
     {
         abi::queue_defaults(printer)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = printer;
+        Err(Error::NotWindows)
+    }
+}
+
+/// The input bins the queue's `PrintCapabilities` offers (`PTGetPrintCapabilities`, ADR 4949),
+/// each a choice of the Print Schema's `JobInputBin`, `DocumentInputBin` or `PageInputBin`.
+///
+/// # Errors
+///
+/// [`Error::NotWindows`] off Windows; [`Error::Call`] where the provider cannot be opened or
+/// answers nothing; [`Error::Capabilities`] where its answer is not a capabilities document.
+pub fn input_bins(printer: &str) -> Result<Vec<print_job::capabilities::InputBin>, Error> {
+    #[cfg(windows)]
+    {
+        let document = abi::print_capabilities(printer)?;
+        Ok(print_job::capabilities::input_bins(&document)?)
     }
     #[cfg(not(windows))]
     {

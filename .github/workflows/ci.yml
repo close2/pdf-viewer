@@ -712,7 +712,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build quorra-print and the check
-        run: cargo build --release -p print-windows --bin quorra-print --example print_fixtures --example printed_check --example glyph_run_probe --example printed_colour --example printed_rules
+        run: cargo build --release -p print-windows --bin quorra-print --example print_fixtures --example printed_check --example printed_sheet --example glyph_run_probe --example printed_colour --example printed_rules
 
       # The library a C program links: `viewer_ffi.dll` and its import library.
       - name: Build the C ABI's library
@@ -802,7 +802,8 @@ jobs:
           # so the printed page is the original's and `printed_check` reads it whole. `--n-up 2`
           # puts the two-sizes document's Letter page and its turned page into the two cells of one
           # Letter sheet, with JobCollateAllDocuments: the spooler must take the job and the driver
-          # write the sheet.
+          # write the sheet, and `printed_sheet` reads the sheet back cell by cell against each page
+          # drawn by the oracle at the cell and scale the arrangement states (ADR 4950).
           foreach ($run in @(@{ name = 'paper-auto'; options = @('--paper=auto', '--collate') }, @{ name = 'two-up'; options = @('--paper', 'Letter', '--n-up', '2', '--scale', 'fit', '--collate') })) {
             $out = Join-Path $work "$($run.name).printed.pdf"
             $printer = "Quorra print check $($run.name)"
@@ -823,7 +824,19 @@ jobs:
               & "$bin/examples/printed_check.exe" (Join-Path $work 'filled-form.pdf') $out
               if ($LASTEXITCODE -ne 0) { throw "--paper=auto did not print the form as it is" }
             }
+            if ($run.name -eq 'two-up') {
+              & "$bin/examples/printed_sheet.exe" (Join-Path $work 'two-sizes.pdf') $out Letter 2 fit
+              if ($LASTEXITCODE -ne 0) { throw "--n-up 2 did not put each page in its cell at its scale" }
+            }
           }
+          # A tray of the queue's own (ADR 4949) is read from its PrintCapabilities, even for a dry
+          # run: a name it does not offer is status 2, naming every bin it does offer — which is
+          # what this runner's "Microsoft Print To PDF" offers, printed here for the record.
+          $said = (& "$bin/quorra-print.exe" --printer 'Quorra print check two-up' --tray 'No such tray' --dry-run (Join-Path $work 'tray.xps') (Join-Path $work 'filled-form.pdf')) -join "`n"
+          $trayStatus = $LASTEXITCODE
+          Write-Output $said
+          if ($trayStatus -ne 2) { throw "--tray with a name the queue does not offer exited $trayStatus, not 2" }
+          if ($said -notmatch 'offers no tray named "No such tray"') { throw "the refusal did not name the trays offered: $said" }
           # A later phase's option says so rather than doing something else (ADR 4527). `--choose`
           # is built now and would open the system's dialog on this runner, so `--raster` stands in.
           & "$bin/quorra-print.exe" --raster (Join-Path $work 'filled-form.pdf')

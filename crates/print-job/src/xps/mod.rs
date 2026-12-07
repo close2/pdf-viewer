@@ -4,7 +4,7 @@ pub mod classify;
 mod figures;
 mod font;
 mod gradient;
-mod markup;
+pub(crate) mod markup;
 mod mesh;
 mod names;
 pub mod native;

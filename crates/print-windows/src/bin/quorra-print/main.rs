@@ -128,7 +128,7 @@ fn job(
     job.set_pages(options.pages.clone());
     job.set_paper(options.paper);
     job.set_paper_by_page(options.paper_by_page);
-    job.set_tray(options.tray);
+    job.set_tray(options.tray.clone());
     job.set_collate(options.collate.then_some(true));
     job.set_scaling(options.scaling);
     job.set_pages_per_sheet(options.per_sheet);

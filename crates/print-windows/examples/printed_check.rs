@@ -31,30 +31,19 @@
 )]
 
 use pdf_render::Rasterizer as _;
+// The bands a printed page is held to, which a printed n-up sheet's cells are held to as well
+// (ADR 4950).
+use print_job::check::sheet::{INK_KEPT, INK_LEVELS, SIMILAR};
 use render_cpu::CpuRasterizer;
 use viewer_core::{
     Answer, Command, DocumentId, Event, PrintPage, Printing, Query, Rendered, Sheet, Viewer,
 };
-
-/// The overall structural similarity a printed page must reach. A bound chosen as evidence, not
-/// derived: the page was drawn by Windows' XPS consumer and its PDF driver, then by this tree, and
-/// ADR 4428 makes a disagreement a question about the consumer (ADR 4528 point 3).
-const SIMILAR: f64 = 0.9;
 
 /// How far, in eight-bit levels, a printed marked fill's centre may be from the original's in
 /// any channel. Evidence, not derived, as [`SIMILAR`] is: under `--native-colour` the colour was
 /// converted by the consumer's colour management from the document's own profile, which this tree
 /// does not control (ADR 4626).
 const COLOUR_BOUND: u8 = 8;
-
-/// How far below paper, in eight-bit levels in some channel, a pixel is to count as inked, and the
-/// share of the original's inked pixels a page printed with a `TEXT` line must ink too. Evidence,
-/// not derived, as [`SIMILAR`] is: a line that printed nowhere moves a whole page's similarity by
-/// less than its bound — a gradient brush placed in the wrong space printed a pattern-filled line
-/// transparent and passed it (ADR 4840) — while a line printed in place inks nearly every pixel the
-/// original does, its anti-aliased edge aside.
-const INK_LEVELS: u8 = 32;
-const INK_KEPT: f64 = 0.5;
 
 /// What one document gives the check: its first page under the print intent at 72 dpi, its page
 /// count, and its first page's text.

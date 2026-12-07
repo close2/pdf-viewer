@@ -256,7 +256,7 @@ struct Settings {
     scaling: Option<Scaling>,
     per_sheet: PagesPerSheet,
     collate: Option<bool>,
-    tray: Option<Tray>,
+    tray: Option<TrayAsked>,
     paper_by_page: bool,
 }
 
@@ -375,9 +375,12 @@ impl PrintJob {
         self.settings.collate = collate;
     }
 
-    /// The input bin (`--tray`, ADR 4870); the queue's where `None`. [`Tray::Auto`] chooses each
-    /// sheet's bin by its page's size, so it sets each page's paper from the page as well.
-    pub fn set_tray(&mut self, tray: Option<Tray>) {
+    /// The input bin (`--tray`, ADRs 4870 and 4949); the queue's where `None`. [`Tray::Auto`]
+    /// chooses each sheet's bin by its page's size, so it sets each page's paper from the page as
+    /// well. A [`TrayAsked::Queue`] name is looked up in the queue's `PrintCapabilities` when the
+    /// job is prepared, and a name the queue does not offer stops the job with
+    /// [`Status::Usage`], naming the bins it does.
+    pub fn set_tray(&mut self, tray: Option<TrayAsked>) {
         self.settings.tray = tray;
     }
 
@@ -760,6 +763,37 @@ pub fn tray_named(word: &str) -> Option<Tray> {
         "sheet-feeder" => Tray::SheetFeeder,
         _ => return None,
     })
+}
+
+/// The input bin a person names (RFC 0017 section 4.2's `--tray NAME`, ADRs 4870 and 4949).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrayAsked {
+    /// One of the Print Schema's five by the word [`tray_named`] reads. A silent job checks it
+    /// against the queue's `PrintCapabilities` where it can read them, and states it under the
+    /// feature the queue offers it under.
+    Keyword(Tray),
+    /// A bin of the queue's own, by its display name or its option's name, looked up in the
+    /// queue's `PrintCapabilities` when the job is prepared.
+    Queue(String),
+}
+
+impl TrayAsked {
+    /// Whether it is `auto`: each sheet's bin by its page's size (ADR 4870).
+    #[must_use]
+    pub fn is_auto(&self) -> bool {
+        *self == Self::Keyword(Tray::Auto)
+    }
+}
+
+/// The bin `--tray` names: one of [`tray_named`]'s words, else, where it is not blank, a bin of the
+/// queue's own by that name (ADR 4949).
+#[must_use]
+pub fn tray_asked(word: &str) -> Option<TrayAsked> {
+    match tray_named(word) {
+        Some(tray) => Some(TrayAsked::Keyword(tray)),
+        None if word.trim().is_empty() => None,
+        None => Some(TrayAsked::Queue(word.trim().to_owned())),
+    }
 }
 
 /// Pages a sheet by the count RFC 0017 section 4.2's `--n-up` takes: 1, 2 or 4. The executable

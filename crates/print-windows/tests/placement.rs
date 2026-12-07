@@ -20,7 +20,7 @@ mod fixtures;
 use std::io::Read as _;
 
 use print_windows::Paper;
-use print_windows::job::{Output, PagesPerSheet, Prepared, PrintJob, Scaling, Tray};
+use print_windows::job::{Output, PagesPerSheet, Prepared, PrintJob, Scaling, Tray, TrayAsked};
 
 /// A4 in points.
 const A4: (f64, f64) = (595.275_590_6, 841.889_763_8);
@@ -135,7 +135,7 @@ fn two_pages_on_a4_are_one_sheet_each_scaled_into_its_cell_under_the_tickets_key
         job.set_scaling(Some(Scaling::FitToPage));
         job.set_pages_per_sheet(PagesPerSheet::Two);
         job.set_collate(Some(true));
-        job.set_tray(Some(Tray::Cassette));
+        job.set_tray(Some(TrayAsked::Keyword(Tray::Cassette)));
     });
     assert!(
         !items

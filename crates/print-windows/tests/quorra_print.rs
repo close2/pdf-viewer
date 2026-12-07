@@ -304,10 +304,28 @@ fn the_placement_options_take_their_words_and_refuse_others() {
     ]);
     assert_eq!(status, 0, "{report}{errors}");
     assert!(report.contains("pages a sheet: 4"), "{report}");
-    for (option, word) in [("--scale", "larger"), ("--n-up", "3"), ("--tray", "drawer")] {
+    for (option, word) in [("--scale", "larger"), ("--n-up", "3")] {
         let (status, _, errors) = run(&["--paper", "A4", option, word, "--dry-run", &out, &page]);
         assert_eq!(status, 2, "{option} {word}: {errors}");
     }
+}
+
+/// Any other `--tray` word is a tray of the queue's own (ADR 4949), read from the queue's
+/// `PrintCapabilities` even for a dry run, since that is the queue the package is meant for: off
+/// Windows there is none to read, which is status 7 and says so, and never the tray dropped.
+#[cfg(not(windows))]
+#[test]
+fn off_windows_a_queues_own_tray_is_status_7_and_says_why() {
+    let directory = scratch("own-tray");
+    let form = file(&directory, "form.pdf", &fixtures::filled_form());
+    let out = directory.join("form.xps").to_string_lossy().into_owned();
+    let (status, report, _) = run(&["--tray", "Tray 2", "--dry-run", &out, &form]);
+    assert_eq!(status, 7, "{report}");
+    assert!(
+        report.contains("--tray \"Tray 2\" is a printer's own tray")
+            && report.contains("this build has no Windows print system"),
+        "{report}"
+    );
 }
 
 #[test]

@@ -27,6 +27,8 @@ use pdf_render::{DisplayList, Raster, Rasterizer as _, TargetSpec};
 
 use crate::xps::ReadGlyph;
 
+pub mod sheet;
+
 /// The most a channel of the read-back may differ from the oracle's: one level, from section
 /// 15.2's eight-bit colour (see the module's comment).
 pub const LEVEL_BOUND: u8 = 1;

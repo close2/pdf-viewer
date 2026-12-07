@@ -132,22 +132,23 @@ fn every_unsafe_token_is_in_the_abi_and_is_one_of_four_forms() {
         pointer_types, 1,
         "`ask.rs` types the one function it looks up"
     );
-    // `mod.rs` 18: `EnumPrinters`, `GetDefaultPrinter`, the queue's reads (the queue, its
+    // `mod.rs` 20: `EnumPrinters`, `GetDefaultPrinter`, the queue's reads (the queue, its
     // `DEVMODE`, its names, its resolutions, its driver), the `DEVMODE` mirror's three, the driver's
     // validation, the apartment, the job, its pages, its ticket, the target's types, the memory
-    // stream, and the string helper. `dialog.rs` 9: the window station, the apartment, the seeded dialog, the seeded
+    // stream, the string helper, and the capabilities' apartment and read (ADR 4949). `dialog.rs` 9: the window station, the apartment, the seeded dialog, the seeded
     // `DEVMODE`, the two global-block helpers, the owner window, the dialog and its answer.
     // `ask.rs` 3: the lookup, `TaskDialog` and, for a process with no manifest, `MessageBoxW`. `status.rs` 5: the
     // record, connecting, disconnecting, following and `GetJob`.
     assert_eq!(
-        signatures, 35,
+        signatures, 37,
         "one unsafe fn per Windows call group and helper"
     );
-    // `printers`, `default_printer`, `queue_defaults`, `spool`, `dialog::choose` and `ask::ask`:
-    // the crate's six ways in; and the status sink's `PackageStatusUpdated`, which Windows calls.
+    // `printers`, `default_printer`, `queue_defaults`, `print_capabilities`, `spool`,
+    // `dialog::choose` and `ask::ask`: the crate's seven ways in; and the status sink's
+    // `PackageStatusUpdated`, which Windows calls.
     assert_eq!(
-        blocks, 7,
-        "one block in each of the six safe functions and the sink's method"
+        blocks, 8,
+        "one block in each of the seven safe functions and the sink's method"
     );
 }
 

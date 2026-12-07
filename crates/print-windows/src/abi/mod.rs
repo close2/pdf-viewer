@@ -40,7 +40,8 @@ use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::HGLOBAL;
 use windows::Win32::Graphics::Gdi::{DEVMODEA, DEVMODEW, DM_IN_BUFFER, DM_OUT_BUFFER};
 use windows::Win32::Graphics::Printing::PrintTicket::{
-    PTCloseProvider, PTConvertDevModeToPrintTicket, PTOpenProvider, kPTJobScope,
+    PTCloseProvider, PTConvertDevModeToPrintTicket, PTGetPrintCapabilities, PTOpenProvider,
+    kPTJobScope,
 };
 use windows::Win32::Graphics::Printing::{
     ClosePrinter, DRIVER_INFO_8W, DocumentPropertiesW, EnumPrintersW, GetDefaultPrinterW,
@@ -343,6 +344,59 @@ pub(crate) fn spool(job: &Job<'_>) -> Result<Spooled, Error> {
     // the streams it hands Windows are filled from slices that outlive the calls that read them,
     // and a `DEVMODE` is copied into a buffer aligned for one before it is converted.
     unsafe { spool_in_apartment(job) }
+}
+
+/// The queue's `PrintCapabilities` document, as the print ticket provider writes it for the
+/// queue's default ticket (ADR 4949).
+pub(crate) fn print_capabilities(printer: &str) -> Result<String, Error> {
+    // SAFETY: `capabilities_in_apartment` leaves the apartment only when its own `CoInitializeEx`
+    // succeeded and after the provider is closed and the stream read, so the stream is released
+    // inside the apartment it was made in; the provider handle is closed on every path that opened
+    // it, and the stream is read into a buffer whose length is the count `Read` is given.
+    unsafe { capabilities_in_apartment(printer) }
+}
+
+/// `CoInitializeEx` for the multithreaded apartment, the capabilities, then `CoUninitialize`.
+unsafe fn capabilities_in_apartment(printer: &str) -> Result<String, Error> {
+    CoInitializeEx(None, COINIT_MULTITHREADED)
+        .ok()
+        .map_err(failed("CoInitializeEx"))?;
+    let read = read_capabilities(printer);
+    CoUninitialize();
+    read
+}
+
+/// `PTGetPrintCapabilities` with no ticket of the job's — the provider then answers for the
+/// queue's own default ticket — into a memory stream, read back whole.
+unsafe fn read_capabilities(printer: &str) -> Result<String, Error> {
+    let stream =
+        CreateStreamOnHGlobal(HGLOBAL::default(), true).map_err(failed("CreateStreamOnHGlobal"))?;
+    let provider = PTOpenProvider(&HSTRING::from(printer), 1).map_err(failed("PTOpenProvider"))?;
+    let written = PTGetPrintCapabilities(provider, None::<&IStream>, &stream, None)
+        .map_err(failed("PTGetPrintCapabilities"));
+    let closed = PTCloseProvider(provider).map_err(failed("PTCloseProvider"));
+    written?;
+    closed?;
+    stream
+        .Seek(0, STREAM_SEEK_SET, None)
+        .map_err(failed("IStream::Seek"))?;
+    let mut bytes = Vec::new();
+    let mut piece = vec![0_u8; 1 << 16];
+    loop {
+        let mut read = 0_u32;
+        let length = u32::try_from(piece.len()).unwrap_or(u32::MAX);
+        stream
+            .Read(piece.as_mut_ptr().cast(), length, Some(&raw mut read))
+            .ok()
+            .map_err(failed("IStream::Read"))?;
+        let read = usize::try_from(read).unwrap_or(usize::MAX).min(piece.len());
+        if read == 0 {
+            break;
+        }
+        bytes.extend_from_slice(piece.get(..read).unwrap_or_default());
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| refused("PTGetPrintCapabilities", "a document that is not UTF-8"))
 }
 
 /// `CoInitializeEx` for the multithreaded apartment, the job, then `CoUninitialize`.

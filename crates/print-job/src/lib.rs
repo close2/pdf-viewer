@@ -26,6 +26,7 @@
 //! as itself ([`xps::passthrough`], ADR 4493).
 #![forbid(unsafe_code)]
 
+pub mod capabilities;
 pub mod check;
 mod image;
 pub mod job;

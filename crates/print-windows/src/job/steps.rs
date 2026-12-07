@@ -12,6 +12,7 @@ use std::num::NonZeroU64;
 
 use pdf_model::restriction::Operation;
 use pdf_render::Rasterizer as _;
+use print_job::capabilities::{self, InputBin};
 use print_job::job::{Decision, Level, Loss, Mode};
 use print_job::ticket::Tray;
 use render_cpu::CpuRasterizer;
@@ -21,7 +22,7 @@ use viewer_core::{
 };
 
 use super::arrange::{self, SheetPaper};
-use super::{Output, Question, Restriction, Settings, Status, Stop, Treatment};
+use super::{Output, Question, Restriction, Settings, Status, Stop, TrayAsked, Treatment};
 use crate::devmode::{Devmode, PaperSize, Seed, fallback_dpi};
 use crate::dialog::{Answer as DialogAnswer, chosen_ranges, offered_ranges};
 use crate::settings::{Chosen, Source, answered, choose as chosen_from};
@@ -159,6 +160,16 @@ pub(super) fn choose(
     document: &Opened,
     record: &mut Record,
 ) -> Result<Plan, Stop> {
+    if let Some(TrayAsked::Queue(name)) = &settings.tray {
+        return Err(stop(
+            Status::Usage,
+            format!(
+                "--tray {name:?} names a printer's own tray, which a silent job states in its \
+                 ticket; under --choose the dialog's DEVMODE is the ticket, and the dialog's own \
+                 paper source chooses the tray"
+            ),
+        ));
+    }
     let Some(destination) = destination(settings, record)? else {
         return Err(stop(
             Status::Usage,
@@ -188,17 +199,15 @@ pub(super) fn prepare(
         preferences,
         page_count,
     } = document;
-    if settings.paper.is_some() && (settings.paper_by_page || settings.tray == Some(Tray::Auto)) {
+    if settings.paper.is_some() && (settings.paper_by_page || asks_auto(settings)) {
         return Err(stop(
             Status::Usage,
             "each page's paper from the page and one named paper contradict each other",
         ));
     }
-    let plan = if let Some(plan) = plan {
-        plan
-    } else {
-        let destination = destination(settings, record)?;
-        silent_plan(settings, &preferences, destination.as_ref(), record)
+    let plan = match plan {
+        Some(plan) => plan,
+        None => silent(settings, &preferences, record)?,
     };
     let selected = selected_pages(plan.ranges.value.as_deref(), page_count);
     if selected.is_empty() {
@@ -261,7 +270,7 @@ pub(super) fn prepare(
         collate: plan.collate.value,
         tray: plan.tray.value,
     };
-    let (package, written_losses) = package(&pages, &sheets, ticket, settings, record)?;
+    let (package, written_losses) = package(&pages, &sheets, &ticket, settings, record)?;
     let mut losses = losses_of(&pages);
     losses.extend(written_losses);
     let question = decide(losses, &asked, settings.level, mode, record)?;
@@ -415,7 +424,11 @@ fn say_plan(plan: &Plan, selected: usize, page_count: usize, record: &mut Record
             worded(&plan.by_page),
             plan.by_page.from,
         ),
-        setting("tray", worded(&plan.tray), plan.tray.from),
+        setting(
+            "tray",
+            plan.tray.value.as_ref().map(tray_words),
+            plan.tray.from,
+        ),
     ] {
         record.say(line);
     }
@@ -441,15 +454,7 @@ fn destination(settings: &Settings, record: &mut Record) -> Result<Option<Destin
     if settings.output == Output::Package {
         return Ok(None);
     }
-    let printer = crate::printers()
-        .and_then(|known| {
-            let default = if settings.printer.is_none() {
-                crate::default_printer()?
-            } else {
-                None
-            };
-            crate::choose_printer(settings.printer.as_deref(), &known, default)
-        })
+    let printer = named_printer(settings)
         .map_err(|error| stop(Status::Unsent, format!("not spooled: {error}")))?;
     record.say(format!(
         "printer: {printer} ({})",
@@ -474,6 +479,115 @@ fn destination(settings: &Settings, record: &mut Record) -> Result<Option<Destin
         }
     };
     Ok(Some(Destination { printer, queue }))
+}
+
+/// The queue `--printer` names, else the default.
+fn named_printer(settings: &Settings) -> Result<String, crate::Error> {
+    crate::printers().and_then(|known| {
+        let default = if settings.printer.is_none() {
+            crate::default_printer()?
+        } else {
+            None
+        };
+        crate::choose_printer(settings.printer.as_deref(), &known, default)
+    })
+}
+
+/// Whether the reader asked for `--tray auto`.
+fn asks_auto(settings: &Settings) -> bool {
+    settings.tray.as_ref().is_some_and(TrayAsked::is_auto)
+}
+
+/// The reader's tray where it is one of the schema's five; a queue's own is looked up later
+/// ([`offered_tray`]).
+fn asked_keyword(settings: &Settings) -> Option<Tray> {
+    match &settings.tray {
+        Some(TrayAsked::Keyword(tray)) => Some(tray.clone()),
+        Some(TrayAsked::Queue(_)) | None => None,
+    }
+}
+
+/// A silent job's tray against the queue's `PrintCapabilities` (ADR 4949).
+///
+/// A name of the queue's own is looked up there — for a package the caller takes, in the queue
+/// `--printer` names or the default, which is where the package is meant to go — and stated
+/// under the feature that offers it; a name it does not offer stops the job naming every bin it
+/// does, so a tray is never dropped by a driver that did not know it. One of the schema's five,
+/// sent to a queue, is checked the same way where the queue's capabilities can be read, and stated
+/// as the queue offers it. `auto` is not looked up: `AutoSelect` is what a printer does where no
+/// bin is stated, so a queue that offers no bin by that name loses nothing by it.
+///
+/// `spooled` is whether the job goes to a queue; `bins` reads the bins of the queue it goes to, or
+/// is meant for.
+fn offered_tray(
+    settings: &Settings,
+    spooled: bool,
+    tray: Chosen<Tray>,
+    record: &mut Record,
+    bins: impl FnOnce() -> Result<Vec<InputBin>, crate::Error>,
+) -> Result<Chosen<Tray>, Stop> {
+    let offered = |bin: &InputBin, record: &mut Record| {
+        record.say(format!(
+            "the printer offers the tray {bin} under {}",
+            bin.feature.keyword()
+        ));
+        Chosen {
+            value: Some(Tray::Offered(bin.clone())),
+            from: Source::Option,
+        }
+    };
+    match &settings.tray {
+        None | Some(TrayAsked::Keyword(Tray::Auto)) => Ok(tray),
+        Some(TrayAsked::Keyword(keyword)) => {
+            if !spooled {
+                return Ok(tray);
+            }
+            let word = keyword.keyword().unwrap_or_default();
+            match bins() {
+                Ok(bins) => match capabilities::keyword_bin(&bins, word) {
+                    Some(bin) => Ok(offered(bin, record)),
+                    None => Err(stop(
+                        Status::Usage,
+                        capabilities::NotChosen::NotOffered {
+                            asked: format!("psk:{word}"),
+                            offered: capabilities::offered(&bins),
+                        }
+                        .to_string(),
+                    )),
+                },
+                Err(error) => {
+                    record.say(format!(
+                        "the queue's input bins were not read ({error}), so psk:{word} is stated \
+                         without them"
+                    ));
+                    Ok(tray)
+                }
+            }
+        }
+        Some(TrayAsked::Queue(name)) => {
+            let bins = bins().map_err(|error| {
+                stop(
+                    Status::Unsent,
+                    format!(
+                        "--tray {name:?} is a printer's own tray, named in its queue's \
+                         PrintCapabilities, which were not read: {error}"
+                    ),
+                )
+            })?;
+            capabilities::choose(&bins, name)
+                .map(|bin| offered(bin, record))
+                .map_err(|refused| stop(Status::Usage, refused.to_string()))
+        }
+    }
+}
+
+/// The tray as the report words it: one of the five by its name, a queue's by its label, its
+/// option and the feature that offers it.
+fn tray_words(tray: &Tray) -> String {
+    match tray {
+        Tray::Offered(bin) => format!("{bin} under {}", bin.feature.keyword()),
+        keyword => format!("{keyword:?}"),
+    }
 }
 
 /// A `DEVMODE`'s report line.
@@ -678,6 +792,24 @@ fn table_147(preferences: &pdf_model::viewer_preferences::ViewerPreferences) -> 
     }
 }
 
+/// A silent job's queue and settings, its tray looked up in the queue's capabilities where the
+/// reader named one ([`offered_tray`]).
+fn silent(
+    settings: &Settings,
+    preferences: &pdf_model::viewer_preferences::ViewerPreferences,
+    record: &mut Record,
+) -> Result<Plan, Stop> {
+    let destination = destination(settings, record)?;
+    let mut plan = silent_plan(settings, preferences, destination.as_ref(), record);
+    let printer = destination.map(|destination| destination.printer);
+    plan.tray = offered_tray(settings, printer.is_some(), plan.tray, record, || {
+        printer
+            .map_or_else(|| named_printer(settings), Ok)
+            .and_then(|printer| crate::input_bins(&printer))
+    })?;
+    Ok(plan)
+}
+
 /// A silent job's settings, RFC 0017 section 4.3's order: options, else Table 147, else the queue
 /// — except `/NumCopies`, which a silent job does not take (ADR 4546).
 fn silent_plan(
@@ -697,14 +829,14 @@ fn silent_plan(
     let queue = destination.and_then(|destination| destination.queue.as_ref());
     // §12.2 Table 147's `/PickTrayByPDFSize` presets the dialogue's box; a silent job has no
     // dialogue, so the entry is its default where the reader named neither a paper nor a tray.
-    let asked = settings.paper_by_page || settings.tray == Some(Tray::Auto);
+    let asked = settings.paper_by_page || asks_auto(settings);
     let named = settings.paper.is_some() || settings.tray.is_some();
     let by_page = chosen_from(
         asked.then_some(true),
         (!named && preferences.pick_tray_by_pdf_size == Some(true)).then_some(true),
     );
     let tray = chosen_from(
-        settings.tray,
+        asked_keyword(settings),
         (by_page.value == Some(true)).then_some(Tray::Auto),
     );
     Plan {
@@ -808,10 +940,10 @@ fn ask_the_dialog(
         // The dialog has no box `/PickTrayByPDFSize` presets, so only the reader's own option
         // takes each page's paper from the page; the dialog's paper is otherwise the person's.
         by_page: chosen_from(
-            (settings.paper_by_page || settings.tray == Some(Tray::Auto)).then_some(true),
+            (settings.paper_by_page || asks_auto(settings)).then_some(true),
             None,
         ),
-        tray: chosen_from(settings.tray, None),
+        tray: chosen_from(asked_keyword(settings), None),
         queue_paper: stated.paper,
         dpi: resolution(
             settings.dpi,
@@ -841,7 +973,7 @@ fn resolution(
 fn package(
     pages: &[Box<PrintPage>],
     sheets: &[print_job::xps::SheetToWrite],
-    ticket: print_job::ticket::Ticket,
+    ticket: &print_job::ticket::Ticket,
     settings: &Settings,
     record: &mut Record,
 ) -> Result<(Vec<u8>, Vec<Loss>), Stop> {
@@ -866,7 +998,7 @@ fn package(
     let written = print_job::xps::write_sheets(
         &to_write,
         sheets,
-        &ticket,
+        ticket,
         &print_job::xps::Options {
             jpeg_passthrough: settings.jpeg_passthrough,
             native_colour: settings.native_colour,
@@ -1312,6 +1444,134 @@ mod tests {
     }
 
     /// A viewer holding `bytes` with print at the reader's `ask`.
+    /// A queue's capabilities as the Print Schema's framework writes them, with the schema's
+    /// `Manual` and a driver's own `ns0000:Tray2` under `JobInputBin` (`print_job::capabilities`'
+    /// sample is the fuller one).
+    const TRAYS: &str = "<psf:PrintCapabilities \
+        xmlns:psf=\"http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework\" \
+        xmlns:psk=\"http://schemas.microsoft.com/windows/2003/08/printing/printschemakeywords\" \
+        xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" \
+        xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\" \
+        xmlns:ns0000=\"http://schemas.example.com/printing/contoso\" version=\"1\">\
+        <psf:Feature name=\"psk:JobInputBin\"><psf:Option name=\"psk:Manual\"/>\
+        <psf:Option name=\"ns0000:Tray2\"><psf:Property name=\"psk:DisplayName\">\
+        <psf:Value xsi:type=\"xsd:string\">Tray 2</psf:Value></psf:Property></psf:Option>\
+        </psf:Feature></psf:PrintCapabilities>";
+
+    fn asked(tray: TrayAsked) -> Settings {
+        Settings {
+            tray: Some(tray),
+            ..Settings::default()
+        }
+    }
+
+    fn queue() -> Result<Vec<InputBin>, crate::Error> {
+        Ok(capabilities::input_bins(TRAYS)?)
+    }
+
+    fn unasked() -> Chosen<Tray> {
+        chosen_from(None, None)
+    }
+
+    /// ADR 4949: a tray of the queue's own is the bin its capabilities offer under that label,
+    /// stated in the ticket under the feature that offers it, and the report says which.
+    #[test]
+    fn a_queues_own_tray_by_its_label_is_the_bin_it_offers() {
+        let mut record = Record::new();
+        let chosen = offered_tray(
+            &asked(TrayAsked::Queue("tray 2".to_owned())),
+            true,
+            unasked(),
+            &mut record,
+            queue,
+        )
+        .unwrap_or_else(|stop| panic!("{}", stop.why));
+        let Some(Tray::Offered(bin)) = &chosen.value else {
+            panic!("{chosen:?}");
+        };
+        assert_eq!((bin.name.as_str(), chosen.from), ("Tray2", Source::Option));
+        assert_eq!(
+            tray_words(chosen.value.as_ref().unwrap_or(&Tray::Auto)),
+            "\"Tray 2\" (ns0000:Tray2) under psk:JobInputBin"
+        );
+        assert!(
+            record
+                .lines
+                .iter()
+                .any(|line| line.contains("offers the tray \"Tray 2\"")),
+            "{:?}",
+            record.lines
+        );
+    }
+
+    /// A name the queue does not offer stops the job, status 2, naming every bin it does; one of
+    /// the schema's five it does not offer the same, sent to a queue.
+    #[test]
+    fn a_tray_the_queue_does_not_offer_is_refused_naming_those_it_does() {
+        for tray in [
+            TrayAsked::Queue("Tray 9".to_owned()),
+            TrayAsked::Keyword(Tray::Cassette),
+        ] {
+            let stopped = offered_tray(
+                &asked(tray.clone()),
+                true,
+                unasked(),
+                &mut Record::new(),
+                queue,
+            )
+            .expect_err("not offered");
+            assert_eq!(stopped.status, Status::Usage, "{tray:?}");
+            assert!(
+                stopped
+                    .why
+                    .ends_with("it offers psk:Manual, \"Tray 2\" (ns0000:Tray2)"),
+                "{}",
+                stopped.why
+            );
+        }
+    }
+
+    /// One of the five the queue offers is stated as it offers it; `auto` and a package the caller
+    /// takes read nothing; a queue's own tray whose queue cannot be read is status 7.
+    #[test]
+    fn the_schemas_own_trays_are_checked_only_where_a_queue_is_read() {
+        let manual = offered_tray(
+            &asked(TrayAsked::Keyword(Tray::Manual)),
+            true,
+            unasked(),
+            &mut Record::new(),
+            queue,
+        )
+        .unwrap_or_else(|stop| panic!("{}", stop.why));
+        assert!(matches!(&manual.value, Some(Tray::Offered(bin)) if bin.is_keyword("Manual")));
+        let unread = || -> Result<Vec<InputBin>, crate::Error> { panic!("nothing is read") };
+        for (tray, spooled) in [
+            (TrayAsked::Keyword(Tray::Auto), true),
+            (TrayAsked::Keyword(Tray::Cassette), false),
+        ] {
+            let given = chosen_from(asked_keyword(&asked(tray.clone())), None);
+            let kept = offered_tray(
+                &asked(tray),
+                spooled,
+                given.clone(),
+                &mut Record::new(),
+                unread,
+            )
+            .unwrap_or_else(|stop| panic!("{}", stop.why));
+            assert_eq!(kept, given);
+        }
+        let stopped = offered_tray(
+            &asked(TrayAsked::Queue("Tray 2".to_owned())),
+            false,
+            unasked(),
+            &mut Record::new(),
+            || Err(crate::Error::NotWindows),
+        )
+        .expect_err("no queue was read");
+        assert_eq!(stopped.status, Status::Unsent);
+        assert!(stopped.why.contains("PrintCapabilities"), "{}", stopped.why);
+    }
+
     fn asking_viewer(bytes: Vec<u8>) -> Viewer {
         let mut viewer = Viewer::new(800, 800, 1.0);
         let policy = RestrictionPolicy::default()

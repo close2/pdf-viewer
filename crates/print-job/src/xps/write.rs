@@ -541,7 +541,7 @@ pub fn write_sheets(
         parts.extend(page_parts(number, markup, &relationships));
     }
     document.push_str("</FixedDocument>");
-    let mut package = sequence_parts(*ticket, document, &page_tickets);
+    let mut package = sequence_parts(ticket, document, &page_tickets);
     package.extend(parts);
     let samples_encoded = images.samples_encoded;
     package.extend(images.entries());
@@ -561,7 +561,11 @@ pub fn write_sheets(
 /// The parts before the pages: content types, the package's relationships, the job's ticket, the
 /// sequence's relationships, the sequence, the empty ticket, the document's relationships, and the
 /// fixed document.
-fn sequence_parts(ticket: Ticket, document: String, page_tickets: &[String]) -> Vec<(Entry, bool)> {
+fn sequence_parts(
+    ticket: &Ticket,
+    document: String,
+    page_tickets: &[String],
+) -> Vec<(Entry, bool)> {
     let sequence = format!(
         "<FixedDocumentSequence xmlns=\"{}\"><DocumentReference Source=\"{}\"/>\
          </FixedDocumentSequence>",

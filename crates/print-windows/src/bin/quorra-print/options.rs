@@ -4,8 +4,8 @@ use std::num::NonZeroU64;
 use std::time::Duration;
 
 use print_windows::job::{
-    DPI_RANGE, Level, PagesPerSheet, Scaling, Tray, page_ranges, pages_per_sheet, paper_named,
-    scaling_named, spool_size, tray_named,
+    DPI_RANGE, Level, PagesPerSheet, Scaling, TrayAsked, page_ranges, pages_per_sheet, paper_named,
+    scaling_named, spool_size, tray_asked,
 };
 use print_windows::wait::DEFAULT_CEILING;
 use print_windows::{Duplex, Paper};
@@ -13,7 +13,7 @@ use print_windows::{Duplex, Paper};
 /// The usage line, printed for `--help` and after a usage error.
 pub(crate) const USAGE: &str = "usage: quorra-print [--printer NAME] [--choose] [--copies N] \
      [--collate] [--duplex none|long|short] [--pages 1-3,7] \
-     [--paper A3|A4|A5|Letter|Legal|Tabloid|auto] [--tray auto|manual|cassette|tractor|sheet-feeder] \
+     [--paper A3|A4|A5|Letter|Legal|Tabloid|auto] [--tray auto|manual|cassette|tractor|sheet-feeder|NAME] \
      [--scale fit|actual|shrink] [--n-up 1|2|4] \
      [--dpi N] [--jpeg-passthrough] [--native-colour] [--restrictions off|warn|ask|on] [--wait[=SECONDS]] \
      [--max-spool SIZE] [--no-fallback] [--password-stdin] [--dry-run OUT] [--report text|json] \
@@ -42,8 +42,8 @@ pub(crate) struct Options {
     pub(crate) paper_by_page: bool,
     /// `--collate` (ADR 4870).
     pub(crate) collate: bool,
-    /// `--tray` (ADR 4870).
-    pub(crate) tray: Option<Tray>,
+    /// `--tray`: one of the five (ADR 4870), or a tray of the queue's own (ADR 4949).
+    pub(crate) tray: Option<TrayAsked>,
     /// `--scale` (ADR 4869).
     pub(crate) scaling: Option<Scaling>,
     /// `--n-up` (ADR 4869).
@@ -205,7 +205,7 @@ fn consistent(options: Options) -> Result<Options, Refusal> {
     // `--paper=auto` and `--tray auto` both give each page paper of its own size (§12.2 Table
     // 147's `/PickTrayByPDFSize`), which one named paper contradicts, and which leaves no one
     // paper for `--n-up` to divide.
-    let by_page = options.paper_by_page || options.tray == Some(Tray::Auto);
+    let by_page = options.paper_by_page || options.tray.as_ref().is_some_and(TrayAsked::is_auto);
     if by_page && options.paper.is_some() {
         return Err(Refusal::Usage(
             "--paper=auto and --tray auto take each page's paper from the page, so they take no \
@@ -239,7 +239,7 @@ fn placement(name: &str, value: &str, options: &mut Options) -> Result<bool, Ref
     let bad = || Refusal::Usage(format!("{name} does not take {value:?}"));
     match name {
         "--paper" if value.eq_ignore_ascii_case("auto") => options.paper_by_page = true,
-        "--tray" => options.tray = Some(tray_named(value).ok_or_else(bad)?),
+        "--tray" => options.tray = Some(tray_asked(value).ok_or_else(bad)?),
         "--scale" => options.scaling = Some(scaling_named(value).ok_or_else(bad)?),
         "--n-up" => {
             options.per_sheet = value
@@ -294,6 +294,7 @@ fn flag(name: &str, inline: Option<&str>, options: &mut Options) -> Result<bool,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use print_windows::job::Tray;
 
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_owned).collect()
@@ -371,7 +372,13 @@ mod tests {
         assert_eq!(options.scaling, Some(Scaling::FitToPage));
         assert_eq!(options.per_sheet, PagesPerSheet::Four);
         assert!(options.collate);
-        assert_eq!(options.tray, Some(Tray::Cassette));
+        assert_eq!(options.tray, Some(TrayAsked::Keyword(Tray::Cassette)));
+        // A word that is not one of the five is a tray of the queue's own, looked up when the job
+        // is prepared (ADR 4949), so the line reads.
+        let Ok(own) = parse(&words("--tray=Tray2 a.pdf")) else {
+            unreachable!("the line is well formed")
+        };
+        assert_eq!(own.tray, Some(TrayAsked::Queue("Tray2".to_owned())));
         let Ok(auto) = parse(&words("--paper auto a.pdf")) else {
             unreachable!("the line is well formed")
         };
@@ -382,7 +389,6 @@ mod tests {
             "--tray auto --n-up 2 a.pdf",
             "--n-up 3 a.pdf",
             "--scale half a.pdf",
-            "--tray drawer a.pdf",
         ] {
             assert!(
                 matches!(parse(&words(line)), Err(Refusal::Usage(_))),
