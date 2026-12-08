@@ -935,6 +935,11 @@ fn what_the_window_owed(said: &str) {
         "print: printing, over 5 page(s)",
         "window print: act Nothing, 5 page(s), degraded 0; finished again: there is nothing to \
          answer with; a script answer nobody asked for: there is nothing to answer with",
+        // Control + Shift + P's record states the three entries; the typing language is answered
+        // with the other two and read back, a tag of the wrong shape is said and changes none of
+        // them, and a null tag is refused by status (ADRs 4191, 4991, 5039).
+        "window preferences: act Nothing; stated \"Ada|64|de-AT\"; a tag of the wrong shape: \"",
+        "\", then \"Ada|64|de-AT\"; no tag: a required pointer argument was null",
         // The levels a host states, by word and by number, read as every window reads them; the
         // refusal is `--links=`' own sentence, and the form's submission is refused under them
         // where the default level asked (ADR 2120).

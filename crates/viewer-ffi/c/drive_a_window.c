@@ -89,6 +89,9 @@ struct seen {
     bool print_degraded;
     bool print_held;
     uint32_t print_scaling;
+    /* The preferences records and the last one's text: its entries a line feed apart. */
+    int preferences;
+    char preferences_text[256];
     char title[256];
     char said[512];
     char question[512];
@@ -200,6 +203,10 @@ static int act_on_what_is_owed(quorra_window *window, struct seen *seen)
                 quorra_owed_free(owed);
                 return 0;
             }
+            break;
+        case QUORRA_OWED_PREFERENCES:
+            seen->preferences += 1;
+            snprintf(seen->preferences_text, sizeof seen->preferences_text, "%s", text);
             break;
         case QUORRA_OWED_SCRIPT: {
             uint32_t asked = 0;
@@ -957,8 +964,53 @@ static int the_requests(const char *path)
            "nobody asked for: %s\n",
            quorra_act_name(act), seen.print_pages, seen.print_degraded ? 1 : 0,
            quorra_status_message(finished), quorra_status_message(unasked));
+    /* Control + Shift + P: the preferences dialogue, owed as one record of its three entries.
+     * The third, the language the reader types in, is answered with the other two and read back
+     * from the next record; a tag of the wrong shape is said and changes none of the three
+     * (ADRs 4191, 4991, 5039). */
+    uint32_t asked = QUORRA_ACT_NOTHING;
+    char stated[256] = {0};
+    if (!check("quorra_window_press",
+               quorra_window_press(window, QUORRA_KEY_P, true, true, &asked, &by))
+        || !act_on_what_is_owed(window, &seen) || seen.preferences != 1
+        || !check("quorra_window_preferences_typing",
+                  quorra_window_preferences_typing(window, "Ada", "64", "de-AT"))
+        || !act_on_what_is_owed(window, &seen)
+        || !check("quorra_window_press",
+                  quorra_window_press(window, QUORRA_KEY_P, true, true, &asked, &by))
+        || !act_on_what_is_owed(window, &seen) || seen.preferences != 2) {
+        fprintf(stderr, "the preferences: %d record(s)\n", seen.preferences);
+        quorra_window_free(window);
+        return 0;
+    }
+    snprintf(stated, sizeof stated, "%s", seen.preferences_text);
+    seen.said[0] = '\0';
+    if (!check("quorra_window_preferences_typing",
+               quorra_window_preferences_typing(window, "Grace", "8", "de AT"))
+        || !act_on_what_is_owed(window, &seen)
+        || !check("quorra_window_press",
+                  quorra_window_press(window, QUORRA_KEY_P, true, true, &asked, &by))
+        || !act_on_what_is_owed(window, &seen) || seen.preferences != 3) {
+        fprintf(stderr, "the preferences again: %d record(s)\n", seen.preferences);
+        quorra_window_free(window);
+        return 0;
+    }
+    int32_t no_typing = quorra_window_preferences_typing(window, "Ada", "64", NULL);
+    for (char *at = stated; *at != '\0'; ++at) {
+        *at = *at == '\n' ? '|' : *at;
+    }
+    for (char *at = seen.preferences_text; *at != '\0'; ++at) {
+        *at = *at == '\n' ? '|' : *at;
+    }
+    printf("window preferences: act %s; stated \"%s\"; a tag of the wrong shape: \"%s\", then "
+           "\"%s\"; no tag: %s\n",
+           quorra_act_name(asked), stated, seen.said, seen.preferences_text,
+           quorra_status_message(no_typing));
     quorra_window_free(window);
     return twice == QUORRA_NO_ANSWER && finished == QUORRA_NO_ANSWER && unasked == QUORRA_NO_ANSWER
+           && strcmp(stated, "Ada|64|de-AT") == 0
+           && strcmp(seen.preferences_text, "Ada|64|de-AT") == 0
+           && no_typing == QUORRA_NULL_ARGUMENT
            && targets == 6 && act == QUORRA_ACT_NOTHING;
 }
 

@@ -2272,7 +2272,11 @@ typedef struct quorra_owed quorra_owed;
                                      * URI, for the platform's opener; quorra_window_open_failed
                                      * where not opened (ADRs 3217, 3280) */
 #define QUORRA_OWED_PREFERENCES 20u /* quorra_owed_text: the annotation author, a line feed, the
-                                     * memo budget in MiB; quorra_window_preferences (ADR 4191) */
+                                     * memo budget in MiB, a line feed, the typing language's
+                                     * BCP 47 tag (empty for none);
+                                     * quorra_window_preferences_typing, or
+                                     * quorra_window_preferences for the first two (ADRs 4191,
+                                     * 4991, 5039) */
 #define QUORRA_OWED_FRESH_COPY 21u /* quorra_owed_text: the default answer's label, a line feed,
                                    * the revision 6 answer's label, a line feed, the chooser's
                                    * words; quorra_window_fresh_copy and
@@ -2482,6 +2486,13 @@ int32_t quorra_window_archive(quorra_window *window, int32_t target, int32_t pro
  * none) and the memo budget in whole MiB (0 for none). Both reach every open document and every
  * later one; a budget that is not a number is said and changes neither. */
 int32_t quorra_window_preferences(quorra_window *window, const char *author, const char *memo);
+/* The answer to a QUORRA_OWED_PREFERENCES whose dialogue holds the record's third entry too: the
+ * language the reader types in, a BCP 47 tag or empty for none, read as --typing-language's word
+ * is, so a tag overrides what the platform says. Every save states it on the element a typed note
+ * is filed under. A tag of the wrong shape, like a budget that is not a number, is said and
+ * changes none of the three (ADRs 4991, 5039). */
+int32_t quorra_window_preferences_typing(quorra_window *window, const char *author,
+                                         const char *memo, const char *typing);
 /* The default answer to a QUORRA_OWED_FRESH_COPY: the whole copy the refused save offered, under
  * the document's own handler, is written beside the document (ADR 4219). The other answer is the
  * copy at revision 6 under the user and owner passwords typed for it, each typed twice and the

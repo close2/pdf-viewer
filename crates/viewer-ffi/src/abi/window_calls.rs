@@ -934,6 +934,39 @@ pub unsafe extern "C" fn quorra_window_preferences(
     }
 }
 
+/// The answer to a `PREFERENCES` record from a dialogue that holds its third entry as well:
+/// `author` and `memo` as [`quorra_window_preferences`] takes them, and `typing` the language the
+/// reader types in — a BCP 47 tag, empty for none — read by the command line's own parser, so a tag
+/// overrides the platform's reading as `--typing-language` does, and every later save states it on
+/// the element it files a typed note under. A tag of the wrong shape is said and changes none of
+/// the three, as a budget that is not a number is (ADRs 4991, 5039).
+///
+/// **This takes no struct by value**, so [`crate::abi::layouts::QUORRA_ABI_VERSION`] does not move.
+///
+/// # Safety
+///
+/// See the module documentation. `author`, `memo` and `typing` are NUL-terminated UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_window_preferences_typing(
+    window: *mut Window,
+    author: *const c_char,
+    memo: *const c_char,
+    typing: *const c_char,
+) -> c_int {
+    let Some(window) = window.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    match (owned_text(author), owned_text(memo), owned_text(typing)) {
+        (Ok(Some(author)), Ok(Some(memo)), Ok(Some(typing))) => {
+            use viewer_host::native_window::NativeWindow;
+            window.preferences_chosen_with_typing(&author, &memo, &typing);
+            Status::Ok.code()
+        }
+        (Err(()), _, _) | (_, Err(()), _) | (_, _, Err(())) => Status::NotUtf8.code(),
+        _ => Status::NullArgument.code(),
+    }
+}
+
 /// The answer "Save a copy" to a `FRESH_COPY` record: the core writes the whole copy encrypted
 /// afresh that the refused save offered, and the window writes it beside the document and says
 /// where (ADR 4219). A chooser declined or closed calls nothing.

@@ -2143,7 +2143,12 @@ ISO 19005-2 6.2.11.6, ISO 19005-4 6.2.10.6 · all six · **built in session 962*
   shows a code in it (a form's `/DR` face nobody typed in), where there is nothing to compare and
   the entry goes without a program (ADR 4854); at levels A and U, where that entry was what
   exempted the font from section 6.2.11.7.2's `/ToUnicode`, the map is written from the encoding
-  removed, which no referenced code can contradict because none is referenced (ADR 4917). The
+  removed, which no referenced code can contradict because none is referenced (ADR 4917). A shown
+  font whose removal ends that exemption — by this rewrite, or by the restatement of its program's
+  `cmap` that makes it symbolic (ADR 2520) — is given the map the same encoding states by §9.10.2's
+  second method, the reading the source's text was already taken by, over every code it shows; a
+  shown code whose name resolves to no character leaves the map unwritten and the output's own check
+  refusing (ADR 5038). The
   *per code used* half of this entry turned out to be load-bearing rather than a convenience: over all 256 codes,
   `StandardEncoding` and `WinAnsiEncoding` reach different glyphs at 80 of them in a full Latin
   face, so a proof over the whole domain would never once have fired.

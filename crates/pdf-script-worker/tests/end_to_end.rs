@@ -576,6 +576,12 @@ fn a_script_nested_past_the_parsers_depth_is_contained() {
 /// A run the engine's own budgets stop answers inside the deadline, so the deadline kills only what
 /// those budgets cannot see. Ten runs, each stopped by its wall or step budget, the slowest printed
 /// for the record ADR 1609 quotes.
+///
+/// **Inside the deadline is the deadline's own verdict**: a run it ends is a death, and its report
+/// names the deadline rather than the engine's stop. The time this test reads around `run` is not
+/// that verdict — the first run's includes spawning the worker, which no deadline covers, and on a
+/// loaded processor it passed the deadline while no run was killed — so it is printed and not
+/// asserted (ADR 5037).
 #[test]
 fn a_run_the_engines_budgets_stop_answers_inside_the_deadline() {
     let worker = ScriptWorker::with_program(WORKER);
@@ -598,7 +604,7 @@ fn a_run_the_engines_budgets_stop_answers_inside_the_deadline() {
         slowest.as_millis()
     );
     assert!(worker.deaths().is_empty(), "{:?}", worker.deaths());
-    assert!(slowest < DEADLINE, "{slowest:?}");
+    assert_eq!(worker.spawns(), 1, "no run was killed and respawned for");
 }
 
 /// A validation that asks the person is held in its worker, the commit's view state carries on

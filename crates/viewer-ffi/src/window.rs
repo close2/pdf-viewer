@@ -54,6 +54,8 @@ mod picture_tests;
 mod pictures;
 mod placement;
 #[cfg(test)]
+mod preferences_tests;
+#[cfg(test)]
 mod print_losses_tests;
 mod repainted;
 mod restrictions;
@@ -1270,11 +1272,18 @@ impl NativeWindow for Window {
     /// Held, and owed as one record on the target and the profile it starts on; the lists are
     /// `quorra_archive_target`'s and `quorra_archive_profile`'s, which are the chooser's own
     /// (ADRs 1966, 2121).
-    /// The caller's dialogue, as a record: the two entries' text, a line feed between them,
-    /// answered by `quorra_window_preferences` (ADR 4191).
+    /// The caller's dialogue, as a record: the three entries' text — the author, the memo budget
+    /// and the language the reader types in — a line feed between each, answered by
+    /// `quorra_window_preferences_typing`, or by `quorra_window_preferences` where the caller's
+    /// dialogue holds the first two alone (ADRs 4191, 4991, 5039).
     fn offer_preferences(&mut self) {
         let preferences = &self.state().preferences;
-        let words = format!("{}\n{}", preferences.author_text(), preferences.memo_text());
+        let words = format!(
+            "{}\n{}\n{}",
+            preferences.author_text(),
+            preferences.memo_text(),
+            preferences.typing_text()
+        );
         self.owing.owe(Owed::Preferences(words));
     }
 

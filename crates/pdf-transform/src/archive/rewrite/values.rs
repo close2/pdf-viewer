@@ -516,6 +516,7 @@ impl Rewriter<'_> {
                 Name::new(&b"FontDescriptor"[..]),
                 Object::Reference(*descriptor),
             );
+            self.restated_font_map(id, out);
             if self.wants(Rewrite::TrueTypeCmapRestated) {
                 count(applied, Rewrite::TrueTypeCmapRestated);
             }
@@ -607,6 +608,17 @@ impl Rewriter<'_> {
             }
         }
         changed
+    }
+
+    /// The `/ToUnicode` a font whose program's `cmap` is restated owes once its `/Encoding` is
+    /// removed, where it owes one (`doc/adr/5038`).
+    fn restated_font_map(&self, id: ObjectId, out: &mut Dictionary) {
+        if let Some(map) = self
+            .cmap_restated
+            .and_then(|restated| restated.to_unicode.get(&id))
+        {
+            out.insert(Name::new(&b"ToUnicode"[..]), Object::Reference(*map));
+        }
     }
 
     /// A `Type0` font that showed CID 0 sends that code to a fresh CID through its embedded

@@ -860,3 +860,103 @@ fn a_symbolic_truetype_font_no_operator_shows_loses_its_encoding_without_a_progr
     assert_eq!(map.char_for(0x41_u32), Some('A'));
     assert_eq!(map.char_for(0x80_u32), Some('\u{20AC}'));
 }
+
+/// The font the page of [`a_page_in_a_truetype_font`] shows `AB` in, reached by the name the
+/// page's resources give it: a conversion that writes a new object numbers the output afresh.
+fn the_page_font(document: &Document) -> Dictionary {
+    let dict = |object: Object| object.as_dict().cloned().expect("a dictionary");
+    let catalog = document.catalog().expect("the catalog");
+    let pages = dict(document.get_key(&catalog, "Pages"));
+    let kids = document.get_key(&pages, "Kids");
+    let first = kids
+        .as_array()
+        .and_then(|kids| kids.first().cloned())
+        .expect("one page");
+    let page = dict(document.resolve(&first));
+    let resources = dict(document.get_key(&page, "Resources"));
+    let fonts = dict(document.get_key(&resources, "Font"));
+    dict(document.get_key(&fonts, "F1"))
+}
+
+/// The output at level U of a source whose shown TrueType font is exempt from ISO 19005-2
+/// section 6.2.11.7.2's `/ToUnicode` through its encoding, which the conversion removes; held to
+/// the level, written for veraPDF as `name`, and its font's map read back.
+fn converted_at_level_u(source: &[u8], name: &str) -> (super::Report, Dictionary, Document) {
+    let held = holds(source, Target::Two(Level::U));
+    assert!(
+        held.failures()
+            .all(|failed| failed.id != "fonts/to-unicode-present"),
+        "the source is exempt: {}",
+        held.render()
+    );
+    let (report, output) = convert(source, Target::Two(Level::U), Authorisations::default());
+    let output = output.unwrap_or_else(|| {
+        panic!(
+            "{:?}\n{:?}\n{:?}",
+            conversion(&report).achieved,
+            report.refused,
+            report.warnings
+        )
+    });
+    let checked = holds(&output, Target::Two(Level::U));
+    assert_eq!(checked.verdict(), Verdict::Conforms, "{}", checked.render());
+    if let Some(directory) = std::env::var_os("PDF_ARCHIVE_ARTIFACTS") {
+        let path = std::path::Path::new(&directory).join(name);
+        std::fs::write(path, &output).expect("the artifact is written");
+    }
+    let document = Document::open_with_limits(output, Limits::DEFAULT).expect("output");
+    let font = the_page_font(&document);
+    (report, font, document)
+}
+
+#[test]
+fn a_shown_font_made_symbolic_takes_the_map_its_removed_encoding_states() {
+    // A non-symbolic TrueType font is exempt from ISO 19005-2 section 6.2.11.7.2's `/ToUnicode`
+    // (the clause's TrueType exemption). Its `Differences` array needs the Microsoft Unicode
+    // subtable its program does not carry (ISO 19005-2 section 6.2.11.6), so the restatement
+    // makes it the symbolic font ISO 32000-2 §9.6.5.4 describes and removes its `/Encoding`, and
+    // at level U it owes the map the exemption excused. The map is the one the source's encoding
+    // states by §9.10.2's second method (ADR 5038): its `Differences` name 0x41 `A` and 0x42 `B`,
+    // over no base encoding, which the names the reader selects the glyphs by are read from.
+    let source = a_page_in_a_truetype_font(
+        "32",
+        "/Encoding << /Type /Encoding /Differences [65 /A /B] >>",
+        &liberation_without_a_unicode_subtable(),
+        (65, 66),
+    );
+    let (report, font, document) = converted_at_level_u(&source, "made-symbolic-shown-2u.pdf");
+    assert!(matches!(
+        decision(&report, NEEDS_UNICODE),
+        Decision::Stated {
+            rewrite: Rewrite::TrueTypeCmapRestated,
+            ..
+        }
+    ));
+    assert!(font.get("Encoding").is_none(), "{font:?}");
+    let map = pdf_font::to_unicode(&document, &font);
+    assert_eq!(map.char_for(0x41_u32), Some('A'));
+    assert_eq!(map.char_for(0x42_u32), Some('B'));
+}
+
+#[test]
+fn a_shown_symbolic_font_losing_its_encoding_takes_the_map_the_encoding_states() {
+    // A symbolic TrueType font stating `/WinAnsiEncoding`, which ISO 19005-2 section 6.2.11.6
+    // does not admit, is exempt from section 6.2.11.7.2's `/ToUnicode` by that same encoding. Its
+    // codes are shown, so the removal is proved by the glyph comparison (ADR 4854), and at level
+    // U the font then owes the map the encoding stated: 0x41 `A`, 0x42 `B` (Annex D.2; ADR 5038).
+    let source = a_page_in_a_truetype_font(
+        "4",
+        "/Encoding /WinAnsiEncoding",
+        &liberation_without_a_unicode_subtable(),
+        (65, 66),
+    );
+    let (report, font, document) = converted_at_level_u(&source, "symbolic-shown-2u.pdf");
+    assert_eq!(
+        decision(&report, STATES_AN_ENCODING),
+        Decision::Mechanical(Rewrite::SymbolicTrueTypeEncodingRemoved)
+    );
+    assert!(font.get("Encoding").is_none(), "{font:?}");
+    let map = pdf_font::to_unicode(&document, &font);
+    assert_eq!(map.char_for(0x41_u32), Some('A'));
+    assert_eq!(map.char_for(0x42_u32), Some('B'));
+}

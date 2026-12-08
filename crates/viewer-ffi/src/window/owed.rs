@@ -83,8 +83,9 @@ pub enum OwedKind {
     /// 3280).
     OpenUri = 19,
     /// The preferences dialogue: `quorra_owed_text` is the annotation author's entry, a line
-    /// feed, and the memo budget's in mebibytes, and `quorra_window_preferences` is the answer
-    /// (ADR 4191).
+    /// feed, the memo budget's in mebibytes, a line feed, and the language the reader types in —
+    /// a BCP 47 tag, empty for none — and `quorra_window_preferences_typing` is the answer, or
+    /// `quorra_window_preferences` for a dialogue of the first two entries (ADRs 4191, 4991, 5039).
     Preferences = 20,
     /// The save chooser a refused update offers: `quorra_owed_text` is the default answer's
     /// label, a line feed, the revision 6 answer's label, a line feed, and what it says — the

@@ -201,18 +201,22 @@ internal sealed class WindowDialogs
                 answer = (open, _) => open.PrintFinished();
                 break;
             case Native.QUORRA_OWED_PREFERENCES:
-                int split = record.Text.IndexOf('\n');
-                string authorText = split < 0 ? record.Text : record.Text[..split];
-                string memoText = split < 0 ? string.Empty : record.Text[(split + 1)..];
+                // ADRs 4191 and 5039: the author, the memo budget and the language the reader
+                // types in, a line feed between each, answered together.
+                string[] entries = record.Text.Split('\n', 3);
+                string authorText = entries[0];
+                string memoText = entries.Length > 1 ? entries[1] : string.Empty;
+                string typingText = entries.Length > 2 ? entries[2] : string.Empty;
                 var authorBox = new TextBox { Header = "Your name on the annotations you add (empty for none)", Text = authorText };
                 var memoBox = new TextBox { Header = "Decoded images each document may keep, in MiB (0 for none)", Text = memoText,
                     InputScope = new InputScope { Names = { new InputScopeName(InputScopeNameValue.Number) } } };
+                var typingBox = new TextBox { Header = "The language you type in, as a language tag such as en-GB (empty for none)", Text = typingText };
                 card.Title = "Preferences";
-                card.Content = Stack(authorBox, memoBox);
+                card.Content = Stack(authorBox, memoBox, typingBox);
                 card.PrimaryButtonText = "Set";
                 answer = (open, result) =>
                 {
-                    if (result == ContentDialogResult.Primary) open.Preferences(authorBox.Text, memoBox.Text);
+                    if (result == ContentDialogResult.Primary) open.Preferences(authorBox.Text, memoBox.Text, typingBox.Text);
                 };
                 break;
             case Native.QUORRA_OWED_FRESH_COPY:

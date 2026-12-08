@@ -425,6 +425,49 @@ pub(super) fn from_stated_encoding(
     (!mapping.is_empty()).then_some(mapping)
 }
 
+/// The `/ToUnicode` map a **shown** simple font's removed encoding states, or `None` where it
+/// would leave a shown code unmapped.
+///
+/// **What it is for** (ADR 5038): a route that removes a TrueType font's `/Encoding` — the
+/// symbolic font's removal (ADR 4854) or the restatement that makes a font symbolic (ADR 2520) —
+/// ends the exemption ISO 19005-2 section 6.2.11.7.2 granted it through that encoding, and the
+/// clause then asks a map of every code the file references. The source's text was read from its
+/// encoding by §9.10.2's second method, so the map that method derives carries that reading into
+/// the entry the clause asks for, and states nothing the source did not. The names are
+/// [`from_stated_encoding`]'s where the encoding names one of the three predefined bases, and
+/// otherwise the ones `font`, the source as this reader loads it, selects its glyphs by — the
+/// base a `/Differences` array without `/BaseEncoding` implies is the reader's to read (§9.6.5.4).
+///
+/// Unlike [`from_stated_encoding`]'s font no operator shows, these codes are referenced, so a map
+/// that left one out would say a shown mark means nothing: a shown code whose name resolves to no
+/// character returns `None`, and the output's own check keeps the refusal.
+pub(super) fn from_removed_encoding(
+    document: &Document,
+    dict: &Dictionary,
+    font: Option<&LoadedFont>,
+    shown: &BTreeSet<u8>,
+) -> Option<BTreeMap<u8, String>> {
+    let mapping = from_stated_encoding(document, dict).or_else(|| {
+        let font = font?;
+        let mapping: BTreeMap<u8, String> = (0..=u8::MAX)
+            .filter_map(|code| {
+                let name = font.selected_glyph_name(Code::single_byte(code))?;
+                if name.is_empty() || name == ".notdef" {
+                    return None;
+                }
+                let text = characters_for(name)?;
+                (!text.is_empty() && !text.chars().any(|character| UNUSABLE.contains(&character)))
+                    .then_some((code, text))
+            })
+            .collect();
+        (!mapping.is_empty()).then_some(mapping)
+    })?;
+    shown
+        .iter()
+        .all(|code| mapping.contains_key(code))
+        .then_some(mapping)
+}
+
 /// One `/ToUnicode` `CMap` stream, in the shape §9.10.3 requires of one.
 ///
 /// The clause states three differences from an ordinary `CMap` and this writes all three: a

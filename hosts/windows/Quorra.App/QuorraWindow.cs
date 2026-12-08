@@ -334,6 +334,10 @@ internal sealed unsafe partial class QuorraWindow : IDisposable
     internal void Preferences(string author, string memo) =>
         Library.Check("quorra_window_preferences", Native.quorra_window_preferences(handle, author, memo));
 
+    /// <summary>The answer to a PREFERENCES record whose dialogue holds its third entry too: the language the reader types in, a BCP 47 tag (empty for none); a tag of the wrong shape is said and changes none of the three (ADR 5039).</summary>
+    internal void Preferences(string author, string memo, string typing) =>
+        Library.Check("quorra_window_preferences_typing", Native.quorra_window_preferences_typing(handle, author, memo, typing));
+
     /// <summary>The default answer to a FRESH_COPY record: the copy under the document's own handler is written beside the document (ADR 4219).</summary>
     internal void FreshCopy() =>
         Library.Check("quorra_window_fresh_copy", Native.quorra_window_fresh_copy(handle));

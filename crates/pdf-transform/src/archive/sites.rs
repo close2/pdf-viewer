@@ -2055,6 +2055,20 @@ pub(super) fn symbolic_truetype_encodings(
         if selects_the_same_glyphs(&shown, complete, &before, &after) != Some(true) {
             return Err(Because::NotBuiltYet(TRUETYPE_ENCODING_NOT_PROVEN));
         }
+        // A shown font whose removal ends the exemption owes the map its encoding stated, over
+        // every code shown (ADR 5038); where that map would leave one out, none is written and the
+        // output's own check keeps the refusal.
+        if complete && forfeits_the_to_unicode_exemption(document, input, dict) {
+            let shown: BTreeSet<u8> = shown.iter().flatten().copied().collect();
+            if let Some(mapping) =
+                super::to_unicode::from_removed_encoding(document, dict, Some(&before), &shown)
+            {
+                let stream_at = spare
+                    .take(document)
+                    .ok_or(Because::NotBuiltYet(TRUETYPE_ENCODING_NOT_PROVEN))?;
+                to_unicode.insert(id, (stream_at, super::to_unicode::cmap_stream(&mapping)));
+            }
+        }
         at.insert(id);
     }
     Ok(Sites {
@@ -2071,9 +2085,10 @@ pub(super) fn symbolic_truetype_encodings(
 /// a font that uses `MacRomanEncoding`, `MacExpertEncoding` or `WinAnsiEncoding` — an exemption the
 /// font's `/Encoding` is what grants. Where the rule binds and the font states no `/ToUnicode`, the
 /// removal may end the exemption and the output fail a rule the source met: a font no operator
-/// shows is then given the map from the encoding removed (ADR 4917), and any other is answered by
-/// the glyph comparison alone (ADR 4854).
-fn forfeits_the_to_unicode_exemption(
+/// shows is then given the map from the encoding removed (ADR 4917), and a shown one the map that
+/// encoding states over the codes it shows (ADR 5038), as is a font the restatement of its
+/// program's `cmap` makes symbolic.
+pub(super) fn forfeits_the_to_unicode_exemption(
     document: &Document,
     input: &pdf_archive::Report,
     font: &Dictionary,
