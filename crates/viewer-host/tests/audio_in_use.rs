@@ -47,6 +47,9 @@
               sound of minutes, and its readings are printed"
 )]
 
+#[path = "../../../tools/conformance/test-support/runnable.rs"]
+mod runnable;
+
 use std::fmt::Write as _;
 use std::io::Read;
 use std::path::PathBuf;
@@ -193,7 +196,7 @@ impl Device {
             (Self::pipe(directory), None)
         };
         let wrapper = directory.join("quorra-sound");
-        std::fs::write(
+        runnable::write_runnable(
             &wrapper,
             format!(
                 "#!/bin/sh\nexec env HOME='{}' '{}' \"$@\"\n",
@@ -201,12 +204,7 @@ impl Device {
                 setup.helper.display()
             ),
         )
-        .expect("the helper's wrapper");
-        std::fs::set_permissions(
-            &wrapper,
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .expect("the wrapper made executable");
+        .expect("the helper's wrapper, runnable");
         let paced = !setup.loopback;
         let log = Arc::new(Mutex::new(DeviceLog::default()));
         let done = Arc::new(AtomicBool::new(false));

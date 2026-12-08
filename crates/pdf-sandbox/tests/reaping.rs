@@ -19,9 +19,11 @@
     reason = "a test that cannot set itself up has failed, and the message is its report"
 )]
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
+
+#[path = "../../../tools/conformance/test-support/runnable.rs"]
+mod runnable;
 
 use pdf_sandbox::{Sandbox, WORKER_PATH_VARIABLE};
 
@@ -54,13 +56,11 @@ fn children() -> usize {
 /// A worker that greets with something that is not this protocol's and then stays alive.
 fn stranger() -> PathBuf {
     let path = std::env::temp_dir().join(format!("pdf-sandbox-stranger-{}.sh", std::process::id()));
-    std::fs::write(
+    runnable::write_runnable(
         &path,
         "#!/bin/sh\nprintf 'this is not the greeting the parent expects, and it is long enough to be read whole'\nexec sleep 60\n",
     )
-    .expect("the temporary directory takes a script");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-        .expect("the script can be made executable");
+    .expect("the temporary directory takes a runnable script");
     path
 }
 

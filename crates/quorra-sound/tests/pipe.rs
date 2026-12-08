@@ -7,6 +7,10 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+#[cfg(unix)]
+#[path = "../../../tools/conformance/test-support/runnable.rs"]
+mod runnable;
+
 use quorra_sound::{Device, Format, Helper, HelperError, Pass, Progress, Report};
 
 /// What the recording device saw.
@@ -331,14 +335,11 @@ fn a_missing_helper_is_said_by_name() {
 #[cfg(unix)]
 #[test]
 fn a_helper_the_loader_refuses_is_said_as_a_missing_library() {
-    use std::os::unix::fs::PermissionsExt;
     let directory =
         std::env::temp_dir().join(format!("quorra-sound-loader-{}", std::process::id()));
     std::fs::create_dir_all(&directory).expect("a directory");
     let stand_in = directory.join("quorra-sound");
-    std::fs::write(&stand_in, "#!/bin/sh\nexit 127\n").expect("written");
-    std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755))
-        .expect("made runnable");
+    runnable::write_runnable(&stand_in, "#!/bin/sh\nexit 127\n").expect("written runnable");
     let error = Helper::spawn(&stand_in).expect_err("the stand-in says nothing");
     let _ = std::fs::remove_dir_all(&directory);
     assert!(

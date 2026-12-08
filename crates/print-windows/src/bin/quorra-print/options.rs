@@ -91,8 +91,8 @@ pub(crate) struct Options {
 /// Where each document is read (RFC 0017 section 4.4, ADRs 5077 and 5199).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reading {
-    /// Neither switch: in a confined worker on Windows, but under `--choose`, whose dialog is not
-    /// carried into a worker yet; in this process on another system, where nothing confines one.
+    /// Neither switch: in a confined worker on Windows, `--choose` included, whose dialog the
+    /// broker opens (ADR 5238); in this process on another system, where nothing confines one.
     #[default]
     AsDefault,
     /// `--confined`: in a confined worker, or not at all.
@@ -107,18 +107,7 @@ impl Options {
         match self.reading {
             Reading::Confined => true,
             Reading::Unconfined => false,
-            Reading::AsDefault => cfg!(windows) && !self.choose,
-        }
-    }
-
-    /// Why a document read in this process on Windows is, for the report's confinement line.
-    #[cfg(windows)]
-    pub(crate) fn in_process_because(&self) -> &'static str {
-        if self.reading == Reading::Unconfined {
-            "--unconfined asks for it"
-        } else {
-            "--choose's dialog is not carried into a confined worker yet (doc/todo/35), so a job \
-             that chooses is read here"
+            Reading::AsDefault => cfg!(windows),
         }
     }
 }
@@ -278,14 +267,6 @@ fn consistent(options: Options) -> Result<Options, Refusal> {
         return Err(Refusal::Usage(
             "--dry-run writes one package, so it takes one document".to_owned(),
         ));
-    }
-    if options.reading == Reading::Confined && options.choose {
-        // The dialog is win32k's, and the worker takes a silent job's settings from its broker;
-        // the dialog's answer carried into the worker is a later step of phase 4 (`doc/todo/35`).
-        return Err(Refusal::NotBuilt {
-            option: "--choose with --confined".to_owned(),
-            phase: 4,
-        });
     }
     if options.dry_run.is_some() && (options.choose || options.wait.is_some()) {
         return Err(Refusal::Usage(
@@ -461,16 +442,16 @@ mod tests {
         );
     }
 
-    /// ADR 5199: confined is Windows' default, `--unconfined` the said choice of this process,
-    /// the two switches contradict each other, and `--choose` alone is read here until its dialog
-    /// is carried into a worker while `--choose --confined` is a later phase's.
+    /// ADR 5199: confined is Windows' default, `--unconfined` the said choice of this process, and
+    /// the two switches contradict each other; `--choose` is confined as any job is, its dialog the
+    /// broker's (ADR 5238).
     #[test]
     fn the_worker_is_the_default_on_windows_and_unconfined_is_asked_for() {
         let confined = |line: &str| parse(&words(line)).map(|options| options.confined());
         assert_eq!(confined("a.pdf").ok(), Some(cfg!(windows)));
         assert_eq!(confined("--confined a.pdf").ok(), Some(true));
         assert_eq!(confined("--unconfined a.pdf").ok(), Some(false));
-        assert_eq!(confined("--choose a.pdf").ok(), Some(false));
+        assert_eq!(confined("--choose a.pdf").ok(), Some(cfg!(windows)));
         assert!(matches!(
             confined("--confined --unconfined a.pdf"),
             Err(Refusal::Usage(_))
@@ -479,10 +460,7 @@ mod tests {
             confined("--unconfined=1 a.pdf"),
             Err(Refusal::Usage(_))
         ));
-        assert!(matches!(
-            confined("--choose --confined a.pdf"),
-            Err(Refusal::NotBuilt { phase: 4, .. })
-        ));
+        assert_eq!(confined("--choose --confined a.pdf").ok(), Some(true));
     }
 
     #[test]

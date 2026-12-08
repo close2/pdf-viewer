@@ -38,15 +38,14 @@ use print_windows::job::Status;
 use run::{Ran, not_run};
 
 /// RFC 0017 section 4.4's stated loss where a document is read in this process on Windows: what
-/// does not confine it, and why it is read here (ADR 5199).
+/// does not confine it, and why it is read here — on Windows only `--unconfined` asks for it
+/// (ADRs 5199 and 5238).
 #[cfg(windows)]
-fn confinement(options: &Options) -> String {
-    format!(
-        "Windows confinement is not installed for this job (RFC 0017 section 4.4): {}; decoders \
-         run in the worker process under the request deadline and MAX_PIXELS, and the document \
-         is interpreted in this process",
-        options.in_process_because()
-    )
+fn confinement(_options: &Options) -> String {
+    "Windows confinement is not installed for this job (RFC 0017 section 4.4): --unconfined asks \
+     for it; decoders run in the worker process under the request deadline and MAX_PIXELS, and \
+     the document is interpreted in this process"
+        .to_owned()
 }
 
 /// RFC 0017 section 4.4's line where the program is built for another system, which spools nothing.

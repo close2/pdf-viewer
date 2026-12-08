@@ -2200,10 +2200,13 @@ mod tests {
                 ("ns0000:Tray3".to_owned(), "psk:PageInputBin"),
             ]
         );
-        let stopped = trays(&Settings::default(), &mut crate::system::ThisProcess)
-            .expect_err("no queue off Windows");
-        assert_eq!(stopped.status, Status::Unsent);
-        assert!(stopped.why.contains("PrintCapabilities"), "{}", stopped.why);
+        // Off Windows there is no queue to read; on Windows the default queue answers.
+        if !cfg!(windows) {
+            let stopped = trays(&Settings::default(), &mut crate::system::ThisProcess)
+                .expect_err("no queue off Windows");
+            assert_eq!(stopped.status, Status::Unsent);
+            assert!(stopped.why.contains("PrintCapabilities"), "{}", stopped.why);
+        }
     }
 
     fn asking_viewer(bytes: Vec<u8>) -> Viewer {

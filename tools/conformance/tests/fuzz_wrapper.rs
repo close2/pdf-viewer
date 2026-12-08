@@ -14,8 +14,10 @@
 //! coverage lines; nothing is built and nothing fuzzed. The case with no limit runs only where the
 //! test's own hard limit allows it, and says so where it does not.
 
+#[path = "../test-support/runnable.rs"]
+mod runnable;
+
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -59,8 +61,7 @@ impl Case {
             ("cargo-fuzz", "#!/bin/sh\nexit 0\n"),
         ] {
             let path = bin.join(name);
-            fs::write(&path, body)?;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+            runnable::write_runnable(&path, body)?;
         }
         Ok(Self { dir, bin, record })
     }

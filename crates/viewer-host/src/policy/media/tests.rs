@@ -464,15 +464,13 @@ fn the_portal_call_names_the_interface_and_the_descriptor() {
 #[cfg(unix)]
 #[test]
 fn the_portal_is_called_with_the_file_as_its_descriptor() {
-    use std::os::unix::fs::PermissionsExt as _;
     let scratch = Scratch::new("portal");
     let double = scratch.0.join("gdbus");
-    std::fs::write(
+    crate::runnable::write_runnable(
         &double,
         "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.arguments\"\ncat > \"$0.part\" && mv \"$0.part\" \"$0.read\"\n",
     )
-    .expect("the double is written");
-    std::fs::set_permissions(&double, std::fs::Permissions::from_mode(0o755)).expect("its mode");
+    .expect("the double is written runnable");
     let portal = Portal {
         program: double.clone(),
         told: None,
@@ -567,14 +565,12 @@ fn the_next_hand_off_sweeps_an_old_directory() {
 /// A double standing in for `gdbus`, answering with `status` and saying `stderr`.
 #[cfg(unix)]
 fn double(scratch: &Scratch, status: u8, stderr: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt as _;
     let double = scratch.0.join("gdbus");
-    std::fs::write(
+    crate::runnable::write_runnable(
         &double,
         format!("#!/bin/sh\ncat > /dev/null\necho '{stderr}' >&2\nexit {status}\n"),
     )
-    .expect("the double is written");
-    std::fs::set_permissions(&double, std::fs::Permissions::from_mode(0o755)).expect("its mode");
+    .expect("the double is written runnable");
     double
 }
 

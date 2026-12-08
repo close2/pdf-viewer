@@ -51,6 +51,9 @@
               and reporting that as one would be worse than stopping"
 )]
 
+#[path = "../test-support/runnable.rs"]
+mod runnable;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -159,10 +162,18 @@ impl Sandbox {
         }
         // `tools/bounded.sh` beside it, because the script reads the agent's task budget there, and
         // `tools/places.sh`, which both read the machine-local places from (ADR 2656).
-        for script in ["tools/batch.sh", "tools/bounded.sh", "tools/places.sh"] {
-            std::fs::copy(repository_root().join(script), sandbox.repo().join(script))
-                .expect("the scripts copy");
+        // `batch.sh` runs `bounded.sh` by its path, so the two are written as programs (see
+        // `runnable.rs`: a copy this process wrote can be busy when it is run); `places.sh` is read.
+        for script in ["tools/batch.sh", "tools/bounded.sh"] {
+            let bytes = std::fs::read(repository_root().join(script)).expect("the script reads");
+            runnable::write_runnable(&sandbox.repo().join(script), bytes)
+                .expect("the scripts copy, runnable");
         }
+        std::fs::copy(
+            repository_root().join("tools/places.sh"),
+            sandbox.repo().join("tools/places.sh"),
+        )
+        .expect("the places copy");
         std::fs::write(sandbox.repo().join("a.txt"), "a\n").expect("a tracked file");
         for (relative, contents) in files {
             let path = sandbox.repo().join(relative);
