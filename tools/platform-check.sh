@@ -22,7 +22,8 @@ esac
 target=$1
 packages=(pdf-sandbox pdf-render viewer-confined viewer-ui viewer-ffi pdf-transform pdf-retrieve)
 case "$target" in
-    x86_64-pc-windows-msvc | x86_64-pc-windows-gnu) ;;
+    # `quorra-print` ships in the Windows snapshot (ADR 5197), and its package is Windows' alone.
+    x86_64-pc-windows-msvc | x86_64-pc-windows-gnu) packages+=(print-windows) ;;
     aarch64-apple-darwin) packages+=(pdf-vfs pdf-vfs-ffi darwin-sandbox) ;;
     *) usage ;;
 esac

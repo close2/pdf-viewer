@@ -9,8 +9,8 @@
 //! - each safe function this module and its children give the crate — [`printers`],
 //!   [`default_printer`], [`queue_defaults`], [`spool`], [`dialog::choose`], [`ask::ask`],
 //!   [`gdi::spool`], [`gdi::takes_png`], [`confine::start`], [`confine::peak`],
-//!   [`confine::exit`], [`confine::win32k_refused`], [`confine::in_app_container`] and
-//!   [`confine::opens_device_context`] — makes
+//!   [`confine::exit`], [`confine::win32k_refused`], [`confine::in_app_container`],
+//!   [`confine::opens_device_context`] and [`confine::container_may_run`] — makes
 //!   one `unsafe` block, and the status sink's one method makes one, each under a `SAFETY` comment
 //!   stating what the `unsafe fn` it calls upholds; every other `unsafe fn` is called only from an
 //!   `unsafe fn`, and those blocks are the crate's only way in.

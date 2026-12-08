@@ -228,6 +228,62 @@ impl Installed {
     }
 }
 
+/// `ALL APPLICATION PACKAGES`, the SID every `AppContainer` is matched by: what an install grants
+/// read and execute on the directory that holds [`WORKER_PROGRAM`] (ADRs 5159 and 5197).
+pub const ANY_PACKAGE: &str = "S-1-15-2-1";
+
+/// Whether the `AppContainer` named `container` may start `program`: on Windows, whether the
+/// file's own access-control list grants [`ANY_PACKAGE`] or that container read and execute
+/// (ADR 5197); on another system there is no container to ask, and it may.
+///
+/// The system's own answer is `CreateProcessW` refusing the worker with access denied, which says
+/// nothing of why; this reads the reason first, so a broker refuses by name and before it creates
+/// anything.
+///
+/// # Errors
+///
+/// [`Error::Call`] where the file's access-control list cannot be read, as for a file that is not
+/// there.
+pub fn container_may_run(program: &std::path::Path, container: &str) -> Result<bool, Error> {
+    #[cfg(windows)]
+    {
+        crate::abi::confine::container_may_run(program.as_os_str(), container)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (program, container);
+        Ok(true)
+    }
+}
+
+/// How long a worker's start took, stage by stage (ADR 5198): what a print's start costs the
+/// person who asked for it, before the document is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StartTimes {
+    /// The `AppContainer`'s profile made, or found where it exists; zero where none was named.
+    pub profile: std::time::Duration,
+    /// The process created suspended, put in its job object and resumed, the profile's time
+    /// included.
+    pub created: std::time::Duration,
+    /// From its resumption to its hello read: the program loaded and its token and policy read
+    /// back.
+    pub hello: std::time::Duration,
+}
+
+impl StartTimes {
+    /// The times as ADR 4711's report carries them, in whole microseconds.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        let micros =
+            |duration: std::time::Duration| u64::try_from(duration.as_micros()).unwrap_or(u64::MAX);
+        json!({
+            "profile_us": micros(self.profile),
+            "created_us": micros(self.created),
+            "hello_us": micros(self.hello),
+        })
+    }
+}
+
 /// A confined worker refused, ended or misread.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfinedError {
@@ -326,6 +382,7 @@ pub struct Confined {
     ceiling: Option<u64>,
     win32k: Win32k,
     container: Container,
+    times: StartTimes,
 }
 
 impl Confined {
@@ -347,8 +404,9 @@ impl Confined {
         win32k: Win32kAtStart,
         container: Option<&str>,
     ) -> Result<Self, ConfinedError> {
+        let asked = std::time::Instant::now();
         #[cfg(windows)]
-        let (process, job, input, output, errors) = {
+        let (process, job, input, output, errors, profile) = {
             use crate::abi::confine::{NotStarted, Started};
             let arguments: Vec<&std::ffi::OsStr> = command.get_args().collect();
             let Started {
@@ -357,6 +415,7 @@ impl Confined {
                 input,
                 output,
                 errors,
+                profile,
             } = crate::abi::confine::start(
                 command.get_program(),
                 &arguments,
@@ -368,7 +427,7 @@ impl Confined {
                 NotStarted::Created(error) => ConfinedError::Start(std::io::Error::other(error)),
                 NotStarted::Held(error) => ConfinedError::Held(error),
             })?;
-            (process, job, input, output, errors)
+            (process, job, input, output, errors, profile)
         };
         #[cfg(not(windows))]
         let (process, input, output, errors) = {
@@ -397,6 +456,9 @@ impl Confined {
                 PipeReader::from(OwnedFd::from(errors)),
             )
         };
+        #[cfg(not(windows))]
+        let profile = std::time::Duration::ZERO;
+        let created = asked.elapsed();
         let said = Some(std::thread::spawn(move || last_line(errors)));
         let mut confined = Self {
             process,
@@ -408,8 +470,14 @@ impl Confined {
             ceiling: cfg!(windows).then_some(ceiling),
             win32k: Win32k::NotWindows,
             container: Container::NotWindows,
+            times: StartTimes {
+                profile,
+                created,
+                hello: std::time::Duration::ZERO,
+            },
         };
         let hello = confined.next(CALL_LIMIT)?;
+        confined.times.hello = asked.elapsed().saturating_sub(created);
         confined.win32k = Win32k::from_json(&hello.header["hello"])?;
         confined.container = Container::from_json(&hello.header["container"])?;
         Ok(confined)
@@ -423,6 +491,12 @@ impl Confined {
             win32k: self.win32k.clone(),
             container: self.container.clone(),
         }
+    }
+
+    /// How long this worker took to start, stage by stage (ADR 5198).
+    #[must_use]
+    pub fn start_times(&self) -> StartTimes {
+        self.times
     }
 
     /// The worker's standard input and output, for a caller that speaks to it itself (a probe).
