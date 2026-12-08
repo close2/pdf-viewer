@@ -723,6 +723,9 @@ fn answer(frame: &Frame, system: &mut dyn PrintSystem) -> Result<(Value, Vec<u8>
         "takes_png" => system
             .takes_png(wire::text(header, "printer")?, &frame.payload)
             .map(Value::from),
+        "choose" => system
+            .choose(&wire::request_from(&header["request"])?)
+            .map(|answer| wire::answer_to(&answer)),
         "ask" => system
             .ask(
                 wire::text(header, "title")?,
@@ -986,12 +989,14 @@ impl PrintSystem for Brokered {
         )
     }
 
-    fn choose(&mut self, _request: &dialog::Request) -> Result<dialog::Answer, Error> {
-        Err(Error::Brokered(
-            "the print dialog is not opened for a confined job: RFC 0017 section 4.4's worker \
-             takes a silent job's settings only"
-                .to_owned(),
-        ))
+    /// The worker cannot open a window — win32k is refused it from creation — so the broker opens
+    /// the dialog on the pages this worker read and answers with the reader's choice (ADR 5238).
+    fn choose(&mut self, request: &dialog::Request) -> Result<dialog::Answer, Error> {
+        self.decoded(
+            &json!({ "call": "choose", "request": wire::request_to(request) }),
+            &[],
+            wire::answer_from,
+        )
     }
 
     fn ask(&mut self, title: &str, question: &str, detail: &str) -> Result<bool, Error> {
@@ -1037,3 +1042,6 @@ impl PrintSystem for Brokered {
         )
     }
 }
+
+#[cfg(test)]
+mod tests;

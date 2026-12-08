@@ -27,6 +27,10 @@ use super::{Host, Opening};
 
 use crate::sounding;
 
+#[cfg(unix)]
+#[path = "../../../../tools/conformance/test-support/runnable.rs"]
+mod runnable;
+
 fn temporary(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("pdf-viewer-gtk-{name}-{}", std::process::id()))
 }
@@ -200,21 +204,19 @@ fn a_missing_sound_helper_is_said_in_the_gtk_window() {
 #[cfg(unix)]
 #[gtk4::test]
 fn a_window_without_its_helper_hands_the_sound_to_this_machines_player() {
-    use std::os::unix::fs::PermissionsExt as _;
     const MISSING: &str = "the sound helper `quorra-sound` was not found next to this test";
     let document = temporary("handed-on.pdf");
     let called = temporary("handed-on-call");
     let portal = temporary("handed-on-gdbus");
     let _ = std::fs::remove_file(&called);
-    std::fs::write(
+    runnable::write_runnable(
         &portal,
         format!(
             "#!/bin/sh\ncat > /dev/null\necho \"$@\" > '{}'\nexit 0\n",
             called.display()
         ),
     )
-    .expect("the portal's double is written");
-    std::fs::set_permissions(&portal, std::fs::Permissions::from_mode(0o755)).expect("its mode");
+    .expect("the portal's double is written runnable");
     let (open, record) = sounding::recording();
     let host = a_window(
         &document,

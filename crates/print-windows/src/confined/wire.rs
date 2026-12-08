@@ -17,7 +17,10 @@ use std::io::{Read, Write};
 use print_job::capabilities::{BinFeature, InputBin};
 use serde_json::{Value, json};
 
-use crate::devmode::Devmode;
+use print_job::ticket::{Duplex, Paper};
+
+use crate::devmode::{Devmode, Seed};
+use crate::dialog::{Answer, Choice, MAX_RANGES, Request};
 use crate::wait::Ended;
 use crate::{Error, PackageTarget, QueueDefaults, SheetPaper, Spooled, Transport};
 
@@ -187,40 +190,17 @@ pub(crate) fn error_from(value: &Value) -> Result<Error, WireError> {
 
 /// A queue's defaults.
 pub(crate) fn queue_to(queue: &QueueDefaults) -> Value {
-    let devmode = queue.devmode;
     json!({
-        "devmode": [devmode.fields, devmode.paper, devmode.copies, devmode.print_quality,
-                    devmode.y_resolution, devmode.duplex, devmode.collate],
-        "resolutions": queue.resolutions.iter().map(|&(x, y)| json!([x, y])).collect::<Vec<_>>(),
+        "devmode": devmode_to(queue.devmode),
+        "resolutions": resolutions_to(&queue.resolutions),
         "xps_driver": queue.xps_driver,
     })
 }
 
 /// [`queue_to`]'s reading.
 pub(crate) fn queue_from(value: &Value) -> Result<QueueDefaults, WireError> {
-    let fields = value["devmode"]
-        .as_array()
-        .filter(|fields| fields.len() == 7)
-        .ok_or_else(|| shape("the DEVMODE's seven members"))?;
-    let member = |at: usize| number::<i16>(&fields[at], "a DEVMODE member");
-    let devmode = Devmode {
-        fields: number(&fields[0], "dmFields")?,
-        paper: member(1)?,
-        copies: member(2)?,
-        print_quality: member(3)?,
-        y_resolution: member(4)?,
-        duplex: member(5)?,
-        collate: member(6)?,
-    };
-    let resolutions = value["resolutions"]
-        .as_array()
-        .ok_or_else(|| shape("the resolutions"))?
-        .iter()
-        .map(|pair| match pair.as_array().map(Vec::as_slice) {
-            Some([x, y]) => Ok((number(x, "a resolution")?, number(y, "a resolution")?)),
-            _ => Err(shape("a resolution")),
-        })
-        .collect::<Result<_, _>>()?;
+    let devmode = devmode_from(&value["devmode"])?;
+    let resolutions = resolutions_from(&value["resolutions"])?;
     let xps_driver = match &value["xps_driver"] {
         Value::Null => None,
         Value::Bool(xps) => Some(*xps),
@@ -231,6 +211,196 @@ pub(crate) fn queue_from(value: &Value) -> Result<QueueDefaults, WireError> {
         resolutions,
         xps_driver,
     })
+}
+
+/// A `DEVMODE`'s members this crate reads, as seven numbers.
+fn devmode_to(devmode: Devmode) -> Value {
+    json!([
+        devmode.fields,
+        devmode.paper,
+        devmode.copies,
+        devmode.print_quality,
+        devmode.y_resolution,
+        devmode.duplex,
+        devmode.collate
+    ])
+}
+
+/// [`devmode_to`]'s reading.
+fn devmode_from(value: &Value) -> Result<Devmode, WireError> {
+    let fields = value
+        .as_array()
+        .filter(|fields| fields.len() == 7)
+        .ok_or_else(|| shape("the DEVMODE's seven members"))?;
+    let member = |at: usize| number::<i16>(&fields[at], "a DEVMODE member");
+    Ok(Devmode {
+        fields: number(&fields[0], "dmFields")?,
+        paper: member(1)?,
+        copies: member(2)?,
+        print_quality: member(3)?,
+        y_resolution: member(4)?,
+        duplex: member(5)?,
+        collate: member(6)?,
+    })
+}
+
+/// A queue's resolutions, each a pair.
+fn resolutions_to(resolutions: &[(i32, i32)]) -> Value {
+    resolutions.iter().map(|&(x, y)| json!([x, y])).collect()
+}
+
+/// [`resolutions_to`]'s reading.
+fn resolutions_from(value: &Value) -> Result<Vec<(i32, i32)>, WireError> {
+    value
+        .as_array()
+        .ok_or_else(|| shape("the resolutions"))?
+        .iter()
+        .map(|pair| match pair.as_array().map(Vec::as_slice) {
+            Some([x, y]) => Ok((number(x, "a resolution")?, number(y, "a resolution")?)),
+            _ => Err(shape("a resolution")),
+        })
+        .collect()
+}
+
+/// Page ranges, each a pair of page numbers.
+fn ranges_to(ranges: &[(u32, u32)]) -> Value {
+    ranges
+        .iter()
+        .map(|&(first, last)| json!([first, last]))
+        .collect()
+}
+
+/// [`ranges_to`]'s reading: at most [`MAX_RANGES`], each from page 1 and none backwards, and none
+/// past `pages` where it is given.
+fn ranges_from(value: &Value, pages: Option<u32>) -> Result<Vec<(u32, u32)>, WireError> {
+    let ranges = value
+        .as_array()
+        .filter(|ranges| ranges.len() <= MAX_RANGES)
+        .ok_or_else(|| shape("the page ranges, at most MAX_RANGES"))?;
+    ranges
+        .iter()
+        .map(|pair| match pair.as_array().map(Vec::as_slice) {
+            Some([first, last]) => {
+                let (first, last) = (number(first, "a page")?, number(last, "a page")?);
+                let inside = pages.is_none_or(|pages| last <= pages);
+                if 1 <= first && first <= last && inside {
+                    Ok((first, last))
+                } else {
+                    Err(shape("a page range inside the document"))
+                }
+            }
+            _ => Err(shape("a page range")),
+        })
+        .collect()
+}
+
+/// The print dialog's request, put by the worker: the document it read decides the pages and the
+/// ranges, and the broker opens the dialog on them (ADR 5238).
+pub(crate) fn request_to(request: &Request) -> Value {
+    let seed = request.seed;
+    json!({
+        "printer": request.printer,
+        "seed": {
+            "copies": seed.copies,
+            "collate": seed.collate,
+            "duplex": seed.duplex.map(|duplex| match duplex {
+                Duplex::Simplex => "simplex",
+                Duplex::FlipShortEdge => "short",
+                Duplex::FlipLongEdge => "long",
+            }),
+            "paper": seed.paper.map(Paper::keyword),
+        },
+        "tray_ticket": request.tray_ticket,
+        "pages": request.pages,
+        "ranges": ranges_to(&request.ranges),
+    })
+}
+
+/// [`request_to`]'s reading, by the broker. The worker is not trusted with the dialog's bounds:
+/// a request with no page, more ranges than the dialog's buffer holds, or a range outside the
+/// document does not read.
+pub(crate) fn request_from(value: &Value) -> Result<Request, WireError> {
+    let pages: u32 = number(&value["pages"], "the pages")?;
+    if pages == 0 {
+        return Err(shape("a document of at least one page"));
+    }
+    let seed = &value["seed"];
+    let copies = match &seed["copies"] {
+        Value::Null => None,
+        copies => Some(number(copies, "the copies")?),
+    };
+    let collate = match &seed["collate"] {
+        Value::Null => None,
+        Value::Bool(collate) => Some(*collate),
+        _ => return Err(shape("the collation")),
+    };
+    let duplex = match &seed["duplex"] {
+        Value::Null => None,
+        duplex => Some(match duplex.as_str() {
+            Some("simplex") => Duplex::Simplex,
+            Some("short") => Duplex::FlipShortEdge,
+            Some("long") => Duplex::FlipLongEdge,
+            _ => return Err(shape("the sides")),
+        }),
+    };
+    let paper = match &seed["paper"] {
+        Value::Null => None,
+        paper => Some(
+            Paper::ALL
+                .into_iter()
+                .find(|known| paper.as_str() == Some(known.keyword()))
+                .ok_or_else(|| shape("the paper"))?,
+        ),
+    };
+    Ok(Request {
+        printer: text(value, "printer")?.to_owned(),
+        seed: Seed {
+            copies,
+            collate,
+            duplex,
+            paper,
+        },
+        tray_ticket: text_or_null(value, "tray_ticket")?,
+        pages,
+        ranges: ranges_from(&value["ranges"], Some(pages))?,
+    })
+}
+
+/// The dialog's answer, as the broker returns it: cancelled, or the printer, the `DEVMODE`'s bytes
+/// and members, the ranges and the queue's resolutions.
+pub(crate) fn answer_to(answer: &Answer) -> Value {
+    match answer {
+        Answer::Cancelled => json!({ "cancelled": true }),
+        Answer::Print(choice) => json!({
+            "printer": choice.printer,
+            "devmode": choice.devmode,
+            "fields": devmode_to(choice.fields),
+            "ranges": choice.ranges.as_deref().map(ranges_to),
+            "resolutions": resolutions_to(&choice.resolutions),
+        }),
+    }
+}
+
+/// [`answer_to`]'s reading, by the worker.
+pub(crate) fn answer_from(value: &Value) -> Result<Answer, WireError> {
+    if value.get("cancelled") == Some(&Value::Bool(true)) {
+        return Ok(Answer::Cancelled);
+    }
+    Ok(Answer::Print(Choice {
+        printer: text(value, "printer")?.to_owned(),
+        devmode: value["devmode"]
+            .as_array()
+            .ok_or_else(|| shape("the DEVMODE"))?
+            .iter()
+            .map(|byte| number(byte, "a DEVMODE byte"))
+            .collect::<Result<_, _>>()?,
+        fields: devmode_from(&value["fields"])?,
+        ranges: match &value["ranges"] {
+            Value::Null => None,
+            ranges => Some(ranges_from(ranges, None)?),
+        },
+        resolutions: resolutions_from(&value["resolutions"])?,
+    }))
 }
 
 /// A queue's input bins.
@@ -419,6 +589,46 @@ mod tests {
         ));
     }
 
+    /// ADR 5238: the broker opens the dialog on what the worker asked, and a worker is not trusted
+    /// with the dialog's bounds — no pages, a range outside the document or backwards, more ranges
+    /// than the dialog's buffer, or a byte past 255 in an answer does not read.
+    #[test]
+    fn a_dialog_request_outside_the_document_does_not_read() {
+        let request = |pages: Value, ranges: Value| {
+            request_from(&json!({
+                "printer": "P", "seed": {}, "tray_ticket": null, "pages": pages, "ranges": ranges,
+            }))
+        };
+        assert!(request(json!(3), json!([[1, 3]])).is_ok());
+        for (pages, ranges) in [
+            (json!(0), json!([])),
+            (json!(3), json!([[1, 4]])),
+            (json!(3), json!([[0, 1]])),
+            (json!(3), json!([[3, 2]])),
+            (json!(3), json!([[1]])),
+            (json!(-1), json!([])),
+            (json!(3), json!(vec![[1, 1]; MAX_RANGES + 1])),
+        ] {
+            assert!(
+                matches!(
+                    request(pages.clone(), ranges.clone()),
+                    Err(WireError::Shape(_))
+                ),
+                "{pages} {ranges}"
+            );
+        }
+        let unknown_paper = json!({
+            "printer": "P", "seed": { "paper": "psk:ISOB5" }, "tray_ticket": null, "pages": 1,
+            "ranges": [],
+        });
+        assert!(request_from(&unknown_paper).is_err());
+        let wide_byte = json!({
+            "printer": "P", "devmode": [256], "fields": [0, 0, 0, 0, 0, 0, 0], "ranges": null,
+            "resolutions": [],
+        });
+        assert!(answer_from(&wide_byte).is_err());
+    }
+
     #[test]
     fn every_value_a_call_carries_reads_back_as_written() {
         let queue = QueueDefaults {
@@ -453,6 +663,46 @@ mod tests {
         ] {
             assert_eq!(paper_from(&paper_to(paper)).unwrap(), paper);
         }
+        let request = Request {
+            printer: "Office".to_owned(),
+            seed: Seed {
+                copies: Some(2),
+                collate: Some(true),
+                duplex: Some(Duplex::FlipLongEdge),
+                paper: Some(Paper::Letter),
+            },
+            tray_ticket: Some("<psf:PrintTicket/>".to_owned()),
+            pages: 9,
+            ranges: vec![(1, 3), (7, 9)],
+        };
+        assert_eq!(request_from(&request_to(&request)).unwrap(), request);
+        let bare = Request {
+            seed: Seed::default(),
+            tray_ticket: None,
+            ranges: Vec::new(),
+            ..request
+        };
+        assert_eq!(request_from(&request_to(&bare)).unwrap(), bare);
+        let choice = Answer::Print(Choice {
+            printer: "Office".to_owned(),
+            devmode: vec![0, 1, 254, 255],
+            fields: queue.devmode,
+            ranges: Some(vec![(2, 4)]),
+            resolutions: vec![(600, 600)],
+        });
+        assert_eq!(answer_from(&answer_to(&choice)).unwrap(), choice);
+        let every_page = Answer::Print(Choice {
+            printer: "Office".to_owned(),
+            devmode: Vec::new(),
+            fields: Devmode::default(),
+            ranges: None,
+            resolutions: Vec::new(),
+        });
+        assert_eq!(answer_from(&answer_to(&every_page)).unwrap(), every_page);
+        assert_eq!(
+            answer_from(&answer_to(&Answer::Cancelled)).unwrap(),
+            Answer::Cancelled
+        );
         let spooled = Spooled {
             pages: 3,
             target: Transport::GdiBands { png: true },

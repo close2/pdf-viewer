@@ -35,13 +35,11 @@ fn until_done(converter: &mut Converter) -> Vec<Arrived> {
 /// A program that never greets: started as the worker, it is a conversion that is still running
 /// whenever the test looks, which is what a stop is tested against.
 fn a_worker_that_never_answers(test: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt as _;
     let directory =
         std::env::temp_dir().join(format!("viewer-host-runner-{}-{test}", std::process::id()));
     std::fs::create_dir_all(&directory).expect("a directory");
     let program = directory.join("quorra-transform-worker");
-    std::fs::write(&program, "#!/bin/sh\nexec sleep 600\n").expect("the program");
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("executable");
+    crate::runnable::write_runnable(&program, "#!/bin/sh\nexec sleep 600\n").expect("the program");
     program
 }
 
@@ -277,7 +275,6 @@ fn a_pass_reaches_the_window_only_at_its_commit() {
 /// the worker: the mark is the proof that the conversion started the program, and the `exec`
 /// keeps the transport's descriptors, so what runs after it is the worker itself.
 fn a_worker_that_leaves_a_mark(test: &str) -> (PathBuf, PathBuf) {
-    use std::os::unix::fs::PermissionsExt as _;
     let worker = crate::worker_programs::require(&crate::worker_programs::TRANSFORM);
     let directory =
         std::env::temp_dir().join(format!("viewer-host-runner-{}-{test}", std::process::id()));
@@ -285,7 +282,7 @@ fn a_worker_that_leaves_a_mark(test: &str) -> (PathBuf, PathBuf) {
     let mark = directory.join("started");
     let _ = std::fs::remove_file(&mark);
     let program = directory.join("quorra-transform-worker");
-    std::fs::write(
+    crate::runnable::write_runnable(
         &program,
         format!(
             "#!/bin/sh\necho $$ > '{}'\nexec '{}' \"$@\"\n",
@@ -294,7 +291,6 @@ fn a_worker_that_leaves_a_mark(test: &str) -> (PathBuf, PathBuf) {
         ),
     )
     .expect("the program");
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("executable");
     (program, mark)
 }
 

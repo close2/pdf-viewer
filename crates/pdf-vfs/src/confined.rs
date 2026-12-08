@@ -272,6 +272,10 @@ fn refusal(payload: &[u8]) -> WorkerError {
 }
 
 #[cfg(all(test, unix))]
+#[path = "../../../tools/conformance/test-support/runnable.rs"]
+mod runnable;
+
+#[cfg(all(test, unix))]
 mod tests {
     #![expect(
         clippy::expect_used,
@@ -293,7 +297,6 @@ mod tests {
     /// writes the greeting and becomes `sleep`, holding its output open. It confines nothing and
     /// says so, because the host's half is what is under test.
     fn a_worker_that_never_answers() -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
         let directory =
             std::env::temp_dir().join(format!("pdf-vfs-never-answers-{}", std::process::id()));
         std::fs::create_dir_all(&directory).expect("a directory for the script");
@@ -305,13 +308,11 @@ mod tests {
         };
         std::fs::write(&said, greeting::encode(&wire::IDENTITY, unconfined)).expect("the greeting");
         let script = directory.join("worker");
-        std::fs::write(
+        super::runnable::write_runnable(
             &script,
             format!("#!/bin/sh\ncat '{}'\nexec sleep 60\n", said.display()),
         )
-        .expect("the script");
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
-            .expect("the script runs");
+        .expect("the script, runnable");
         script
     }
 

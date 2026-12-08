@@ -38,10 +38,13 @@ why = "the two-core end: a start the person who pressed print waits through, on 
 
 [[machine]]
 name = "github-windows-latest"
-# CI's runner. No run has reached the start's loop yet: runs 48145334954 and 48159292432 were
-# cancelled at the job's ceiling before it (ADR 5222). The step prints each start's line in this
-# file's shape until the band is taken from its runs.
-profile_ms = none
-created_ms = none
-hello_ms = none
+# CI's runner, `windows-latest`, a release build; `vector-page.pdf`, one page, a dry run, with the
+# restricted token (ADR 5221). Run 48170096597 (`ci/round-2627-1`, 2026-12-08) is the first to reach
+# the start's loop. Its first start after the link took 14.5 ms in `created` and is not judged; the
+# second and third, the positions the step judges: profile 0.503 and 0.488 ms, created 2.575 and
+# 2.507, hello 4.546 and 4.324. Two starts of one run on one runner's processor: the next run
+# whose start falls outside is read against these before the band moves (ADR 5223 rule 6).
+profile_ms = 0.41 .. 0.61
+created_ms = 2.13 .. 3.09
+hello_ms = 3.67 .. 5.46
 why = "the gate every merge's CI runs"

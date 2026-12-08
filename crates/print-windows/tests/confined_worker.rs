@@ -119,7 +119,7 @@ fn a_confined_job_asks_the_broker_for_its_queue_and_reports_what_the_broker_answ
 }
 
 #[test]
-fn a_confined_json_report_names_the_worker_and_a_dialog_is_not_built_for_it() {
+fn a_confined_json_report_names_the_worker_and_a_job_that_chooses_is_confined_too() {
     let directory = scratch("json");
     let document = directory.join("form.pdf");
     std::fs::write(&document, fixtures::filled_form()).expect("the fixture writes");
@@ -158,9 +158,12 @@ fn a_confined_json_report_names_the_worker_and_a_dialog_is_not_built_for_it() {
     assert_eq!(status, 0, "{report}{errors}");
     let object: serde_json::Value = serde_json::from_str(report.trim()).expect("one JSON object");
     assert_eq!(object["worker"], serde_json::Value::Null, "{object}");
-    let (status, _, errors) = run(&["--confined", "--choose", &document]);
-    assert_eq!(status, 9, "{errors}");
-    assert!(errors.contains("--choose with --confined"), "{errors}");
+    // ADR 5238: a job that chooses is confined as any job is. Here the worker's first call, for
+    // the printers, is answered by a broker with no print system, as the job in this process is.
+    let (status, chose, errors) = run(&["--confined", "--choose", &document]);
+    let (unconfined_status, unconfined, _) = run(&["--unconfined", "--choose", &document]);
+    assert_eq!(status, unconfined_status, "{chose}{errors}");
+    assert_eq!(but_confinement(&chose), but_confinement(&unconfined));
 }
 
 #[test]

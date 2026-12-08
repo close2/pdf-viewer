@@ -28,7 +28,8 @@
 //!   privilege a container's token keeps, and is refused by name; `privilege-control` is the same
 //!   worker in the same container with the broker's own token, which is given it.
 //! - `administrators`: the same, reading a file the broker made readable by `BUILTIN\Administrators`
-//!   and `ALL APPLICATION PACKAGES` only — a container's access check asks both — and is refused;
+//!   and `ALL APPLICATION PACKAGES` only, its whole list written and read back (ADR 5239) — a
+//!   container's access check asks both — and is refused;
 //!   `administrators-control`, with the broker's own token, is given it where this account's
 //!   administrators group is enabled (an elevated administrator, as CI's runner is). Where the
 //!   control is refused too, the account has no such group to lose, and the pair is reported and
@@ -168,10 +169,17 @@ fn probed(probe: &str) -> Result<Finished, String> {
 }
 
 /// A file in this user's temporary directory that grants read to `BUILTIN\Administrators`
-/// (`S-1-5-32-544`) and `ALL APPLICATION PACKAGES` (`S-1-15-2-1`) and to no one else, its
-/// inherited entries removed by the system's `icacls`. It is made anew each run: the one before is
-/// deleted through the directory's own grant to this user, which the file's list does not name.
+/// (`S-1-5-32-544`) and `ALL APPLICATION PACKAGES` (`S-1-15-2-1`) and to no one else.
+///
+/// Its whole access list is written, protected, from one SDDL string by the system's PowerShell,
+/// then read back and checked to be exactly those two entries (ADR 5239). Removing inheritance is
+/// not enough: where the temporary directory gives a new file nothing to inherit, as on CI's
+/// runner, the file's list is its creator's default, written as explicit entries that `icacls
+/// /inheritance:r` keeps — among them the logon session's SID, which every token of the session
+/// carries, the restricted one included. It is made anew each run: the one before is deleted
+/// through the directory's own grant to this user, which the file's list does not name.
 fn administrators_only() -> Result<std::path::PathBuf, String> {
+    const ONLY_THE_TWO: &str = "D:P(A;;FR;;;BA)(A;;FR;;;AC)";
     let file = std::env::temp_dir().join("quorra-confinement-administrators.txt");
     match std::fs::remove_file(&file) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
@@ -182,24 +190,37 @@ fn administrators_only() -> Result<std::path::PathBuf, String> {
     std::fs::write(&file, b"the administrators' file")
         .map_err(|error| format!("{}: {error}", file.display()))?;
     let system = std::env::var_os("SystemRoot").ok_or("SystemRoot is not set")?;
-    let status = Command::new(
+    // The path and the list reach the script as variables, never spliced into its text.
+    let script = "$list = New-Object System.Security.AccessControl.FileSecurity; \
+                  $list.SetSecurityDescriptorSddlForm($env:QUORRA_PROBE_LIST); \
+                  Set-Acl -LiteralPath $env:QUORRA_PROBE_FILE -AclObject $list; \
+                  (Get-Acl -LiteralPath $env:QUORRA_PROBE_FILE).Sddl";
+    let output = Command::new(
         std::path::Path::new(&system)
             .join("System32")
-            .join("icacls.exe"),
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe"),
     )
-    .arg(&file)
-    .args([
-        "/inheritance:r",
-        "/grant:r",
-        "*S-1-5-32-544:(R)",
-        "*S-1-15-2-1:(R)",
-        "/Q",
-    ])
-    .status()
-    .map_err(|error| format!("icacls: {error}"))?;
-    if status.success() {
+    .args(["-NoProfile", "-NonInteractive", "-Command", script])
+    .env("QUORRA_PROBE_FILE", &file)
+    .env("QUORRA_PROBE_LIST", ONLY_THE_TWO)
+    .output()
+    .map_err(|error| format!("powershell: {error}"))?;
+    let read_back = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    // The list as read back: `D:` then its flags (`P`, and `AI` where the system adds it), then
+    // exactly the two entries and nothing after them.
+    let dacl = read_back.split_once("D:").map_or("", |(_, dacl)| dacl);
+    let entries = dacl.trim_start_matches(|flag: char| flag.is_ascii_uppercase());
+    let protected = dacl.starts_with('P');
+    if output.status.success() && protected && entries == "(A;;FR;;;BA)(A;;FR;;;AC)" {
+        println!("administrators: the file's list is {read_back}");
         Ok(file)
     } else {
-        Err(format!("icacls exited {status}"))
+        Err(format!(
+            "the file's list was not made {ONLY_THE_TWO}: powershell exited {}, read back {read_back:?}, said {:?}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))
     }
 }

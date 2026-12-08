@@ -2326,3 +2326,17 @@ declines without a word where the frame it doubles was built in more than 100 ms
 adapter under load builds this step in 61 to 241 ms. The rule: where the code may decline to answer,
 the test asks the code's own predicate which answer is due (`Done::built`, ADR 2718), and each wait
 says in its message what it waited for.
+
+### 335. A program the test process wrote can be busy when it is run
+
+CI run 48159292432 failed `quorra-sound`'s `a_helper_the_loader_refuses_is_said_as_a_missing_library`
+with `ExecutableFileBusy`: the test wrote a stand-in `sh` script, set its mode and ran it, and Linux
+refused the `execve` because a process still held the file open for writing. The test had closed its
+own descriptor first. The holder was a sibling: libtest runs a binary's tests on many threads, and a
+`fork` on another thread inside the write copies the open descriptor into a child, which holds it
+until that child's `exec` — close-on-exec closes it then, not at the `fork` (rust-lang/rust#114554).
+`--test-threads 64` reproduced it in 20 of 2 000 runs of the `pipe` binary; nextest, one process per
+test, never shows it. A retry on `ETXTBSY` would only make the loss rarer. The rule: a test that runs
+a program it made has a child process write it (`runnable::write_runnable` runs `cp` from a staging
+file, so the only writing descriptor is `cp`'s and is gone when `cp` exits), and the same holds for a
+program copied into place with `std::fs::copy`, which writes in this process too (ADR 5237).
