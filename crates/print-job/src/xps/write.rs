@@ -2317,12 +2317,15 @@ impl<'a> PageWriter<'a> {
             .list
             .clip(id)
             .ok_or(WriteError::Inconsistent(self.index))?;
+        // ADR 5083: the clip's figures are written in the canvas's own space, its transform
+        // already applied, since Microsoft Print to PDF drops a clip geometry's `Transform`.
+        let mut placed = Path::new();
+        placed.extend_transformed(&clip.path, clip.transform);
         let _ = write!(
             self.out,
-            "<Canvas><Canvas.Clip><PathGeometry FillRule=\"{}\" Transform=\"{}\" Figures=\"{}\"/></Canvas.Clip>",
+            "<Canvas><Canvas.Clip><PathGeometry FillRule=\"{}\" Figures=\"{}\"/></Canvas.Clip>",
             fill_rule_name(clip.fill_rule),
-            matrix(clip.transform),
-            path_data(&clip.path, None)
+            path_data(&placed, None)
         );
         self.elements = self.elements.saturating_add(3);
         Ok(())
@@ -2805,10 +2808,21 @@ impl<'a> PageWriter<'a> {
             .ok_or(WriteError::Inconsistent(self.index))?;
         let png = crate::image::encode(samples.width, samples.height, &samples.data)
             .map_err(WriteError::Png)?;
+        // ADR 5083: the unit square's corners are written already placed, as `open_clip` writes.
+        let mut square = Path::new();
+        square.extend(&[
+            PathCommand::MoveTo(Point::new(0.0, 0.0)),
+            PathCommand::LineTo(Point::new(1.0, 0.0)),
+            PathCommand::LineTo(Point::new(1.0, 1.0)),
+            PathCommand::LineTo(Point::new(0.0, 1.0)),
+            PathCommand::Close,
+        ]);
+        let mut placed = Path::new();
+        placed.extend_transformed(&square, transform);
         let _ = write!(
             self.out,
-            "<Canvas><Canvas.Clip><PathGeometry FillRule=\"NonZero\" Transform=\"{}\" Figures=\"M0,0 L1,0 L1,1 L0,1 Z\"/></Canvas.Clip>",
-            matrix(transform)
+            "<Canvas><Canvas.Clip><PathGeometry FillRule=\"NonZero\" Figures=\"{}\"/></Canvas.Clip>",
+            path_data(&placed, None)
         );
         self.elements = self.elements.saturating_add(3);
         let name = self.image_parts.name_for(png, ImagePart::Png);

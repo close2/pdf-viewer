@@ -1090,7 +1090,12 @@ impl<'a> PageReader<'a> {
         self.list
             .add_clip(Clip {
                 path,
-                transform: parse_matrix(geometry.required("Transform")?)?.then(self.space),
+                // ECMA-388 section 11.2.1.1's `Transform` is optional, and without it no matrix is
+                // applied; the writer states none, its figures already placed (ADR 5083).
+                transform: geometry
+                    .attribute("Transform")
+                    .map_or(Ok(Transform::IDENTITY), parse_matrix)?
+                    .then(self.space),
                 fill_rule: markup::parse_fill_rule(geometry.required("FillRule")?)?,
                 parent,
             })
