@@ -99,7 +99,10 @@ pub enum OwedKind {
     /// what it asks, a line feed, the entry's starting text — the platform's reading, or the answer
     /// a tag of the wrong shape sent back — a line feed, and why it was sent back, empty the first
     /// time. `quorra_window_typing_language` is the answer: a tag, the empty text for none, or null
-    /// where the question was closed (ADR 5125).
+    /// where the question was closed (ADR 5125). Where the starting text and the reason are both
+    /// empty the library read nothing, and a host whose platform states the input language
+    /// elsewhere starts the entry on its own reading — on Windows, the window thread's keyboard
+    /// layout, which the library does not read (ADR 5181).
     TypingLanguage = 22,
 }
 

@@ -2290,7 +2290,10 @@ typedef struct quorra_owed quorra_owed;
                                         * a line feed, the entry's starting text, a line feed, why
                                         * it was put again (empty the first time); the first save
                                         * that would state the language is held for it;
-                                        * quorra_window_typing_language (ADR 5125) */
+                                        * quorra_window_typing_language (ADR 5125). Both empty:
+                                        * the library read nothing, and a host starts the entry on
+                                        * its platform's reading, on Windows the window thread's
+                                        * keyboard layout (ADR 5181) */
 #define QUORRA_OWED_KIND_COUNT 23u
 
 /* What a REPAINT record changed since the caller was last told, quorra_owed_repaint's bits

@@ -27,8 +27,15 @@
 //! chosen by and the character classes text is typed in, read in the order POSIX gives it —
 //! `LC_ALL`, then `LC_CTYPE`, then `LANG`. Never `LC_MESSAGES`, which is the language the menus are
 //! shown in (ADRs 4603, 4957). A locale of `C` or `POSIX` names no language, and a platform that
-//! sets none of the three — Windows, whose input language is its keyboard layout's — offers an
-//! empty answer.
+//! sets none of the three offers an empty answer.
+//!
+//! **Windows states it elsewhere, and its host reads it** ([`Source::KeyboardLayout`], ADR 5181).
+//! Windows enters text in the language of the active keyboard layout, which belongs to the thread
+//! that owns the window and receives its keystrokes — `GetKeyboardLayout` of that thread, named by
+//! `LCIDToLocaleName` — and not in any environment variable, so the library reads no environment
+//! there and offers an empty answer. On Windows the window that puts the question is the C ABI's,
+//! whose thread and keyboard are the host's: the host reads the layout as it presents the question,
+//! which is the first save that states the language, and starts its entry on that.
 //!
 //! # When it is read
 //!
@@ -255,19 +262,52 @@ impl Typing {
     }
 }
 
-/// What this machine's platform says text is entered in, read from the environment the first
-/// time it is asked ([`from_locale`] over POSIX's order for the `LC_CTYPE` category).
+/// Where a platform states the language text is entered in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// POSIX's `LC_CTYPE` category, from the environment: what the library reads.
+    Locale,
+    /// Windows' active keyboard layout, a property of the window's thread: what the window's
+    /// host reads, so the library offers nothing (ADR 5181).
+    KeyboardLayout,
+}
+
+impl Source {
+    /// The source of the platform this library was built for.
+    pub const HERE: Self = if cfg!(windows) {
+        Self::KeyboardLayout
+    } else {
+        Self::Locale
+    };
+}
+
+/// What this machine's platform says text is entered in, read the first time it is asked:
+/// [`from_environment`] over [`Source::HERE`] and this process's environment.
 #[must_use]
 pub fn platform() -> Option<&'static LanguageTag> {
     static READ: OnceLock<Option<LanguageTag>> = OnceLock::new();
-    READ.get_or_init(|| {
-        ["LC_ALL", "LC_CTYPE", "LANG"]
+    READ.get_or_init(|| from_environment(Source::HERE, |name| std::env::var(name).ok()))
+        .as_ref()
+}
+
+/// The language `source` states, given the environment `variable` reads: for
+/// [`Source::Locale`], [`from_locale`] of the first of `LC_ALL`, `LC_CTYPE` and `LANG` that is
+/// set and not empty, POSIX's order for the `LC_CTYPE` category; for
+/// [`Source::KeyboardLayout`], nothing, whatever the environment holds — a variable a Unix-like
+/// shell left on Windows is not the keyboard the person types on.
+#[must_use]
+pub fn from_environment(
+    source: Source,
+    variable: impl Fn(&str) -> Option<String>,
+) -> Option<LanguageTag> {
+    match source {
+        Source::Locale => ["LC_ALL", "LC_CTYPE", "LANG"]
             .into_iter()
-            .filter_map(|name| std::env::var(name).ok())
+            .filter_map(variable)
             .find(|value| !value.is_empty())
-            .and_then(|value| from_locale(&value))
-    })
-    .as_ref()
+            .and_then(|value| from_locale(&value)),
+        Source::KeyboardLayout => None,
+    }
 }
 
 /// The language a POSIX locale name states, as a BCP 47 tag: `language[_territory][.codeset]
@@ -304,6 +344,29 @@ mod tests {
         assert_eq!(tag("POSIX"), None);
         assert_eq!(tag(""), None);
         assert_eq!(tag("not a locale"), None);
+    }
+
+    /// POSIX's order decides among the three variables and passes over an empty one; Windows'
+    /// keyboard layout is not in the environment, so its source reads none from it (ADR 5181).
+    #[test]
+    fn the_platform_s_reading_follows_its_source() {
+        let environment = |set: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                set.iter()
+                    .find(|(variable, _)| *variable == name)
+                    .map(|(_, value)| (*value).to_owned())
+            }
+        };
+        let read = |source, set| {
+            from_environment(source, environment(set)).map(|tag| tag.as_str().to_owned())
+        };
+        let posix: &[(&str, &str)] = &[("LANG", "fr_FR.UTF-8"), ("LC_CTYPE", "de_AT.UTF-8")];
+        assert_eq!(read(Source::Locale, posix).as_deref(), Some("de-AT"));
+        let empty_first: &[(&str, &str)] = &[("LC_ALL", ""), ("LANG", "fr_FR.UTF-8")];
+        assert_eq!(read(Source::Locale, empty_first).as_deref(), Some("fr-FR"));
+        assert_eq!(read(Source::Locale, &[("LC_ALL", "C")]), None);
+        assert_eq!(read(Source::KeyboardLayout, posix), None);
+        assert_eq!(Source::HERE == Source::KeyboardLayout, cfg!(windows));
     }
 
     /// The reader's word is the language a save hears, and only a save hears it; the empty word

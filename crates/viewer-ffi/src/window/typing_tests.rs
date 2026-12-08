@@ -66,6 +66,9 @@ fn the_first_stating_save_asks_once_and_a_second_does_not() {
         viewer_host::typing::platform().map_or_default(|tag| tag.as_str().to_owned()),
         "the platform's reading is offered"
     );
+    // The first time gives no reason, so a starting text left empty is the host's cue to offer
+    // its own platform's reading, Windows' keyboard layout (ADR 5181).
+    assert_eq!(records[0][3], "", "no reason the first time");
     assert!(
         typing_question::updates(&document).is_empty(),
         "the save is held"

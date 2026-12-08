@@ -264,6 +264,11 @@ internal sealed class WindowDialogs
                     Header = typingQuestion.Length > 1 ? typingQuestion[1] : record.Text,
                     Text = typingQuestion.Length > 2 ? typingQuestion[2] : string.Empty,
                 };
+                // ADR 5181: the library reads no input language on Windows, where it is the
+                // keyboard layout's. The first time — no reason given — an empty starting text is
+                // this host's to fill, read now, at the save that put the question.
+                if (languageBox.Text.Length == 0 && typingRefused.Length == 0)
+                    languageBox.Text = KeyboardLanguage.OfThisThread();
                 card.Title = typingQuestion[0];
                 card.Content = typingRefused.Length > 0 ? Stack(languageBox, Text(typingRefused)) : Stack(languageBox);
                 card.PrimaryButtonText = "State this language";

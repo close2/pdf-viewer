@@ -5,8 +5,11 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- LibraryImport's generated marshalling, as in Quorra.App. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../Quorra.App/Chrome.cs" Link="Chrome.cs" />
+    <Compile Include="../Quorra.App/KeyboardLanguage.cs" Link="KeyboardLanguage.cs" />
   </ItemGroup>
 </Project>
