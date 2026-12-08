@@ -222,6 +222,8 @@ pub struct Host {
     update: QtUpdate,
     /// What the save chooser `QtUpdate::fresh_copy` asks for says and offers (ADRs 4219, 4331).
     fresh_copy_question: viewer_host::saving::FreshCopyQuestion,
+    /// What the language question `QtUpdate::typing_language` asks for starts on (ADR 5125).
+    typing_question: viewer_host::typing::Question,
     /// §14.7's tree on AT-SPI, brought up after the first frame and never before it (ADR 0623).
     pub(crate) accessibility: Option<viewer_accessibility::Bridge>,
     /// The page and viewport last published to it, so that a tree is not rebuilt per frame.
@@ -336,6 +338,7 @@ fn nothing_changed() -> QtUpdate {
         free_text: false,
         preferences: false,
         fresh_copy: false,
+        typing_language: false,
         placement: false,
         beep: false,
         list_opens: -1,
@@ -449,6 +452,7 @@ impl Host {
             keys_told: pdf_model::view::Keys::default(),
             update: nothing_changed(),
             fresh_copy_question: viewer_host::saving::FreshCopyQuestion::default(),
+            typing_question: viewer_host::typing::Question::default(),
             accessibility: None,
             spoken: None,
             window_at: None,
@@ -511,6 +515,11 @@ impl NativeWindow for Host {
     fn offer_fresh_copy(&mut self, question: &viewer_host::saving::FreshCopyQuestion) {
         self.fresh_copy_question = question.clone();
         self.update.fresh_copy = true;
+    }
+
+    fn ask_typing_language(&mut self, question: &viewer_host::typing::Question) {
+        self.typing_question = question.clone();
+        self.update.typing_language = true;
     }
 
     fn opened(&mut self, document: DocumentId, pages: usize, queue: &mut VecDeque<Command>) {

@@ -3166,6 +3166,9 @@ void MainWindow::applyUpdates()
     if (update.fresh_copy) {
         QTimer::singleShot(0, this, [this] { offerFreshCopy(); });
     }
+    if (update.typing_language) {
+        QTimer::singleShot(0, this, [this] { askTypingLanguage(); });
+    }
     // Read last and apart from the update, because the first frame's `painted` above is what
     // raises it and that happens after the update was taken (ADR 1275).
     if (host_->arrival_due()) {
@@ -3257,6 +3260,59 @@ void MainWindow::editPreferences()
     host_->preferences_set(rust::Str(named.constData(), static_cast<std::size_t>(named.size())),
                            rust::Str(budget.constData(), static_cast<std::size_t>(budget.size())),
                            rust::Str(language.constData(), static_cast<std::size_t>(language.size())));
+    applyUpdates();
+}
+
+void MainWindow::askTypingLanguage()
+{
+    // ADR 5125: the first save that would state the language the person types in is held until
+    // this is answered. State it (the default, which Enter presses) sends the entry's text, State
+    // none the empty text; Escape and the close button withdraw the question, and the save is not
+    // made. A dialogue already up cannot hold a second, so the question is withdrawn and the next
+    // save asks it again.
+    if (busy_) {
+        host_->typing_language_withdrawn();
+        applyUpdates();
+        return;
+    }
+    const QStringList words = text(host_->typing_question_words()).split(QLatin1Char('\n'));
+    if (words.size() != 4) {
+        return;
+    }
+    QDialog dialog(this);
+    dialog.setWindowTitle(words[0]);
+    auto* form = new QFormLayout(&dialog);
+    auto* asked = plainLabel(words[1], &dialog);
+    asked->setWordWrap(true);
+    auto* entry = new QLineEdit(text(host_->typing_offered()), &dialog);
+    // The label's buddy is the entry, so a screen reader names the entry by the question.
+    form->addRow(asked);
+    form->addRow(entry);
+    asked->setBuddy(entry);
+    const QString refused = text(host_->typing_refused());
+    if (!refused.isEmpty()) {
+        auto* why = plainLabel(refused, &dialog);
+        why->setWordWrap(true);
+        form->addRow(why);
+    }
+    auto* buttons = new QDialogButtonBox(&dialog);
+    auto* stateIt = buttons->addButton(words[2], QDialogButtonBox::AcceptRole);
+    auto* stateNone = buttons->addButton(words[3], QDialogButtonBox::RejectRole);
+    form->addRow(buttons);
+    // 1 states the entry's tag, 2 states none; `reject` is the close button and Escape.
+    QObject::connect(stateIt, &QPushButton::clicked, &dialog, [&dialog]() { dialog.done(1); });
+    QObject::connect(stateNone, &QPushButton::clicked, &dialog, [&dialog]() { dialog.done(2); });
+    stateIt->setDefault(true);
+    entry->setFocus();
+    const int chosen = dialog.exec();
+    Busy guard(busy_);
+    if (chosen == 1 || chosen == 2) {
+        const QByteArray answer = chosen == 1 ? entry->text().toUtf8() : QByteArray();
+        host_->typing_language_answered(
+            rust::Str(answer.constData(), static_cast<std::size_t>(answer.size())));
+    } else {
+        host_->typing_language_withdrawn();
+    }
     applyUpdates();
 }
 

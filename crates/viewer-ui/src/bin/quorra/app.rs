@@ -732,7 +732,8 @@ pub(crate) struct App {
     /// so a toggle knows which way to go and the menu knows what to show. `--separations=` sets
     /// what it starts at (ADR 1228).
     /// Where the language a save states for what this reader types comes from: `--typing-language`,
-    /// or the platform's reading at the first save (ADR 4957).
+    /// or none, said at the first save that would state one, because this window cannot ask
+    /// (ADRs 4957, 5125).
     pub(crate) typing_language: viewer_host::typing::Typing,
     pub(crate) separations: bool,
     /// Whether §14.11.2.2's guidelines are on, held for `separations`' reason; off when the window

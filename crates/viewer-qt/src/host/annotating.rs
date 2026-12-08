@@ -177,6 +177,40 @@ impl Host {
         self.preferences_chosen_with_typing(author, memo, typing);
     }
 
+    /// The language question's title, what it asks and its two answers' labels, a line each: the
+    /// words every window puts (ADR 5125).
+    #[expect(
+        clippy::unused_self,
+        reason = "the bridge declares it as a method on `Host` and cxx calls it as one; a free \
+                  function could not cross"
+    )]
+    pub(crate) fn typing_question_words(&self) -> String {
+        use viewer_host::typing::{QUESTION, QUESTION_TITLE, STATE_IT, STATE_NONE};
+        format!("{QUESTION_TITLE}\n{QUESTION}\n{STATE_IT}\n{STATE_NONE}")
+    }
+
+    /// What the language question's entry starts on (ADR 5125).
+    pub(crate) fn typing_offered(&self) -> String {
+        self.typing_question.offered.clone()
+    }
+
+    /// Why the language question is put again, empty the first time (ADR 5125).
+    pub(crate) fn typing_refused(&self) -> String {
+        self.typing_question.refused.clone()
+    }
+
+    /// The language question's answer, read as every window reads it (ADR 5125).
+    pub(crate) fn typing_language_answered(&mut self, answer: &str) {
+        use viewer_host::native_window::NativeWindow;
+        NativeWindow::typing_language_answered(self, answer);
+    }
+
+    /// The language question closed unanswered (ADR 5125).
+    pub(crate) fn typing_language_withdrawn(&mut self) {
+        use viewer_host::native_window::NativeWindow;
+        NativeWindow::typing_language_withdrawn(self);
+    }
+
     /// What the save chooser says (ADRs 4219 and 4331).
     pub(crate) fn fresh_copy_question(&self) -> String {
         self.fresh_copy_question.words.clone()

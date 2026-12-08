@@ -82,6 +82,8 @@ pub(super) mod answer_kind {
     // `query_kind::REVOCATION_LOCATIONS`'s answer: each certificate's position, serial number and
     // three lists of locations — CRLs, OCSP GETs, list signers' certificates (ADRs 4201, 4247).
     pub(in crate::protocol) const REVOCATION_LOCATIONS: u8 = 44;
+    // `query_kind::SAVE_READS_TYPING_LANGUAGE`'s answer: a flag (ADR 5125).
+    pub(in crate::protocol) const SAVE_READS_TYPING_LANGUAGE: u8 = 45;
 }
 
 /// Encodes one answer.
@@ -192,6 +194,9 @@ pub(crate) fn encode_answer(answer: &Answer<'_>, marks: &Marks) -> Result<Vec<u8
         }
         Answer::Dirty(dirty) => {
             writer.u8(k::DIRTY).bool(*dirty);
+        }
+        Answer::SaveReadsTypingLanguage(reads) => {
+            writer.u8(k::SAVE_READS_TYPING_LANGUAGE).bool(*reads);
         }
         Answer::TimerDue(due) => {
             writer
@@ -576,6 +581,9 @@ pub(crate) fn decode_answer_reusing(
             text: reader.string("a free text annotation's contents")?,
         },
         k::DIRTY => Reply::Dirty(reader.bool("a dirty flag")?),
+        k::SAVE_READS_TYPING_LANGUAGE => {
+            Reply::SaveReadsTypingLanguage(reader.bool("whether a save reads the typing language")?)
+        }
         k::TIMER_DUE => {
             let held = reader.bool("whether a timer is held")?;
             let due = reader.u32("a timer's milliseconds")?;

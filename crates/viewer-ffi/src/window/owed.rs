@@ -94,11 +94,18 @@ pub enum OwedKind {
     /// `quorra_window_fresh_copy_revision6` the other; a chooser declined or closed answers
     /// nothing (ADRs 4219 and 4331).
     FreshCopy = 21,
+    /// The language question, put once at the first save that would state the language the person
+    /// types in, the save held until it is answered: `quorra_owed_text` is the title, a line feed,
+    /// what it asks, a line feed, the entry's starting text — the platform's reading, or the answer
+    /// a tag of the wrong shape sent back — a line feed, and why it was sent back, empty the first
+    /// time. `quorra_window_typing_language` is the answer: a tag, the empty text for none, or null
+    /// where the question was closed (ADR 5125).
+    TypingLanguage = 22,
 }
 
 impl OwedKind {
     /// How many kinds this build defines: `QUORRA_OWED_KIND_COUNT`.
-    pub const COUNT: u32 = 22;
+    pub const COUNT: u32 = 23;
 
     /// The number the header declares, as C sees it.
     #[must_use]
@@ -132,6 +139,7 @@ impl OwedKind {
             19 => Self::OpenUri,
             20 => Self::Preferences,
             21 => Self::FreshCopy,
+            22 => Self::TypingLanguage,
             _ => return None,
         })
     }
@@ -162,6 +170,7 @@ impl OwedKind {
             Self::OpenUri => "open uri\0",
             Self::Preferences => "preferences\0",
             Self::FreshCopy => "fresh-copy\0",
+            Self::TypingLanguage => "typing language\0",
         }
     }
 }
@@ -246,6 +255,8 @@ pub(crate) enum Owed {
     Preferences(String),
     /// The save chooser's words.
     FreshCopy(String),
+    /// The language question's words.
+    TypingLanguage(String),
 }
 
 impl Owed {
@@ -275,6 +286,7 @@ impl Owed {
             Self::OpenUri(_) => OwedKind::OpenUri,
             Self::Preferences(_) => OwedKind::Preferences,
             Self::FreshCopy(_) => OwedKind::FreshCopy,
+            Self::TypingLanguage(_) => OwedKind::TypingLanguage,
         }
     }
 
@@ -290,6 +302,7 @@ impl Owed {
             | Self::OpenUri(text)
             | Self::Preferences(text)
             | Self::FreshCopy(text)
+            | Self::TypingLanguage(text)
             | Self::Password { words: text, .. }
             | Self::Script { title: text, .. }
             | Self::Print { words: text, .. }

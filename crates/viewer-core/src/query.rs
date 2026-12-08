@@ -348,6 +348,16 @@ pub enum Query<'a> {
     Measure(&'a [[f32; 2]]),
     /// Whether anything has been edited since the document opened.
     Dirty,
+    /// Whether a [`crate::Command::Save`] of the focused document now would read the language
+    /// the host states for what its person types ([`crate::Command::TypingLanguage`]): the
+    /// document claims ISO 14289 and the save writes text the person typed
+    /// (`pdf_model::view::ViewState::save_reads_typing_language`).
+    ///
+    /// **A query, for the freeze's own test**: whether the save writes such text is the core's to
+    /// know — the claim is in the file and the typed text in the edit log — and the host needs it
+    /// to ask its person the language once, on the first save that would state one, and on no
+    /// other (`doc/questions/A2092`, ADR 5125). [`Answer::None`] where no document is open.
+    SaveReadsTypingLanguage,
     /// How many milliseconds of [`crate::Command::Tick`] may pass before a timer a script set —
     /// `app.setInterval`, `app.setTimeOut` — is owed, or a form `XObject` media clip's play ends
     /// (ADR 4179), the soonest of every open document's.
@@ -803,6 +813,8 @@ pub enum Answer<'a> {
     Highlighted(Vec<[f32; 8]>),
     /// Whether anything has been edited.
     Dirty(bool),
+    /// [`Query::SaveReadsTypingLanguage`]: whether the save reads the typing language.
+    SaveReadsTypingLanguage(bool),
     /// [`Query::TimerDue`]'s milliseconds, or `None` where no open document holds a timer.
     TimerDue(Option<u32>),
     /// [`Query::Screen`]'s quadrilateral, `[x0, y0, … x3, y3]`, y downwards, in device pixels.

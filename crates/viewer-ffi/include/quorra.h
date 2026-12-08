@@ -1657,6 +1657,11 @@ int32_t quorra_frame_info(const quorra_viewer *viewer, size_t frame, quorra_fram
 int32_t quorra_frame_copy(const quorra_viewer *viewer, size_t frame, uint8_t *into, size_t cap,
                         size_t *written);
 int32_t quorra_dirty(const quorra_viewer *viewer, bool *dirty);
+/* Whether a save of the focused document would now read the language quorra_typing_language
+ * states: the document claims ISO 14289 and the save writes text the person typed. A caller asks
+ * its person the language before such a save, once (ADR 5125). QUORRA_NO_ANSWER where no document
+ * is focused. */
+int32_t quorra_save_reads_typing_language(const quorra_viewer *viewer, bool *reads);
 /* How many milliseconds of quorra_tick may pass before a script's timer is owed: *held is false
  * where no document holds one, which is every session at QUORRA_SCRIPTS_OFF (ADRs 1702, 2061). */
 int32_t quorra_timer_due(const quorra_viewer *viewer, bool *held, uint32_t *millis);
@@ -2281,7 +2286,12 @@ typedef struct quorra_owed quorra_owed;
                                    * the revision 6 answer's label, a line feed, the chooser's
                                    * words; quorra_window_fresh_copy and
                                    * quorra_window_fresh_copy_revision6 (ADRs 4219, 4331) */
-#define QUORRA_OWED_KIND_COUNT 22u
+#define QUORRA_OWED_TYPING_LANGUAGE 22u /* quorra_owed_text: the title, a line feed, the question,
+                                        * a line feed, the entry's starting text, a line feed, why
+                                        * it was put again (empty the first time); the first save
+                                        * that would state the language is held for it;
+                                        * quorra_window_typing_language (ADR 5125) */
+#define QUORRA_OWED_KIND_COUNT 23u
 
 /* What a REPAINT record changed since the caller was last told, quorra_owed_repaint's bits
  * (ADR 2168). */
@@ -2498,6 +2508,11 @@ int32_t quorra_window_preferences_typing(quorra_window *window, const char *auth
  * copy at revision 6 under the user and owner passwords typed for it, each typed twice and the
  * owner password required (ADR 4331). */
 int32_t quorra_window_fresh_copy(quorra_window *window);
+/* The answer to a QUORRA_OWED_TYPING_LANGUAGE: the language the person types in, a BCP 47 tag, or
+ * empty for none; the window keeps it while it is open and makes the save the question held. Null
+ * where the question was closed: nothing is saved and the next save asks again. A tag of the wrong
+ * shape is said and the question owed again (ADR 5125). */
+int32_t quorra_window_typing_language(quorra_window *window, const char *answer);
 int32_t quorra_window_fresh_copy_revision6(quorra_window *window, const char *user, const char *owner);
 /* The answer to a QUORRA_OWED_SCRIPT, as quorra_answer_script takes it: QUORRA_SCRIPT_ANSWER_*,
  * `button` for PRESSED and `text` for TYPED. QUORRA_NO_ANSWER where no question from `document`

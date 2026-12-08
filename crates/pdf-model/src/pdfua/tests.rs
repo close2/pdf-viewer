@@ -786,6 +786,67 @@ fn a_typed_note_s_element_states_the_host_s_language_where_the_catalog_states_an
     assert_eq!(lang, None, "no host statement, nothing written");
 }
 
+/// ADR 5126: the tag a host states is judged by RFC 5646's grammar, the one
+/// `structure::well_formed_language_tag` keeps, and not by a subtag's shape alone: forms of
+/// letters and digits joined by hyphens that the grammar has no production for are refused.
+#[test]
+fn a_stated_language_is_held_to_bcp_47_s_grammar() {
+    for tag in ["de-AT", "sr-Latn-RS", "de-CH-x-phonebk", "i-klingon"] {
+        assert!(super::is_language_tag(tag), "{tag} is a tag");
+    }
+    for tag in ["de-AT-a", "en-ab1", "de-419-DE", "en-a-bbb-x", ""] {
+        assert!(!super::is_language_tag(tag), "{tag:?} is not a tag");
+    }
+}
+
+/// ADR 5125: a save reads the host's typing language only where the document claims the part and
+/// the save writes text the person typed — so a host asks its person only then. A note with no
+/// text, and a typed note in a document that claims nothing, read none.
+#[test]
+fn a_save_reads_the_typing_language_where_typed_text_meets_a_claim() {
+    let document = conforming_part_1();
+    let mut view = crate::view::ViewState::of(&document);
+    assert!(!view.save_reads_typing_language(&document), "nothing typed");
+    view.add_free_text(&document, PAGE, [20.0, 20.0, 120.0, 60.0], "", [0.0; 3])
+        .expect("a box is something to write in");
+    assert!(
+        !view.save_reads_typing_language(&document),
+        "an empty note states no text"
+    );
+    let mut typed = crate::view::ViewState::of(&document);
+    typed
+        .add_free_text(
+            &document,
+            PAGE,
+            [20.0, 20.0, 120.0, 60.0],
+            "Ein Hinweis",
+            [0.0; 3],
+        )
+        .expect("a box is something to write in");
+    assert!(typed.save_reads_typing_language(&document));
+
+    let unclaimed = file_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".to_owned(),
+    ]);
+    assert_eq!(
+        Claim::of(&unclaimed),
+        None,
+        "a file without a packet claims no part"
+    );
+    let mut view = crate::view::ViewState::of(&unclaimed);
+    view.add_free_text(
+        &unclaimed,
+        PAGE,
+        [20.0, 20.0, 120.0, 60.0],
+        "Ein Hinweis",
+        [0.0; 3],
+    )
+    .expect("a box is something to write in");
+    assert!(!view.save_reads_typing_language(&unclaimed));
+}
+
 /// ADR 4941: in a PDF/UA document whose catalog states no `/Lang`, a note a person types is text
 /// whose language nothing determines (ISO 14289-1 section 7.2) unless their host says it — then
 /// the element states it and the part's language check finds nothing; without it the save takes

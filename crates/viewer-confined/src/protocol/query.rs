@@ -89,6 +89,9 @@ mod query_kind {
     pub(in crate::protocol) const SIGNATURES: u8 = 43;
     // `viewer_core::Query::RevocationLocations` (ADR 4201).
     pub(in crate::protocol) const REVOCATION_LOCATIONS: u8 = 44;
+    // Whether a save would read the typing language. It crosses because the worker holds the
+    // document's claim and the person's edits; the window holds the person it asks (ADR 5125).
+    pub(in crate::protocol) const SAVE_READS_TYPING_LANGUAGE: u8 = 45;
 }
 
 /// Encodes one question.
@@ -155,6 +158,9 @@ pub(crate) fn encode_query(query: Query<'_>) -> Result<Vec<u8>, Uncarried> {
         }
         Query::Dirty => {
             writer.u8(k::DIRTY);
+        }
+        Query::SaveReadsTypingLanguage => {
+            writer.u8(k::SAVE_READS_TYPING_LANGUAGE);
         }
         Query::TimerDue => {
             writer.u8(k::TIMER_DUE);
@@ -306,6 +312,7 @@ pub(crate) enum PlainQuery {
         at: (f32, f32),
     },
     Dirty,
+    SaveReadsTypingLanguage,
     TimerDue,
     Selection,
     LogicalSelection,
@@ -358,6 +365,7 @@ impl OwnedQuery {
                 }
                 PlainQuery::FreeTextAt { at } => Query::FreeTextAt { at },
                 PlainQuery::Dirty => Query::Dirty,
+                PlainQuery::SaveReadsTypingLanguage => Query::SaveReadsTypingLanguage,
                 PlainQuery::TimerDue => Query::TimerDue,
                 PlainQuery::Selection => Query::Selection,
                 PlainQuery::LogicalSelection => Query::LogicalSelection,
@@ -431,6 +439,7 @@ pub(crate) fn decode_query(bytes: &[u8]) -> Result<OwnedQuery, ProtocolError> {
             at: reader.point("a point")?,
         }),
         k::DIRTY => OwnedQuery::Plain(PlainQuery::Dirty),
+        k::SAVE_READS_TYPING_LANGUAGE => OwnedQuery::Plain(PlainQuery::SaveReadsTypingLanguage),
         k::TIMER_DUE => OwnedQuery::Plain(PlainQuery::TimerDue),
         k::FIND => OwnedQuery::Find(reader.string("a search string")?),
         k::ATTACHMENT_PREVIEW => {

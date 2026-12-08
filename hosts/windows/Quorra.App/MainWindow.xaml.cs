@@ -422,6 +422,7 @@ public sealed partial class MainWindow : Window
             case Native.QUORRA_OWED_PRINT:
             case Native.QUORRA_OWED_PREFERENCES:
             case Native.QUORRA_OWED_FRESH_COPY:
+            case Native.QUORRA_OWED_TYPING_LANGUAGE:
                 dialogs.Enqueue(owed);
                 break;
             case Native.QUORRA_OWED_SCRIPT_WITHDRAWN:

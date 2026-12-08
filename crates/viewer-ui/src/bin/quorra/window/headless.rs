@@ -19,6 +19,13 @@ mod signed_under_a_policy;
 #[path = "../../../../../../tools/conformance/test-support/showing.rs"]
 mod showing;
 
+#[path = "../../../../../../tools/conformance/test-support/typed_note.rs"]
+#[expect(
+    dead_code,
+    reason = "this window states no language, so the fixture's `states_lang` is the other hosts'"
+)]
+mod typed_note;
+
 #[path = "../../../../../pdf-media-worker/tests/support/pcm_stream.rs"]
 #[expect(
     dead_code,
@@ -919,4 +926,49 @@ fn shift_a_converts_in_the_worker_and_the_file_beside_the_document_reads_back() 
     assert!(written.starts_with(b"%PDF-"));
     pdf_syntax::Document::open(written).expect("the converted file opens as a document");
     let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// ADR 5125: this window has no text entry to put the language question in, so the first save
+/// that would state the language states none and says so — the typing language is `Stated(None)`
+/// afterwards, never the platform's reading — and the save is made, with no `/Lang` written.
+#[test]
+fn a_window_that_cannot_ask_the_language_states_none_and_saves() {
+    let path = temporary("typing-language.pdf");
+    std::fs::write(&path, typed_note::part_1_file("")).expect("the fixture is written");
+    let mut app = window_on(&path, viewer_host::ReaderWords::default());
+    app.dispatch(Command::Edit(viewer_core::Edit::FreeText {
+        from: at(&app, 40.0, 160.0),
+        to: at(&app, 120.0, 120.0),
+        colour: [0.0; 3],
+    }));
+    let Answer::FreeText { annotation, .. } = app.viewer.query(Query::FreeTextAt {
+        at: at(&app, 80.0, 140.0),
+    }) else {
+        panic!("the free text is where it was drawn");
+    };
+    app.dispatch(Command::Edit(viewer_core::Edit::SetFreeText {
+        annotation,
+        text: "Ein Hinweis".to_owned(),
+    }));
+    assert!(matches!(
+        app.viewer.query(Query::SaveReadsTypingLanguage),
+        Answer::SaveReadsTypingLanguage(true)
+    ));
+    app.dispatch(Command::Save);
+    assert_eq!(
+        app.typing_language,
+        viewer_host::typing::Typing::Stated(None),
+        "none is stated, and the platform's reading is not"
+    );
+    assert!(
+        matches!(app.viewer.query(Query::Dirty), Answer::Dirty(false)),
+        "the save is made"
+    );
+    let saved = std::fs::read(path.with_extension("edited.pdf")).expect("the update is written");
+    assert!(
+        !typed_note::holds(&saved, b"/Lang"),
+        "no language is stated"
+    );
+    let _ = std::fs::remove_file(path.with_extension("edited.pdf"));
+    let _ = std::fs::remove_file(&path);
 }

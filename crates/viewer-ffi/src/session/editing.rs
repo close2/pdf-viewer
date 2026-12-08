@@ -207,6 +207,21 @@ impl Session {
         }
     }
 
+    /// Whether a save of the focused document now would read the language the caller states for
+    /// what its person types: the document claims ISO 14289 and the save writes text the person
+    /// typed. The caller asks it before a save to put its own question to the person only where the
+    /// answer is written (`doc/questions/A2092`, ADR 5125).
+    ///
+    /// # Errors
+    ///
+    /// [`Status::NoAnswer`] where no document is focused.
+    pub fn save_reads_typing_language(&self) -> Result<bool, Status> {
+        match self.viewer.query(Query::SaveReadsTypingLanguage) {
+            Answer::SaveReadsTypingLanguage(reads) => Ok(reads),
+            _ => Err(Status::NoAnswer),
+        }
+    }
+
     /// Write §7.5.6's incremental update for everything the log holds.
     ///
     /// The bytes come back on [`viewer_core::Event::Saved`], because rule 2 gives this crate no

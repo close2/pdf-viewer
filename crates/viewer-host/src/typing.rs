@@ -9,25 +9,41 @@
 //!
 //! # Where the language comes from
 //!
-//! **The reader's own word first**: [`TYPING_LANGUAGE`] on the command line, or the C ABI's
-//! `quorra_typing_language`, states a tag or, given the empty text, states none at all.
+//! **The reader's own word first**: [`TYPING_LANGUAGE`] on the command line, the preferences
+//! dialogue's entry, or the C ABI's `quorra_typing_language`, states a tag or, given the empty
+//! text, states none at all — and nothing is asked.
 //!
-//! **Otherwise what the platform says text is entered in** ([`platform`]): POSIX's `LC_CTYPE`
-//! category, which is the locale an input method is chosen by and the character classes text is
-//! typed in, read in the order POSIX gives it — `LC_ALL`, then `LC_CTYPE`, then `LANG`. Never
-//! `LC_MESSAGES`, which is the language the menus are shown in: ADR 4603's reason that a menu's
-//! language says nothing about what a person typed holds for that category, and this reading is
-//! of the other (ADR 4957). A locale of `C` or `POSIX` names no language, and a platform that sets
-//! none of the three — Windows, whose input language is its keyboard layout's — states none here;
-//! its host states one through the C ABI.
+//! **Otherwise the person is asked, once** (`doc/questions/A2092`, ADR 5125): the first save in a
+//! window that would read the language — the core answers
+//! [`viewer_core::Query::SaveReadsTypingLanguage`], true where the document claims ISO 14289 and
+//! the save writes text the person typed — is held, and the window puts [`QUESTION`] to the person
+//! with what the platform says text is entered in ([`platform`]) already in the answer. What they
+//! answer is the window's for its life: a tag, or none, which takes the claim by name as the empty
+//! word does (ADR 4957). A question closed unanswered saves nothing and is asked again by the next
+//! save. The platform's reading is never stated without the person having seen it: a person typing
+//! German on a machine set to `en_GB` would otherwise save German declared as English.
+//!
+//! The platform's reading is POSIX's `LC_CTYPE` category, which is the locale an input method is
+//! chosen by and the character classes text is typed in, read in the order POSIX gives it —
+//! `LC_ALL`, then `LC_CTYPE`, then `LANG`. Never `LC_MESSAGES`, which is the language the menus are
+//! shown in (ADRs 4603, 4957). A locale of `C` or `POSIX` names no language, and a platform that
+//! sets none of the three — Windows, whose input language is its keyboard layout's — offers an
+//! empty answer.
 //!
 //! # When it is read
 //!
-//! **On the way to a save, and never at launch.** [`Typing::before`] answers the command for
+//! **On the way to a save, and never at launch.** [`Typing::ahead`] answers for
 //! [`viewer_core::Command::Save`] alone, as `crate::modification::before` answers the clock, and
-//! [`platform`] reads the environment the first time it is asked and keeps what it read for the
-//! process's life. A window that never saves never reads it, and the launch path sends nothing
+//! [`platform`] reads the environment the first time a question is put and keeps what it read for
+//! the process's life. A window that never saves never reads it, and the launch path sends nothing
 //! (`CLAUDE.md` principle 2).
+//!
+//! # Remembered for the window's life, and no longer
+//!
+//! The answer is held where the window's other preferences are ([`crate::Preferences`]) and is not
+//! written to a file: a stored answer would be read at some later launch, which `CLAUDE.md` section
+//! 2 forbids on the launch path, and would state a language on a day the person said none — the
+//! reason ADR 4191 gives for the author's name (ADR 5125).
 
 use std::sync::OnceLock;
 
@@ -35,18 +51,83 @@ use pdf_model::view::LanguageTag;
 use viewer_core::Command;
 
 /// The word a reader types to state the language they type in: a BCP 47 tag
-/// ([`LanguageTag::stated`]), or the empty text to state none and keep the platform's unread.
+/// ([`LanguageTag::stated`]), or the empty text to state none and never be asked.
 /// Its value reaches the save as [`viewer_core::Command::TypingLanguage`]. ADR 4957.
 pub const TYPING_LANGUAGE: &str = "--typing-language";
+
+/// The question's title, in every window.
+pub const QUESTION_TITLE: &str = "The language you type in";
+
+/// What every window asks before the first save that would state the language (ADR 5125).
+pub const QUESTION: &str = "This document claims PDF/UA (ISO 14289), which asks that the language \
+                            of the text you typed into it be stated (section 7.2). Which language \
+                            do you type in? A language tag such as en-GB or de-AT; this window \
+                            uses your answer for every save until it closes. State none, and the \
+                            save takes the document's PDF/UA claim and says why.";
+
+/// What a window that cannot put the question says where it would have put it: it states none,
+/// and the reader's word states one (ADR 5125).
+pub const CANNOT_ASK: &str = "this window has no text entry to ask the language you type in, so \
+                              what you type states none and the save takes the document's PDF/UA \
+                              claim; --typing-language <tag> states one";
+
+/// The answer that states a tag.
+pub const STATE_IT: &str = "State this language";
+
+/// The answer that states none.
+pub const STATE_NONE: &str = "State none";
 
 /// Where a window's typing language comes from.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Typing {
-    /// Nothing was said: what [`platform`] reads, the first time a save asks.
+    /// Nothing was said: the person is asked at the first save that reads it.
     #[default]
-    Platform,
-    /// The reader stated it — a tag, or `None` for no language at all.
+    Unasked,
+    /// The question is up, and the save that asked it is held until it is answered.
+    Asking,
+    /// The reader stated it, by word or by answer — a tag, or `None` for no language at all.
     Stated(Option<LanguageTag>),
+}
+
+/// What a host does with a command before it runs it ([`crate::native_window::NativeWindow::typing_ahead`]).
+#[derive(Debug)]
+pub enum Ahead {
+    /// Runs the command, after this one where there is one.
+    Run(Option<Command>),
+    /// Holds the command: the person is being asked, and their answer sends the save again.
+    Held,
+}
+
+/// What [`Typing::ahead`] decided.
+#[derive(Debug)]
+pub enum Step {
+    /// Runs the command, after this one where there is one.
+    Run(Option<Command>),
+    /// Puts the question, offering `offered`; the command is held.
+    Ask(Question),
+    /// The question is already up; the command is held and the person is told so.
+    Waiting,
+}
+
+/// The question a window puts, with the answer it starts on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Question {
+    /// The text the answer's entry holds when it is put: the platform's reading the first time,
+    /// and what the person typed when a tag of the wrong shape sent it back.
+    pub offered: String,
+    /// Why it is put again, empty the first time.
+    pub refused: String,
+}
+
+impl Question {
+    /// The question the first time, offering what the platform says text is entered in.
+    #[must_use]
+    pub fn offering_the_platform() -> Self {
+        Self {
+            offered: platform().map_or_default(|tag| tag.as_str().to_owned()),
+            refused: String::new(),
+        }
+    }
 }
 
 impl Typing {
@@ -75,25 +156,102 @@ impl Typing {
         Self::word(&value)
     }
 
-    /// The language this states, reading the platform's where nothing else was said.
+    /// The language this states: the tag the reader stated, and none where they stated none or
+    /// have not been asked.
     #[must_use]
     pub fn language(&self) -> Option<LanguageTag> {
         match self {
-            Self::Platform => platform().cloned(),
             Self::Stated(language) => language.clone(),
+            Self::Unasked | Self::Asking => None,
         }
     }
 
-    /// The command a host runs *before* one a person gave, where the language is what that one
-    /// writes: [`viewer_core::Command::TypingLanguage`] before [`viewer_core::Command::Save`], and
-    /// nothing before any other command.
+    /// What a host does before `command`, where the language is what that one writes: for
+    /// [`viewer_core::Command::Save`], [`viewer_core::Command::TypingLanguage`] first where the
+    /// reader stated one; the question, where nothing was stated and `reads` — the core's
+    /// [`viewer_core::Query::SaveReadsTypingLanguage`] — says this save would read it; and the
+    /// save alone otherwise. Nothing before any other command.
     ///
-    /// Sent before every save rather than once, so that a document opened later, a viewer on the
-    /// opening thread and a preference changed in between all hear the same answer — a save is
-    /// rare, and the platform's reading is kept after the first.
+    /// The stated language is sent before every save rather than once, so that a document opened
+    /// later and a preference changed in between all hear the same answer — a save is rare.
+    pub fn ahead(&mut self, command: &Command, reads: impl FnOnce() -> bool) -> Step {
+        if !matches!(command, Command::Save) {
+            return Step::Run(None);
+        }
+        match self {
+            Self::Stated(language) => Step::Run(Some(Command::TypingLanguage(language.clone()))),
+            Self::Asking => Step::Waiting,
+            Self::Unasked if reads() => {
+                *self = Self::Asking;
+                Step::Ask(Question::offering_the_platform())
+            }
+            Self::Unasked => Step::Run(None),
+        }
+    }
+
+    /// [`Self::ahead`] for a window that cannot put the question: where it would be put, none is
+    /// stated instead — never the platform's reading unseen — and [`CANNOT_ASK`] is answered for
+    /// the window to say. The statement is kept, so it is said once.
+    pub fn ahead_without_asking(
+        &mut self,
+        command: &Command,
+        reads: impl FnOnce() -> bool,
+    ) -> (Option<Command>, Option<&'static str>) {
+        match self.ahead(command, reads) {
+            Step::Run(first) => (first, None),
+            Step::Ask(_) | Step::Waiting => {
+                *self = Self::Stated(None);
+                (Some(Command::TypingLanguage(None)), Some(CANNOT_ASK))
+            }
+        }
+    }
+
+    /// The person answered the question with `answer`, a tag or the empty text for none: what the
+    /// window says, and whether a save was held for it.
+    ///
+    /// # Errors
+    ///
+    /// The answer is not a tag's shape: the question to put again, holding what they typed and
+    /// why it was refused; the save stays held.
+    pub fn answered(&mut self, answer: &str) -> Result<(String, bool), Question> {
+        let held = *self == Self::Asking;
+        match Self::word(answer.trim()) {
+            Ok(stated) => {
+                *self = stated;
+                Ok((self.sentence(), held))
+            }
+            Err(refused) => Err(Question {
+                offered: answer.to_owned(),
+                refused,
+            }),
+        }
+    }
+
+    /// The question was closed without an answer: nothing is stated, the held save is not made,
+    /// and the next save asks again. Whether a save was held.
+    pub fn withdrawn(&mut self) -> bool {
+        let held = *self == Self::Asking;
+        if held {
+            *self = Self::Unasked;
+        }
+        held
+    }
+
+    /// What the window says of the language once it is stated.
     #[must_use]
-    pub fn before(&self, command: &Command) -> Option<Command> {
-        matches!(command, Command::Save).then(|| Command::TypingLanguage(self.language()))
+    pub fn sentence(&self) -> String {
+        match self {
+            Self::Stated(Some(tag)) => format!(
+                "what you type is stated as {} where a document asks (ISO 32000-2 §14.9.2.2)",
+                tag.as_str()
+            ),
+            Self::Stated(None) => "what you type states no language; a save into a document \
+                                   claiming PDF/UA takes the claim and says why"
+                .to_owned(),
+            Self::Unasked | Self::Asking => {
+                "the language you type in is asked at the first save that states one".to_owned()
+            }
+        }
     }
 }
 
@@ -149,24 +307,128 @@ mod tests {
     }
 
     /// The reader's word is the language a save hears, and only a save hears it; the empty word
-    /// states none, and a word of the wrong shape is refused by name.
+    /// states none, and a word of the wrong shape is refused by name. Neither asks.
     #[test]
     fn the_word_states_the_language_a_save_hears() {
-        let typing = Typing::word("en-GB").expect("a tag");
+        let mut typing = Typing::word("en-GB").expect("a tag");
         assert!(matches!(
-            typing.before(&Command::Save),
-            Some(Command::TypingLanguage(Some(tag))) if tag.as_str() == "en-GB"
+            typing.ahead(&Command::Save, || panic!("a stated language asks the core nothing")),
+            Step::Run(Some(Command::TypingLanguage(Some(tag)))) if tag.as_str() == "en-GB"
         ));
-        assert!(
-            typing
-                .before(&Command::Close(viewer_core::DocumentId(1)))
-                .is_none()
-        );
         assert!(matches!(
-            Typing::word("").expect("none").before(&Command::Save),
-            Some(Command::TypingLanguage(None))
+            typing.ahead(&Command::Close(viewer_core::DocumentId(1)), || true),
+            Step::Run(None)
+        ));
+        assert!(matches!(
+            Typing::word("")
+                .expect("none")
+                .ahead(&Command::Save, || true),
+            Step::Run(Some(Command::TypingLanguage(None)))
         ));
         let refused = Typing::word("en GB").expect_err("not a tag");
         assert!(refused.contains(TYPING_LANGUAGE), "{refused}");
+    }
+
+    /// ADR 5125: with nothing stated, a save that would read the language asks, once; a save that
+    /// would not sends nothing and asks nothing; a second save while the question is up waits; the
+    /// answer is what every later save hears, and nothing asks again.
+    #[test]
+    fn the_first_save_that_reads_the_language_asks_once() {
+        let mut typing = Typing::default();
+        assert!(matches!(
+            typing.ahead(&Command::Save, || false),
+            Step::Run(None)
+        ));
+        assert_eq!(
+            typing,
+            Typing::Unasked,
+            "a save that reads none asks nothing"
+        );
+        assert!(matches!(
+            typing.ahead(&Command::Save, || true),
+            Step::Ask(_)
+        ));
+        assert!(matches!(
+            typing.ahead(&Command::Save, || true),
+            Step::Waiting
+        ));
+        let (said, held) = typing.answered(" de-AT ").expect("a tag");
+        assert!(held, "the answer releases the held save");
+        assert!(said.contains("de-AT"), "{said}");
+        assert!(matches!(
+            typing.ahead(&Command::Save, || panic!("an answered question is not asked again")),
+            Step::Run(Some(Command::TypingLanguage(Some(tag)))) if tag.as_str() == "de-AT"
+        ));
+        assert_eq!(
+            typing
+                .language()
+                .map(|tag| tag.as_str().to_owned())
+                .as_deref(),
+            Some("de-AT")
+        );
+    }
+
+    /// ADR 5125: the answer is held to BCP 47's shape — one of the wrong shape puts the question
+    /// again holding what was typed, with the reason, and the save stays held; the empty answer
+    /// states none and is remembered as an answer; a question closed unanswered saves nothing and
+    /// the next save asks again.
+    #[test]
+    fn a_declined_or_malformed_or_closed_answer() {
+        let mut typing = Typing::default();
+        assert!(matches!(
+            typing.ahead(&Command::Save, || true),
+            Step::Ask(_)
+        ));
+        let again = typing.answered("de AT").expect_err("not a tag");
+        assert_eq!(again.offered, "de AT");
+        assert!(again.refused.contains("de AT"), "{}", again.refused);
+        assert_eq!(typing, Typing::Asking, "the save is still held");
+        assert!(
+            typing.answered("en-GB-oxendict-x-a-b").is_ok(),
+            "a tag with subtags is a tag"
+        );
+
+        let mut declined = Typing::default();
+        assert!(matches!(
+            declined.ahead(&Command::Save, || true),
+            Step::Ask(_)
+        ));
+        let (said, held) = declined.answered("").expect("none is an answer");
+        assert!(held && said.contains("no language"), "{said}");
+        assert!(matches!(
+            declined.ahead(&Command::Save, || panic!("none was the answer")),
+            Step::Run(Some(Command::TypingLanguage(None)))
+        ));
+
+        let mut closed = Typing::default();
+        assert!(matches!(
+            closed.ahead(&Command::Save, || true),
+            Step::Ask(_)
+        ));
+        assert!(closed.withdrawn(), "a save was held");
+        assert_eq!(closed, Typing::Unasked);
+        assert!(matches!(
+            closed.ahead(&Command::Save, || true),
+            Step::Ask(_)
+        ));
+    }
+
+    /// ADR 5125: a window that cannot ask states none where it would have asked, says so once,
+    /// and never states the platform's reading; a save that reads nothing hears nothing.
+    #[test]
+    fn a_window_that_cannot_ask_states_none_and_says_so_once() {
+        let mut typing = Typing::default();
+        assert!(matches!(
+            typing.ahead_without_asking(&Command::Save, || false),
+            (None, None)
+        ));
+        assert!(matches!(
+            typing.ahead_without_asking(&Command::Save, || true),
+            (Some(Command::TypingLanguage(None)), Some(CANNOT_ASK))
+        ));
+        assert!(matches!(
+            typing.ahead_without_asking(&Command::Save, || true),
+            (Some(Command::TypingLanguage(None)), None)
+        ));
     }
 }

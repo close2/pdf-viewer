@@ -284,6 +284,31 @@ pub unsafe extern "C" fn quorra_dirty(viewer: *const Session, dirty: *mut bool) 
     }
 }
 
+/// Whether a save of the focused document now would read the typing language
+/// `quorra_typing_language` states: the document claims ISO 14289 and the save writes text the
+/// person typed. A caller asks its person the language before such a save, once
+/// (`doc/questions/A2092`, ADR 5125). `QUORRA_NO_ANSWER` where no document is focused.
+///
+/// # Safety
+///
+/// See the module documentation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_save_reads_typing_language(
+    viewer: *const Session,
+    reads: *mut bool,
+) -> c_int {
+    let (Some(viewer), Some(reads)) = (viewer.as_ref(), reads.as_mut()) else {
+        return Status::NullArgument.code();
+    };
+    match viewer.save_reads_typing_language() {
+        Ok(found) => {
+            *reads = found;
+            Status::Ok.code()
+        }
+        Err(status) => status.code(),
+    }
+}
+
 /// How many milliseconds of `quorra_tick` may pass before a script's timer is owed: `held` false
 /// where no document holds one (ADR 1702).
 ///

@@ -996,6 +996,10 @@ static int the_requests(const char *path)
         return 0;
     }
     int32_t no_typing = quorra_window_preferences_typing(window, "Ada", "64", NULL);
+    /* The language question's answer (ADR 5125): with no question up, a closed one (null) holds
+     * no save and is accepted; a null window is refused. */
+    int32_t unasked_language = quorra_window_typing_language(window, NULL);
+    int32_t no_window_language = quorra_window_typing_language(NULL, "de-AT");
     for (char *at = stated; *at != '\0'; ++at) {
         *at = *at == '\n' ? '|' : *at;
     }
@@ -1011,6 +1015,7 @@ static int the_requests(const char *path)
            && strcmp(stated, "Ada|64|de-AT") == 0
            && strcmp(seen.preferences_text, "Ada|64|de-AT") == 0
            && no_typing == QUORRA_NULL_ARGUMENT
+           && unasked_language == QUORRA_OK && no_window_language == QUORRA_NULL_ARGUMENT
            && targets == 6 && act == QUORRA_ACT_NOTHING;
 }
 

@@ -624,6 +624,11 @@ pub mod ffi {
         /// what it says, and "Save a copy" goes to `fresh_copy_accepted`. A flag for
         /// `choose_document`'s reason (ADR 4219).
         fresh_copy: bool,
+        /// The language question should be put up: `typing_offered` is what its entry starts on
+        /// and `typing_refused` why it is put again, and the answer goes to
+        /// `typing_language_answered`, or `typing_language_withdrawn` where it was closed. A flag
+        /// for `choose_document`'s reason (ADR 5125).
+        typing_language: bool,
         /// The find bar should be shown and given the keyboard.
         ///
         /// `f` and `/` mean this in all three hosts since ADR 0526, and it is a flag for
@@ -1213,6 +1218,18 @@ pub mod ffi {
         /// The preferences dialogue was accepted with `author`, `memo` and `typing` in its three
         /// entries.
         fn preferences_set(self: &mut Host, author: &str, memo: &str, typing: &str);
+        /// The language question's words, one per line: its title, what it asks, the answer that
+        /// states the entry's tag and the one that states none (ADR 5125).
+        fn typing_question_words(self: &Host) -> String;
+        /// What the language question's entry starts on: the platform's reading, or the answer a
+        /// tag of the wrong shape sent back (ADR 5125).
+        fn typing_offered(self: &Host) -> String;
+        /// Why the language question is put again, empty the first time.
+        fn typing_refused(self: &Host) -> String;
+        /// The language question was answered with `answer`, a tag or the empty text for none.
+        fn typing_language_answered(self: &mut Host, answer: &str);
+        /// The language question was closed unanswered.
+        fn typing_language_withdrawn(self: &mut Host);
         /// What the save chooser `QtUpdate::fresh_copy` asked for says: the refusal, what each
         /// copy is and where it goes.
         fn fresh_copy_question(self: &Host) -> String;

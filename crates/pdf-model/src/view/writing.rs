@@ -1182,7 +1182,7 @@ impl ViewState {
 
     /// Whether a person's addition holds text they typed: a `/Contents` that states something, as
     /// added or as retyped since.
-    fn typed_text(&self, added: &super::Added) -> bool {
+    pub(super) fn typed_text(&self, added: &super::Added) -> bool {
         self.retyped.get(&added.id).map_or_else(
             || {
                 added

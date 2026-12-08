@@ -251,6 +251,32 @@ internal sealed class WindowDialogs
                         open.FreshCopyRevision6(newUser.Password, newOwner.Password);
                 };
                 break;
+            case Native.QUORRA_OWED_TYPING_LANGUAGE:
+                // ADR 5125: the first save that would state the language the person types in is
+                // held for this. The record is the title, the question, the entry's starting text
+                // and why it was put again, a line feed between each. State it is the primary
+                // button, State none the secondary; Cancel withdraws the question and the save is
+                // not made.
+                string[] typingQuestion = record.Text.Split('\n', 4);
+                string typingRefused = typingQuestion.Length > 3 ? typingQuestion[3] : string.Empty;
+                var languageBox = new TextBox
+                {
+                    Header = typingQuestion.Length > 1 ? typingQuestion[1] : record.Text,
+                    Text = typingQuestion.Length > 2 ? typingQuestion[2] : string.Empty,
+                };
+                card.Title = typingQuestion[0];
+                card.Content = typingRefused.Length > 0 ? Stack(languageBox, Text(typingRefused)) : Stack(languageBox);
+                card.PrimaryButtonText = "State this language";
+                card.SecondaryButtonText = "State none";
+                card.CloseButtonText = "Cancel";
+                card.DefaultButton = ContentDialogButton.Primary;
+                answer = (open, result) => open.TypingLanguage(result switch
+                {
+                    ContentDialogResult.Primary => languageBox.Text,
+                    ContentDialogResult.Secondary => string.Empty,
+                    _ => null,
+                });
+                break;
             default:
                 throw new QuorraException($"no dialogue for {Library.OwedName(record.Kind)}");
         }
@@ -270,6 +296,7 @@ internal sealed class WindowDialogs
             case Native.QUORRA_OWED_SCRIPT:
                 open.AnswerScript(record.Document, Native.QUORRA_SCRIPT_ANSWER_UNANSWERABLE); break;
             case Native.QUORRA_OWED_PRINT: open.PrintFinished(); break;
+            case Native.QUORRA_OWED_TYPING_LANGUAGE: open.TypingLanguage(null); break;
         }
     }
 

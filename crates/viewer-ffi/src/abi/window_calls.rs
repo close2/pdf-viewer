@@ -967,6 +967,34 @@ pub unsafe extern "C" fn quorra_window_preferences_typing(
     }
 }
 
+/// The answer to a `TYPING_LANGUAGE` record: `answer` the language the person types in, a BCP 47
+/// tag, or the empty text for none, which the window keeps for its life and states on every later
+/// save before making the one the question held; null where the question was closed unanswered,
+/// and the held save is not made and the next asks again. A tag of the wrong shape is said and the
+/// question owed again holding it (ADR 5125).
+///
+/// **This takes no struct by value**, so [`crate::abi::layouts::QUORRA_ABI_VERSION`] does not move.
+///
+/// # Safety
+///
+/// See the module documentation. `answer` is null or NUL-terminated UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_window_typing_language(
+    window: *mut Window,
+    answer: *const c_char,
+) -> c_int {
+    use viewer_host::native_window::NativeWindow;
+    let Some(window) = window.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    match owned_text(answer) {
+        Ok(Some(answer)) => window.typing_language_answered(&answer),
+        Ok(None) => window.typing_language_withdrawn(),
+        Err(()) => return Status::NotUtf8.code(),
+    }
+    Status::Ok.code()
+}
+
 /// The answer "Save a copy" to a `FRESH_COPY` record: the core writes the whole copy encrypted
 /// afresh that the refused save offered, and the window writes it beside the document and says
 /// where (ADR 4219). A chooser declined or closed calls nothing.

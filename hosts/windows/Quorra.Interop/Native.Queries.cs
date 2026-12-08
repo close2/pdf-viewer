@@ -50,6 +50,10 @@ internal static unsafe partial class Native
 
     [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    internal static partial int quorra_save_reads_typing_language(nint viewer, byte* reads);
+
+    [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     internal static partial int quorra_timer_due(nint viewer, byte* held, uint* millis);
 
     [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]

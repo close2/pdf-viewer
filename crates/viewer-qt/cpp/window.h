@@ -629,6 +629,10 @@ private:
     /// command line's two words are read (ADR 4191).
     void editPreferences();
     void offerFreshCopy();
+    /// The language question (`QtUpdate::typing_language`): the words the Rust side gives, an
+    /// entry holding its offered tag and two answers, which the Rust side reads as every window
+    /// does (ADR 5125).
+    void askTypingLanguage();
     /// The next document waiting to open beside this one, started from Qt's loop rather than
     /// from inside the update that found it due.
     void arrive();

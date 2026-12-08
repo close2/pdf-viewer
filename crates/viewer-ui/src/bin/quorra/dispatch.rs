@@ -281,9 +281,20 @@ impl App {
             if let Some(clock) = viewer_host::modification::before(&command) {
                 self.pump(VecDeque::from([clock]));
             }
-            // And the language the person types in, on the same way and read there for the first
-            // time (ADR 4957).
-            if let Some(language) = self.typing_language.before(&command) {
+            // And the language the person types in, on the same way. This window has no text
+            // entry to put the language question in, so where another window would ask, it states
+            // none and says so — never the platform's reading unseen (ADR 5125).
+            let viewer = &self.viewer;
+            let (language, said) = self.typing_language.ahead_without_asking(&command, || {
+                matches!(
+                    viewer.query(Query::SaveReadsTypingLanguage),
+                    Answer::SaveReadsTypingLanguage(true)
+                )
+            });
+            if let Some(said) = said {
+                println!("note: {said}");
+            }
+            if let Some(language) = language {
                 self.pump(VecDeque::from([language]));
             }
             let started = std::time::Instant::now();

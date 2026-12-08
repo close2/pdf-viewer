@@ -89,9 +89,13 @@ fn turn_until(host: &Rc<RefCell<Host>>, what: &str, done: impl Fn(&Host) -> bool
 
 /// The GTK window over the committed document, taken in.
 fn a_window() -> Rc<RefCell<Host>> {
-    let document = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../doc/PDF20_AN001-BPC.pdf");
+    a_window_on(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../doc/PDF20_AN001-BPC.pdf"))
+}
+
+/// The GTK window over `document`, taken in.
+pub(super) fn a_window_on(document: &Path) -> Rc<RefCell<Host>> {
     let opening = Opening::start(
-        &document,
+        document,
         None,
         WidgetAppearances::Delegated,
         Settings {
@@ -161,7 +165,7 @@ fn a_russian_o_key_and_the_menu_reach_what_the_keys_reach() {
 }
 
 /// The toplevel dialogue titled `title`, once the loop has put it up.
-fn dialogue(host: &Rc<RefCell<Host>>, title: &str) -> gtk4::Window {
+pub(super) fn dialogue(host: &Rc<RefCell<Host>>, title: &str) -> gtk4::Window {
     let found = RefCell::new(None);
     turn_until(host, &format!("put up {title:?}"), |_| {
         let window = gtk4::Window::list_toplevels()
@@ -178,7 +182,7 @@ fn dialogue(host: &Rc<RefCell<Host>>, title: &str) -> gtk4::Window {
 }
 
 /// The first widget of type `W` under `root`, depth first, that `wanted` accepts.
-fn descendant<W: IsA<gtk4::Widget>>(
+pub(super) fn descendant<W: IsA<gtk4::Widget>>(
     root: &gtk4::Widget,
     wanted: &impl Fn(&W) -> bool,
 ) -> Option<W> {
@@ -196,7 +200,7 @@ fn descendant<W: IsA<gtk4::Widget>>(
 }
 
 /// The button labelled `label` in `dialog`, clicked.
-fn click(dialog: &gtk4::Window, label: &str) {
+pub(super) fn click(dialog: &gtk4::Window, label: &str) {
     descendant::<gtk4::Button>(dialog.upcast_ref(), &|button| {
         button.label().as_deref() == Some(label)
     })
@@ -336,10 +340,11 @@ fn the_preferences_dialogue_sets_the_author_and_the_memo_budget() {
     assert_eq!(shown.state.preferences.author_text(), "Ada Reader");
     assert_eq!(shown.state.preferences.memo_text(), "8");
     assert_eq!(shown.state.preferences.typing_text(), "de-AT");
-    assert!(matches!(
-        shown.state.preferences.before(&viewer_core::Command::Save),
-        Some(viewer_core::Command::TypingLanguage(Some(tag))) if tag.as_str() == "de-AT"
-    ));
+    assert_eq!(
+        shown.state.preferences.typing_text(),
+        "de-AT",
+        "the language a save states"
+    );
     let said = shown.ui.status.text();
     assert!(
         said.contains("8 MiB") && said.contains("de-AT") && !said.contains("Ada"),

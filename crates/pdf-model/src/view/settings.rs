@@ -382,6 +382,34 @@ impl ViewState {
     pub fn typing_language(&self) -> Option<&str> {
         self.typing_language.as_ref().map(LanguageTag::as_str)
     }
+
+    /// Whether a save now would read the language a host states for what its person types: the
+    /// document claims ISO 14289 ([`crate::pdfua::Claim::of`]) and the save writes text the person
+    /// typed — an addition of their own whose `/Contents` states something, a note of the file's
+    /// they retyped to say something, or a field whose value they entered as text.
+    ///
+    /// The question a host asks before a save, to put its own question to the person only where
+    /// the answer is written (`doc/questions/A2092`, ADR 5125). It does not ask whether the
+    /// language *differs* from what the text inherits — that depends on the language, which is
+    /// what the person is about to be asked — so a save this answers `true` for may state nothing
+    /// once the language is known to be the one the document already declares.
+    #[must_use]
+    pub fn save_reads_typing_language(&self, document: &pdf_syntax::Document) -> bool {
+        use pdf_syntax::Object;
+        if crate::pdfua::Claim::of(document).is_none() {
+            return false;
+        }
+        let added = self
+            .added
+            .iter()
+            .any(|added| !added.imported && self.typed_text(added));
+        let retyped = self.retyped.values().any(|text| !text.is_empty());
+        let entered = self
+            .edited
+            .values()
+            .any(|entry| matches!(&entry.value, Some(Object::String(text)) if !text.is_empty()));
+        added || retyped || entered
+    }
 }
 
 /// A language identifier as a host states one for what its person types: ISO 32000-2 §14.9.2.2's

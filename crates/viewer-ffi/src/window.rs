@@ -67,6 +67,8 @@ mod trusted_list_tests;
 #[cfg(test)]
 mod turn_tests;
 #[cfg(test)]
+mod typing_tests;
+#[cfg(test)]
 mod warning_tests;
 mod wheel;
 /// The check a test makes before it spawns another package's worker program (trap 10, ADR 4750).
@@ -1297,6 +1299,16 @@ impl NativeWindow for Window {
         )));
     }
 
+    /// The caller's language question, as a record of its title, what it asks, what its entry
+    /// starts on and why it was put again, answered by `quorra_window_typing_language` (ADR 5125).
+    fn ask_typing_language(&mut self, question: &viewer_host::typing::Question) {
+        use viewer_host::typing::{QUESTION, QUESTION_TITLE};
+        self.owing.owe(Owed::TypingLanguage(format!(
+            "{QUESTION_TITLE}\n{QUESTION}\n{}\n{}",
+            question.offered, question.refused
+        )));
+    }
+
     fn offer_to_archive(&mut self, choosing: viewer_host::archiving::Choosing) {
         use viewer_host::archiving::{CHOOSING, CHOOSING_TITLE};
         self.say(&format!("{CHOOSING_TITLE}: {CHOOSING}"));
@@ -1507,14 +1519,17 @@ impl NativeWindow for Window {
     fn drain(&mut self, mut queue: VecDeque<Command>) {
         loop {
             while let Some(command) = queue.pop_front() {
+                // The language the person types in, on the way to a save: stated first, or the
+                // save held while the caller asks its person, once (ADRs 4957, 5125).
+                let viewer_host::typing::Ahead::Run(language) = self.typing_ahead(&command) else {
+                    continue;
+                };
                 // Table 166's `/M` is read on the way to a save, at the one moment every window
                 // reads it (ADR 1160).
                 if let Some(clock) = viewer_host::modification::before(&command) {
                     self.run(clock, &mut queue);
                 }
-                // And the language the person types in, on the same way and read there for the
-                // first time (ADR 4957).
-                if let Some(language) = self.state().preferences.before(&command) {
+                if let Some(language) = language {
                     self.run(language, &mut queue);
                 }
                 self.run(command, &mut queue);

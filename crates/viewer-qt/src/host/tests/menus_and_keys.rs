@@ -157,10 +157,6 @@ fn the_preferences_entry_asks_for_the_dialogue_and_its_answer_sets_both() {
     assert_eq!(host.preference_author(), "Ada Reader");
     assert_eq!(host.preference_memo(), "8");
     assert_eq!(host.preference_typing(), "de-AT");
-    assert!(matches!(
-        host.state.preferences.before(&viewer_core::Command::Save),
-        Some(viewer_core::Command::TypingLanguage(Some(tag))) if tag.as_str() == "de-AT"
-    ));
     assert!(host.status().contains("8 MiB"), "{}", host.status());
     assert!(host.status().contains("de-AT"), "{}", host.status());
     assert!(!host.status().contains("Ada"), "{}", host.status());

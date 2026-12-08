@@ -163,11 +163,12 @@ fn every_unsafe_token_in_this_crate_is_in_one_file_and_is_one_of_three_forms() {
     // one for the language the reader types in, and ADR 4973 one for the trays a print job's
     // queue offers, and ADR 4997 two for its `--raster` and `--no-fallback`, and ADR 5039 one
     // for the preferences dialogue's third entry, the language the reader types in, and ADR 5082
-    // one for its `--route`.
-    assert_eq!(no_mangle, 457, "one `#[unsafe(no_mangle)]` per entry point");
+    // one for its `--route`, and ADR 5125 two for the language question: whether a save reads
+    // the language, and a window's answer.
+    assert_eq!(no_mangle, 459, "one `#[unsafe(no_mangle)]` per entry point");
     assert_eq!(
-        signatures, 439,
-        "435 `unsafe` entry points and four helpers"
+        signatures, 441,
+        "437 `unsafe` entry points and four helpers"
     );
 }
 

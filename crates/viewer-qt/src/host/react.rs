@@ -43,6 +43,11 @@ impl Host {
     pub(super) fn drain(&mut self, mut queue: VecDeque<Command>) {
         loop {
             while let Some(command) = queue.pop_front() {
+                // The language the person types in, on the way to a save: stated first, or the
+                // save held while the person is asked, once (ADRs 4957, 5125).
+                let viewer_host::typing::Ahead::Run(language) = self.typing_ahead(&command) else {
+                    continue;
+                };
                 // Table 166's `/M` is what §7.5.6's update writes it into, so this window reads
                 // its clock on the way to a save rather than keeping one. Which command that is
                 // is `viewer_host::modification::before`'s, once for all three windows, because
@@ -51,9 +56,7 @@ impl Host {
                 if let Some(clock) = viewer_host::modification::before(&command) {
                     self.run(clock, &mut queue);
                 }
-                // And the language the person types in, on the same way and read there for the
-                // first time (ADR 4957).
-                if let Some(language) = self.state.preferences.before(&command) {
+                if let Some(language) = language {
                     self.run(language, &mut queue);
                 }
                 self.run(command, &mut queue);

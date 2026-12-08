@@ -338,6 +338,10 @@ internal sealed unsafe partial class QuorraWindow : IDisposable
     internal void Preferences(string author, string memo, string typing) =>
         Library.Check("quorra_window_preferences_typing", Native.quorra_window_preferences_typing(handle, author, memo, typing));
 
+    /// <summary>The answer to a TYPING_LANGUAGE record: a BCP 47 tag, the empty text for none, or null where the question was closed and the held save is not made (ADR 5125).</summary>
+    internal void TypingLanguage(string? answer) =>
+        Library.Check("quorra_window_typing_language", Native.quorra_window_typing_language(handle, answer));
+
     /// <summary>The default answer to a FRESH_COPY record: the copy under the document's own handler is written beside the document (ADR 4219).</summary>
     internal void FreshCopy() =>
         Library.Check("quorra_window_fresh_copy", Native.quorra_window_fresh_copy(handle));
@@ -881,5 +885,6 @@ internal sealed unsafe partial class QuorraWindow : IDisposable
         or Native.QUORRA_OWED_SCRIPT
         or Native.QUORRA_OWED_PRINT
         or Native.QUORRA_OWED_PREFERENCES
-        or Native.QUORRA_OWED_FRESH_COPY;
+        or Native.QUORRA_OWED_FRESH_COPY
+        or Native.QUORRA_OWED_TYPING_LANGUAGE;
 }

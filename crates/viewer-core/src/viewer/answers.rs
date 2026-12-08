@@ -193,6 +193,9 @@ impl Viewer {
                     })
             }
             Query::Dirty => Answer::Dirty(open.dirty()),
+            Query::SaveReadsTypingLanguage => Answer::SaveReadsTypingLanguage(
+                open.view.save_reads_typing_language(&open.document),
+            ),
             Query::TimerDue => Answer::None,
             Query::Properties => Answer::Properties {
                 information: pdf_model::metadata::Information::read(&open.document),

@@ -2847,6 +2847,71 @@ pub trait NativeWindow {
         });
     }
 
+    /// Puts [`crate::typing::QUESTION`] in front of the person in this toolkit's own dialogue,
+    /// titled [`crate::typing::QUESTION_TITLE`]: an entry holding `question.offered`, the reason
+    /// beside it where `question.refused` holds one, and two answers — [`crate::typing::STATE_IT`],
+    /// which Enter presses, and [`crate::typing::STATE_NONE`]. The answer is
+    /// [`Self::typing_language_answered`] with the entry's text or the empty text, or
+    /// [`Self::typing_language_withdrawn`] where the dialogue was closed (ADR 5125).
+    ///
+    /// Every window that saves puts it; one that could not would say so and state none, never the
+    /// platform's reading unseen.
+    fn ask_typing_language(&mut self, question: &crate::typing::Question);
+
+    /// What this window does before `command`: [`crate::typing::Ahead::Run`] with the language
+    /// the reader stated to send first, or [`crate::typing::Ahead::Held`] where the save waits for
+    /// the person's answer — the question put by [`Self::ask_typing_language`] at the first save
+    /// the core says would read the language ([`Query::SaveReadsTypingLanguage`]), or the person
+    /// told that it is already up. Every window's loop runs it before each command (ADR 5125).
+    fn typing_ahead(&mut self, command: &Command) -> crate::typing::Ahead {
+        use crate::typing::{Ahead, Step};
+        let state = self.state_mut();
+        let viewer = &state.viewer;
+        let step = state.preferences.typing_ahead(command, || {
+            matches!(
+                viewer.query(Query::SaveReadsTypingLanguage),
+                Answer::SaveReadsTypingLanguage(true)
+            )
+        });
+        match step {
+            Step::Run(first) => Ahead::Run(first),
+            Step::Ask(question) => {
+                self.ask_typing_language(&question);
+                Ahead::Held
+            }
+            Step::Waiting => {
+                self.say("the save waits for the language you type in; answer the question first");
+                Ahead::Held
+            }
+        }
+    }
+
+    /// The person answered the language question with `answer`, a tag or the empty text for none:
+    /// the window keeps it for its life, says so, and makes the save that asked. A tag of the
+    /// wrong shape puts the question again with the reason (ADR 5125).
+    fn typing_language_answered(&mut self, answer: &str) {
+        match self.state_mut().preferences.typing_mut().answered(answer) {
+            Ok((said, held)) => {
+                self.say(&said);
+                if held {
+                    self.dispatch(Command::Save);
+                }
+            }
+            Err(again) => {
+                self.say(&again.refused);
+                self.ask_typing_language(&again);
+            }
+        }
+    }
+
+    /// The language question was closed unanswered: nothing is saved, nothing is stated, and the
+    /// next save asks again (ADR 5125).
+    fn typing_language_withdrawn(&mut self) {
+        if self.state_mut().preferences.typing_mut().withdrawn() {
+            self.say("not saved: the language you type in was not answered, and the next save asks again");
+        }
+    }
+
     /// The person accepted the preferences dialogue with `author` and `memo` in its two entries:
     /// both reach every open document and every later one, and the window says so, or says why the
     /// budget was refused and changes neither (ADR 4191).

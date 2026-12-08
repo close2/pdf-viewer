@@ -648,6 +648,9 @@ pub enum Reply {
     Highlighted(Vec<[f32; 8]>),
     /// Whether anything has been edited.
     Dirty(bool),
+    /// [`viewer_core::Answer::SaveReadsTypingLanguage`]: whether a save would read the typing
+    /// language (ADR 5125).
+    SaveReadsTypingLanguage(bool),
     /// [`viewer_core::Answer::TimerDue`]'s milliseconds, or `None` where no timer is held.
     TimerDue(Option<u32>),
     /// The quadrilateral of the screen annotation a clip plays in (ADR 3538).

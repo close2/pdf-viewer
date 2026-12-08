@@ -72,8 +72,8 @@ pub struct ReaderWords {
     /// default `doc/questions/A1346` chose (ADR 4175).
     pub annotation_author: Option<String>,
     /// What [`crate::typing::TYPING_LANGUAGE`] stated, the last one typed where it was typed
-    /// twice: the language a save states for what this reader types. The platform's reading,
-    /// taken at the first save, where it was not typed (ADR 4957).
+    /// twice: the language a save states for what this reader types. Where it was not typed, the
+    /// first save that reads it asks the person (ADRs 4957, 5125).
     pub typing_language: crate::typing::Typing,
     /// The bytes [`DOCUMENT_MEMO`] named, the last one typed where it was typed twice; `None`
     /// where it was not, which is `pdf_model::content::MEMO_BUDGET` (ADR 4171).
@@ -489,7 +489,8 @@ mod tests {
     }
 
     /// The typing-language word is what a window's save states for what the reader types, sent
-    /// before the save and never at launch (ADR 4957); not typed, the platform's is read then.
+    /// before the save and never at launch, and skips the question (ADRs 4957, 5125); not typed,
+    /// the window is unasked.
     #[test]
     fn the_typing_language_word_reaches_the_save_and_not_the_launch() {
         let (words, left) =
@@ -504,12 +505,15 @@ mod tests {
             "nothing about it at launch"
         );
         assert!(matches!(
-            crate::Preferences::stated(&words).before(&viewer_core::Command::Save),
-            Some(viewer_core::Command::TypingLanguage(Some(tag))) if tag.as_str() == "de-AT"
+            crate::Preferences::stated(&words).typing_ahead(&viewer_core::Command::Save, || {
+                panic!("the word skips the question")
+            }),
+            crate::typing::Step::Run(Some(viewer_core::Command::TypingLanguage(Some(tag))))
+                if tag.as_str() == "de-AT"
         ));
         assert_eq!(
             read(&["doc.pdf"]).expect("a document").0.typing_language,
-            crate::typing::Typing::Platform
+            crate::typing::Typing::Unasked
         );
         let complaint = read(&["--typing-language", "de AT"]).expect_err("not a tag");
         assert!(complaint.contains("--typing-language"), "{complaint}");

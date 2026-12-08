@@ -99,6 +99,9 @@ mod test_application;
 mod tests;
 #[cfg(test)]
 mod trusted_lists_shift_t;
+mod typing;
+#[cfg(test)]
+mod typing_tests;
 mod window;
 
 use notes::{NoteEditor, PlacedPopup};
@@ -705,6 +708,10 @@ impl NativeWindow for Host {
 
     fn offer_fresh_copy(&mut self, question: &viewer_host::saving::FreshCopyQuestion) {
         self.put_up_the_fresh_copy_chooser(question);
+    }
+
+    fn ask_typing_language(&mut self, question: &viewer_host::typing::Question) {
+        self.put_up_the_typing_question(question);
     }
 
     fn opened(&mut self, document: DocumentId, pages: usize, queue: &mut VecDeque<Command>) {

@@ -62,6 +62,10 @@ pub(crate) fn check(query: Query<'_>, reply: &Reply) -> Result<(), &'static str>
         Query::FreeTextAt { .. } => (matches!(reply, Reply::FreeText { .. }), "Reply::FreeText"),
         Query::Measure(_) => (matches!(reply, Reply::Measured { .. }), "Reply::Measured"),
         Query::Dirty => (matches!(reply, Reply::Dirty(_)), "Reply::Dirty"),
+        Query::SaveReadsTypingLanguage => (
+            matches!(reply, Reply::SaveReadsTypingLanguage(_)),
+            "Reply::SaveReadsTypingLanguage",
+        ),
         Query::Properties => (
             matches!(reply, Reply::Properties { .. }),
             "Reply::Properties",

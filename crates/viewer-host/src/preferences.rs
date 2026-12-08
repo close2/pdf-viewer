@@ -25,10 +25,12 @@
 //! # And the language the reader types in
 //!
 //! The language this reader types in ([`crate::typing`]) is held here too, from the command line's
-//! word or the platform's reading, and sent before each save ([`Preferences::before`]). The GTK and
-//! Qt dialogues hold a third entry for it, read by [`Preferences::set_with_typing`] with
-//! [`crate::typing::Typing::word`], the command line's own parser, so a tag typed there overrides
-//! `LC_CTYPE` as `--typing-language` does (ADR 4991). A window whose dialogue holds two entries
+//! word or the person's answer to the question the first save that reads it puts, and sent before
+//! each save ([`Preferences::typing_ahead`], ADR 5125). The dialogues hold a third entry for it,
+//! read by [`Preferences::set_with_typing`] with [`crate::typing::Typing::word`], the command
+//! line's own parser, so a tag typed there is stated as `--typing-language` states it (ADR 4991);
+//! an entry left as the dialogue showed it changes nothing, so a dialogue accepted for the author's
+//! sake neither answers the question nor states none. A window whose dialogue holds two entries
 //! calls [`Preferences::set`], which leaves the language as it was.
 
 use viewer_core::Command;
@@ -49,7 +51,8 @@ pub struct Preferences {
     /// `pdf_model::content::MEMO_BUDGET` (ADR 4171).
     memo: Option<usize>,
     /// Where the language a save states for what this reader types comes from: the command
-    /// line's word, or the platform's reading at the first save (ADR 4957).
+    /// line's word, the dialogue's entry, or the person's answer at the first save that reads it
+    /// (ADRs 4957, 5125).
     typing: crate::typing::Typing,
     /// Whether the dialogue has set them since the launch read the command line, so that the
     /// opening thread's viewer, which heard only the command line, is told again when it is
@@ -84,8 +87,8 @@ impl Preferences {
         (self.memo.unwrap_or(pdf_model::content::MEMO_BUDGET) >> 20).to_string()
     }
 
-    /// The language the dialogue shows: the tag a save would state now, the platform's where the
-    /// reader stated none, and empty where none is stated or read.
+    /// The language the dialogue shows: the tag a save would state now, and empty where none is
+    /// stated or the person has not yet been asked.
     #[must_use]
     pub fn typing_text(&self) -> String {
         self.typing
@@ -107,10 +110,16 @@ impl Preferences {
         memo: &str,
         typing: &str,
     ) -> Result<(Vec<Command>, String), String> {
+        // An entry left as it was shown says nothing new: an unasked window stays unasked rather
+        // than taking the empty entry as "none" (ADR 5125).
+        let unchanged = typing.trim() == self.typing_text();
         let typing = crate::typing::Typing::word(typing.trim())?;
         let (commands, said) = self.set(author, memo)?;
+        if unchanged {
+            return Ok((commands, said));
+        }
         self.typing = typing;
-        Ok((commands, format!("{said}; {}", self.typing_sentence())))
+        Ok((commands, format!("{said}; {}", self.typing.sentence())))
     }
 
     /// The reader typed `author` and `memo` into the dialogue and accepted it: the commands that
@@ -134,12 +143,20 @@ impl Preferences {
         Ok((self.commands(), self.sentence()))
     }
 
-    /// The command a host runs before `command`: the language this reader types in, before a
-    /// save, which is where it is first needed and so where the platform's is first read (ADR
-    /// 4957, [`crate::typing::Typing::before`]).
-    #[must_use]
-    pub fn before(&self, command: &Command) -> Option<Command> {
-        self.typing.before(command)
+    /// What a host does before `command`: the language this reader types in before a save, or the
+    /// question where nothing is stated and `reads` says the save would read it
+    /// ([`crate::typing::Typing::ahead`], ADRs 4957, 5125).
+    pub fn typing_ahead(
+        &mut self,
+        command: &Command,
+        reads: impl FnOnce() -> bool,
+    ) -> crate::typing::Step {
+        self.typing.ahead(command, reads)
+    }
+
+    /// Where this window's typing language stands, for the question's answers to change.
+    pub fn typing_mut(&mut self) -> &mut crate::typing::Typing {
+        &mut self.typing
     }
 
     /// What the opening thread's viewer did not hear: both commands where the dialogue moved
@@ -160,19 +177,6 @@ impl Preferences {
             // not a repair: no budget stated is the default it names.
             Command::MemoBudget(self.memo.unwrap_or(pdf_model::content::MEMO_BUDGET)),
         ]
-    }
-
-    /// What the window says of the language once the dialogue set it.
-    fn typing_sentence(&self) -> String {
-        match &self.typing {
-            crate::typing::Typing::Stated(Some(tag)) => format!(
-                "what you type is stated as {} where a document asks (ISO 32000-2 §14.9.2.2)",
-                tag.as_str()
-            ),
-            crate::typing::Typing::Stated(None) | crate::typing::Typing::Platform => {
-                "what you type states no language".to_owned()
-            }
-        }
     }
 
     /// What the window says once both are set. The name itself is not repeated, as the trace
@@ -227,8 +231,9 @@ mod tests {
         assert!(said.contains("de-AT"), "{said}");
         assert_eq!(preferences.typing_text(), "de-AT");
         assert!(matches!(
-            preferences.before(&Command::Save),
-            Some(Command::TypingLanguage(Some(tag))) if tag.as_str() == "de-AT"
+            preferences.typing_ahead(&Command::Save, || true),
+            crate::typing::Step::Run(Some(Command::TypingLanguage(Some(tag))))
+                if tag.as_str() == "de-AT"
         ));
         preferences.set("Ada", "8").expect("a budget");
         assert_eq!(preferences.typing_text(), "de-AT", "two entries leave it");
@@ -244,8 +249,25 @@ mod tests {
             .expect("none is a statement");
         assert_eq!(preferences.typing_text(), "");
         assert!(matches!(
-            preferences.before(&Command::Save),
-            Some(Command::TypingLanguage(None))
+            preferences.typing_ahead(&Command::Save, || true),
+            crate::typing::Step::Run(Some(Command::TypingLanguage(None)))
+        ));
+    }
+
+    /// ADR 5125: a dialogue accepted with the language's entry as it was shown leaves an unasked
+    /// window unasked, so the first save that reads the language still asks; a tag typed there
+    /// answers it in advance.
+    #[test]
+    fn an_entry_left_as_shown_does_not_answer_the_question() {
+        let mut preferences = Preferences::default();
+        assert_eq!(preferences.typing_text(), "", "nothing is read to be shown");
+        let (_, said) = preferences
+            .set_with_typing("Ada", "8", "")
+            .expect("a budget");
+        assert!(!said.contains("language"), "{said}");
+        assert!(matches!(
+            preferences.typing_ahead(&Command::Save, || true),
+            crate::typing::Step::Ask(_)
         ));
     }
 
