@@ -74,6 +74,8 @@ fn main() {
             advance: 0.625,
             text: text.to_owned(),
             tiling: None,
+            stroke: None,
+            filled: true,
         });
     }
     let target = TargetSpec::for_page(&list, 1.0, 1 << 20).expect("a small page has a target");
@@ -230,6 +232,7 @@ fn jpeg_seed() -> Vec<u8> {
             native_colour: false,
             context_colour_in_runs: false,
             tiled_brush_in_runs: false,
+            tiled_paths_as_brushes: false,
             raster: false,
             band_pixels: None,
         },

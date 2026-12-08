@@ -286,10 +286,33 @@ pub(crate) fn tiling_text() -> Vec<u8> {
     ])
 }
 
+/// The line [`stroked_text`] sets.
+pub(crate) const STROKED_LINE: &str = "Drawn only as outlines";
+
+/// [`STROKED_LINE`] at 36 points in Helvetica under §9.3.6's rendering mode 1, "Stroke text", in
+/// dark blue with a line width of one point: no glyph is filled, so the print job writes each
+/// stroke as its path beside a trace run of the line's text (ADR 5061), which is what CI's
+/// `stroked-text` row prints.
+#[must_use]
+pub(crate) fn stroked_text() -> Vec<u8> {
+    document(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+         /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>"
+            .to_owned(),
+        HELVETICA.to_owned(),
+        stream(
+            "",
+            &format!("0.1 0.2 0.7 RG 1 w 1 Tr BT /F1 36 Tf 72 680 Td ({STROKED_LINE}) Tj ET"),
+        ),
+    ])
+}
+
 /// A ring filled with `f*` (§8.5.3.3.3's even-odd rule, so its inner square is a hole) in
-/// [`tiling_text`]'s coloured tiling pattern, turned by its `/Matrix`: the print job writes the ring
-/// as its path filled with the cell's tiled `VisualBrush` (ADR 5031), which is what CI's
-/// `tiling-fill` row prints.
+/// [`tiling_text`]'s coloured tiling pattern, turned by its `/Matrix`: the print job writes the
+/// ring's tiles as the oracle drew them, a path's brush being asked for alone (ADRs 5031 and 5062),
+/// which is what CI's `tiling-fill` row prints.
 #[must_use]
 pub(crate) fn tiling_fill() -> Vec<u8> {
     document(&[

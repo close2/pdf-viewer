@@ -96,6 +96,47 @@ pub(crate) struct GlyphUse {
     font: usize,
     glyph: u16,
     text: String,
+    /// The glyph's stroke, by [`stroke_key`], where its mode also strokes it (ADR 5061).
+    stroke: Option<usize>,
+}
+
+impl GlyphUse {
+    /// The glyph's stroke, by [`stroke_key`], where its mode strokes it as well as filling it.
+    pub(crate) fn stroke(&self) -> Option<usize> {
+        self.stroke
+    }
+}
+
+/// A glyph stroked by §9.3.6's rendering mode (1, 2, 5 or 6), whose text a run states beside its
+/// stroke where no run took its fill (ADR 5061): the glyph, and its outline and transform as the
+/// mark states them, which place a trace run as a fill's would.
+#[derive(Debug, Clone)]
+pub(crate) struct StrokedGlyph {
+    pub(crate) glyph: GlyphUse,
+    pub(crate) outline: Arc<pdf_render::Path>,
+    pub(crate) transform: Transform,
+}
+
+impl StrokedGlyph {
+    /// The fill no command makes, black and unmasked, inside `clip`: what a trace run measures the
+    /// glyph by, as it measures a shaded glyph's fill.
+    pub(crate) fn fill(&self, clip: Option<pdf_render::ClipId>) -> Command {
+        Command::Fill {
+            path: Arc::clone(&self.outline),
+            transform: self.transform,
+            fill_rule: FillRule::NonZero,
+            paint: Paint::Solid(pdf_render::Color::BLACK),
+            clip,
+            mask: None,
+            blend: pdf_render::BlendMode::Normal,
+        }
+    }
+}
+
+/// A stroked glyph's key: the address of the path its stroke strokes, which the interpretation
+/// made for that one glyph (`GlyphMark::stroke`).
+pub(crate) fn stroke_key(path: &Arc<pdf_render::Path>) -> usize {
+    Arc::as_ptr(path) as usize
 }
 
 /// The side table of one page, keyed by the fill it names.
@@ -108,6 +149,10 @@ pub(crate) struct PageGlyphs {
     /// The glyphs (ADR 4981) and the other paths (ADR 5031) filled with a tiling pattern, in the
     /// order of the first command of their tiles.
     pub(crate) tiled: Vec<TiledRegion>,
+    /// The stroked glyphs whose text no run has stated yet, by [`stroke_key`] (ADR 5061).
+    stroked: HashMap<usize, StrokedGlyph>,
+    /// Their keys in the order of the marks, for those stated last (ADR 5061).
+    stroke_order: Vec<usize>,
 }
 
 fn key(outline: &Arc<pdf_render::Path>, transform: Transform) -> (usize, [u32; 6]) {
@@ -142,6 +187,47 @@ impl PageGlyphs {
         } else {
             queue.pop_front()
         }
+    }
+
+    /// Adds `mark`'s stroke, where its mode strokes, as `used`'s (ADR 5061).
+    fn note_stroke(&mut self, mark: &GlyphMark, used: &GlyphUse) {
+        if let Some(stroke) = &mark.stroke {
+            self.stroked.insert(
+                stroke_key(stroke),
+                StrokedGlyph {
+                    glyph: used.clone(),
+                    outline: Arc::clone(&mark.outline),
+                    transform: mark.transform,
+                },
+            );
+            self.stroke_order.push(stroke_key(stroke));
+        }
+    }
+
+    /// The stroked glyph whose stroke strokes `path`, taken from the table where no run has stated
+    /// its text (ADR 5061).
+    pub(crate) fn stroked_glyph_of(
+        &mut self,
+        path: &Arc<pdf_render::Path>,
+    ) -> Option<StrokedGlyph> {
+        self.stroked.remove(&stroke_key(path))
+    }
+
+    /// Notes that a run stated a glyph's text by its fill, so that its stroke states it no more.
+    pub(crate) fn carried(&mut self, stroke: Option<usize>) {
+        if let Some(stroke) = stroke {
+            self.stroked.remove(&stroke);
+        }
+    }
+
+    /// Takes the stroked glyphs whose text no run stated beside their fill or their stroke, in the
+    /// order of their marks: a stroke inside a region the oracle draws, or one whose tiles were kept.
+    pub(crate) fn strokes_left(&mut self) -> Vec<(usize, StrokedGlyph)> {
+        let order = std::mem::take(&mut self.stroke_order);
+        order
+            .into_iter()
+            .filter_map(|stroke| Some((stroke, self.stroked.remove(&stroke)?)))
+            .collect()
     }
 
     /// The glyph a tiled glyph's mark stands for, taken from the table: no command fills its
@@ -254,15 +340,20 @@ pub(crate) fn collect(pages: &[&[GlyphMark]]) -> (JobFonts, Vec<PageGlyphs>) {
             {
                 *slot = None;
             }
-            table
-                .uses
-                .entry(key(&mark.outline, mark.transform))
-                .or_default()
-                .push_back(GlyphUse {
-                    font: index,
-                    glyph,
-                    text: mark.text.clone(),
-                });
+            let used = GlyphUse {
+                font: index,
+                glyph,
+                text: mark.text.clone(),
+                stroke: mark.stroke.as_ref().map(stroke_key),
+            };
+            table.note_stroke(mark, &used);
+            if mark.filled {
+                table
+                    .uses
+                    .entry(key(&mark.outline, mark.transform))
+                    .or_default()
+                    .push_back(used);
+            }
         }
         tables.push(table);
     }
@@ -605,6 +696,7 @@ mod tests {
             font: 0,
             glyph: 1,
             text: "a".to_owned(),
+            stroke: None,
         }
     }
 

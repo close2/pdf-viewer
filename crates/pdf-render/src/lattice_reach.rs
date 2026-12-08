@@ -45,8 +45,14 @@
 //! what this module did not exist to do. Giving up is safe in the direction that matters —
 //! more sites, never fewer — and the copies are still bounded by the two budgets that bound
 //! them (ADR 0810).
+//!
+//! **In this crate because two readers ask it the same question.** The interpreter asks which
+//! sites to copy; a print job's read-back of a tiled brush asks which tiles a consumer's brush
+//! paints that the interpreter's copies also paint, since a tile the scan drops still lies in the
+//! anti-aliased boundary pixels of the region's clip, where its coverage times the clip's is ink
+//! the geometry does not state (ADR 5063).
 
-use pdf_render::{FillRule, Path, PathCommand, Point, Transform};
+use crate::{FillRule, Path, PathCommand, Point, Transform};
 
 /// One straight edge of the flattened outline, in pattern space.
 #[derive(Clone, Copy, Debug)]
@@ -57,7 +63,7 @@ struct Edge {
 
 /// The sites a fill's interior reaches, answered a row at a time.
 #[derive(Debug)]
-pub(super) struct Reach {
+pub struct Reach {
     /// Every straight edge, with each subpath closed the way §8.5.3.3 closes it for filling and
     /// each curve replaced by its control polygon.
     edges: Vec<Edge>,
@@ -77,7 +83,8 @@ impl Reach {
     ///
     /// `None` where the path has a coordinate that is not finite: nothing can be proved about
     /// where such a path is, and the caller then keeps every site, which is what it did before.
-    pub(super) fn of(
+    #[must_use]
+    pub fn of(
         path: &Path,
         to_pattern: Transform,
         rule: FillRule,
@@ -162,14 +169,16 @@ impl Reach {
     ///
     /// Every edge is asked twice — once for the band it may cross and once for the centre line —
     /// and every curve box once, so the row's work is linear in this and the caller charges it
-    /// against [`super::Interpreter::MAX_REACH_SCAN`] before asking.
-    pub(super) fn cost(&self) -> usize {
+    /// against `pdf-model`'s `Interpreter::MAX_REACH_SCAN` before asking.
+    #[must_use]
+    pub fn cost(&self) -> usize {
         self.edges.len().saturating_add(self.curves.len()).max(1)
     }
 
     /// The columns of `row`, within `first..=last`, whose cell box the interior may reach — as
     /// sorted, disjoint, inclusive intervals.
-    pub(super) fn row(&self, row: i32, (first, last): (i32, i32)) -> Vec<(i32, i32)> {
+    #[must_use]
+    pub fn row(&self, row: i32, (first, last): (i32, i32)) -> Vec<(i32, i32)> {
         let offset = self.step.1 * as_f32(row);
         let band = (offset + self.cell_y.0, offset + self.cell_y.1);
         let centre = f32::midpoint(band.0, band.1);

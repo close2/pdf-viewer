@@ -82,6 +82,7 @@ fn target(list: &DisplayList, dpi: f32) -> TargetSpec {
     TargetSpec::for_page(list, dpi / 72.0, 1 << 26).expect("a small page has a target")
 }
 
+/// The page written with a path's tiled brush asked for (ADR 5062).
 fn written(list: &DisplayList, tiled_fills: &[TiledFill], dpi: f32) -> Written {
     xps::write(
         &[PageToWrite {
@@ -93,7 +94,10 @@ fn written(list: &DisplayList, tiled_fills: &[TiledFill], dpi: f32) -> Written {
             colours: &[],
         }],
         &Ticket::default(),
-        &xps::Options::default(),
+        &xps::Options {
+            tiled_paths_as_brushes: true,
+            ..xps::Options::default()
+        },
     )
     .expect("the job writes")
 }
@@ -338,8 +342,10 @@ fn a_stroke_record_the_shape_does_not_match_keeps_the_tiles() {
 }
 
 /// A stroke mitred at one join and bevelled at another by §8.4.3.5's limit is its outline filled
-/// where solid (ADR 4894); under a tiled brush that outline read back past the placed bound, so it
-/// keeps its tiles (ADR 5045), and the page is still the oracle's drawing.
+/// where solid (ADR 4894); under a tiled brush that outline is a fill, which a reader takes as
+/// tiles cut by its anti-aliased clip where the oracle shaped its tiles by the stroke's mask, 52
+/// levels apart at the edge, so it keeps its tiles (ADRs 5045 and 5064), and the page is still the
+/// oracle's drawing.
 #[test]
 fn a_mixed_mitre_stroke_with_a_tiling_keeps_its_tiles() {
     let mut path = Path::new();

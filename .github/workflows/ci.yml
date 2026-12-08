@@ -745,10 +745,15 @@ jobs:
           # follows. The tiling-filled line's glyphs are their outlines under the cell's tiled
           # `VisualBrush` beside the same trace run (ADR 4981), held to the same two readings: its
           # line found and at least half the original's ink printed. `tiling-fill` is a ring under
-          # the even-odd rule filled with the same brush (ADR 5031), held to check 3's similarity.
-          $lines = @{ 'pattern-text' = 'Under its own profile'; 'tiling-text' = 'Under a tiled brush' }
+          # the even-odd rule filled with the same tiling, held to check 3's similarity: printed as
+          # the oracle's tiles (ADR 5062), since this driver drew its brush's tiles drifting from
+          # their places (run 47949478885), and kept here so the row still guards the case. The
+          # `stroked-text` line is stroked and never filled (ISO 32000-2 §9.3.6's mode 1): each
+          # glyph's stroke is its path beside the same trace run (ADR 5061), and its printed text
+          # must hold the line.
+          $lines = @{ 'pattern-text' = 'Under its own profile'; 'tiling-text' = 'Under a tiled brush'; 'stroked-text' = 'Drawn only as outlines' }
           $failed = @()
-          foreach ($name in @('filled-form', 'vector-page', 'type3-text', 'triangle-mesh', 'patch-mesh', 'gouraud-triangle', 'iccbased-colour', 'devicecmyk-intent', 'defaultcmyk-colour', 'type3-iccbased', 'pattern-text', 'tiling-text', 'tiling-fill', 'rendering-rules', 'soft-masks', 'stated-constructions')) {
+          foreach ($name in @('filled-form', 'vector-page', 'type3-text', 'triangle-mesh', 'patch-mesh', 'gouraud-triangle', 'iccbased-colour', 'devicecmyk-intent', 'defaultcmyk-colour', 'type3-iccbased', 'pattern-text', 'tiling-text', 'tiling-fill', 'stroked-text', 'rendering-rules', 'soft-masks', 'stated-constructions')) {
             $out = Join-Path $work "$name.printed.pdf"
             $printer = "Quorra print check $name"
             Add-PrinterPort -Name $out

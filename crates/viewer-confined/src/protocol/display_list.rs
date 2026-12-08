@@ -294,7 +294,7 @@ pub(crate) fn encode_marked(list: &DisplayList, marked: &Marked) -> Result<Vec<u
         outlines: marked
             .glyphs
             .iter()
-            .filter(|mark| mark.tiling.is_some())
+            .filter(|mark| mark.tiling.is_some() || mark.stroke.is_some())
             .map(|mark| &mark.outline)
             .chain(marked.tiled_fills.iter().map(|fill| &fill.outline))
             .collect(),
@@ -333,6 +333,7 @@ pub(crate) fn encode_marked(list: &DisplayList, marked: &Marked) -> Result<Vec<u
                 writer.bool(false);
             }
         }
+        write_stroke_mark(&mut writer, mark, &tables.paths);
     }
     let images: Vec<(u32, &pdf_render::ImageMark)> = marked
         .images
@@ -344,10 +345,7 @@ pub(crate) fn encode_marked(list: &DisplayList, marked: &Marked) -> Result<Vec<u
         writer.u32(samples).bytes(&mark.codestream);
     }
     let unmarked = marked.unmarked;
-    writer
-        .usize(unmarked.type3)
-        .usize(unmarked.stroked)
-        .usize(unmarked.clip_only);
+    writer.usize(unmarked.type3).usize(unmarked.clip_only);
     write_colour_marks(&mut writer, &tables.paths, marked);
     let fills: Vec<(u32, u32, &pdf_render::TiledFill)> = marked
         .tiled_fills
@@ -379,10 +377,29 @@ pub(crate) fn encode_marked(list: &DisplayList, marked: &Marked) -> Result<Vec<u
     Ok(writer.finish())
 }
 
+/// ADR 5061: whether a glyph mark fills, and the stroke a stroked glyph's text rides beside, by the
+/// index of the path its command, or its tiled record's outline, already put in `paths`.
+fn write_stroke_mark(writer: &mut Writer, mark: &pdf_render::GlyphMark, paths: &Interned<Path>) {
+    writer.bool(mark.filled);
+    match mark
+        .stroke
+        .as_ref()
+        .and_then(|stroke| paths.index_of(stroke))
+    {
+        Some(stroke) => {
+            writer.bool(true).u32(stroke);
+        }
+        None => {
+            writer.bool(false);
+        }
+    }
+}
+
 /// A page's tiling cells as the interpretation drew them once (ADRs 4981, 5031 and 5045): in the
 /// body, so that their paths are interned with the list's and their clips and masks are the list's
 /// own, and named by index from the marks after the list. A tiled region's outline fills no
-/// command (its region is a clip, or a shape), so it is interned here for its record to name.
+/// command (its region is a clip, or a shape), and neither does a glyph's only stroked (ADR 5061),
+/// so each is interned here for its mark or record to name.
 /// Written for a marked print page alone ([`encode_marked`]); every other list states none.
 fn write_riders(
     body: &mut Writer,
@@ -394,14 +411,16 @@ fn write_riders(
         write_commands(body, cell, tables, 0)?;
     }
     for outline in &riders.outlines {
-        tables.paths.intern("a tiled region's outline", outline)?;
+        tables
+            .paths
+            .intern("an outline no command paints", outline)?;
     }
     Ok(())
 }
 
 /// What a print page's tiling records need the list's own tables to hold besides its commands
-/// (ADRs 5031 and 5045): each tiling's cell, written in the list's body, and each tiled region's
-/// outline, which no command of the list paints.
+/// (ADRs 5031, 5045 and 5061): each tiling's cell, written in the list's body, and each tiled
+/// region's or stroked glyph's outline, which no command of the list need paint.
 #[derive(Debug, Default)]
 struct Riders<'a> {
     /// The cells, in the order the records name them.
@@ -606,6 +625,22 @@ pub(crate) fn decode_marked(bytes: &[u8]) -> Result<(DisplayList, Marked), Proto
                 } else {
                     None
                 },
+                filled: reader.bool("whether a glyph mark is filled")?,
+                stroke: if reader.bool("whether a glyph mark is stroked")? {
+                    let at = at_least(index(reader, "a glyph mark's stroke", held)?);
+                    Some(
+                        paths
+                            .get(at)
+                            .map(Arc::clone)
+                            .ok_or(ProtocolError::OutOfTable {
+                                what: "a glyph mark's stroke",
+                                index: at,
+                                held,
+                            })?,
+                    )
+                } else {
+                    None
+                },
             })
         },
     )?;
@@ -632,7 +667,6 @@ pub(crate) fn decode_marked(bytes: &[u8]) -> Result<(DisplayList, Marked), Proto
     )?;
     let unmarked = pdf_render::UnmarkedGlyphs {
         type3: reader.usize("a print page's Type 3 glyphs")?,
-        stroked: reader.usize("a print page's stroked glyphs")?,
         clip_only: reader.usize("a print page's clip-only glyphs")?,
     };
     let (colours, colours_in_srgb) = read_colour_marks(&mut reader, &paths)?;
@@ -2065,8 +2099,8 @@ mod least {
     /// A path: its own step count.
     pub(super) const PATH: usize = 8;
     /// A glyph mark: an outline index, a transform, a font, a code, an advance, a text's length and
-    /// whether it is tiled.
-    pub(super) const GLYPH_MARK: usize = 4 + 24 + 8 + 4 + 4 + 8 + 1;
+    /// whether it is tiled, filled and stroked.
+    pub(super) const GLYPH_MARK: usize = 4 + 24 + 8 + 4 + 4 + 8 + 1 + 1 + 1;
     /// A tiling cell: its command count.
     pub(super) const CELL: usize = 8;
     /// A tiled fill: an outline index, a transform, a part tag and a rule, and the smallest tiling

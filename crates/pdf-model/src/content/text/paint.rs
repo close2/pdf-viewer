@@ -101,20 +101,22 @@ impl Interpreter<'_> {
     /// but drawn by the same [`Interpreter::tile`](crate::content::Interpreter::tile) the fill route takes and over the same outline
     /// this function has already moved into user space. ADR 0735.
     ///
-    /// Answers whether a tiling cell the glyph was stroked through composites by its own marks.
+    /// Answers whether a tiling cell the glyph was stroked through composites by its own marks, and
+    /// the path it stroked.
     fn stroke_glyph(
         &mut self,
         outline: &Arc<Path>,
         glyph_to_user: Transform,
         painted: (&GraphicsState, &GraphicsState),
         blend: BlendMode,
-    ) -> bool {
+    ) -> (bool, Arc<Path>) {
         // As [`Interpreter::fill_glyph`](crate::content::Interpreter::fill_glyph): the state painted under, and the one the colour is
         // built from.
         let (state, paints) = painted;
         let mut in_user_space = Path::new();
         in_user_space.extend_transformed(outline, glyph_to_user);
         let in_user_space = Arc::new(in_user_space);
+        let stroked = Arc::clone(&in_user_space);
         if let Some(PatternPaint::Tiling(tiling)) = &state.stroke_pattern {
             let tiling = Rc::clone(tiling);
             // ADR 5045: the stroke is recorded as a path's is; a fill's record this glyph's mark
@@ -131,7 +133,7 @@ impl Interpreter<'_> {
             );
             self.take_stroke_record(&in_user_space, state.transform, &state.stroke);
             self.recorded_tiling = fills_record;
-            return composites;
+            return (composites, stroked);
         }
         let glyph_stroke_clip = self.paint_clip(state, false);
         let transfer = self.mark_transfer(state, Painted::of(state, true));
@@ -149,7 +151,7 @@ impl Interpreter<'_> {
             transfer,
             state,
         );
-        false
+        (false, stroked)
     }
 
     /// Draws one glyph of an outline font, in whichever of §9.3.6's three operations apply.
@@ -157,6 +159,9 @@ impl Interpreter<'_> {
     /// `places` is the glyph's two transforms: into page space, and into user space — the
     /// second is what a stroke needs, since §9.3.6 makes the stroke's width a user-space
     /// quantity like any other path's.
+    ///
+    /// Returns the path the stroke stroked, where the mode strokes: the glyph's outline in user
+    /// space, shared with the stroke's command or record, for a print's mark to name (ADR 5061).
     pub(super) fn show_program_glyph(
         &mut self,
         outline: &Arc<Path>,
@@ -164,7 +169,7 @@ impl Interpreter<'_> {
         painted: (&GraphicsState, &GraphicsState, Option<ClipId>),
         text: &mut TextObject,
         painting: GlyphPainting,
-    ) {
+    ) -> Option<Arc<Path>> {
         let [transform, glyph_to_user] = places;
         // The state the glyph is painted under, the one its *colour* is built from — the two
         // differ only inside §11.7.4.4's first-bullet group — and the clip its fill takes.
@@ -193,13 +198,16 @@ impl Interpreter<'_> {
                 painting.fill_blend,
             );
         }
+        let mut stroked = None;
         if painting.strokes {
-            cells_composite |= self.stroke_glyph(
+            let (composites, path) = self.stroke_glyph(
                 outline,
                 glyph_to_user,
                 (state, paints),
                 painting.stroke_blend,
             );
+            cells_composite |= composites;
+            stroked = Some(path);
         }
         if painting.implicit != Implicit::None {
             self.wrap_in_the_implicit_group(state, parts_at, painting.implicit);
@@ -230,6 +238,7 @@ impl Interpreter<'_> {
         if painting.knockout_can_show || (painting.knockout_by_cells && cells_composite) {
             text.note_knockout(outline_bounds(outline, transform));
         }
+        stroked
     }
 
     /// §11.7.4's implicit group around the commands the glyph starting at `mark` left behind.

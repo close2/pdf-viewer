@@ -12,8 +12,8 @@ use crate::content::report::Unsupported;
 use crate::content::{Interpreter, list_budget};
 
 use super::lattice::{displacement, extent};
-use super::reach::Reach;
 use super::tiling::Tiling;
+use pdf_render::lattice_reach::Reach;
 
 /// What one pattern cell's commands fold, by position within the cell.
 ///
@@ -172,10 +172,10 @@ impl Interpreter<'_> {
     /// `doc/todo/49` carries the closed item and `doc/checks/fixed-documents.toml` the two pages.
     const MAX_TILE_COPIES: usize = 65_536;
 
-    /// Most edge tests one page may spend on `reach.rs`, proving which sites a fill can reach.
+    /// Most edge tests one page may spend on `pdf_render::lattice_reach`, proving which sites a fill can reach.
     ///
     /// The scan is a saving rather than a requirement, and a saving has to cost less than what
-    /// it saves. A row costs [`super::reach::Reach::cost`] edge tests to ask about — every edge twice
+    /// it saves. A row costs [`Reach::cost`] edge tests to ask about — every edge twice
     /// and every curve box once — and a row that reaches *no* site spends no copies, so nothing
     /// else in `repeat_cell` charges for it: a fill of a hundred thousand edges clustered at the
     /// foot of a lattice of a million rows would scan the other nine hundred thousand for
@@ -191,7 +191,7 @@ impl Interpreter<'_> {
     /// of them; `PDFIUM-1497-2.pdf` and `2760154.pdf` spend fewer than 5000 rows' worth apiece.
     ///
     /// Running out is not a refusal and is not reported: the caller stops asking and keeps
-    /// every site, which is what it does for a stroke and what it did before `reach.rs` existed.
+    /// every site, which is what it does for a stroke and what it did before `pdf_render::lattice_reach` existed.
     /// The direction is the safe one — more sites, never fewer — and those sites are still
     /// bounded by [`Self::MAX_TILE_COPIES`] and by `MAX_LIST_BYTES`.
     pub(in crate::content) const MAX_REACH_SCAN: usize = 4_194_304;
@@ -220,7 +220,7 @@ impl Interpreter<'_> {
     /// [`Self::MAX_TILE_COPIES`], the tiling's own — the same cost bounded twice, once for the
     /// page and once so that one operator's expansion cannot take the page's memory from the
     /// operators after it. And a site is only copied where the fill's interior can reach its cell at all
-    /// (`reach.rs`), so a hatched wall costs its own area and not its hull's.
+    /// (`pdf_render::lattice_reach`), so a hatched wall costs its own area and not its hull's.
     ///
     /// The prefix a budget affords is whole rows, on the same argument ADR 0477 made for the
     /// constant: the sites are laid down row-major from the span's own corner, and a budget
@@ -254,7 +254,7 @@ impl Interpreter<'_> {
         // included, and before the first a command's own size for each of the cell's.
         let mut copy_bytes = cell.len().saturating_mul(list_budget::COMMAND_BYTES);
         for row in first_row..=last_row {
-            // The sites of this row the fill's interior can reach at all (`reach.rs`); a
+            // The sites of this row the fill's interior can reach at all (`pdf_render::lattice_reach`); a
             // stroke's hull is taken whole, and so is every row once the page has spent its
             // scan (see [`Self::MAX_REACH_SCAN`] for why asking is itself charged).
             let sites = match reach {

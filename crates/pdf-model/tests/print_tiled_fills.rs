@@ -283,6 +283,19 @@ fn a_glyph_stroked_with_a_tiling_records_its_stroke_and_keeps_its_fills_record()
             .iter()
             .all(|glyph| glyph.tiling.is_none())
     );
+    // ADR 5061: the glyph only stroked is marked, by the very outline its stroke's record names,
+    // so that a print states its text.
+    let [mark] = stroked.glyph_marks.as_slice() else {
+        panic!("one mark: {:?}", stroked.glyph_marks);
+    };
+    assert!(!mark.filled, "mode 1 does not fill");
+    assert!(
+        mark.stroke
+            .as_ref()
+            .is_some_and(|path| std::sync::Arc::ptr_eq(path, &stroked.tiled_fills[0].outline)),
+        "the mark names the stroke's record"
+    );
+    assert_eq!(stroked.unmarked_glyphs.total(), 0);
     let both = interpret(
         document(
             "/Pattern cs /P scn /Pattern CS /P SCN 2 w BT /F1 48 Tf 2 Tr 40 120 Td (A) Tj ET",
@@ -298,5 +311,11 @@ fn a_glyph_stroked_with_a_tiling_records_its_stroke_and_keeps_its_fills_record()
             .count(),
         1,
         "the fill's record stays the glyph's"
+    );
+    assert!(
+        both.glyph_marks
+            .iter()
+            .all(|glyph| glyph.filled && glyph.stroke.is_some()),
+        "mode 2 fills and strokes"
     );
 }

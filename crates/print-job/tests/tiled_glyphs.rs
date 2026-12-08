@@ -151,6 +151,8 @@ fn tiled_line(
                 site: (first.0 as f32 * sx, first.1 as f32 * sy),
                 bbox: Some(pattern.bbox),
             })),
+            stroke: None,
+            filled: true,
         });
     }
     (list, glyphs)
@@ -365,6 +367,7 @@ fn the_probe_writes_each_tiled_glyph_as_a_run_filled_with_its_brush() {
     let (list, glyphs) = tiled_line(&pattern, text, (20.0, 30.0, 40.0));
     let options = xps::Options {
         tiled_brush_in_runs: true,
+        tiled_paths_as_brushes: false,
         ..xps::Options::default()
     };
     let written = written_with(&list, &glyphs, 150.0, options);

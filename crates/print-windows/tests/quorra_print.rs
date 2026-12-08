@@ -868,10 +868,40 @@ fn the_tiling_text_page_dry_runs_to_its_text_under_a_tiled_brush() {
     );
 }
 
-/// ADR 5031: the ring CI's `tiling-fill` row prints dry-runs with no fallback region, its package
-/// read back by the oracle within the bound a brush-placed page is held to.
+/// ADR 5061: the line CI's `stroked-text` row prints, stroked and never filled, dry-runs to a
+/// package whose page keeps the line as text beside its strokes, with no fallback region.
 #[test]
-fn the_tiling_fill_page_dry_runs_to_a_tiled_brush_with_no_region() {
+fn the_stroked_text_page_dry_runs_to_its_text_beside_its_strokes() {
+    let directory = scratch("stroked-text");
+    let page = file(&directory, "stroked-text.pdf", &fixtures::stroked_text());
+    let out = directory
+        .join("stroked-text.xps")
+        .to_string_lossy()
+        .into_owned();
+    let (status, report, errors) = run(&["--paper", "Letter", "--dry-run", &out, &page]);
+    assert_eq!(status, 0, "{report}{errors}");
+    assert!(!report.contains("fallback:"), "{report}");
+    let package = std::fs::read(&out).expect("the package was written");
+    let pages = print_job::xps::read_pages(&package, &print_job::xps::Limits::default())
+        .expect("the package reads back");
+    let read: String = pages[0]
+        .glyphs
+        .iter()
+        .map(|glyph| glyph.text.as_str())
+        .filter(|text| !text.trim().is_empty())
+        .collect();
+    assert_eq!(
+        read,
+        fixtures::STROKED_LINE.replace(' ', ""),
+        "the line's text"
+    );
+}
+
+/// ADRs 5031 and 5062: the ring CI's `tiling-fill` row prints dry-runs with no fallback region, as
+/// the oracle's tiles until a path's brush is shown to print in place, its package read back by
+/// the oracle.
+#[test]
+fn the_tiling_fill_page_dry_runs_to_its_tiles_with_no_region() {
     let directory = scratch("tiling-fill");
     let page = file(&directory, "tiling-fill.pdf", &fixtures::tiling_fill());
     let out = directory

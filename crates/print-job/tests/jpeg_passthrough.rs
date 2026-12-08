@@ -106,6 +106,7 @@ fn write(list: &DisplayList, marks: &[ImageMark], jpeg_passthrough: bool) -> (Wr
             native_colour: false,
             context_colour_in_runs: false,
             tiled_brush_in_runs: false,
+            tiled_paths_as_brushes: false,
             raster: false,
             band_pixels: None,
         },

@@ -1662,7 +1662,7 @@ measurement: an *empty* cell executes no operator and copies no command, so its 
 count the file states, 3.6 × 10¹¹ for `/XStep 0.001` over 600 units. ADR 0810, three things and
 none a count of sites: a cell with no marks replicated any number of times is no marks, so
 `repeat_cell` does not enter the loop for one; a site is only copied where the fill's interior can
-reach its cell — `pattern/reach.rs` scans the path onto the lattice a row at a time, and
+reach its cell — `pdf_render::lattice_reach` scans the path onto the lattice a row at a time, and
 `7680183.pdf`'s 249 hatched polygons fell from 539 729 sites to 112 499; and every other site is a
 copy charged before it is made to the page's budget and to the tiling's own, `MAX_TILE_COPIES` of
 65 536 *commands* — the cost in its unit, sixteen times the count at a one-command cell, chosen

@@ -17,6 +17,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use pdf_render::lattice_reach::Reach;
 use pdf_render::paint::{BlendMode, Image, ImageSource, SampleAlpha};
 use pdf_render::{
     Clip, ClipId, Color, Command, Corners, DisplayList, FillRule, LineCap, LineJoin, Paint, Path,
@@ -1365,9 +1366,14 @@ impl<'a> PageReader<'a> {
             return Ok(());
         };
         let reach = hull.mapped(into_brush);
+        // The interpretation's span (`pdf-model`'s `lattice::span`, ADR 0169): every tile whose
+        // box comes within a step of the hull, one more on each side than the hull's own cells.
+        // A stroke's tiles are shaped after they are drawn, so a tile the stroke's geometry does
+        // not reach still inks the anti-aliased pixels its shape's edge shares with it, as the
+        // oracle's does (ADR 5063); `last` is past the end.
         let span = |low: f32, high: f32, origin: f32, size: f32| {
-            let first = ((low - origin) / size).floor();
-            let last = ((high - origin) / size).ceil();
+            let first = ((low - origin - size) / size).floor();
+            let last = ((high - origin) / size).ceil() + 1.0;
             (first.is_finite() && last.is_finite() && last - first <= MOST_TILES_ACROSS)
                 .then_some((first, last))
         };
@@ -1382,11 +1388,17 @@ impl<'a> PageReader<'a> {
         // pixel a mark lies on, where the geometry states the whole of it.
         let viewport = Rect::from_corners(Point::new(x, y), Point::new(x + width, y + height));
         let cuts = self.viewport_cuts(canvas, viewport)?;
+        // ADR 5063: the tiles a fill's interior reaches, by the scan the interpretation cut its
+        // lattice with, over the viewport, the cell box a tile is drawn inside. A tile the hull reaches and the
+        // interior does not still lies in the anti-aliased boundary pixels of the region's clip,
+        // where its coverage times the clip's is ink the geometry does not state, and the oracle
+        // never drew it.
+        let reach = reach_of(&area, into_brush, (width, height), viewport);
         let outer = self.space;
         let mut shaped = Vec::new();
         let read = self.tiles_over(
             (canvas, [x, y, width, height], brush_to_list),
-            (columns, rows),
+            ((columns, rows), reach.as_ref()),
             (region, cuts),
             if matches!(area, Area::Stroke(..)) {
                 &mut shaped
@@ -1466,7 +1478,7 @@ impl<'a> PageReader<'a> {
     fn tiles_over(
         &mut self,
         (canvas, [x, y, width, height], brush_to_list): (&Element, [f32; 4], Transform),
-        (columns, rows): ((f32, f32), (f32, f32)),
+        ((columns, rows), reach): (TileSpans, Option<&Reach>),
         (region, cuts): (Option<ClipId>, bool),
         out: &mut Vec<Command>,
     ) -> Result<(), ReadError> {
@@ -1476,10 +1488,29 @@ impl<'a> PageReader<'a> {
         tile.push(PathCommand::LineTo(Point::new(x + width, y + height)));
         tile.push(PathCommand::LineTo(Point::new(x, y + height)));
         tile.push(PathCommand::Close);
+        // The spans come from `fill_tiled`'s `span`, whole numbers at most `MOST_TILES_ACROSS`
+        // apart, so they are exact as `i32` and back.
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "whole numbers of tiles within MOST_TILES_ACROSS, as the comment above says"
+        )]
+        let (first, last) = (columns.0 as i32, (columns.1 as i32).saturating_sub(1));
         let mut row = rows.0;
         while row < rows.1 {
-            let mut column = columns.0;
-            while column < columns.1 {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "a whole number of tiles, as the comment above says"
+            )]
+            let sites = reach.map_or_else(
+                || vec![(first, last)],
+                |reach| reach.row(row as i32, (first, last)),
+            );
+            for column in sites.into_iter().flat_map(|(low, high)| low..=high) {
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "a tile index within MOST_TILES_ACROSS, exact in f32"
+                )]
+                let column = column as f32;
                 let placed = super::tiles::then_wide(
                     Transform::translate(column * width, row * height),
                     brush_to_list,
@@ -1501,7 +1532,6 @@ impl<'a> PageReader<'a> {
                 for child in &canvas.children {
                     self.element(child, cut, out)?;
                 }
-                column += 1.0;
             }
             row += 1.0;
         }
@@ -1939,6 +1969,31 @@ enum Area<'a> {
     Fill(&'a Path, Transform, FillRule),
     /// The outline the stroke deposits around the path under the transform to the list's space.
     Stroke(&'a Path, Transform, &'a Stroke),
+}
+
+/// The columns and the rows of tiles a region reaches, each from its first to past its last.
+type TileSpans = ((f32, f32), (f32, f32));
+
+/// The tiles a fill's interior reaches (ADR 5063), by the scan the interpretation cut its lattice
+/// with, in the brush's space (`into_brush` from the list's) over a lattice of `step` whose cell box
+/// is `viewport`; `None` for a stroke, whose hull is taken whole as the oracle takes it.
+fn reach_of(
+    area: &Area<'_>,
+    into_brush: Transform,
+    step: (f32, f32),
+    viewport: Rect,
+) -> Option<Reach> {
+    match *area {
+        Area::Fill(path, to_list, rule) => Reach::of(
+            path,
+            super::tiles::then_wide(to_list, into_brush),
+            rule,
+            step,
+            (viewport.min.x, viewport.max.x),
+            (viewport.min.y, viewport.max.y),
+        ),
+        Area::Stroke(..) => None,
+    }
 }
 
 /// A `<Path>`'s tiled `VisualBrush` in its `Path.Stroke` (ADR 5045): one whose `TileMode` is

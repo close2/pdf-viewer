@@ -409,16 +409,20 @@ impl Interpreter<'_> {
         }
     }
 
-    /// ADR 4422 point 2: the glyph just filled, its font and its readback, for a print job to
-    /// write as text. Under `Purpose::Print` alone, so a page drawn for the screen pays one
-    /// comparison a glyph for it.
+    /// ADR 4422 point 2: the glyph just filled or stroked, its font and its readback, for a print
+    /// job to write as text, with the path its stroke stroked where §9.3.6's mode strokes it (ADR
+    /// 5061: a glyph only stroked is text as much as one filled). Under `Purpose::Print` alone, so
+    /// a page drawn for the screen pays one comparison a glyph for it.
     #[cold]
     fn note_glyph_mark(
         &mut self,
         show: &ShowString<'_>,
         program: &LoadedFont,
         at: &CodeAt,
-        outline: &std::sync::Arc<pdf_render::Path>,
+        (outline, stroke): (
+            &std::sync::Arc<pdf_render::Path>,
+            Option<std::sync::Arc<pdf_render::Path>>,
+        ),
     ) {
         let text = Self::readback_of(&self.text, show, at);
         self.glyph_marks.push(pdf_render::GlyphMark {
@@ -429,6 +433,8 @@ impl Interpreter<'_> {
             advance: show.font.advance(at.code),
             text,
             tiling: self.recorded_tiling.take().map(std::sync::Arc::new),
+            filled: stroke.is_none() || show.painting.fills,
+            stroke,
         });
     }
 
@@ -499,17 +505,18 @@ impl Interpreter<'_> {
             advance: if advance.is_finite() { advance } else { 0.0 },
             text,
             tiling: None,
+            stroke: None,
+            filled: true,
         });
         true
     }
 
-    /// ADR 4495: a glyph of an outline font whose stroke or clip the side table does not carry,
-    /// counted by why, under `Purpose::Print` alone like [`Self::note_glyph_mark`].
+    /// ADR 4495: a glyph of an outline font neither filled nor stroked, which the side table does
+    /// not carry, counted under `Purpose::Print` alone like [`Self::note_glyph_mark`]: mode 7's,
+    /// which only clips.
     fn note_unmarked_glyph(&mut self, painting: GlyphPainting) {
-        let unmarked = &mut self.unmarked_glyphs;
-        if painting.strokes {
-            unmarked.stroked = unmarked.stroked.saturating_add(1);
-        } else if !painting.fills && painting.clipping {
+        if painting.clipping {
+            let unmarked = &mut self.unmarked_glyphs;
             unmarked.clip_only = unmarked.clip_only.saturating_add(1);
         }
     }
@@ -528,7 +535,7 @@ impl Interpreter<'_> {
         let (code, transform, glyph_to_user) = (at.code, at.transform, at.glyph_to_user);
 
         if let Some(outline) = program.outline(code) {
-            self.show_program_glyph(
+            let stroked = self.show_program_glyph(
                 &outline,
                 [transform, glyph_to_user],
                 (state, paints, glyph_fill_clip),
@@ -536,10 +543,11 @@ impl Interpreter<'_> {
                 painting,
             );
             if self.view.purpose() == crate::optional_content::Purpose::Print {
-                if painting.fills {
-                    self.note_glyph_mark(show, program, at, &outline);
+                if painting.fills || stroked.is_some() {
+                    self.note_glyph_mark(show, program, at, (&outline, stroked));
+                } else {
+                    self.note_unmarked_glyph(painting);
                 }
-                self.note_unmarked_glyph(painting);
             }
             let coverage = &mut show.coverage;
             coverage.drawn = coverage.drawn.saturating_add(1);

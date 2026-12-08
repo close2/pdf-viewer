@@ -352,7 +352,7 @@ fn a_tiling_over_its_budget_keeps_whole_rows() {
 
 /// A fill whose *edges* are the bomb: the reach scan is bounded by the page, not by the file.
 ///
-/// `reach.rs` cuts the lattice to the sites a fill's interior can touch, and asking costs one
+/// `pdf_render::lattice_reach` cuts the lattice to the sites a fill's interior can touch, and asking costs one
 /// pass over the path's edges **per row band**. A row that reaches no site copies nothing, so
 /// neither `MAX_LIST_BYTES` nor `MAX_TILE_COPIES` sees it — which is exactly the shape ADR 0810
 /// retired `MAX_TILES` for, one level in. This fixture is that shape: twenty thousand unit

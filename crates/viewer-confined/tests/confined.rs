@@ -3687,6 +3687,70 @@ fn text_page() -> Vec<u8> {
 /// — and reads back within ADR 4448's bound.
 #[test]
 fn a_confined_print_writes_its_glyphs_as_runs_as_a_print_here_does() {
+    let printed = print_confined_and_here(&text_page(), print_job::xps::Options::default());
+    assert!(
+        printed.compared.max_difference <= print_job::check::LEVEL_BOUND,
+        "{:?}",
+        printed.compared
+    );
+}
+
+/// ADRs 5046 and 5061: a page of text filled and stroked with a tiling, a path filled with one and
+/// a line only stroked, printed in the confined process, crosses with its tiling records and its
+/// stroked glyphs' marks, so that the job written on this side states each tiling as its brush and
+/// every line as text — as the same page printed here does — and reads back within ADR 4983's
+/// placed bound.
+#[test]
+fn a_confined_print_of_tiled_and_stroked_text_keeps_its_brushes_and_its_text() {
+    let printed = print_confined_and_here(
+        &tiled_page(),
+        print_job::xps::Options {
+            tiled_paths_as_brushes: true,
+            ..print_job::xps::Options::default()
+        },
+    );
+    assert!(
+        printed.tiled_fills > 0,
+        "the path's and the strokes' records crossed"
+    );
+    assert!(printed.brushed, "the tilings are brushes");
+    assert!(
+        printed.compared.within_placed_bound(),
+        "{:?}",
+        printed.compared
+    );
+    assert!(
+        printed.compared.keeps_every_placed_mark(),
+        "{:?}",
+        printed.compared
+    );
+    assert_eq!(
+        printed.text,
+        TILED_LINES.concat().replace(' ', ""),
+        "every line is text"
+    );
+}
+
+/// What [`print_confined_and_here`] read back of the confined print.
+struct PrintedConfined {
+    /// The oracle's list against the package's.
+    compared: print_job::check::ReadBack,
+    /// How many tiling records crossed.
+    tiled_fills: usize,
+    /// Whether the package is smaller than the same page written with no tiling records: one cell
+    /// a brush, where the tiles are every copy.
+    brushed: bool,
+    /// The package's text, its spaces left out.
+    text: String,
+}
+
+/// Page one of `bytes` printed in the confined process and here, each written as an XPS job under
+/// `options`: every mark and record crossed, the two jobs' glyphs alike, the page's text in runs.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one print in two processes and the two jobs compared, read in the order it runs"
+)]
+fn print_confined_and_here(bytes: &[u8], options: print_job::xps::Options) -> PrintedConfined {
     let sheet = viewer_core::Sheet {
         media: None,
         scale: 150.0 / 72.0,
@@ -3695,7 +3759,7 @@ fn a_confined_print_writes_its_glyphs_as_runs_as_a_print_here_does() {
     let mut confined = Confined::start().expect("a confined viewer starts");
     let open = || Command::Open {
         id: DOCUMENT,
-        bytes: text_page().into(),
+        bytes: bytes.to_vec().into(),
         password: None,
         fragment: None,
     };
@@ -3713,6 +3777,7 @@ fn a_confined_print_writes_its_glyphs_as_runs_as_a_print_here_does() {
         list,
         glyphs,
         images,
+        tiled_fills,
         target,
         ..
     } = confined
@@ -3750,26 +3815,31 @@ fn a_confined_print_writes_its_glyphs_as_runs_as_a_print_here_does() {
         "every mark crossed"
     );
     let write = |list: &pdf_render::DisplayList,
-                 glyphs: &[pdf_render::GlyphMark],
+                 (glyphs, tiled_fills): (&[pdf_render::GlyphMark], &[pdf_render::TiledFill]),
                  images: &[pdf_render::ImageMark]| {
         print_job::xps::write(
             &[print_job::xps::PageToWrite {
                 list,
                 target,
                 glyphs,
-                tiled_fills: &[],
+                tiled_fills,
                 images,
                 colours: &[],
             }],
             &print_job::ticket::Ticket::default(),
-            &print_job::xps::Options::default(),
+            &options,
         )
         .expect("the page writes")
     };
-    let confined_job = write(&list, &glyphs, &images);
+    assert_eq!(
+        tiled_fills.len(),
+        printed_here.tiled_fills.len(),
+        "every record crossed"
+    );
+    let confined_job = write(&list, (&glyphs, &tiled_fills), &images);
     let job_here = write(
         &printed_here.list,
-        &printed_here.glyphs,
+        (&printed_here.glyphs, &printed_here.tiled_fills),
         &printed_here.images,
     );
     assert!(
@@ -3780,11 +3850,84 @@ fn a_confined_print_writes_its_glyphs_as_runs_as_a_print_here_does() {
         confined_job.fallbacks
     );
     assert_eq!(confined_job.glyphs, job_here.glyphs);
-    let read = print_job::xps::read(&confined_job.package, &print_job::xps::Limits::default())
-        .expect("the package reads back");
-    let compared = print_job::check::read_back(&list, &read[0], target).expect("both draw");
     assert!(
-        compared.max_difference <= print_job::check::LEVEL_BOUND,
-        "{compared:?}"
+        confined_job.glyphs.as_paths.is_empty(),
+        "{:?}",
+        confined_job.glyphs
     );
+    assert!(
+        confined_job.fallbacks.is_empty(),
+        "{:?}",
+        confined_job.fallbacks
+    );
+    let limits = print_job::xps::Limits::default();
+    let read =
+        print_job::xps::read(&confined_job.package, &limits).expect("the package reads back");
+    let text = print_job::xps::read_pages(&confined_job.package, &limits)
+        .expect("the package reads back")[0]
+        .glyphs
+        .iter()
+        .map(|glyph| glyph.text.as_str())
+        .filter(|text| !text.trim().is_empty())
+        .collect();
+    PrintedConfined {
+        compared: print_job::check::read_back(&list, &read[0], target).expect("both draw"),
+        tiled_fills: tiled_fills.len(),
+        brushed: confined_job.package.len() < write(&list, (&glyphs, &[]), &images).package.len(),
+        text,
+    }
+}
+
+/// The lines [`tiled_page`] sets, in order: filled with a tiling, stroked with one, and stroked in
+/// a solid colour.
+const TILED_LINES: [&str; 3] = ["Filled tiles", "Stroked tiles", "Outlined"];
+
+/// [`TILED_LINES`] at 36 points in Helvetica — the first filled with a coloured tiling (§9.3.6's
+/// mode 0), the second stroked with it (mode 1), the third stroked in blue (mode 1) — over a ring
+/// filled with the same tiling under the even-odd rule (§8.5.3.3.3).
+fn tiled_page() -> Vec<u8> {
+    use std::fmt::Write as _;
+
+    let [filled, stroked, outlined] = TILED_LINES;
+    let content = format!(
+        "/Pattern cs /P scn 40 40 200 100 re 100 70 60 40 re f* \
+         /Pattern CS /P SCN 1.5 w BT /Helv 36 Tf 72 680 Td ({filled}) Tj 1 Tr 0 -60 Td \
+         ({stroked}) Tj 0.1 0.2 0.7 RG 0 -60 Td ({outlined}) Tj ET"
+    );
+    let cell = "0.6 0.1 0.1 rg 0 0 6 6 re f 0.1 0.2 0.7 rg 2 2 2 2 re f";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+         /Resources << /Font << /Helv 5 0 R >> /Pattern << /P 6 0 R >> >> /Contents 4 0 R >>"
+            .to_owned(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_owned(),
+        format!(
+            "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 6 6] \
+             /XStep 6 /YStep 6 /Resources << >> /Length {} >>\nstream\n{cell}\nendstream",
+            cell.len()
+        ),
+    ];
+    let mut out = String::from("%PDF-1.7\n");
+    let mut offsets = Vec::new();
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        let _ = write!(out, "{} 0 obj\n{body}\nendobj\n", index.saturating_add(1));
+    }
+    let xref = out.len();
+    let size = objects.len().saturating_add(1);
+    let _ = write!(out, "xref\n0 {size}\n0000000000 65535 f \n");
+    for offset in offsets {
+        let _ = writeln!(out, "{offset:010} 00000 n ");
+    }
+    let _ = write!(
+        out,
+        "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+    );
+    out.into_bytes()
 }

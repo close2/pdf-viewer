@@ -173,7 +173,7 @@ change to *what* is bounded, and both need the argument before the code.
   number of times is no marks, so it does not. Every other site is a copy charged before it is
   made to the page's budget and to the tiling's own — `MAX_TILE_COPIES`, 65 536 *commands*, the
   cost in its unit, sixteen times the count at a one-command cell — and only copied where the
-  fill's interior reaches its cell (`pattern/reach.rs`), with the prefix cut to whole rows.
+  fill's interior reaches its cell (`pdf_render::lattice_reach`), with the prefix cut to whole rows.
   **Why a per-tiling bound survives at all was measured**: charging copies to the page's budget
   alone let `PDFIUM-1497-2.pdf`'s two largest tilings — 448 632 and 389 205 sites of a
   four-command cell — take the whole four million, starving the frame and title block after

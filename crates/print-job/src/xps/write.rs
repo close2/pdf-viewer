@@ -68,7 +68,7 @@ use super::markup::{MOST_ELEMENTS, colour, fill_rule_name, matrix, path_data};
 use super::names;
 use super::native::{self, ColourAsSrgb, ColoursSent, PageColours, ProfileParts};
 use super::passthrough::{ImageAsPng, ImagesPassed, Passed, Verdicts};
-use super::runs::{self, GlyphAsPath, GlyphsAsPaths, PageGlyphs, Run, RunFill};
+use super::runs::{self, GlyphAsPath, GlyphUse, GlyphsAsPaths, PageGlyphs, Run, RunFill};
 use super::tiles::{self, Kept, TiledRegion};
 use super::zip::{self, Entry, ZipError};
 use crate::ticket::Ticket;
@@ -133,6 +133,15 @@ pub struct Options {
     /// run's brush (`print-windows`' `tiled_run_probe` example), so that whether ADR 4898's trace
     /// can be dropped for tiled glyphs is decided on what a printed PDF shows.
     pub tiled_brush_in_runs: bool,
+    /// Write a path, not a glyph, filled or stroked with a tiling pattern as its outline under the
+    /// tiling's tiled `VisualBrush` (ADRs 5031 and 5045) rather than as the oracle's tiles. Off by
+    /// default, and no command line sets it (ADR 5062): Microsoft Print to PDF printed CI's
+    /// `tiling-fill` ring (CI run 47949478885), a turned lattice whose step is 16.33 of the page's
+    /// units, with its tiles drifting from where §8.7.3.1 places them by about one part in a
+    /// hundred of the distance across the page (structural similarity 0.865), so the brush is not
+    /// yet a construction a print may take. A glyph's tiled fill keeps its brush, which CI's
+    /// `tiling-text`, a step of 8 units, printed in place.
+    pub tiled_paths_as_brushes: bool,
     /// Write every page as one raster of the oracle's drawing of it, [`Construct::Asked`]: RFC
     /// 0017 section 4.2's `--raster`, which only a person's request turns on (ADR 4975). Off by
     /// default: the owner's `A1762` prefers XPS's own constructs, a raster being "only a fallback,
@@ -1073,6 +1082,10 @@ enum ImagePart {
     Jpeg,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is one of `Options`' yes-or-no answers, or one state of the page being written"
+)]
 struct PageWriter<'a> {
     index: usize,
     list: &'a DisplayList,
@@ -1124,6 +1137,8 @@ struct PageWriter<'a> {
     context_colour_in_runs: bool,
     /// [`Options::tiled_brush_in_runs`].
     tiled_brush_in_runs: bool,
+    /// [`Options::tiled_paths_as_brushes`].
+    tiled_paths_as_brushes: bool,
     /// The page's transfer, where it is one affine map every colour written is taken through
     /// (`classify::affine_transfer`, ADR 4965).
     transfer: Option<classify::AffineTransfer>,
@@ -1189,6 +1204,7 @@ impl<'a> PageWriter<'a> {
             composed: 0,
             context_colour_in_runs,
             tiled_brush_in_runs,
+            tiled_paths_as_brushes: options.tiled_paths_as_brushes,
             transfer: classify::affine_transfer(page.list, &page.target),
             band_pixels,
         };
@@ -1464,6 +1480,8 @@ impl<'a> PageWriter<'a> {
             }
         }
         self.close_clips(&mut stack, 0);
+        self.strokes_left(&mut stack)?;
+        self.close_clips(&mut stack, 0);
         self.out.push_str("</Canvas>");
         Ok(self.elements <= self.root.most_elements)
     }
@@ -1662,6 +1680,12 @@ impl<'a> PageWriter<'a> {
             // Nothing passes an empty clip, so nothing is written for it.
             return Ok(());
         }
+        if self.in_brush == 0
+            && let Command::Stroke { path, .. } = command
+            && let Some(stroked) = self.table.stroked_glyph_of(path)
+        {
+            return self.stroked_glyph(command, stroked, clip, (stack, &chain));
+        }
         // A glyph inside a tiled glyph's cell is painted once a copy and a tile, so it is not text
         // the page states once; it stays a path.
         let glyph = if self.in_brush > 0 {
@@ -1680,6 +1704,7 @@ impl<'a> PageWriter<'a> {
                     .extend(glyph.clone(), command, (&fill, alpha), scale)
                     .is_ok()
             {
+                self.table.carried(glyph.stroke());
                 self.note_colour(colour);
                 if fill == RunFill::Trace {
                     self.element(command)?;
@@ -1704,7 +1729,9 @@ impl<'a> PageWriter<'a> {
             && let Some((fill, alpha, colour)) = self.run_fill(command)
         {
             let painted_by_path = fill == RunFill::Trace;
+            let stroke = glyph.stroke();
             if let Some(run) = Run::start(glyph, command, fill, alpha) {
+                self.table.carried(stroke);
                 self.note_colour(colour);
                 self.run = Some(run);
                 if painted_by_path {
@@ -1735,6 +1762,12 @@ impl<'a> PageWriter<'a> {
         if let Command::Shaped { object, .. } = command {
             return self.command(object, stack);
         }
+        self.painted(command)
+    }
+
+    /// One painting command's element, inside a canvas whose `OpacityMask` is its soft mask where
+    /// it has one.
+    fn painted(&mut self, command: &Command) -> Result<(), WriteError> {
         let masked = command.mask();
         if let Some(mask) = masked {
             self.out.push_str("<Canvas>");
@@ -1744,6 +1777,79 @@ impl<'a> PageWriter<'a> {
         self.element(command)?;
         if masked.is_some() {
             self.out.push_str("</Canvas>");
+        }
+        Ok(())
+    }
+
+    /// ADR 5061: a glyph's stroke (§9.3.6's modes 1, 2, 5 and 6, where no run took its fill) as the
+    /// path it is, beside a trace run that states the glyph's text where its outline lies, as a
+    /// shaded glyph's run does (ADR 4898): black at an opacity no eight-bit pixel shows, so the
+    /// stroke is drawn as it was and the page keeps its text.
+    fn stroked_glyph(
+        &mut self,
+        command: &Command,
+        stroked: runs::StrokedGlyph,
+        clip: Option<ClipId>,
+        (stack, chain): (&mut Vec<Link>, &[Link]),
+    ) -> Result<(), WriteError> {
+        self.trace_beside(stroked, clip, (stack, chain))?;
+        self.painted(command)
+    }
+
+    /// A stroked glyph's trace run inside `clip`, whose chain is `chain`: joined to the run being
+    /// gathered where [`Self::command`] would join a fill's, or begun.
+    fn trace_beside(
+        &mut self,
+        stroked: runs::StrokedGlyph,
+        clip: Option<ClipId>,
+        (stack, chain): (&mut Vec<Link>, &[Link]),
+    ) -> Result<(), WriteError> {
+        let fill = stroked.fill(clip);
+        let scale = f64::from(self.target.transform.max_stretch());
+        let glyph = if stack.as_slice() == chain
+            && let Some(run) = self.run.as_mut()
+        {
+            match run.extend(stroked.glyph, &fill, (&RunFill::Trace, 1.0), scale) {
+                Ok(()) => return Ok(()),
+                Err(glyph) => glyph,
+            }
+        } else {
+            stroked.glyph
+        };
+        self.flush_run();
+        self.open_chain(stack, chain)?;
+        if runs::run_space(stroked.transform).is_some() {
+            self.run = Run::start(glyph, &fill, RunFill::Trace, 1.0);
+        }
+        Ok(())
+    }
+
+    /// ADR 5061: the stroked glyphs whose text nothing stated beside their fill or their stroke —
+    /// a stroke inside a region the oracle draws, or one that kept its tiles — each a trace run at
+    /// the end of the page inside the clip its stroke was drawn in, so that no text drawn as an
+    /// outline leaves the page. A trace moves no eight-bit pixel (ADR 4898), so where it lies in
+    /// the page's order is no part of what the page shows.
+    fn strokes_left(&mut self, stack: &mut Vec<Link>) -> Result<(), WriteError> {
+        let left = self.table.strokes_left();
+        if left.is_empty() {
+            return Ok(());
+        }
+        let mut clips = HashMap::new();
+        stroke_clips(self.list.commands(), &mut clips);
+        for tiled in &self.table.tiled {
+            if let TiledPart::Stroke { .. } = tiled.part {
+                clips.insert(runs::stroke_key(&tiled.outline), tiled.tiling.region_clip);
+            }
+        }
+        for (key, stroked) in left {
+            let clip = clips.get(&key).copied().flatten();
+            // A clip whose chain the page cannot state leaves the trace at the page's own level:
+            // the text is kept, and the trace moves no pixel wherever it lies.
+            let (clip, chain) = match classify::links(self.list, self.target.transform, clip) {
+                Some(chain) => (clip, chain),
+                None => (None, Vec::new()),
+            };
+            self.trace_beside(stroked, clip, (stack, &chain))?;
         }
         Ok(())
     }
@@ -1776,6 +1882,10 @@ impl<'a> PageWriter<'a> {
         let mut kept = Vec::new();
         let mut free_from = 0_usize;
         for (place, tiled) in self.table.tiled.iter().enumerate() {
+            // ADR 5062: a path's tiling keeps its tiles unless a person asked for its brush.
+            if !tiled.glyph && !self.tiled_paths_as_brushes {
+                continue;
+            }
             let mark = &tiled.tiling;
             let region = mark.region_clip;
             let Some(tiles) = self.list.commands().get(mark.commands.clone()) else {
@@ -1960,8 +2070,13 @@ impl<'a> PageWriter<'a> {
             blend: pdf_render::BlendMode::Normal,
         };
         if let TiledPart::Stroke { stroke, .. } = &tiled.part {
-            self.flush_run();
-            self.open_chain(stack, &chain)?;
+            // ADR 5061: a glyph's stroke states the glyph's text beside it, as an untiled one's.
+            if let Some(stroked) = self.table.stroked_glyph_of(&tiled.outline) {
+                self.trace_beside(stroked, outside, (stack, &chain))?;
+            } else {
+                self.flush_run();
+                self.open_chain(stack, &chain)?;
+            }
             return self.tiled_stroke(&tiled, stroke);
         }
         if !tiled.glyph {
@@ -1970,12 +2085,14 @@ impl<'a> PageWriter<'a> {
             return self.tiled_element(&tiled, &brush);
         }
         let glyph = self.table.tiled_glyph_of(&tiled);
+        let stroke = glyph.as_ref().and_then(GlyphUse::stroke);
         if self.tiled_brush_in_runs
             && let Some(glyph) = glyph.clone()
             && let Some(run) = Run::start(glyph, &fill, RunFill::Brush, 1.0)
             && let Some(space) = run.space()
             && let Some(into_run) = tiles::invert_wide(space)
         {
+            self.table.carried(stroke);
             self.flush_run();
             self.open_chain(stack, &chain)?;
             let in_run = tiles::Brush {
@@ -1992,6 +2109,7 @@ impl<'a> PageWriter<'a> {
                 .extend(glyph.clone(), &fill, (&RunFill::Trace, 1.0), scale)
                 .is_ok()
         {
+            self.table.carried(stroke);
             return self.tiled_element(&tiled, &brush);
         }
         self.flush_run();
@@ -2000,6 +2118,7 @@ impl<'a> PageWriter<'a> {
             && runs::run_space(tiled.transform).is_some()
         {
             self.run = Run::start(glyph, &fill, RunFill::Trace, 1.0);
+            self.table.carried(stroke.filter(|_| self.run.is_some()));
         }
         self.tiled_element(&tiled, &brush)
     }
@@ -2945,4 +3064,21 @@ fn encode(image: &Image) -> Result<Vec<u8>, WriteError> {
 
 fn encode_raster(raster: &Raster) -> Result<Vec<u8>, WriteError> {
     crate::image::encode(raster.width, raster.height, &raster.data).map_err(WriteError::Png)
+}
+
+/// The clip each stroke of `commands` is drawn in, by the path it strokes, through every group's,
+/// shaped object's and soft mask's own commands but a mask's (ADR 5061's strokes stated last).
+fn stroke_clips(commands: &[Command], clips: &mut HashMap<usize, Option<ClipId>>) {
+    for command in commands {
+        match command {
+            Command::Stroke { path, clip, .. } => {
+                clips.insert(runs::stroke_key(path), *clip);
+            }
+            Command::Group { commands, .. } => stroke_clips(commands, clips),
+            Command::Shaped { object, .. } => {
+                stroke_clips(std::slice::from_ref(object.as_ref()), clips);
+            }
+            _ => {}
+        }
+    }
 }

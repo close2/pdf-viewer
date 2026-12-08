@@ -44,6 +44,17 @@ pub struct GlyphMark {
     /// for every other fill. Where it is `Some`, no command of the list fills [`Self::outline`]:
     /// the glyph's interior is the clip the tiles are cut to.
     pub tiling: Option<Arc<TilingMark>>,
+    /// The path the glyph's stroke strokes, where ISO 32000-2 §9.3.6's rendering mode strokes it
+    /// (modes 1, 2, 5 and 6): the glyph's outline in user space, the very `Arc` the stroke
+    /// command, or the stroke's [`TiledFill`], shares, so that a print job finds the stroke by
+    /// pointer and states the glyph's text beside it (ADR 5061). `None` for a glyph only filled.
+    ///
+    /// Where the mode does not fill (1 and 5), no command fills [`Self::outline`]: the mark names
+    /// the glyph by its outline and transform all the same, which is what a run places it by.
+    pub stroke: Option<Arc<Path>>,
+    /// Whether the glyph was filled (§9.3.6's modes 0, 2, 4 and 6, and every marked Type 3
+    /// glyph): `false` only for a glyph stroked alone, whose [`Self::stroke`] is its one painting.
+    pub filled: bool,
 }
 
 /// What a print interpretation's `Interpreter::tile` expanded for one glyph's fill: the cell and the
@@ -216,15 +227,13 @@ impl ColoursInSrgb {
 
 /// The glyphs a print interpretation painted that never entered its side table of
 /// [`GlyphMark`]s, by why (ADR 4495): each stays whatever the list draws it as, a path or a group,
-/// and this is the count a report names.
+/// and this is the count a report names. A glyph of an outline font that is stroked is marked
+/// ([`GlyphMark::stroke`], ADR 5061), so only the two kinds below go unmarked.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct UnmarkedGlyphs {
     /// Glyphs of a Type 3 font (§9.6.4), whose descriptions paint as any content stream does,
     /// but for those whose description painted one fill, which are marked (ADR 4570).
     pub type3: usize,
-    /// Glyphs stroked under §9.3.6's rendering modes 1, 2, 5 and 6: the stroke stays a path, and
-    /// in modes 2 and 6 the fill beside it is marked.
-    pub stroked: usize,
     /// Glyphs under mode 7, which adds the outline to the clip and paints nothing of its own.
     pub clip_only: usize,
 }
@@ -233,8 +242,6 @@ impl UnmarkedGlyphs {
     /// Every glyph counted, whatever its reason.
     #[must_use]
     pub fn total(&self) -> usize {
-        self.type3
-            .saturating_add(self.stroked)
-            .saturating_add(self.clip_only)
+        self.type3.saturating_add(self.clip_only)
     }
 }

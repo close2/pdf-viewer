@@ -105,6 +105,7 @@ fn write(list: &DisplayList, colours: &[ColourMark], native_colour: bool) -> Wri
             native_colour,
             context_colour_in_runs: false,
             tiled_brush_in_runs: false,
+            tiled_paths_as_brushes: false,
             raster: false,
             band_pixels: None,
         },
@@ -420,6 +421,8 @@ fn text_page(
             advance: 0.66,
             text: text.to_owned(),
             tiling: None,
+            stroke: None,
+            filled: true,
         });
         colours.push(ColourMark {
             transform,
@@ -451,6 +454,7 @@ fn write_text(
             native_colour: true,
             context_colour_in_runs,
             tiled_brush_in_runs: false,
+            tiled_paths_as_brushes: false,
             raster: false,
             band_pixels: None,
         },

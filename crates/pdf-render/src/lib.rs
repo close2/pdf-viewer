@@ -35,6 +35,7 @@ pub mod geom;
 pub mod grid_fit;
 pub mod group_cost;
 pub mod lattice;
+pub mod lattice_reach;
 pub mod medium;
 pub mod mitre;
 pub mod outline;

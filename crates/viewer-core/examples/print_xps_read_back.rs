@@ -40,6 +40,7 @@ fn arguments() -> (String, f32, print_job::xps::Options, Option<Level>) {
         native_colour: flags.iter().any(|flag| flag == "--native-colour"),
         context_colour_in_runs: false,
         tiled_brush_in_runs: false,
+        tiled_paths_as_brushes: false,
         raster: false,
         band_pixels: None,
     };
@@ -211,13 +212,12 @@ fn unmarked_and_passed(
         .fold(pdf_render::UnmarkedGlyphs::default(), |sum, page| {
             pdf_render::UnmarkedGlyphs {
                 type3: sum.type3.saturating_add(page.unmarked_glyphs.type3),
-                stroked: sum.stroked.saturating_add(page.unmarked_glyphs.stroked),
                 clip_only: sum.clip_only.saturating_add(page.unmarked_glyphs.clip_only),
             }
         });
     println!(
-        "glyphs unmarked: Type 3 {}, stroked {}, clip only {}",
-        unmarked.type3, unmarked.stroked, unmarked.clip_only
+        "glyphs unmarked: Type 3 {}, clip only {}",
+        unmarked.type3, unmarked.clip_only
     );
     if options.jpeg_passthrough {
         println!(

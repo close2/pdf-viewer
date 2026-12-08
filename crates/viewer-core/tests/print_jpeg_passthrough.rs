@@ -160,6 +160,7 @@ fn passed(page: &PrintPage) -> (usize, Vec<(usize, ImageAsPng, usize)>) {
             native_colour: false,
             context_colour_in_runs: false,
             tiled_brush_in_runs: false,
+            tiled_paths_as_brushes: false,
             raster: false,
             band_pixels: None,
         },

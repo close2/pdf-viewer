@@ -80,6 +80,8 @@ fn line(
             advance: *advance,
             text: (*text).to_owned(),
             tiling: None,
+            stroke: None,
+            filled: true,
         });
         along += advance;
     }

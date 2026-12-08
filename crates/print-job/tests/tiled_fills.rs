@@ -173,6 +173,11 @@ fn target(list: &DisplayList, dpi: f32) -> TargetSpec {
 }
 
 fn written(list: &DisplayList, tiled_fills: &[TiledFill], dpi: f32) -> Written {
+    written_as(list, tiled_fills, dpi, true)
+}
+
+/// [`written`], with a path's tiled brush asked for (`asked`, ADR 5062) or left to its default.
+fn written_as(list: &DisplayList, tiled_fills: &[TiledFill], dpi: f32, asked: bool) -> Written {
     xps::write(
         &[PageToWrite {
             list,
@@ -183,7 +188,10 @@ fn written(list: &DisplayList, tiled_fills: &[TiledFill], dpi: f32) -> Written {
             colours: &[],
         }],
         &Ticket::default(),
-        &xps::Options::default(),
+        &xps::Options {
+            tiled_paths_as_brushes: asked,
+            ..xps::Options::default()
+        },
     )
     .expect("the job writes")
 }
@@ -240,6 +248,25 @@ fn an_even_odd_ring_filled_with_a_tiling_is_one_tiled_brush() {
         FillRule::EvenOdd,
     );
     one_brush_within_the_bound(&list, &fills, 150.0);
+}
+
+/// ADR 5062: unasked, the ring keeps the oracle's tiles, which read back within check 3's level
+/// since every tile is the oracle's own drawing.
+#[test]
+fn a_tiled_path_keeps_its_tiles_unless_its_brush_is_asked_for() {
+    let (list, fills) = tiled_path(
+        &pattern(),
+        &ring(),
+        Transform::new(1.5, 0.0, 0.0, 1.5, 30.0, 10.0),
+        FillRule::EvenOdd,
+    );
+    let written = written_as(&list, &fills, 150.0, false);
+    assert!(written.fallbacks.is_empty(), "{:?}", written.fallbacks);
+    assert_eq!(brushes(&written.package), 0, "the tiles, not a brush");
+    let read = xps::read(&written.package, &Limits::default()).expect("the package reads");
+    let compared = check::read_back(&list, &read[0], target(&list, 150.0)).expect("both draw");
+    assert!(compared.within_placed_bound(), "{compared:?}");
+    assert!(compared.inked > 0, "the fixture drew something");
 }
 
 /// The same ring under the non-zero rule, whose inner square winds the same way and so is filled.

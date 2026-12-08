@@ -204,7 +204,7 @@ fn text_in_a_tiling_with_gaps_prints_as_text_under_its_brush() {
 }
 
 /// A ring filled with `f*` in a coloured tiling (ADR 5031): the page interpreted for paper records
-/// the path's tiling, the job writes it as the path filled with the tiling's brush — a package other
+/// the path's tiling, the job asked for it writes it as the path filled with the tiling's brush — a package other
 /// than the one its tiles make — and both read back within the bounds of what each placed.
 #[test]
 fn a_path_filled_with_a_tiling_prints_as_the_path_under_its_brush() {
@@ -227,7 +227,11 @@ fn a_path_filled_with_a_tiling_prints_as_the_path_under_its_brush() {
                 colours: &[],
             }],
             &print_job::ticket::Ticket::default(),
-            &Options::default(),
+            // ADR 5062: a path's brush is written where it is asked for.
+            &Options {
+                tiled_paths_as_brushes: true,
+                ..Options::default()
+            },
         )
         .expect("the page writes")
     };

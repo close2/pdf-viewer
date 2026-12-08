@@ -21,13 +21,12 @@ mod cell;
 mod colouring;
 mod initial;
 mod lattice;
-mod reach;
 mod repeat;
 mod shading;
 mod tiling;
 mod wrapping;
 
-use reach::Reach;
+use pdf_render::lattice_reach::Reach;
 
 use colouring::MarkColouring;
 pub(super) use initial::PatternInitial;
@@ -340,7 +339,7 @@ impl Interpreter<'_> {
         // Asked of the one cell before it is copied: the copies are the same marks displaced.
         let cell_composites = self.marks_composite(mark);
         // Which sites the region reaches at all. A fill's interior is scanned onto the lattice
-        // (`reach.rs`), so a site whose cell box the interior never touches is not copied — a
+        // (`pdf_render::lattice_reach`), so a site whose cell box the interior never touches is not copied — a
         // hatched wall is a few per cent of its own hull. A stroke's outline is not a region
         // that scan can take, and its hull is kept whole.
         // not a repair: a cell box's absence is logged where the pattern is read
