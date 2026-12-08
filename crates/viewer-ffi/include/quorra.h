@@ -2786,6 +2786,10 @@ int32_t quorra_print_job_set_no_fallback(quorra_print_job *job, bool refuse);
 /* true: every page goes as one raster of the oracle's drawing (quorra-print --raster, ADR 4975);
  * with set_no_fallback too, preparing stops at QUORRA_PRINT_USAGE (ADR 4997). */
 int32_t quorra_print_job_set_raster(quorra_print_job *job, bool raster);
+/* The transport, quorra-print --route's word (ADR 5053): auto or xps, or gdi, which is asked with
+ * set_raster — gdi alone stops at QUORRA_PRINT_USAGE when prepared; null gives back auto.
+ * QUORRA_OUT_OF_RANGE for another word, ipp and raw among them, a later phase's (ADR 5082). */
+int32_t quorra_print_job_set_route(quorra_print_job *job, const char *route);
 /* true: the caller takes the package, and nothing is spooled (quorra-print --dry-run). */
 int32_t quorra_print_job_set_package_only(quorra_print_job *job, bool package_only);
 /* true: the caller has a person to ask, so preparing may stop at QUORRA_PRINT_STAGE_ASKING. */

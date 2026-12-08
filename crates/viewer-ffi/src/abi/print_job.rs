@@ -504,6 +504,41 @@ pub unsafe extern "C" fn quorra_print_job_set_raster(job: *mut PrintJob, raster:
     Status::Ok.code()
 }
 
+/// The transport, `quorra-print --route`'s word (RFC 0017 section 3.8, ADR 5053): `auto` or `xps`
+/// for a native XPS package, `gdi` for the oracle's raster in strips through GDI, which is asked
+/// together with `quorra_print_job_set_raster` — a job set to `gdi` alone stops at
+/// `QUORRA_PRINT_USAGE` when it is prepared, as the executable refuses `--route gdi` alone. Null
+/// gives it back to `auto`. `QUORRA_OUT_OF_RANGE` for another word, `ipp` and `raw` among them:
+/// RFC 0017 section 6 builds those in a later phase, and a setter that took them would print by
+/// another route than the one asked for (ADR 5082).
+///
+/// # Safety
+///
+/// See the module documentation. `route` is null or NUL-terminated UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_set_route(
+    job: *mut PrintJob,
+    route: *const c_char,
+) -> c_int {
+    let Some(job) = job.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    match owned_text(route) {
+        Err(()) => Status::NotUtf8.code(),
+        Ok(None) => {
+            job.set_route(print_windows::job::Route::default());
+            Status::Ok.code()
+        }
+        Ok(Some(word)) => match print_windows::job::route_named(&word) {
+            Some(route) => {
+                job.set_route(route);
+                Status::Ok.code()
+            }
+            None => Status::OutOfRange.code(),
+        },
+    }
+}
+
 /// Nonzero: the caller takes the package (`quorra_print_job_package`) and nothing is spooled —
 /// `quorra-print --dry-run`, on every system. Zero, the default, sends it to the queue.
 ///

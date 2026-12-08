@@ -8,15 +8,17 @@
 //!   nothing out;
 //! - each safe function this module and its children give the crate — [`printers`],
 //!   [`default_printer`], [`queue_defaults`], [`spool`], [`dialog::choose`], [`ask::ask`],
-//!   [`gdi::spool`] and [`gdi::takes_png`] — makes
-//!   one `unsafe` block, and the status sink's one method makes one, each under a `SAFETY` comment
+//!   [`gdi::spool`], [`gdi::takes_png`], [`confine::hold`], [`confine::peak`] and
+//!   [`confine::disallow_win32k`] — makes
+//!   one `unsafe` block, and the status sink's one method and the job object's `Drop` make one each, each under a `SAFETY` comment
 //!   stating what the `unsafe fn` it calls upholds; every other `unsafe fn` is called only from an
 //!   `unsafe fn`, and those blocks are the crate's only way in.
 //!
 //! The lift below covers the child modules, which split the calls by what they serve: [`dialog`]
 //! the print dialog (`--choose`), [`ask`] the question after it, [`status`] the job's progress
 //! (`--wait`), [`gdi`] the GDI raster route (`--raster --route gdi`, ADR 5054), whose strips are
-//! pixels this tree drew.
+//! pixels this tree drew, and [`confine`] the confined worker's job object and system-call policy
+//! (ADRs 5078 and 5079), which take a process and a number.
 //!
 //! **What crosses**: a printer's name, a job's name, a print ticket's markup and a package's
 //! bytes, all written by this tree — never a byte of a PDF (RFC 0017 section 4.1). The package is handed
@@ -34,6 +36,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 
 pub(crate) mod ask;
+pub(crate) mod confine;
 pub(crate) mod dialog;
 pub(crate) mod gdi;
 mod status;

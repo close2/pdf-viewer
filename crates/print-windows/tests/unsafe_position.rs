@@ -141,17 +141,19 @@ fn every_unsafe_token_is_in_the_abi_and_is_one_of_four_forms() {
     // `ask.rs` 3: the lookup, `TaskDialog` and, for a process with no manifest, `MessageBoxW`. `status.rs` 5: the
     // record, connecting, disconnecting, following and `GetJob`. `gdi.rs` 8 (ADR 5054): the device
     // context, the PNG check and its escapes, the job, its `DEVMODE`, the document, a sheet and a
-    // strip.
+    // strip. `confine.rs` 4 (ADRs 5078 and 5079): the job object made and the worker put in it,
+    // its peak read, its handle closed, and win32k refused and read back.
     assert_eq!(
-        signatures, 46,
+        signatures, 50,
         "one unsafe fn per Windows call group and helper"
     );
     // `printers`, `default_printer`, `queue_defaults`, `print_capabilities`, `spool`,
-    // `dialog::choose`, `ask::ask`, `gdi::spool` and `gdi::takes_png`: the crate's nine ways in;
-    // and the status sink's `PackageStatusUpdated`, which Windows calls.
+    // `dialog::choose`, `ask::ask`, `gdi::spool`, `gdi::takes_png`, `confine::hold`,
+    // `confine::peak` and `confine::disallow_win32k`: the crate's twelve ways in; the status
+    // sink's `PackageStatusUpdated`, which Windows calls; and the job object's `Drop`.
     assert_eq!(
-        blocks, 10,
-        "one block in each of the nine safe functions and the sink's method"
+        blocks, 14,
+        "one block in each of the twelve safe functions, the sink's method and the job's drop"
     );
 }
 

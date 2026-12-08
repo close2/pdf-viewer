@@ -27,6 +27,7 @@ use super::{Output, Question, Restriction, Route, Settings, Status, Stop, TrayAs
 use crate::devmode::{Devmode, PaperSize, Seed, fallback_dpi};
 use crate::dialog::{Answer as DialogAnswer, chosen_ranges, offered_ranges};
 use crate::settings::{Chosen, Source, answered, choose as chosen_from};
+use crate::system::{BandJob, PrintSystem};
 use crate::wait::Ended;
 use crate::{Duplex, JobTicket, Spooled};
 
@@ -173,21 +174,23 @@ pub(super) struct Plan {
 pub(super) fn choose(
     settings: &Settings,
     document: &Opened,
+    system: &mut dyn PrintSystem,
     record: &mut Record,
 ) -> Result<Plan, Stop> {
-    let Some(destination) = destination(settings, record)? else {
+    let Some(destination) = destination(settings, system, record)? else {
         return Err(stop(
             Status::Usage,
             "a job whose package the caller takes has no printer to choose",
         ));
     };
-    let tray = dialog_tray(settings, record, || crate::input_bins(&destination.printer))?;
+    let tray = dialog_tray(settings, record, || system.input_bins(&destination.printer))?;
     ask_the_dialog(
         settings,
         &document.preferences,
         document.page_count,
         &destination,
         tray.as_ref(),
+        system,
         record,
     )
 }
@@ -215,6 +218,7 @@ pub(super) fn prepare(
     settings: &Settings,
     document: Opened,
     plan: Option<Plan>,
+    system: &mut dyn PrintSystem,
     record: &mut Record,
 ) -> Result<(Ready, Option<Question>), Stop> {
     let Opened {
@@ -236,7 +240,7 @@ pub(super) fn prepare(
     }
     let plan = match plan {
         Some(plan) => plan,
-        None => silent(settings, &preferences, record)?,
+        None => silent(settings, &preferences, system, record)?,
     };
     let selected = selected_pages(plan.ranges.value.as_deref(), page_count);
     if selected.is_empty() {
@@ -300,7 +304,7 @@ pub(super) fn prepare(
         tray: plan.tray.value.clone(),
     };
     let (package, written_losses, gdi) =
-        by_route(&pages, &sheets, &ticket, &plan, settings, record)?;
+        by_route(&pages, &sheets, &ticket, &plan, settings, system, record)?;
     let mut losses = losses_of(&pages);
     losses.extend(written_losses);
     let question = decide(losses, &asked, settings.level, mode, record)?;
@@ -530,11 +534,15 @@ fn restrict(viewer: &mut Viewer, level: Level) {
 
 /// The queue, named or the default, and what its `DEVMODE` states; `None` where the caller takes
 /// the package, which sends nothing. For a chosen job it is where the dialog opens.
-fn destination(settings: &Settings, record: &mut Record) -> Result<Option<Destination>, Stop> {
+fn destination(
+    settings: &Settings,
+    system: &mut dyn PrintSystem,
+    record: &mut Record,
+) -> Result<Option<Destination>, Stop> {
     if settings.output == Output::Package {
         return Ok(None);
     }
-    let printer = named_printer(settings)
+    let printer = named_printer(settings, system)
         .map_err(|error| stop(Status::Unsent, format!("not spooled: {error}")))?;
     record.say(format!(
         "printer: {printer} ({})",
@@ -544,7 +552,7 @@ fn destination(settings: &Settings, record: &mut Record) -> Result<Option<Destin
             "the default"
         }
     ));
-    let queue = match crate::queue_defaults(&printer) {
+    let queue = match system.queue_defaults(&printer) {
         Ok(queue) => {
             record.say(queue_line(
                 "the queue's DEVMODE",
@@ -562,10 +570,13 @@ fn destination(settings: &Settings, record: &mut Record) -> Result<Option<Destin
 }
 
 /// The queue `--printer` names, else the default.
-fn named_printer(settings: &Settings) -> Result<String, crate::Error> {
-    crate::printers().and_then(|known| {
+fn named_printer(
+    settings: &Settings,
+    system: &mut dyn PrintSystem,
+) -> Result<String, crate::Error> {
+    system.printers().and_then(|known| {
         let default = if settings.printer.is_none() {
-            crate::default_printer()?
+            system.default_printer()?
         } else {
             None
         };
@@ -574,9 +585,12 @@ fn named_printer(settings: &Settings) -> Result<String, crate::Error> {
 }
 
 /// The bins the job's queue offers, each option once (ADR 4973): `quorra_print_job_trays`' list.
-pub(super) fn trays(settings: &Settings) -> Result<Vec<InputBin>, Stop> {
-    let bins = named_printer(settings)
-        .and_then(|printer| crate::input_bins(&printer))
+pub(super) fn trays(
+    settings: &Settings,
+    system: &mut dyn PrintSystem,
+) -> Result<Vec<InputBin>, Stop> {
+    let bins = named_printer(settings, system)
+        .and_then(|printer| system.input_bins(&printer))
         .map_err(|error| {
             stop(
                 Status::Unsent,
@@ -906,15 +920,16 @@ fn table_147(preferences: &pdf_model::viewer_preferences::ViewerPreferences) -> 
 fn silent(
     settings: &Settings,
     preferences: &pdf_model::viewer_preferences::ViewerPreferences,
+    system: &mut dyn PrintSystem,
     record: &mut Record,
 ) -> Result<Plan, Stop> {
-    let destination = destination(settings, record)?;
+    let destination = destination(settings, system, record)?;
     let mut plan = silent_plan(settings, preferences, destination.as_ref(), record);
     let printer = destination.map(|destination| destination.printer);
     plan.tray = offered_tray(settings, printer.is_some(), plan.tray, record, || {
         printer
-            .map_or_else(|| named_printer(settings), Ok)
-            .and_then(|printer| crate::input_bins(&printer))
+            .map_or_else(|| named_printer(settings, system), Ok)
+            .and_then(|printer| system.input_bins(&printer))
     })?;
     Ok(plan)
 }
@@ -976,6 +991,7 @@ fn ask_the_dialog(
     page_count: usize,
     destination: &Destination,
     tray: Option<&Tray>,
+    system: &mut dyn PrintSystem,
     record: &mut Record,
 ) -> Result<Plan, Stop> {
     let document = table_147(preferences);
@@ -1026,7 +1042,7 @@ fn ask_the_dialog(
         pages,
         ranges: offered_ranges(ranges.value.as_deref(), pages),
     };
-    let choice = match crate::choose(&request) {
+    let choice = match system.choose(&request) {
         Ok(DialogAnswer::Print(choice)) => choice,
         Ok(DialogAnswer::Cancelled) => {
             return Err(stop(
@@ -1240,18 +1256,21 @@ fn by_route(
     ticket: &print_job::ticket::Ticket,
     plan: &Plan,
     settings: &Settings,
+    system: &mut dyn PrintSystem,
     record: &mut Record,
 ) -> Result<(Vec<u8>, Vec<Loss>, Option<GdiReady>), Stop> {
     match settings.route {
         Route::Xps => {
             let (package, lost) = package(pages, sheets, ticket, settings, record)?;
             if let Some(dpi) = plan.v3_dpi {
-                flattened_within_budget(&package, dpi, pages, sheets, plan, settings, record)?;
+                flattened_within_budget(
+                    &package, dpi, pages, sheets, plan, settings, system, record,
+                )?;
             }
             Ok((package, lost, None))
         }
         Route::Gdi => {
-            let (stream, ready) = gdi_bands(pages, sheets, plan, settings, record)?;
+            let (stream, ready) = gdi_bands(pages, sheets, plan, settings, system, record)?;
             Ok((stream, Vec::new(), Some(ready)))
         }
     }
@@ -1261,6 +1280,11 @@ fn by_route(
 /// XGC is expected to flatten from it, uncompressed at the queue's resolution, said on every such
 /// job by construct; past `--max-spool` the job is not started, and the stop names the area to
 /// blame and the size of the alternative, `--raster --route gdi`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the package, its resolution, the pages and sheets it came from, and the job's plan, \
+              settings, print system and record: a struct of them would be built for this call alone"
+)]
 fn flattened_within_budget(
     package: &[u8],
     dpi: f32,
@@ -1268,13 +1292,14 @@ fn flattened_within_budget(
     sheets: &[print_job::xps::SheetToWrite],
     plan: &Plan,
     settings: &Settings,
+    system: &mut dyn PrintSystem,
     record: &mut Record,
 ) -> Result<(), Stop> {
     let budget = settings.max_spool().get();
     let Some(predicted) = v3_past_budget(package, dpi, budget, record)? else {
         return Ok(());
     };
-    let alternative = raster_alternative(pages, sheets, plan, settings);
+    let alternative = raster_alternative(pages, sheets, plan, settings, system);
     record.say(format!("refused: {alternative}"));
     Err(stop(
         Status::SpoolTooLarge,
@@ -1343,8 +1368,9 @@ fn raster_alternative(
     sheets: &[print_job::xps::SheetToWrite],
     plan: &Plan,
     settings: &Settings,
+    system: &mut dyn PrintSystem,
 ) -> String {
-    let (encoding, how) = encoding_for(plan.printer.as_deref());
+    let (encoding, how) = encoding_for(plan.printer.as_deref(), system);
     let lists: Vec<&pdf_render::DisplayList> = pages.iter().map(|page| &*page.list).collect();
     match print_job::gdi::write(
         &lists,
@@ -1367,7 +1393,10 @@ fn raster_alternative(
 /// Whether a GDI job's strips go as PNG: where a queue is named, its driver is asked with a strip
 /// of the kind every strip is; with none, or where it cannot be asked, uncompressed, the budget's
 /// worst case. Answers the encoding and the report's words for why.
-fn encoding_for(printer: Option<&str>) -> (print_job::gdi::Encoding, String) {
+fn encoding_for(
+    printer: Option<&str>,
+    system: &mut dyn PrintSystem,
+) -> (print_job::gdi::Encoding, String) {
     let Some(printer) = printer else {
         return (
             print_job::gdi::Encoding::Uncompressed,
@@ -1383,7 +1412,7 @@ fn encoding_for(printer: Option<&str>) -> (print_job::gdi::Encoding, String) {
             );
         }
     };
-    match crate::takes_png(printer, &sample) {
+    match system.takes_png(printer, &sample) {
         Ok(true) => (
             print_job::gdi::Encoding::Png,
             "the driver answers CHECKPNGFORMAT, so PNG".to_owned(),
@@ -1407,9 +1436,10 @@ fn gdi_bands(
     sheets: &[print_job::xps::SheetToWrite],
     plan: &Plan,
     settings: &Settings,
+    system: &mut dyn PrintSystem,
     record: &mut Record,
 ) -> Result<(Vec<u8>, GdiReady), Stop> {
-    let (encoding, how) = encoding_for(plan.printer.as_deref());
+    let (encoding, how) = encoding_for(plan.printer.as_deref(), system);
     record.say(format!("route: gdi, {how}"));
     let lists: Vec<&pdf_render::DisplayList> = pages.iter().map(|page| &*page.list).collect();
     let budget = settings.max_spool();
@@ -1652,6 +1682,7 @@ pub(super) fn deliver(
     name: &str,
     settings: &Settings,
     ready: &Ready,
+    system: &mut dyn PrintSystem,
     record: &mut Record,
 ) -> Result<Spooled, Stop> {
     let Some(printer) = &ready.printer else {
@@ -1669,35 +1700,22 @@ pub(super) fn deliver(
         ));
     }
     let spooled = match &ready.gdi {
-        None => crate::spool(&crate::Job {
+        None => system.spool(&crate::Job {
             printer,
             name,
             ticket,
             package: &ready.package,
             wait: settings.wait,
         }),
-        Some(gdi) => {
-            let stream = print_job::gdi::read(&ready.package)
-                .map_err(|error| stop(Status::Unsent, format!("not spooled: {error}")))?;
-            crate::spool_gdi(&crate::GdiJob {
-                printer,
-                name,
-                ticket,
-                dpi: stream.dpi,
-                sheets: stream
-                    .sheets
-                    .into_iter()
-                    .zip(&gdi.sheets)
-                    .map(|(sheet, &(points, paper))| crate::GdiSheet {
-                        points,
-                        paper,
-                        sheet,
-                    })
-                    .collect(),
-                png: gdi.png,
-                wait: settings.wait,
-            })
-        }
+        Some(gdi) => system.spool_bands(&BandJob {
+            printer,
+            name,
+            ticket,
+            stream: &ready.package,
+            sheets: &gdi.sheets,
+            png: gdi.png,
+            wait: settings.wait,
+        }),
     }
     .map_err(|error| stop(Status::Unsent, format!("not spooled: {error}")))?;
     record.say(format!(
@@ -2181,7 +2199,8 @@ mod tests {
                 ("ns0000:Tray3".to_owned(), "psk:PageInputBin"),
             ]
         );
-        let stopped = trays(&Settings::default()).expect_err("no queue off Windows");
+        let stopped = trays(&Settings::default(), &mut crate::system::ThisProcess)
+            .expect_err("no queue off Windows");
         assert_eq!(stopped.status, Status::Unsent);
         assert!(stopped.why.contains("PrintCapabilities"), "{}", stopped.why);
     }

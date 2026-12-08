@@ -868,6 +868,51 @@ jobs:
           # here is meant to fail; every expectation above has been met, so the step has passed.
           exit 0
 
+      # Phase 4's confined worker (RFC 0017 section 4.4, ADRs 5077 to 5079): each layer that holds it
+      # is tried by a worker that does what the layer refuses — memory past the job object's
+      # ceiling, a GDI device context under win32k refused, and the same device context without
+      # the policy as the control — and then a job is read in the worker and printed: its dry
+      # run's package is the in-process one's byte for byte, its report names the job object, and
+      # its printed PDF holds check 3's similarity. The probe's verdict is read last, so the print
+      # runs whatever it found.
+      - name: Confine the print worker and print through it
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release -p print-windows --example confinement_probe
+          if ($LASTEXITCODE -ne 0) { throw 'the probe was not built' }
+          $bin = 'target/release'
+          $work = Join-Path $env:RUNNER_TEMP 'print-check'
+          & "$bin/examples/confinement_probe.exe"
+          $probeStatus = $LASTEXITCODE
+          $document = Join-Path $work 'vector-page.pdf'
+          $here = Join-Path $work 'confined-here.xps'
+          $there = Join-Path $work 'confined-there.xps'
+          & "$bin/quorra-print.exe" --paper Letter --dry-run $here $document | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "the in-process dry run exited $LASTEXITCODE" }
+          $said = (& "$bin/quorra-print.exe" --confined --paper Letter --dry-run $there $document) -join "`n"
+          $dryStatus = $LASTEXITCODE
+          Write-Output $said
+          if ($dryStatus -ne 0) { throw "the confined dry run exited $dryStatus" }
+          if ((Get-FileHash $here).Hash -ne (Get-FileHash $there).Hash) { throw "the worker's package is not the process's" }
+          $driver = Get-PrinterDriver | Where-Object { $_.Name -like 'Microsoft Print To PDF' }
+          $out = Join-Path $work 'vector-page.confined.printed.pdf'
+          $printer = 'Quorra print check confined'
+          Add-PrinterPort -Name $out
+          Add-Printer -Name $printer -DriverName $driver.Name -PortName $out
+          $said = (& "$bin/quorra-print.exe" --confined --printer $printer --paper Letter $document) -join "`n"
+          $printStatus = $LASTEXITCODE
+          Write-Output $said
+          if ($printStatus -ne 0) { throw "the confined print exited $printStatus" }
+          if ($said -notmatch 'a job object holds its committed memory') { throw 'the report does not name the job object' }
+          $waited = 0
+          while (-not (Test-Path $out) -and $waited -lt 60) { Start-Sleep -Seconds 2; $waited += 2 }
+          if (-not (Test-Path $out)) { throw "no PDF was printed through the confined worker in $waited s" }
+          do { $size = (Get-Item $out).Length; Start-Sleep -Seconds 2 } while ($size -ne (Get-Item $out).Length)
+          & "$bin/examples/printed_check.exe" $document $out
+          if ($LASTEXITCODE -ne 0) { throw "check 3's Windows half failed for the confined job" }
+          if ($probeStatus -ne 0) { throw "a layer did not hold: confinement_probe exited $probeStatus" }
+
       # ADR 4745's probe: the ICCBased page printed with its line's glyph run in `ContextColor`, the
       # markup ADR 4725 keeps back, through an example the release binary does not carry. It
       # reports and never fails the job: `printed_colour` says, from the printed PDF's own bytes,

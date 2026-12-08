@@ -43,6 +43,7 @@ pub use print_job::capabilities::InputBin;
 pub use print_job::sheet::{PagesPerSheet, Scaling};
 pub use print_job::ticket::Tray;
 
+use crate::system::{PrintSystem, ThisProcess};
 use crate::{Duplex, Paper, Spooled};
 
 /// How a job ended, or how far it has got without ending: RFC 0017 section 4.2's exit statuses,
@@ -94,6 +95,26 @@ impl Status {
             Self::NotBuilt => 9,
             Self::StillQueued => 10,
         }
+    }
+
+    /// The status whose [`Self::code`] is `code`, where one is: how a broker reads the status a
+    /// confined worker reported (ADR 5077).
+    #[must_use]
+    pub const fn from_code(code: i32) -> Option<Self> {
+        Some(match code {
+            0 => Self::Printed,
+            1 => Self::Warned,
+            2 => Self::Usage,
+            3 => Self::Unopened,
+            4 => Self::Restricted,
+            5 => Self::Refused,
+            6 => Self::SpoolTooLarge,
+            7 => Self::Unsent,
+            8 => Self::Cancelled,
+            9 => Self::NotBuilt,
+            10 => Self::StillQueued,
+            _ => return None,
+        })
     }
 }
 
@@ -287,6 +308,9 @@ pub struct PrintJob {
     stage: Stage,
     stop: Option<Stop>,
     spooled: Option<Spooled>,
+    /// What the job asks of Windows' print system: this process's own, or a confined worker's
+    /// broker (ADR 5077).
+    system: Box<dyn PrintSystem>,
 }
 
 impl std::fmt::Debug for PrintJob {
@@ -319,6 +343,7 @@ impl PrintJob {
             stage: Stage::Opened,
             stop: None,
             spooled: None,
+            system: Box::new(ThisProcess),
         };
         match steps::open(bytes, password) {
             Ok(opened) => job.document = Some(opened),
@@ -398,7 +423,10 @@ impl PrintJob {
     /// A [`Stop`] with [`Status::Unsent`] where the queue is not found or its capabilities cannot
     /// be read, every system but Windows among them.
     pub fn trays(&self) -> Result<Vec<InputBin>, Stop> {
-        steps::trays(&self.settings)
+        // Read from this process's own print system: a job is asked for its trays by the process
+        // that holds the queues — the executable, a C caller, a confined worker's broker — and a
+        // worker, which takes a silent job's settings from its broker, never lists them.
+        steps::trays(&self.settings, &mut ThisProcess)
     }
 
     /// The resolution fallback regions are drawn at; the printer's, held to 150–600, where `None`
@@ -501,6 +529,12 @@ impl PrintJob {
         self.settings.interactive = interactive;
     }
 
+    /// The print system the job asks — the queues, the dialog, the question and the spooler:
+    /// this process's own by default, or a confined worker's broker (ADR 5077).
+    pub fn set_system(&mut self, system: Box<dyn PrintSystem>) {
+        self.system = system;
+    }
+
     /// The system's print dialog, opened on the named or the default printer and offered the
     /// job's settings — the setters', else Table 147's (ADR 4541) — whose answer the job then takes
     /// whole. Called after the setters and before [`Self::prepare`].
@@ -526,7 +560,12 @@ impl PrintJob {
         let Some(document) = &self.document else {
             return Err(self.out_of_order("the document is not open"));
         };
-        match steps::choose(&self.settings, document, &mut self.record) {
+        match steps::choose(
+            &self.settings,
+            document,
+            self.system.as_mut(),
+            &mut self.record,
+        ) {
             Ok(plan) => {
                 self.plan = Some(plan);
                 self.stage = Stage::Chosen;
@@ -552,7 +591,13 @@ impl PrintJob {
             return Err(self.out_of_order("the document is not open"));
         };
         let plan = self.plan.take();
-        match steps::prepare(&self.settings, document, plan, &mut self.record) {
+        match steps::prepare(
+            &self.settings,
+            document,
+            plan,
+            self.system.as_mut(),
+            &mut self.record,
+        ) {
             Ok((ready, None)) => {
                 self.ready = Some(ready);
                 self.stage = Stage::Ready;
@@ -595,7 +640,13 @@ impl PrintJob {
             self.stage = Stage::Delivered;
             return Ok(Delivered::Package);
         }
-        match steps::deliver(&self.name, &self.settings, ready, &mut self.record) {
+        match steps::deliver(
+            &self.name,
+            &self.settings,
+            ready,
+            self.system.as_mut(),
+            &mut self.record,
+        ) {
             Ok(spooled) => {
                 self.spooled = Some(spooled.clone());
                 self.stage = Stage::Delivered;
@@ -617,7 +668,9 @@ impl PrintJob {
         if self.stage == Stage::Asking
             && let Some(question) = &self.question
         {
-            let asked = crate::ask("quorra-print", question.headline(), &question.detail())
+            let asked = self
+                .system
+                .ask("quorra-print", question.headline(), &question.detail())
                 .map_err(|error| error.to_string());
             drop(self.concluded(asked));
         }
@@ -830,7 +883,8 @@ pub fn route_named(word: &str) -> Option<Route> {
 }
 
 /// Why a job asked for the GDI route without `--raster` is not a job (ADR 5053).
-pub const GDI_IS_A_RASTER: &str = "--route gdi sends every page as the oracle's raster and      nothing else, so it is asked together with --raster";
+pub const GDI_IS_A_RASTER: &str = "--route gdi sends every page as the oracle's raster and \
+    nothing else, so it is asked together with --raster";
 
 /// Why a job asked for `--raster` and `--no-fallback` together is not a job (ADR 4975).
 pub const RASTER_REFUSES_NOTHING: &str = "--raster sends every page as the oracle's raster, which \

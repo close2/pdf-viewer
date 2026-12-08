@@ -1072,6 +1072,24 @@ fn a_c_program_hands_a_fetched_policy_copy_to_the_documents_validation() {
     }
 }
 
+/// `quorra_print_job_set_route` (ADR 5082): `gdi` with the raster prints by it, alone it is the
+/// job's refusal, a later phase's word is out of range, and a null job is said.
+fn the_route_is_the_executables_word(said: &str) {
+    for expected in [
+        "route set: 0 1",
+        "gdi: exit 0",
+        "route: gdi, no queue to ask CHECKPNGFORMAT, so uncompressed",
+        "gdi alone: exit 2",
+        "--route gdi sends every page as the oracle's raster and nothing else",
+        "route null: 1",
+    ] {
+        assert!(
+            said.contains(expected),
+            "the C program did not say {expected:?}"
+        );
+    }
+}
+
 /// A queue's own tray from C (ADR 4973): the list, and a name the queue does not offer answered
 /// when the job is prepared. Off Windows no queue's capabilities can be read, so both are status
 /// 7, each saying why; on Windows the program's queue answers 2, naming its bins.
@@ -1204,6 +1222,7 @@ fn a_c_program_prepares_a_print_job_reads_its_losses_and_takes_its_package() {
         );
     }
     a_queues_own_tray_is_answered(&said);
+    the_route_is_the_executables_word(&said);
     let package = std::fs::read(&out).expect("the C program wrote the package");
     let pages = print_job::xps::read_pages(&package, &print_job::xps::Limits::default())
         .expect("the package the C program took reads back");

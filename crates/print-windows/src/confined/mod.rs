@@ -1,0 +1,739 @@
+//! The confined print worker (RFC 0017 section 4.4, phase 4): the document read, interpreted and
+//! written as a package or a band stream in a process of its own, which its broker holds in a job
+//! object and which refuses itself win32k, while every call into Windows' print system is the
+//! broker's (ADRs 5077 to 5081).
+//!
+//! ```text
+//!   broker (quorra-print --confined)                  worker (quorra-print, confined)
+//!   ────────────────────────────────                  ───────────────────────────────
+//!   Confined::start ─ spawn, job object ────────────► lock_down: win32k refused
+//!                    ◄──────────────────────────────── hello { win32k }
+//!   serve: start { name, arguments } + document ─────► the job, as PrintJob runs it
+//!          call answered by ThisProcess   ◄──────────► Brokered: printers, spool, ask, …
+//!                    ◄──────────────────────────────── done { lines, status, report } + package
+//! ```
+//!
+//! **What crosses to the broker is what crossed into `abi` before**: names, settings, a ticket, a
+//! package or a band stream this tree wrote, a PNG sample — and now the document's bytes, which
+//! the broker reads from the file and writes to the worker without reading them itself. The broker
+//! parses nothing the worker sends but these frames, held to limits ([`wire`]), and the band
+//! stream, through `print_job::gdi::read`, which forbids `unsafe` (ADR 5080).
+//!
+//! **What is installed is said, layer by layer** ([`Installed`]): the job object's ceiling where the
+//! broker holds the worker in one, win32k where the worker's read-back says it is refused, and the
+//! file system and the network, which no layer built here closes yet — no `AppContainer`, no
+//! restricted token — named as open on every run until one does (`doc/todo/35`).
+
+pub mod wire;
+
+use std::io::{Read, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+use print_job::capabilities::InputBin;
+use serde_json::{Value, json};
+
+use crate::system::{BandJob, PrintSystem};
+use crate::{Error, Job, JobTicket, QueueDefaults, Spooled, dialog};
+use wire::{Frame, WireError};
+
+/// The argument the broker starts the worker with, first and alone: `quorra-print` with it is the
+/// worker, reading its job from standard input rather than its command line.
+pub const WORKER_ARGUMENT: &str = "--confined-worker";
+
+/// The job object's ceiling on each worker process's committed memory (ADR 5078): the confined
+/// interpreter's four gibibytes (`pdf_sandbox::INTERPRETER_ADDRESS_SPACE_LIMIT`, the ceiling the
+/// viewer's confined worker reads a document under), and one more for the package, which RFC 0017
+/// section 3.8's default budget holds to 512 MB and which is held twice while it is written out.
+pub const MEMORY_CEILING: u64 = 5 << 30;
+
+/// The largest payload the worker reads: the document. A file past it is refused by the broker
+/// before it is read.
+pub const DOCUMENT_LIMIT: u64 = 2 << 30;
+
+/// The largest payload the broker reads from the worker: a package or a band stream, which the job
+/// holds to its spool budget before it is written, so anything past the ceiling is not a package.
+pub const PACKAGE_LIMIT: u64 = MEMORY_CEILING;
+
+/// The largest payload either side reads in a call: a PNG sample, a `DEVMODE`.
+const CALL_LIMIT: u64 = 1 << 20;
+
+/// Whether win32k's system calls are refused to the worker, as it read the policy back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Win32k {
+    /// `DisallowWin32kSystemCalls` is set and reads back set.
+    Refused,
+    /// The worker asked for the policy and it is not in force, with the system's reason.
+    NotRefused(String),
+    /// This build is not for Windows, where the policy is not a thing to ask for.
+    NotWindows,
+}
+
+impl Win32k {
+    /// The worker's own process refuses itself win32k (ADR 5079), before it reads a byte of the
+    /// document: what the system answered.
+    #[must_use]
+    pub fn lock_down() -> Self {
+        #[cfg(windows)]
+        {
+            match crate::abi::confine::disallow_win32k() {
+                Ok(()) => Self::Refused,
+                Err(error) => Self::NotRefused(error.to_string()),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            Self::NotWindows
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        match self {
+            Self::Refused => json!({ "refused": true }),
+            Self::NotRefused(why) => json!({ "refused": false, "why": why }),
+            Self::NotWindows => json!({ "refused": false, "why": null }),
+        }
+    }
+
+    fn from_json(value: &Value) -> Result<Self, WireError> {
+        match (&value["refused"], &value["why"]) {
+            (Value::Bool(true), _) => Ok(Self::Refused),
+            (Value::Bool(false), Value::String(why)) => Ok(Self::NotRefused(why.clone())),
+            (Value::Bool(false), Value::Null) => Ok(Self::NotWindows),
+            _ => Err(wire::shape("win32k's state")),
+        }
+    }
+}
+
+/// What confines one worker, each layer as it was found rather than as it was asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Installed {
+    /// The job object's ceiling in bytes, where the worker is held in one.
+    pub job_object: Option<u64>,
+    /// Whether win32k is refused to it.
+    pub win32k: Win32k,
+}
+
+impl Installed {
+    /// The report's confinement line (RFC 0017 section 4.4's stated loss, narrowed to what is
+    /// open): every layer that holds, then every one that does not, named.
+    #[must_use]
+    pub fn sentence(&self) -> String {
+        let mut held = Vec::new();
+        let mut open = Vec::new();
+        match self.job_object {
+            Some(ceiling) => held.push(format!(
+                "a job object holds its committed memory to {ceiling} bytes and ends it with this \
+                 process"
+            )),
+            None => open.push("no job object holds its memory".to_owned()),
+        }
+        match &self.win32k {
+            Win32k::Refused => held.push("win32k's system calls are refused to it".to_owned()),
+            Win32k::NotRefused(why) => open.push(format!("win32k is not refused to it ({why})")),
+            Win32k::NotWindows => open.push("win32k is not refused to it".to_owned()),
+        }
+        open.push(
+            "its file system and network are not closed (no AppContainer and no restricted \
+             token, RFC 0017 section 4.4)"
+                .to_owned(),
+        );
+        let platform = if cfg!(windows) {
+            ""
+        } else {
+            ", on a build not for Windows"
+        };
+        if held.is_empty() {
+            format!(
+                "the document is read in a worker process{platform}: {}",
+                open.join("; ")
+            )
+        } else {
+            format!(
+                "the document is read in a confined worker{platform}: {}; {}",
+                held.join(", and "),
+                open.join("; ")
+            )
+        }
+    }
+}
+
+/// A confined worker refused, ended or misread.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfinedError {
+    /// The worker's process did not start.
+    #[error("the worker did not start: {0}")]
+    Start(std::io::Error),
+    /// The job object was not made, or the worker not put in it; the worker is ended unread.
+    #[error("the worker was not put in a job object, so it was ended unread: {0}")]
+    Held(Error),
+    /// A message did not read, either way.
+    #[error("a message between the broker and the worker does not read: {0}")]
+    Wire(#[from] WireError),
+    /// The worker sent a message out of turn.
+    #[error("the worker sent {0} out of turn")]
+    OutOfTurn(String),
+    /// The worker ended without its report.
+    #[error("the worker ended without its report ({ended}){said}{memory}")]
+    Ended {
+        /// Its exit, as the system states it.
+        ended: String,
+        /// The last line it wrote to its standard error, after a colon, where it wrote one.
+        said: String,
+        /// The job object's peak and ceiling, where it was held in one.
+        memory: String,
+    },
+}
+
+/// What the broker sends to start the job: the document's path as the report names it, the
+/// job's name in the queue, the command line the job's options are read from, §7.6's password
+/// where the reader gave one, and the report's confinement line, which only the broker knows whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Start {
+    /// The document's path, for the report; the worker never opens it.
+    pub path: String,
+    /// The job's name in the queue.
+    pub name: String,
+    /// The options, as `quorra-print` reads them.
+    pub arguments: Vec<String>,
+    /// The password, read once by the broker from its standard input.
+    pub password: Option<String>,
+    /// [`Installed::sentence`] for this worker.
+    pub confinement: String,
+}
+
+/// What a worker reports when its job is done: the report, its status and, where the caller takes
+/// the package, the package.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Finished {
+    /// The report's lines.
+    pub lines: Vec<String>,
+    /// The exit status, RFC 0017 section 4.2's.
+    pub status: i32,
+    /// ADR 4711's object.
+    pub report: Value,
+    /// The package or band stream, where the job's output is the caller's.
+    pub package: Option<Vec<u8>>,
+}
+
+/// A worker process, held — on Windows — in a job object of its own.
+#[derive(Debug)]
+pub struct Confined {
+    child: Child,
+    input: ChildStdin,
+    output: ChildStdout,
+    /// The last of what the worker wrote to its standard error.
+    said: Option<std::thread::JoinHandle<String>>,
+    #[cfg(windows)]
+    job: crate::abi::confine::Job,
+    ceiling: Option<u64>,
+    win32k: Win32k,
+}
+
+impl Confined {
+    /// Starts `command` as a worker with its standard streams piped, puts it in a job object whose
+    /// ceiling is `ceiling` bytes on Windows, and reads its hello. Nothing is written to the worker
+    /// before the job object holds it.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfinedError::Start`] where the process did not start; [`ConfinedError::Held`] where it
+    /// was not put in a job object, and it is then ended; [`ConfinedError::Wire`] or
+    /// [`ConfinedError::Ended`] where its hello did not come.
+    pub fn start(command: &mut Command, ceiling: u64) -> Result<Self, ConfinedError> {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(ConfinedError::Start)?;
+        #[cfg(windows)]
+        let job = match crate::abi::confine::hold(&child, ceiling) {
+            Ok(job) => job,
+            Err(error) => {
+                // The worker has read nothing; it is ended rather than left unheld.
+                drop(child.kill());
+                drop(child.wait());
+                return Err(ConfinedError::Held(error));
+            }
+        };
+        #[cfg(not(windows))]
+        let _ = ceiling;
+        let (Some(input), Some(output), Some(errors)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            drop(child.kill());
+            drop(child.wait());
+            return Err(ConfinedError::Start(std::io::Error::other(
+                "a standard stream was not piped",
+            )));
+        };
+        let said = Some(std::thread::spawn(move || last_line(errors)));
+        let mut confined = Self {
+            child,
+            input,
+            output,
+            said,
+            #[cfg(windows)]
+            job,
+            ceiling: cfg!(windows).then_some(ceiling),
+            win32k: Win32k::NotWindows,
+        };
+        let hello = confined.next(CALL_LIMIT)?;
+        confined.win32k = Win32k::from_json(&hello.header["hello"])?;
+        Ok(confined)
+    }
+
+    /// What confines this worker.
+    #[must_use]
+    pub fn installed(&self) -> Installed {
+        Installed {
+            job_object: self.ceiling,
+            win32k: self.win32k.clone(),
+        }
+    }
+
+    /// The worker's standard input and output, for a caller that speaks to it itself (a probe).
+    pub fn pipes(&mut self) -> (&mut ChildStdin, &mut ChildStdout) {
+        (&mut self.input, &mut self.output)
+    }
+
+    /// The job: `start` and `document` sent, each call the worker puts answered by `system`, and
+    /// its report read. The worker is then waited for, inside its job object.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfinedError`] where a message does not read, comes out of turn, or the worker ends
+    /// before its report.
+    pub fn serve(
+        mut self,
+        start: &Start,
+        document: &[u8],
+        system: &mut dyn PrintSystem,
+    ) -> Result<Finished, ConfinedError> {
+        let header = json!({
+            "start": {
+                "path": start.path,
+                "name": start.name,
+                "arguments": start.arguments,
+                "password": start.password,
+                "confinement": start.confinement,
+            }
+        });
+        if let Err(error) = wire::write(&mut self.input, &header, document) {
+            return Err(self.ended(&error.to_string()));
+        }
+        loop {
+            let frame = self.next(PACKAGE_LIMIT)?;
+            if let Some(done) = frame.header.get("done") {
+                let finished = Finished {
+                    lines: wire::texts(&done["lines"], "the report's lines")?,
+                    status: wire::number(&done["status"], "the status")?,
+                    report: done["report"].clone(),
+                    package: (done["package"] == Value::Bool(true)).then_some(frame.payload),
+                };
+                drop(self.child.wait());
+                return Ok(finished);
+            }
+            let (answer, payload) = answer(&frame, system)?;
+            if let Err(error) = wire::write(&mut self.input, &answer, &payload) {
+                return Err(self.ended(&error.to_string()));
+            }
+        }
+    }
+
+    /// The worker's next frame; its end or a failed pipe is its death, read as such.
+    fn next(&mut self, limit: u64) -> Result<Frame, ConfinedError> {
+        match wire::read(&mut self.output, limit) {
+            Ok(Some(frame)) => Ok(frame),
+            Ok(None) => Err(self.ended("its output ended")),
+            Err(WireError::Pipe(error)) => Err(self.ended(&error.to_string())),
+            Err(error) => {
+                drop(self.child.kill());
+                Err(error.into())
+            }
+        }
+    }
+
+    /// The worker's death, said: its exit, its last line, and the job object's peak and ceiling.
+    fn ended(&mut self, how: &str) -> ConfinedError {
+        let ended = match self.child.wait() {
+            Ok(status) => status
+                .code()
+                .map_or_else(|| status.to_string(), |code| format!("exit code {code:#x}")),
+            Err(error) => format!("{how}; its exit was not read: {error}"),
+        };
+        // The thread ends with the worker's standard error, which the worker's end closed.
+        let said = self
+            .said
+            .take()
+            .and_then(|thread| thread.join().ok())
+            .unwrap_or_default();
+        let said = if said.is_empty() {
+            String::new()
+        } else {
+            format!(": {said}")
+        };
+        #[cfg(windows)]
+        let memory = match (crate::abi::confine::peak(&self.job), self.ceiling) {
+            (Ok(peak), Some(ceiling)) => format!(
+                "; its peak committed memory was {peak} bytes, under the job object's ceiling of \
+                 {ceiling}"
+            ),
+            (Err(error), _) => format!("; the job object's peak was not read: {error}"),
+            (Ok(_), None) => String::new(),
+        };
+        #[cfg(not(windows))]
+        let memory = String::new();
+        ConfinedError::Ended {
+            ended,
+            said,
+            memory,
+        }
+    }
+}
+
+/// The last non-empty line of `errors`, read to its end, at most 4 KiB of it kept.
+fn last_line(mut errors: impl Read) -> String {
+    let mut kept = Vec::new();
+    let mut buffer = [0_u8; 4096];
+    while let Ok(read) = errors.read(&mut buffer) {
+        if read == 0 {
+            break;
+        }
+        kept.extend_from_slice(&buffer[..read]);
+        let excess = kept.len().saturating_sub(4096);
+        kept.drain(..excess);
+    }
+    String::from_utf8_lossy(&kept)
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+/// One call of the worker's, answered by `system`: the answer's header and payload.
+fn answer(frame: &Frame, system: &mut dyn PrintSystem) -> Result<(Value, Vec<u8>), ConfinedError> {
+    let header = &frame.header;
+    let call = wire::text(header, "call").map_err(|_| {
+        ConfinedError::OutOfTurn(format!(
+            "a message that is neither a call nor done: {header}"
+        ))
+    })?;
+    let answered: Result<Value, Error> = match call {
+        "printers" => system.printers().map(Value::from),
+        "default_printer" => system.default_printer().map(Value::from),
+        "queue_defaults" => system
+            .queue_defaults(wire::text(header, "printer")?)
+            .map(|queue| wire::queue_to(&queue)),
+        "input_bins" => system
+            .input_bins(wire::text(header, "printer")?)
+            .map(|bins| wire::bins_to(&bins)),
+        "takes_png" => system
+            .takes_png(wire::text(header, "printer")?, &frame.payload)
+            .map(Value::from),
+        "ask" => system
+            .ask(
+                wire::text(header, "title")?,
+                wire::text(header, "question")?,
+                wire::text(header, "detail")?,
+            )
+            .map(Value::from),
+        "spool" => {
+            let devmode = devmode_of(header)?;
+            system
+                .spool(&Job {
+                    printer: wire::text(header, "printer")?,
+                    name: wire::text(header, "name")?,
+                    ticket: ticket_of(header, devmode.as_deref())?,
+                    package: &frame.payload,
+                    wait: wait_of(header)?,
+                })
+                .map(|spooled| wire::spooled_to(&spooled))
+        }
+        "spool_bands" => {
+            let devmode = devmode_of(header)?;
+            let sheets = header["sheets"]
+                .as_array()
+                .ok_or_else(|| wire::shape("the sheets"))?
+                .iter()
+                .map(|sheet| match sheet.as_array().map(Vec::as_slice) {
+                    Some([width, height, paper]) => Ok((
+                        (
+                            points(width).ok_or_else(|| wire::shape("a sheet's width"))?,
+                            points(height).ok_or_else(|| wire::shape("a sheet's height"))?,
+                        ),
+                        wire::paper_from(paper)?,
+                    )),
+                    _ => Err(wire::shape("a sheet")),
+                })
+                .collect::<Result<Vec<_>, WireError>>()?;
+            system
+                .spool_bands(&BandJob {
+                    printer: wire::text(header, "printer")?,
+                    name: wire::text(header, "name")?,
+                    ticket: ticket_of(header, devmode.as_deref())?,
+                    stream: &frame.payload,
+                    sheets: &sheets,
+                    png: header["png"].as_bool().ok_or_else(|| wire::shape("png"))?,
+                    wait: wait_of(header)?,
+                })
+                .map(|spooled| wire::spooled_to(&spooled))
+        }
+        other => return Err(ConfinedError::OutOfTurn(format!("the call {other:?}"))),
+    };
+    Ok(match answered {
+        Ok(value) => (json!({ "answer": value }), Vec::new()),
+        Err(error) => (json!({ "error": wire::error_to(&error) }), Vec::new()),
+    })
+}
+
+/// A sheet's size in points, finite and positive.
+fn points(value: &Value) -> Option<f32> {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a sheet's size in points was an f32 when the worker wrote it"
+    )]
+    value
+        .as_f64()
+        .map(|points| points as f32)
+        .filter(|points| points.is_finite() && *points > 0.0)
+}
+
+/// A call's `DEVMODE`, where its ticket is one: its bytes, carried as numbers.
+fn devmode_of(header: &Value) -> Result<Option<Vec<u8>>, WireError> {
+    match &header["ticket"]["devmode"] {
+        Value::Null => Ok(None),
+        Value::Array(bytes) => bytes
+            .iter()
+            .map(|byte| wire::number(byte, "a DEVMODE byte"))
+            .collect::<Result<_, _>>()
+            .map(Some),
+        _ => Err(wire::shape("the DEVMODE")),
+    }
+}
+
+/// A call's ticket: its markup, or the `DEVMODE` [`devmode_of`] read.
+fn ticket_of<'a>(header: &'a Value, devmode: Option<&'a [u8]>) -> Result<JobTicket<'a>, WireError> {
+    match devmode {
+        Some(devmode) => Ok(JobTicket::Devmode(devmode)),
+        None => Ok(JobTicket::Markup(
+            header["ticket"]["markup"]
+                .as_str()
+                .ok_or_else(|| wire::shape("the ticket"))?,
+        )),
+    }
+}
+
+/// A ticket for the wire.
+fn ticket_to(ticket: JobTicket<'_>) -> Value {
+    match ticket {
+        JobTicket::Markup(markup) => json!({ "markup": markup }),
+        JobTicket::Devmode(devmode) => json!({ "devmode": devmode }),
+    }
+}
+
+/// A call's ceiling on following the job, in milliseconds.
+fn wait_of(header: &Value) -> Result<Option<std::time::Duration>, WireError> {
+    match &header["wait_ms"] {
+        Value::Null => Ok(None),
+        wait => Ok(Some(std::time::Duration::from_millis(wire::number(
+            wait, "the wait",
+        )?))),
+    }
+}
+
+/// The worker's side: its print system is the broker, over its standard input and output.
+pub struct Brokered {
+    input: Box<dyn Read + Send>,
+    output: Box<dyn Write + Send>,
+}
+
+impl std::fmt::Debug for Brokered {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Brokered")
+    }
+}
+
+impl Brokered {
+    /// The worker's end of the pipes, after [`Win32k::lock_down`]: its hello sent, then the job's
+    /// start read — the document is the start's payload.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`] where the hello is not written or the start does not read.
+    pub fn greet(
+        mut input: Box<dyn Read + Send>,
+        mut output: Box<dyn Write + Send>,
+        win32k: &Win32k,
+    ) -> Result<(Self, Start, Vec<u8>), WireError> {
+        wire::write(&mut output, &json!({ "hello": win32k.to_json() }), &[])?;
+        let frame = wire::read(&mut input, DOCUMENT_LIMIT)?
+            .ok_or_else(|| wire::shape("the job's start"))?;
+        let start = &frame.header["start"];
+        let start = Start {
+            path: wire::text(start, "path")?.to_owned(),
+            name: wire::text(start, "name")?.to_owned(),
+            arguments: wire::texts(&start["arguments"], "the arguments")?,
+            password: wire::text_or_null(start, "password")?,
+            confinement: wire::text(start, "confinement")?.to_owned(),
+        };
+        Ok((Self { input, output }, start, frame.payload))
+    }
+}
+
+/// The worker's report, last, on `output` — its standard output, which the job's [`Brokered`] wrote
+/// its calls to: the worker's job is done once it is written.
+///
+/// # Errors
+///
+/// The pipe's.
+pub fn finish(output: &mut impl Write, finished: &Finished) -> std::io::Result<()> {
+    {
+        let header = json!({
+            "done": {
+                "lines": finished.lines,
+                "status": finished.status,
+                "report": finished.report,
+                "package": finished.package.is_some(),
+            }
+        });
+        wire::write(
+            output,
+            &header,
+            finished.package.as_deref().unwrap_or_default(),
+        )
+    }
+}
+
+impl Brokered {
+    /// One call put and its answer read.
+    fn call(&mut self, header: &Value, payload: &[u8]) -> Result<Value, Error> {
+        let said =
+            |error: WireError| Error::Brokered(format!("the broker did not answer: {error}"));
+        wire::write(&mut self.output, header, payload)
+            .map_err(|error| said(WireError::Pipe(error)))?;
+        let frame = wire::read(&mut self.input, CALL_LIMIT)
+            .map_err(said)?
+            .ok_or_else(|| said(wire::shape("an answer")))?;
+        if let Some(error) = frame.header.get("error") {
+            return Err(wire::error_from(error).map_err(said)?);
+        }
+        frame
+            .header
+            .get("answer")
+            .cloned()
+            .ok_or_else(|| said(wire::shape("an answer")))
+    }
+
+    fn decoded<T>(
+        &mut self,
+        header: &Value,
+        payload: &[u8],
+        decode: impl FnOnce(&Value) -> Result<T, WireError>,
+    ) -> Result<T, Error> {
+        let answer = self.call(header, payload)?;
+        decode(&answer)
+            .map_err(|error| Error::Brokered(format!("the broker's answer does not read: {error}")))
+    }
+}
+
+impl PrintSystem for Brokered {
+    fn printers(&mut self) -> Result<Vec<String>, Error> {
+        self.decoded(&json!({ "call": "printers" }), &[], |answer| {
+            wire::texts(answer, "the printers")
+        })
+    }
+
+    fn default_printer(&mut self) -> Result<Option<String>, Error> {
+        self.decoded(
+            &json!({ "call": "default_printer" }),
+            &[],
+            |answer| match answer {
+                Value::Null => Ok(None),
+                Value::String(name) => Ok(Some(name.clone())),
+                _ => Err(wire::shape("the default printer")),
+            },
+        )
+    }
+
+    fn queue_defaults(&mut self, printer: &str) -> Result<QueueDefaults, Error> {
+        self.decoded(
+            &json!({ "call": "queue_defaults", "printer": printer }),
+            &[],
+            wire::queue_from,
+        )
+    }
+
+    fn input_bins(&mut self, printer: &str) -> Result<Vec<InputBin>, Error> {
+        self.decoded(
+            &json!({ "call": "input_bins", "printer": printer }),
+            &[],
+            wire::bins_from,
+        )
+    }
+
+    fn takes_png(&mut self, printer: &str, sample: &[u8]) -> Result<bool, Error> {
+        self.decoded(
+            &json!({ "call": "takes_png", "printer": printer }),
+            sample,
+            |answer| {
+                answer
+                    .as_bool()
+                    .ok_or_else(|| wire::shape("the PNG answer"))
+            },
+        )
+    }
+
+    fn choose(&mut self, _request: &dialog::Request) -> Result<dialog::Answer, Error> {
+        Err(Error::Brokered(
+            "the print dialog is not opened for a confined job: RFC 0017 section 4.4's worker \
+             takes a silent job's settings only"
+                .to_owned(),
+        ))
+    }
+
+    fn ask(&mut self, title: &str, question: &str, detail: &str) -> Result<bool, Error> {
+        self.decoded(
+            &json!({ "call": "ask", "title": title, "question": question, "detail": detail }),
+            &[],
+            |answer| answer.as_bool().ok_or_else(|| wire::shape("the answer")),
+        )
+    }
+
+    fn spool(&mut self, job: &Job<'_>) -> Result<Spooled, Error> {
+        self.decoded(
+            &json!({
+                "call": "spool",
+                "printer": job.printer,
+                "name": job.name,
+                "ticket": ticket_to(job.ticket),
+                "wait_ms": job.wait.map(|wait| u64::try_from(wait.as_millis()).unwrap_or(u64::MAX)),
+            }),
+            job.package,
+            wire::spooled_from,
+        )
+    }
+
+    fn spool_bands(&mut self, job: &BandJob<'_>) -> Result<Spooled, Error> {
+        let sheets: Vec<Value> = job
+            .sheets
+            .iter()
+            .map(|&((width, height), paper)| json!([width, height, wire::paper_to(paper)]))
+            .collect();
+        self.decoded(
+            &json!({
+                "call": "spool_bands",
+                "printer": job.printer,
+                "name": job.name,
+                "ticket": ticket_to(job.ticket),
+                "sheets": sheets,
+                "png": job.png,
+                "wait_ms": job.wait.map(|wait| u64::try_from(wait.as_millis()).unwrap_or(u64::MAX)),
+            }),
+            job.stream,
+            wire::spooled_from,
+        )
+    }
+}

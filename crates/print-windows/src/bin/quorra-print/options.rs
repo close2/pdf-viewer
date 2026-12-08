@@ -17,7 +17,7 @@ pub(crate) const USAGE: &str = "usage: quorra-print [--printer NAME] [--choose] 
      [--paper A3|A4|A5|Letter|Legal|Tabloid|auto] [--tray auto|manual|cassette|tractor|sheet-feeder|NAME] \
      [--scale fit|actual|shrink] [--n-up 1|2|4] \
      [--dpi N] [--jpeg-passthrough] [--native-colour] [--restrictions off|warn|ask|on] [--wait[=SECONDS]] \
-     [--max-spool SIZE] [--no-fallback] [--raster] [--route auto|xps|gdi] [--password-stdin] [--dry-run OUT] [--report text|json] \
+     [--max-spool SIZE] [--no-fallback] [--raster] [--route auto|xps|gdi] [--password-stdin] [--confined] [--dry-run OUT] [--report text|json] \
      FILE.pdf...\n\
      SIZE is a number of bytes, or one followed by kB, MB, GB (powers of 1000) or KiB, MiB, GiB \
      (powers of 1024); the default is 512MB.";
@@ -80,6 +80,8 @@ pub(crate) struct Options {
     /// `--password-stdin`: §7.6's password, read from standard input once for every document
     /// (ADR 4544).
     pub(crate) password_stdin: bool,
+    /// `--confined`: each document read in a confined worker (RFC 0017 section 4.4, ADR 5077).
+    pub(crate) confined: bool,
     /// The documents, one job each.
     pub(crate) files: Vec<String>,
 }
@@ -240,6 +242,14 @@ fn consistent(options: Options) -> Result<Options, Refusal> {
             "--dry-run writes one package, so it takes one document".to_owned(),
         ));
     }
+    if options.confined && options.choose {
+        // The dialog is win32k's, and the worker takes a silent job's settings from its broker;
+        // the dialog's answer carried into the worker is a later step of phase 4 (`doc/todo/35`).
+        return Err(Refusal::NotBuilt {
+            option: "--choose with --confined".to_owned(),
+            phase: 4,
+        });
+    }
     if options.dry_run.is_some() && (options.choose || options.wait.is_some()) {
         return Err(Refusal::Usage(
             "--dry-run spools nothing, so it has no printer to choose and no job to wait for"
@@ -278,6 +288,7 @@ fn flag(name: &str, inline: Option<&str>, options: &mut Options) -> Result<bool,
         ("--collate", None) => options.collate = true,
         ("--choose", None) => options.choose = true,
         ("--password-stdin", None) => options.password_stdin = true,
+        ("--confined", None) => options.confined = true,
         ("--no-fallback", None) => options.no_fallback = true,
         ("--raster", None) => options.raster = true,
         ("--wait", None) => options.wait = Some(DEFAULT_CEILING),
@@ -298,7 +309,7 @@ fn flag(name: &str, inline: Option<&str>, options: &mut Options) -> Result<bool,
         }
         (
             "--jpeg-passthrough" | "--native-colour" | "--choose" | "--password-stdin"
-            | "--no-fallback" | "--raster",
+            | "--confined" | "--no-fallback" | "--raster",
             Some(_),
         ) => {
             return Err(Refusal::Usage(format!("{name} takes no value")));

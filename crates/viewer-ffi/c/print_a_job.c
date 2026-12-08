@@ -218,6 +218,28 @@ int main(int argc, char **argv) {
     printf("raster null: %d %d\n", quorra_print_job_set_raster(NULL, true),
            quorra_print_job_set_no_fallback(NULL, true));
 
+    /* The GDI route (quorra-print --raster --route gdi, ADRs 5053, 5054, 5082): with the raster,
+     * status 0 and the report names the route; alone, preparing stops at status 2. A later
+     * phase's word, ipp, is QUORRA_OUT_OF_RANGE and leaves the route as it was. */
+    quorra_print_job *gdi = opened(page, page_len, "page.pdf");
+    quorra_print_job_set_restrictions(gdi, QUORRA_RESTRICT_WARN);
+    quorra_print_job_set_raster(gdi, true);
+    printf("route set: %d %d\n", quorra_print_job_set_route(gdi, "gdi"),
+           quorra_print_job_set_route(gdi, "ipp") == QUORRA_OUT_OF_RANGE);
+    quorra_print_job_run(gdi, &exit_status);
+    report = report_of(gdi);
+    printf("gdi: exit %d\n%s\n", exit_status, report ? report : "");
+    free(report);
+    quorra_print_job_free(gdi);
+    quorra_print_job *gdi_alone = opened(page, page_len, "page.pdf");
+    quorra_print_job_set_route(gdi_alone, "gdi");
+    quorra_print_job_run(gdi_alone, &exit_status);
+    report = report_of(gdi_alone);
+    printf("gdi alone: exit %d\n%s\n", exit_status, report ? report : "");
+    free(report);
+    quorra_print_job_free(gdi_alone);
+    printf("route null: %d\n", quorra_print_job_set_route(NULL, "gdi"));
+
     /* A budget of one byte: the package passes it, so nothing is handed over (ADR 4709). */
     quorra_print_job *budgeted = opened(page, page_len, "page.pdf");
     quorra_print_job_set_restrictions(budgeted, QUORRA_RESTRICT_WARN);

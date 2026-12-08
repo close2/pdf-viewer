@@ -28,6 +28,7 @@
     reason = "a command-line program: its report and its usage are its output"
 )]
 
+mod confined;
 mod options;
 
 use std::num::NonZeroU32;
@@ -39,7 +40,7 @@ use print_windows::job::{Output, PrintJob, Status};
 #[cfg(windows)]
 pub(crate) const CONFINEMENT: &str = "Windows confinement is not installed (RFC 0017 section 4.4): \
     decoders run in the worker process under the request deadline and MAX_PIXELS, and the \
-    document is interpreted in this process";
+    document is interpreted in this process; --confined reads it in a confined worker";
 
 /// RFC 0017 section 4.4's line where the program is built for another system, which spools nothing.
 #[cfg(not(windows))]
@@ -49,6 +50,9 @@ pub(crate) const CONFINEMENT: &str = "Windows confinement is not installed (RFC 
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments.first().map(String::as_str) == Some(print_windows::confined::WORKER_ARGUMENT) {
+        std::process::exit(confined::worker());
+    }
     let options = match options::parse(&arguments) {
         Ok(options) => options,
         Err(Refusal::Help) => {
@@ -96,33 +100,94 @@ fn main() {
     std::process::exit(worst.code());
 }
 
-/// One document's job: its file read, the library's job set from the options and run, and, under
-/// `--dry-run`, its package written to the file named. Answers the report's lines, the status,
-/// and the report as ADR 4711's object.
+/// One document's job: its file read, the job run — here, or under `--confined` in a worker
+/// (ADR 5077) — and, under `--dry-run`, its package written to the file named. Answers the
+/// report's lines, the status, and the report as ADR 4711's object.
 fn job(
     path: &str,
     options: &Options,
     password: Option<&viewer_core::Secret>,
 ) -> (Vec<String>, Status, serde_json::Value) {
-    let mut lines = vec![
-        format!("document: {path}"),
-        format!("confinement: {CONFINEMENT}"),
-    ];
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) => {
-            let why = format!("the file cannot be read: {error}");
-            lines.push(why.clone());
-            let report = not_run(path, Status::Unopened, &why, &lines, options);
+            let lines = vec![
+                format!("document: {path}"),
+                format!("confinement: {CONFINEMENT}"),
+                format!("the file cannot be read: {error}"),
+            ];
+            let report = not_run(
+                path,
+                Status::Unopened,
+                &lines[2],
+                &lines,
+                options,
+                CONFINEMENT,
+            );
             return (lines, Status::Unopened, report);
         }
     };
-    // The job's name in the queue is the file's, without its directory.
-    let name = std::path::Path::new(path).file_name().map_or_else(
-        || path.to_owned(),
-        |name| name.to_string_lossy().into_owned(),
-    );
-    let mut job = PrintJob::open(&name, bytes, password);
+    let ran = if options.confined {
+        match confined::run(path, &bytes, password) {
+            Ok(ran) => ran,
+            Err((confinement, why)) => {
+                let lines = vec![
+                    format!("document: {path}"),
+                    format!("confinement: {confinement}"),
+                    format!("the document was not read: {why}"),
+                ];
+                let report = not_run(
+                    path,
+                    Status::Unopened,
+                    &lines[2],
+                    &lines,
+                    options,
+                    &confinement,
+                );
+                return (lines, Status::Unopened, report);
+            }
+        }
+    } else {
+        run(
+            path,
+            bytes,
+            options,
+            password,
+            CONFINEMENT,
+            Box::new(print_windows::system::ThisProcess),
+        )
+    };
+    dry_run(ran, options)
+}
+
+/// A job run, before its dry run's file is written.
+pub(crate) struct Ran {
+    /// The report's lines.
+    pub(crate) lines: Vec<String>,
+    /// The job's status.
+    pub(crate) status: Status,
+    /// ADR 4711's object, without the fields the dry run decides.
+    pub(crate) report: serde_json::Value,
+    /// The package, where `--dry-run` takes it and the job reached one.
+    pub(crate) package: Option<Vec<u8>>,
+}
+
+/// The job itself on `bytes`, its Windows calls made through `system`, its report saying
+/// `confinement`: the library's job set from the options and run.
+pub(crate) fn run(
+    path: &str,
+    bytes: Vec<u8>,
+    options: &Options,
+    password: Option<&viewer_core::Secret>,
+    confinement: &str,
+    system: Box<dyn print_windows::system::PrintSystem>,
+) -> Ran {
+    let mut lines = vec![
+        format!("document: {path}"),
+        format!("confinement: {confinement}"),
+    ];
+    let mut job = PrintJob::open(&job_name(path), bytes, password);
+    job.set_system(system);
     job.set_printer(options.printer.clone());
     job.set_copies(options.copies.and_then(NonZeroU32::new));
     job.set_duplex(options.duplex);
@@ -138,8 +203,13 @@ fn job(
         // refused; said rather than assumed.
         let why = "--dpi is outside the range the job takes";
         lines.push(why.to_owned());
-        let report = not_run(path, Status::Usage, why, &lines, options);
-        return (lines, Status::Usage, report);
+        let report = not_run(path, Status::Usage, why, &lines, options, confinement);
+        return Ran {
+            lines,
+            status: Status::Usage,
+            report,
+            package: None,
+        };
     }
     job.set_jpeg_passthrough(options.jpeg_passthrough);
     job.set_native_colour(options.native_colour);
@@ -156,12 +226,44 @@ fn job(
         // A stop is recorded in the job, and `run` answers it.
         drop(job.choose_printer());
     }
-    let mut status = job.run();
+    let status = job.run();
     lines.extend_from_slice(job.report());
+    let package = if options.dry_run.is_some() && job.stop().is_none() {
+        job.package().map(<[u8]>::to_vec)
+    } else {
+        None
+    };
+    let mut report = job.report_json();
+    if let Some(object) = report.as_object_mut() {
+        object.insert("document".to_owned(), path.into());
+        object.insert("confinement".to_owned(), confinement.into());
+    }
+    Ran {
+        lines,
+        status,
+        report,
+        package,
+    }
+}
+
+/// The job's name in the queue: the file's, without its directory.
+pub(crate) fn job_name(path: &str) -> String {
+    std::path::Path::new(path).file_name().map_or_else(
+        || path.to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+/// `--dry-run`'s file written from the package the job reached, and the report's last fields.
+fn dry_run(ran: Ran, options: &Options) -> (Vec<String>, Status, serde_json::Value) {
+    let Ran {
+        mut lines,
+        mut status,
+        mut report,
+        package,
+    } = ran;
     let mut dry_run = serde_json::Value::Null;
-    if let (Some(out), Some(package)) = (&options.dry_run, job.package())
-        && job.stop().is_none()
-    {
+    if let (Some(out), Some(package)) = (&options.dry_run, package) {
         let written = match std::fs::write(out, package) {
             Ok(()) => {
                 lines.push(format!(
@@ -181,10 +283,7 @@ fn job(
         };
         dry_run = serde_json::json!({ "path": out, "error": written });
     }
-    let mut report = job.report_json();
     if let Some(object) = report.as_object_mut() {
-        object.insert("document".to_owned(), path.into());
-        object.insert("confinement".to_owned(), CONFINEMENT.into());
         object.insert("dry_run".to_owned(), dry_run);
         // The program's status, which a dry run's unwritten file makes 7 after the job's own.
         object.insert("status".to_owned(), status.code().into());
@@ -195,12 +294,13 @@ fn job(
 
 /// ADR 4711's object for a job that never ran — its file not read, or a setting it refused:
 /// every field the schema states, those only a run knows `null` or empty.
-fn not_run(
+pub(crate) fn not_run(
     path: &str,
     status: Status,
     why: &str,
     lines: &[String],
     options: &Options,
+    confinement: &str,
 ) -> serde_json::Value {
     serde_json::json!({
         "schema": print_windows::job::REPORT_SCHEMA,
@@ -225,7 +325,7 @@ fn not_run(
         "fallbacks": [],
         "lines": lines,
         "document": path,
-        "confinement": CONFINEMENT,
+        "confinement": confinement,
         "dry_run": null,
     })
 }

@@ -34,10 +34,12 @@
 #[expect(unsafe_code)]
 mod abi;
 
+pub mod confined;
 pub mod devmode;
 pub mod dialog;
 pub mod job;
 pub mod settings;
+pub mod system;
 pub mod wait;
 
 // The documents the integration tests print, for the job's own tests (ADR 4569).
@@ -76,6 +78,13 @@ pub enum Error {
     /// The queue's `PrintCapabilities` was read and is not a document this tree reads.
     #[error(transparent)]
     Capabilities(#[from] print_job::capabilities::CapabilitiesError),
+    /// A call a confined worker put to its broker, answered with a failure this crate states in
+    /// words, as the broker said it (ADR 5077); or the broker not answering at all.
+    #[error("{0}")]
+    Brokered(String),
+    /// A GDI job's band stream does not read (ADR 5054).
+    #[error("the band stream does not read: {0}")]
+    Bands(String),
 }
 
 /// What a queue's own `DEVMODE` states (RFC 0017 section 4.3: the last of a silent job's three

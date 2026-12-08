@@ -162,11 +162,12 @@ fn every_unsafe_token_in_this_crate_is_in_one_file_and_is_one_of_three_forms() {
     // a fourth helper and no entry point: a qualified name written from its link. ADR 4957 adds
     // one for the language the reader types in, and ADR 4973 one for the trays a print job's
     // queue offers, and ADR 4997 two for its `--raster` and `--no-fallback`, and ADR 5039 one
-    // for the preferences dialogue's third entry, the language the reader types in.
-    assert_eq!(no_mangle, 456, "one `#[unsafe(no_mangle)]` per entry point");
+    // for the preferences dialogue's third entry, the language the reader types in, and ADR 5082
+    // one for its `--route`.
+    assert_eq!(no_mangle, 457, "one `#[unsafe(no_mangle)]` per entry point");
     assert_eq!(
-        signatures, 438,
-        "434 `unsafe` entry points and four helpers"
+        signatures, 439,
+        "435 `unsafe` entry points and four helpers"
     );
 }
 
