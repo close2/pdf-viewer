@@ -23,9 +23,8 @@
 //! is charged as one, the second page of each inside the same figure (ADR 4245).
 
 use pdf_model::Page;
-use pdf_model::content::Replacement;
 
-use super::{Interpreted, Read};
+use super::{Interpreted, Read, Replaceable};
 
 /// What one kept page holds.
 #[expect(
@@ -43,7 +42,7 @@ pub(crate) enum Held {
         /// Its interpretation.
         interpreted: Interpreted,
         /// What §12.5.3's annotations can be re-placed from, where the page held one.
-        replaceable: Option<Replacement>,
+        replaceable: Option<Replaceable>,
         /// The page object.
         object: Page,
     },
@@ -91,7 +90,7 @@ impl KeptPage {
     /// A page the arrangement let go of, read under `ink` and `magnification`.
     pub(crate) fn left(
         page: usize,
-        (interpreted, replaceable, object): (Interpreted, Option<Replacement>, Page),
+        (interpreted, replaceable, object): (Interpreted, Option<Replaceable>, Page),
         ink: u64,
         magnification: Option<f32>,
     ) -> Self {

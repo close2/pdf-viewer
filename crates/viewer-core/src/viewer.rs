@@ -1597,4 +1597,205 @@ mod tests {
             "the second document's page is recorded as drawn rather than still outstanding"
         );
     }
+
+    /// One tagged page carrying a `NoZoom` annotation, whose one marked-content sequence shows
+    /// `X` and whose structure element says, by §14.9.4's `/ActualText`, that it reads as `Y`.
+    ///
+    /// The two halves are the two things ADR 5205 keeps apart: Table 167's `NoZoom` (`/F 12` is
+    /// Print and `NoZoom`) makes §12.5.3 re-place the annotation on every change of magnification,
+    /// and the structure element is what a reading for marks leaves unread (ADR 3285).
+    fn tagged_with_a_no_zoom_annotation() -> Vec<u8> {
+        let content = "/Span <</MCID 0>> BDC BT /F1 12 Tf 10 50 Td (X) Tj ET EMC\n";
+        let appearance = "0 0 0 rg 0 0 30 30 re f\n";
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /MarkInfo << /Marked true >> >>"
+                .to_owned(),
+            "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R \
+             /Resources << /Font << /F1 5 0 R >> >> /StructParents 0 /Annots [9 0 R] >>"
+                .to_owned(),
+            format!(
+                "<< /Length {} >>\nstream\n{content}endstream",
+                content.len()
+            ),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+                .to_owned(),
+            "<< /Type /StructTreeRoot /K 7 0 R /ParentTree 8 0 R /ParentTreeNextKey 1 >>"
+                .to_owned(),
+            "<< /Type /StructElem /S /Span /P 6 0 R /Pg 3 0 R /K [0] /ActualText (Y) >>".to_owned(),
+            "<< /Nums [0 [7 0 R]] >>".to_owned(),
+            "<< /Type /Annot /Subtype /Square /Rect [40 40 70 70] /F 12 /AP << /N 10 0 R >> >>"
+                .to_owned(),
+            format!(
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 30 30] /Length {} >>\n\
+                 stream\n{appearance}endstream",
+                appearance.len()
+            ),
+        ];
+        let mut out = b"%PDF-2.0\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(
+                format!("{} 0 obj\n{body}\nendobj\n", index.saturating_add(1)).as_bytes(),
+            );
+        }
+        let xref = out.len();
+        let size = objects.len().saturating_add(1);
+        out.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
+        for offset in offsets {
+            out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
+                .as_bytes(),
+        );
+        out
+    }
+
+    /// Handles `command` as a host drawing on its own surface does: every render it asks for is
+    /// answered at once, so that a render asked for afterwards was asked for by the command.
+    fn presenting(viewer: &mut Viewer, command: Command) -> Vec<crate::Event> {
+        let events: Vec<crate::Event> = viewer.handle(command).collect();
+        for event in &events {
+            if let crate::Event::NeedsRender(request) = event {
+                viewer
+                    .handle(Command::RenderReady {
+                        token: request.token,
+                        rendered: crate::Rendered::Presented,
+                    })
+                    .for_each(drop);
+            }
+        }
+        events
+    }
+
+    /// A viewer showing [`tagged_with_a_no_zoom_annotation`], read and drawn.
+    fn showing_a_tagged_no_zoom_page() -> Viewer {
+        let mut viewer = Viewer::new(300, 400, 1.0);
+        presenting(
+            &mut viewer,
+            Command::Open {
+                id: DocumentId(1),
+                bytes: tagged_with_a_no_zoom_annotation().into(),
+                password: None,
+                fragment: None,
+            },
+        );
+        viewer
+    }
+
+    /// A wheel notch over a tagged page with a `NoZoom` annotation re-places the annotation rather
+    /// than reading the page again, and what the page reads back is still the structure's.
+    ///
+    /// §12.5.3 makes the annotation's placement a function of the magnification, and ADR 0777
+    /// made the notch a re-run of the annotation pass over the content half the first reading
+    /// kept. A page's first reading is made for its marks and leaves §14.9's structure unread
+    /// (ADR 3285), and the replacement such a reading made was being thrown away — so on a tagged
+    /// document every notch read the whole page again: on ISO 32000-2's own file, page 407's
+    /// notch was 2.95 ms where ADR 0777 had left it at 402 µs (ADR 5205). The replacement is
+    /// what this asserts is kept, and the readback is what keeping it must not cost: `Y`, as
+    /// §14.9.4's `/ActualText` says, from the drawing path and from a whole reading alike.
+    #[test]
+    fn a_notch_over_a_tagged_no_zoom_page_re_places_and_reads_back_the_structure() {
+        let mut viewer = showing_a_tagged_no_zoom_page();
+        let held = |viewer: &Viewer| {
+            let open = &viewer.documents[&DocumentId(1)];
+            let on_screen = open.on(0).expect("the page is on the screen");
+            let list = on_screen
+                .interpreted
+                .as_ref()
+                .map(|interpreted| std::sync::Arc::clone(&interpreted.list))
+                .expect("the page is read");
+            let deferred = on_screen.replaceable.as_ref().map(|kept| kept.deferred);
+            (list, deferred)
+        };
+        let (before, kept) = held(&viewer);
+        assert_eq!(
+            kept,
+            Some(true),
+            "the first reading, made for its marks, keeps the replacement it made"
+        );
+
+        presenting(
+            &mut viewer,
+            Command::Zoom {
+                zoom: crate::Zoom::In,
+                at: None,
+            },
+        );
+        let (after, kept) = held(&viewer);
+        assert!(
+            !std::sync::Arc::ptr_eq(&before, &after),
+            "§12.5.3 moves the annotation, so the notch makes a new list"
+        );
+        assert_eq!(kept, Some(true), "and the replacement survives the notch");
+
+        let open = &viewer.documents[&DocumentId(1)];
+        let drawn = open.readback(0).map(|readback| readback.text.clone());
+        assert_eq!(drawn.as_deref().map(str::trim), Some("Y"));
+        let whole = crate::open::interpret(open, 0).expect("the page reads");
+        assert!(
+            !whole.interpretation.structure_deferred,
+            "a whole reading is not made from a replacement that deferred the structure"
+        );
+        assert_eq!(whole.interpretation.text.trim(), "Y");
+    }
+
+    /// A wheel tick over a view that does not change interprets nothing, even on the one kind of
+    /// page a change of magnification does interpret (`doc/todo/46`).
+    ///
+    /// Three ticks a person makes that change no view: a scroll against the top of the document,
+    /// a scroll of nothing, and a zoom notch pressed against the magnification's bound. Each is
+    /// the same list and the same revision afterwards, and asks for no render.
+    #[test]
+    fn a_wheel_tick_over_an_unchanged_view_interprets_nothing() {
+        let mut viewer = showing_a_tagged_no_zoom_page();
+        // Past the bound from any fit: `Open::stepped` clamps, so the last of these change nothing
+        // and the ones after the loop are the ticks under test.
+        for _ in 0..64 {
+            presenting(
+                &mut viewer,
+                Command::Zoom {
+                    zoom: crate::Zoom::Out,
+                    at: None,
+                },
+            );
+        }
+        let state = |viewer: &Viewer| {
+            let on_screen = viewer.documents[&DocumentId(1)]
+                .on(0)
+                .expect("the page is on the screen");
+            let list = on_screen
+                .interpreted
+                .as_ref()
+                .map(|interpreted| std::sync::Arc::clone(&interpreted.list))
+                .expect("the page is read");
+            (list, on_screen.revision)
+        };
+        let ticks = [
+            Command::Scroll { dx: 0.0, dy: -48.0 },
+            Command::Scroll { dx: 0.0, dy: 0.0 },
+            Command::Zoom {
+                zoom: crate::Zoom::Out,
+                at: None,
+            },
+        ];
+        for tick in ticks {
+            let (list, revision) = state(&viewer);
+            let described = format!("{tick:?}");
+            let events = presenting(&mut viewer, tick);
+            let (after, revised) = state(&viewer);
+            assert!(
+                std::sync::Arc::ptr_eq(&list, &after) && revision == revised,
+                "{described} read the page again"
+            );
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, crate::Event::NeedsRender(_))),
+                "{described} asked for a render"
+            );
+        }
+    }
 }

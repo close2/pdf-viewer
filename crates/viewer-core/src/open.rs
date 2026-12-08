@@ -612,7 +612,7 @@ pub(crate) struct OnScreen {
     /// **It is dropped by [`Open::stale`] and only there.** The content half was interpreted
     /// against `Open::view` as it then was, so everything but the magnification is baked into it —
     /// and `stale` is this crate's one funnel for the view state's ink having moved.
-    pub(crate) replaceable: Option<pdf_model::content::Replacement>,
+    pub(crate) replaceable: Option<Replaceable>,
     /// Which interpretation of this page [`Self::interpreted`] holds.
     ///
     /// What makes a frame stale for a reason other than the resolution: an edit, a layer switch
@@ -1336,7 +1336,40 @@ pub(crate) struct Read {
     /// **`None` means "nothing new", not "throw the old one away"**: a read that *used* a
     /// replacement did not make a second one, and the one it used is still good — so the caller
     /// installs a `Some` and leaves a `None` alone. [`Open::stale`] is what discards them.
-    pub(crate) replaceable: Option<pdf_model::content::Replacement>,
+    pub(crate) replaceable: Option<Replaceable>,
+}
+
+/// A page's [`pdf_model::content::Replacement`], and whether the reading that made it left
+/// §14.9's structure unread.
+///
+/// **A page is first read for its marks, and its replacement is made by that reading** (ADR
+/// 3285): §14.9's structure statements change what the page reads back and no mark on it, so on a
+/// tagged document the content half a replacement keeps carries a provisional readback. That is
+/// no reason to throw it away — a re-placement under the same deferring view says it is
+/// provisional exactly as the first reading did, and [`OnScreen::readback`] asks the structure
+/// when something reads it — but it is a reason a *whole* reading may not be made from it, which
+/// is what this flag is for. Dropping it instead made every wheel notch over a tagged page with a
+/// `NoZoom` annotation a whole interpretation of the page (ADR 5205).
+#[derive(Debug, Clone)]
+pub(crate) struct Replaceable {
+    /// What `pdf_model::content::replace` re-places §12.5.3's annotations from.
+    pub(crate) replacement: pdf_model::content::Replacement,
+    /// Whether the reading that made it left §14.9's structure unread
+    /// (`Interpretation::structure_deferred`): only a reading made for its marks may use it then.
+    pub(crate) deferred: bool,
+}
+
+impl Replaceable {
+    /// The replacement an interpretation kept, with what that interpretation left unread.
+    fn kept(
+        interpretation: &Interpretation,
+        replacement: Option<pdf_model::content::Replacement>,
+    ) -> Option<Self> {
+        replacement.map(|replacement| Self {
+            replacement,
+            deferred: interpretation.structure_deferred,
+        })
+    }
 }
 
 /// A page's first read, from the parts of [`Open`] it needs and no others — for a read run on a
@@ -1357,10 +1390,7 @@ pub(crate) fn first_read(
     drawing.set_structure_deferred(true);
     let (interpretation, replaceable) =
         pdf_model::content::interpret_replaceable(document, &page, &drawing, fonts, references);
-    // A replacement made under the deferring view would carry that reading's provisional
-    // readback into every re-placement of the page's annotations; without it, the next read of
-    // the page is a whole one (`interpret`), which asks the structure.
-    let replaceable = replaceable.filter(|_| !interpretation.structure_deferred);
+    let replaceable = Replaceable::kept(&interpretation, replaceable);
     let reports = interpretation
         .unsupported
         .iter()
@@ -1392,41 +1422,51 @@ pub(crate) fn interpret(open: &Open, index: usize) -> Option<Read> {
 pub(crate) fn interpret_to_draw(open: &Open, index: usize) -> Option<Read> {
     let mut drawing = open.view.clone();
     drawing.set_structure_deferred(true);
-    let mut read = read(open, index, &drawing)?;
-    // As in `first_read`: a replacement made under the deferring view would carry its
-    // provisional readback into every re-placement of the page's annotations.
-    if read.interpretation.structure_deferred {
-        read.replaceable = None;
-    }
-    Some(read)
+    read(open, index, &drawing)
 }
 
-/// [`interpret`]'s body, under `view` where the page holds no replacement: `open.view`, or a copy
-/// of it differing in [`ViewState::structure_deferred`] alone.
+/// [`interpret`]'s body, under `view`: `open.view`, or a copy of it differing in
+/// [`ViewState::structure_deferred`] alone.
+///
+/// **A replacement is used under the view it was made under**, which is `replace`'s
+/// precondition: every replacement a page holds was made by a reading for its marks, so a reading
+/// for its marks re-places from any of them, and a whole reading only from one whose reading
+/// deferred nothing — the rest would hand a search or a print the provisional readback
+/// [`Replaceable`] describes.
+///
+/// **A re-placement takes the page object the screen already holds** rather than walking §7.7.3's
+/// page tree for it again: a replacement outlives nothing [`Open::stale`] discards, so the object
+/// beside it was read under the same view. On ISO 32000-2's own file the walk was three quarters
+/// of what a wheel notch over a `NoZoom` page cost once the notch re-placed (ADR 5205).
 fn read(open: &Open, index: usize, view: &ViewState) -> Option<Read> {
-    let page = open.page(index)?;
-    let replacement = open
-        .on(index)
-        .and_then(|on_screen| on_screen.replaceable.as_ref());
-    let (interpretation, replaceable) = match replacement {
-        Some(replacement) => (
-            pdf_model::content::replace(
-                &open.document,
-                &page,
-                &open.view,
-                &open.fonts,
-                &open.references,
-                replacement,
-            ),
-            None,
-        ),
-        None => pdf_model::content::interpret_replaceable(
+    let replacing = open.on(index).and_then(|on_screen| {
+        on_screen
+            .replaceable
+            .as_ref()
+            .filter(|kept| view.structure_deferred() || !kept.deferred)
+            .map(|kept| (on_screen.object.clone(), kept))
+    });
+    let (page, interpretation, replaceable) = if let Some((page, kept)) = replacing {
+        let interpretation = pdf_model::content::replace(
             &open.document,
             &page,
             view,
             &open.fonts,
             &open.references,
-        ),
+            &kept.replacement,
+        );
+        (page, interpretation, None)
+    } else {
+        let page = open.page(index)?;
+        let (interpretation, replacement) = pdf_model::content::interpret_replaceable(
+            &open.document,
+            &page,
+            view,
+            &open.fonts,
+            &open.references,
+        );
+        let replaceable = Replaceable::kept(&interpretation, replacement);
+        (page, interpretation, replaceable)
     };
     let reports = interpretation
         .unsupported
