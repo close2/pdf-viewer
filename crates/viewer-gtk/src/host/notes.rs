@@ -201,17 +201,8 @@ impl Host {
     /// only around the edit the arrow made, so that the field's Table 199 `/K` reads Adobe's
     /// `event.keyDown` true for it alone (ADR 1786).
     pub(super) fn tell_keys_with(&mut self, arrows: bool) {
-        let Some(held) = gtk4::gdk::Display::default()
-            .and_then(|display| display.default_seat())
-            .and_then(|seat| seat.keyboard())
-            .map(|keyboard| keyboard.modifier_state())
-        else {
+        let Some(keys) = keys_held(arrows) else {
             return;
-        };
-        let keys = pdf_model::view::Keys {
-            shift: held.contains(gtk4::gdk::ModifierType::SHIFT_MASK),
-            modifier: held.contains(gtk4::gdk::ModifierType::CONTROL_MASK),
-            arrows,
         };
         if keys != self.keys_told {
             self.keys_told = keys;
@@ -616,4 +607,26 @@ fn popup_body(window: &viewer_host::Window<'_>) -> (gtk4::Widget, Vec<NoteText>)
         paragraph: None,
     }];
     (note.upcast(), texts)
+}
+
+/// The keyboard's Shift and Control, read off the display's keyboard, with whether an arrow key is
+/// making a choice field's selection: what [`Host::tell_keys_with`] and the confined window tell
+/// their viewers as `Command::Keys` (ADRs 1762, 1786, 5141). `None` where the display has no
+/// keyboard to read.
+pub(crate) fn keys_held(arrows: bool) -> Option<pdf_model::view::Keys> {
+    let held = gtk4::gdk::Display::default()
+        .and_then(|display| display.default_seat())
+        .and_then(|seat| seat.keyboard())
+        .map(|keyboard| keyboard.modifier_state())?;
+    Some(pdf_model::view::Keys {
+        shift: held.contains(gtk4::gdk::ModifierType::SHIFT_MASK),
+        modifier: held.contains(gtk4::gdk::ModifierType::CONTROL_MASK),
+        arrows,
+    })
+}
+
+/// One of §12.5.6.14's windows as the widget the in-process window puts over the page, for a
+/// window that shows it and offers no editor in it: the confined window (ADR 5142).
+pub(crate) fn popup_widget(window: &viewer_host::Window<'_>) -> gtk4::Widget {
+    popup_window(window).0.upcast()
 }

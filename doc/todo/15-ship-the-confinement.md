@@ -129,12 +129,18 @@ selects, a link is followed — a URI at the reader's `--links` level, through t
 window's decision and question (ADR 5102) — the cursor is `viewer_host::Under`'s, and a click on a
 field names it. **It asks for a password and follows the fragment** (ADR 5103): §7.6.4.1's prompt is
 the GTK window's own, the password crosses inside `Command::Open` and is kept for a restart, and
-Annex O's fragment reaches the first open. **It is off by default** because the rest of what the window does is not on it yet;
+Annex O's fragment reaches the first open. **It fills fields and opens popups through the worker**
+(ADRs 5141, 5142): the courier asks `Fields` and `Popups` with each exchange, the in-process window's
+own controls (`controls::build_all`, `controls::place`) stand over the widgets the answer names and
+send its commands, §12.5.6.14's windows the worker's viewer opened on a click are shown in a layer
+of their own, and a fill that leaves the document changed is said once as not saved here. **It is off by default** because the rest of what the window does is not on it yet;
 each stays in process, by name, in this order (ADR 5006 has the messages each already has on the
 wire):
 
 1. A second document (said on standard error today), which needs tabs.
-2. Form fields (filling one needs `Query::Fields` beside `FieldAt`), annotations and popups.
+2. What is left of form fields and popups: a press on a control told to the worker's viewer as well
+   (the in-process window's `pointer_through_a_control`, for a widget's `/AA` `D` and `U`), and a
+   note's text edited in its window (`Edit::SetNoteText`, ADR 1726).
 3. The panels, accessibility (`Reply::Accessibility` into `viewer_accessibility::Bridge`), printing,
    and the links that name a file (`Event::NeedsFile`: a remote go-to, a launch).
 4. Media, scripts, the archival conversion and saving, which `quorra-confined` serves and this

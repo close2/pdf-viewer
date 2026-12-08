@@ -77,7 +77,7 @@ fn a_page_to_point_at() -> Vec<u8> {
 
 /// The confined window on `path` with page one shown, and an in-process viewer given the same
 /// viewport, levels and document.
-fn both_sides(path: &Path) -> (Rc<RefCell<ConfinedWindow>>, Viewer) {
+pub(super) fn both_sides(path: &Path) -> (Rc<RefCell<ConfinedWindow>>, Viewer) {
     let window = a_window(path);
     turn_until(&window, "showed page one", |window| {
         window.viewport.is_some() && shown(window, 0)
@@ -107,7 +107,7 @@ fn both_sides(path: &Path) -> (Rc<RefCell<ConfinedWindow>>, Viewer) {
 }
 
 /// A point of page one in user space, in device pixels of the in-process viewer's viewport.
-fn on_page_one(viewer: &Viewer, (u, v): (f32, f32)) -> (f32, f32) {
+pub(super) fn on_page_one(viewer: &Viewer, (u, v): (f32, f32)) -> (f32, f32) {
     let Answer::Geometry(geometry) = viewer.query(Query::PageGeometry(0)) else {
         panic!("page one is shown in the in-process viewer");
     };
@@ -119,7 +119,7 @@ fn on_page_one(viewer: &Viewer, (u, v): (f32, f32)) -> (f32, f32) {
 
 /// The pointer at `at` (device pixels) told to both sides, the confined window in its own logical
 /// pixels as GTK would; the in-process viewer's events are returned.
-fn point(
+pub(super) fn point(
     window: &Rc<RefCell<ConfinedWindow>>,
     viewer: &mut Viewer,
     at: (f32, f32),
@@ -140,7 +140,7 @@ fn point(
 /// pointer, which replaces it. The window is right to follow those; the test says its point again
 /// once the window is idle and heard about another. The gestures after a hover are sent without
 /// turning the loop, so nothing from the display reaches the window between the two.
-fn hover(window: &Rc<RefCell<ConfinedWindow>>, viewer: &mut Viewer, at: (f32, f32)) {
+pub(super) fn hover(window: &Rc<RefCell<ConfinedWindow>>, viewer: &mut Viewer, at: (f32, f32)) {
     let _ = point(window, viewer, at, PointerAction::Moved);
     let began = std::time::Instant::now();
     loop {
@@ -264,10 +264,11 @@ fn a_drag_selects_the_same_text_through_the_worker() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// **A click on a form field's widget names the same field through the worker** (ADR 5101): the
-/// field the worker says is under the point is the field the in-process viewer says is, with
-/// Table 226's `/TU` as §14.9.3's name to show, and the confined window says that name for the
-/// click it does not yet fill; off the widget neither viewer names a field.
+/// **A form field's widget names the same field through the worker** (ADR 5101): the field the
+/// worker says is under the point is the field the in-process viewer says is, with Table 226's
+/// `/TU` as §14.9.3's name to show, and the confined window has put the in-process window's
+/// control over it, showing the value the worker read (ADR 5141); off the widget neither viewer
+/// names a field.
 #[gtk4::test]
 fn a_click_on_a_field_names_the_same_field_through_the_worker() {
     let path = written("field", &a_page_to_point_at());
@@ -283,15 +284,8 @@ fn a_click_on_a_field_names_the_same_field_through_the_worker() {
         viewer_host::field_at(&window.borrow().heard, on_the_field),
         in_process
     );
-    let _ = point(&window, &mut viewer, on_the_field, PointerAction::Pressed);
-    let _ = point(&window, &mut viewer, on_the_field, PointerAction::Released);
-    assert_eq!(
-        window.borrow().said.as_deref(),
-        Some(
-            "the field Your name is not filled in the confined GTK window yet (doc/todo/15); \
-             open the document without --confined to fill it"
-        )
-    );
+    let entry = super::filling::control::<gtk4::Entry>(&window, "name");
+    assert_eq!(gtk4::prelude::EditableExt::text(&entry), "Ada");
     let off_the_field = on_page_one(&viewer, (220.0, 100.0));
     hover(&window, &mut viewer, off_the_field);
     assert_eq!(viewer_host::field_at(&viewer, off_the_field), None);

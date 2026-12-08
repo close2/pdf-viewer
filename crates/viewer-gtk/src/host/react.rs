@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 
 use gtk4::prelude::*;
-use viewer_core::{Answer, Command, DocumentId, Query};
+use viewer_core::{Command, DocumentId};
 
 use viewer_host::PresentationPump as _;
 use viewer_host::native_window::NativeWindow;
@@ -254,17 +254,11 @@ impl Host {
                 self.later_ask_what_it_owes();
             }
         }
-        let fields = match self.state.viewer.query(Query::Fields) {
-            Answer::Fields(fields) => fields,
-            _ => Vec::new(),
-        };
+        let fields = viewer_host::form::fields(&self.state.viewer);
         self.place_fields(&fields);
         // §12.5.6.14's windows, which have no appearance stream and are therefore nowhere in the
         // pixels above: they are furniture, and this host places real GTK widgets for them.
-        let popups = match self.state.viewer.query(Query::Popups) {
-            Answer::Popups(windows) => windows,
-            _ => Vec::new(),
-        };
+        let popups = viewer_host::popup::open(&self.state.viewer);
         self.place_popups(&popups);
         self.refresh_chrome();
         // Last, and **only once a frame is actually on the screen**: §14.7's tree on AT-SPI. The

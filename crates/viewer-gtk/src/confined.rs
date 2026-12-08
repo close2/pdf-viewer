@@ -32,13 +32,18 @@
 //! §12.6.4's actions there, and the point travels with the batch so that the courier asks
 //! `LinkAt`, `TextAt` and `FieldAt` about it in the same exchange. The cursor is
 //! [`viewer_host::Under`]'s decision over those answers, a URI a link hands over is
-//! [`viewer_host::link`]'s level and question (ADR 5102), and a click on a form field names the
-//! field rather than filling it. **An encrypted document is prompted for** with the GTK window's
-//! own §7.6.4.1 prompt, the password crossing inside `Command::Open`, and Annex O's fragment
-//! reaches the first open (ADR 5103).
+//! [`viewer_host::link`]'s level and question (ADR 5102). **An encrypted document is prompted
+//! for** with the GTK window's own §7.6.4.1 prompt, the password crossing inside `Command::Open`,
+//! and Annex O's fragment reaches the first open (ADR 5103).
 //!
-//! What the in-process window does beyond that — filling form fields, annotations, the panels,
-//! accessibility and printing — is **not** served here yet, and each is said by name on standard
+//! **Form fields are filled and popups opened through the worker** ([`filling`], ADRs 5141 and
+//! 5142): the courier asks `Fields` and `Popups` in the same exchange, the in-process window's own
+//! controls are placed over the widgets the answer names, a change to one is sent as the in-process
+//! window's commands, and the value and appearance the worker's document took come back with the
+//! next exchange. A filled document is not saved from here, and the window says so once.
+//!
+//! What the in-process window does beyond that — editing a note's text, the panels,
+//! accessibility, printing and saving — is **not** served here yet, and each is said by name on standard
 //! error when the worker's viewer asks for it rather than dropped; `doc/todo/15` lists each in
 //! order (ADR 5006). That is why the switch is off by default: a default window that could no
 //! longer fill a form would be a regression wearing a security fix.
@@ -54,7 +59,7 @@
 //! with no device — and Escape's interrupt for them (ADR 5023). The device is brought up by the
 //! caller before GTK, beside the worker's start ([`ConfinedDevice::bring_up`]).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -75,6 +80,7 @@ use viewer_host::drawing::{DrawRequest, Drawing, Finished, PageLane, SETTLE};
 use viewer_host::trace::{Topic, Trace};
 
 mod courier;
+mod filling;
 mod heard;
 #[cfg(test)]
 mod tests;
@@ -258,6 +264,26 @@ pub struct ConfinedWindow {
     area: gtk4::DrawingArea,
     /// The pages, placed at their origins.
     fixed: gtk4::Fixed,
+    /// The overlay the pages, the controls, the popups and the chrome are stacked in.
+    overlay: gtk4::Overlay,
+    /// §12.7's controls over the page, built from the worker's `Query::Fields` (ADR 5141).
+    placed: Vec<crate::controls::Placed>,
+    /// Where each control stands in the overlay this exchange.
+    positions: filling::Positions,
+    /// Held while a value is written back into a control, so that it is not sent again.
+    suppress: Rc<Cell<bool>>,
+    /// The paths typed into §12.7.5.3's file-select controls, read at their commit (ADR 3041).
+    typed_paths: viewer_host::TypedPaths,
+    /// The choice field whose list the worker granted, until the list is shown (ADR 2791).
+    list_granted: Option<pdf_model::view::QualifiedName>,
+    /// The keys the worker's viewer was last told, for a script's event (ADR 1762).
+    keys_told: pdf_model::view::Keys,
+    /// The layer §12.5.6.14's windows are put in, which takes no pointer (ADR 5142).
+    popups: gtk4::Fixed,
+    /// The windows the worker last said are open, as placed.
+    popups_shown: Vec<viewer_core::PopupWindow>,
+    /// Whether the window has said that a fill is not saved from it.
+    unsaved_said: bool,
     /// One picture per page shown, reused across frames.
     pictures: Vec<gtk4::Picture>,
     /// The frame, page by page.
@@ -308,8 +334,6 @@ pub struct ConfinedWindow {
     /// Where the pointer last was over the pages, in device pixels of the viewport: the point
     /// each batch asks the positional questions about (ADR 5101). `None` once it has left.
     pointer: Option<(f32, f32)>,
-    /// Where the button last went down, until it comes up: a release there is a click.
-    pressed_at: Option<(f32, f32)>,
     /// What the cursor shows the pointer is over, as last set.
     under: viewer_host::Under,
     /// The last sentence the window said, which a test reads.
@@ -355,10 +379,20 @@ impl ConfinedWindow {
         fixed.set_can_target(false);
         let chrome = Rc::new(RefCell::new(crate::host::Chrome::default()));
         let chrome_layer = crate::host::chrome_layer(&chrome);
+        let popups = gtk4::Fixed::new();
+        popups.set_can_target(false);
+        popups.set_overflow(gtk4::Overflow::Hidden);
         let overlay = gtk4::Overlay::new();
+        overlay.set_overflow(gtk4::Overflow::Hidden);
         overlay.set_child(Some(&area));
         overlay.add_overlay(&fixed);
+        // §12.7's controls go between these two as they are built (`filling`), so a popup and the
+        // chrome's marks stay over them, as in the in-process window.
+        overlay.add_overlay(&popups);
         overlay.add_overlay(&chrome_layer);
+        let positions = filling::Positions::default();
+        let placing = Rc::clone(&positions);
+        overlay.connect_get_child_position(move |_, child| filling::position_of(&placing, child));
         let find = crate::host::find_bar();
         let column = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         column.append(&find.0);
@@ -379,6 +413,16 @@ impl ConfinedWindow {
                 window: window.clone(),
                 area: area.clone(),
                 fixed,
+                overlay: overlay.clone(),
+                placed: Vec::new(),
+                positions,
+                suppress: Rc::new(Cell::new(false)),
+                typed_paths: viewer_host::TypedPaths::default(),
+                list_granted: None,
+                keys_told: pdf_model::view::Keys::default(),
+                popups,
+                popups_shown: Vec::new(),
+                unsaved_said: false,
                 pictures: Vec::new(),
                 slots: Vec::new(),
                 drawing: Drawing::new(),
@@ -402,7 +446,6 @@ impl ConfinedWindow {
                 pages_left: 0,
                 reask: false,
                 pointer: None,
-                pressed_at: None,
                 under: viewer_host::Under::Nothing,
                 said: None,
                 poll: None,
@@ -810,9 +853,9 @@ impl ConfinedWindow {
     /// The pointer, in logical pixels of the page area, told to the worker's viewer in device
     /// pixels as the in-process window tells its own (ADR 5101).
     ///
-    /// A release where the button went down is a click, and a click on a form field's widget is
-    /// answered from what the worker said about that point — late by at most the exchange the
-    /// press was in, as every answer held here is (ADR 5069).
+    /// What a click comes to is the worker's viewer's decision — a link followed, a push-button's
+    /// action, §12.5.6.14's window opened or closed — and a click on a field that takes a value
+    /// never arrives here, since its control is over it and takes the press (ADR 5141).
     pub(crate) fn pointer(&mut self, x: f64, y: f64, action: PointerAction) {
         // A window that takes no more commands says so for a press, and a move is not news.
         if self.stopped.is_some() && action != PointerAction::Pressed {
@@ -825,17 +868,8 @@ impl ConfinedWindow {
         )]
         let at = ((x * scale) as f32, (y * scale) as f32);
         self.pointer = Some(at);
-        match action {
-            PointerAction::Pressed => {
-                self.pressed_at = Some(at);
-                self.area.grab_focus();
-            }
-            PointerAction::Released => {
-                if self.pressed_at.take() == Some(at) {
-                    self.clicked(at);
-                }
-            }
-            PointerAction::Moved | PointerAction::Dragged => {}
+        if action == PointerAction::Pressed {
+            self.area.grab_focus();
         }
         self.dispatch(Command::Pointer { at, action });
     }
@@ -845,18 +879,6 @@ impl ConfinedWindow {
     fn left(&mut self) {
         self.pointer = None;
         self.show_what_is_under();
-    }
-
-    /// A click at `at`, where the worker said a form field's widget is: named, because filling it
-    /// is `doc/todo/15`'s next rows and a click that did nothing silently would be trap 5.
-    fn clicked(&mut self, at: (f32, f32)) {
-        if let Some(name) = viewer_host::field_at(&self.heard, at) {
-            self.say(&format!(
-                "the field {} is not filled in the confined GTK window yet (doc/todo/15); open \
-                 the document without --confined to fill it",
-                name.shown()
-            ));
-        }
     }
 
     /// The cursor over the point the worker last answered about, as [`viewer_host::Under`] decides
@@ -1058,6 +1080,8 @@ impl ConfinedWindow {
         self.heard = heard;
         self.mark();
         self.show_what_is_under();
+        self.place_fields();
+        self.place_popups();
         for event in events {
             self.event(event);
         }
@@ -1143,7 +1167,9 @@ impl ConfinedWindow {
             Event::OpenUri { uri, .. } => self.follow_the_link(&uri),
             // What the window needs nothing from: the count arrives with `PageChanged`, and a
             // damaged region is in the next frame the batch already asked for.
-            Event::Damage(_) | Event::Dirty { .. } => {}
+            Event::Damage(_) => {}
+            Event::Dirty { dirty, .. } => self.dirtied(dirty),
+            Event::ListOpens { field, .. } => self.open_list(field),
             other => {
                 let what = unserved(&other);
                 if self.unserved.insert(what) {
@@ -1526,7 +1552,6 @@ fn unserved(event: &Event) -> &'static str {
         | Event::ScriptQuestionWithdrawn { .. }
         | Event::Console { .. } => "a script's question",
         Event::Beep { .. } => "a script's beep",
-        Event::ListOpens { .. } => "a list field's choices",
         Event::Printing { .. } => "printing",
         Event::Archiving { .. } => "an archival conversion",
         Event::AttachmentsChanged { .. } => "the attachments panel",
@@ -1536,6 +1561,7 @@ fn unserved(event: &Event) -> &'static str {
         | Event::PageChanged { .. }
         | Event::Damage(_)
         | Event::Dirty { .. }
+        | Event::ListOpens { .. }
         | Event::Refused { .. }
         | Event::Warned { .. }
         | Event::Reported { .. }

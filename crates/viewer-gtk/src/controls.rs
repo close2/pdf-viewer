@@ -1185,6 +1185,186 @@ fn scroll_to_top_index(scroller: &gtk4::ScrolledWindow, top: usize, options: usi
     });
 }
 
+/// Whether the controls placed are other than the ones `fields` asks for: the test both windows
+/// make before rebuilding, which [`signature`] states.
+pub(crate) fn stale(placed: &[Placed], fields: &[FormField]) -> bool {
+    signature(fields)
+        != placed
+            .iter()
+            .map(|placed| placed.key.clone())
+            .collect::<Vec<_>>()
+}
+
+/// Every control `fields` asks for, built with [`build`]: one per widget of each field that is a
+/// control.
+pub(crate) fn build_all(
+    fields: &[FormField],
+    described: bool,
+    suppress: &Rc<Cell<bool>>,
+    change: &Rc<dyn Fn(FieldChange)>,
+) -> Vec<Placed> {
+    fields
+        .iter()
+        .flat_map(|field| {
+            field
+                .widgets
+                .iter()
+                .filter_map(move |widget| build(field, widget, described, suppress, change))
+        })
+        .collect()
+}
+
+/// Places each control over its widget for this frame and writes the field's value back into it,
+/// for any window whose controls these are (ADR 5141).
+///
+/// The quadrilaterals are in device pixels of the viewport, the same form `Selected::quads` and
+/// `Answer::Focus` take — one arithmetic in one place (ADR 0118); `put` is told each control's
+/// top-left corner in logical pixels, which is where the two windows differ: the in-process window
+/// moves the control in its `GtkFixed`, the confined window states it to its overlay. `focused` is
+/// the widget holding the keyboard, which decides what a text control shows ([`write_back`]).
+/// Signals are held while the values are written, so a value written back is not sent again.
+pub(crate) fn place(
+    placed: &[Placed],
+    fields: &[FormField],
+    (scale, focused): (f64, Option<&gtk4::Widget>),
+    suppress: &Rc<Cell<bool>>,
+    mut put: impl FnMut(&gtk4::Widget, (f64, f64)),
+) -> viewer_host::ControlFit {
+    suppress.set(true);
+    let mut fit = viewer_host::ControlFit::default();
+    for field in fields {
+        for widget in &field.widgets {
+            let key = (field.name.qualified.clone(), widget.annotation);
+            let Some(placed) = placed.iter().find(|placed| placed.key == key) else {
+                continue;
+            };
+            let (x, y, width, height) = viewer_host::bounds(widget.quad);
+            put(&placed.widget, (f64::from(x) / scale, f64::from(y) / scale));
+            let (asked_width, asked_height) = (
+                crate::host::logical(f64::from(width), scale),
+                crate::host::logical(f64::from(height), scale),
+            );
+            placed.widget.set_size_request(asked_width, asked_height);
+            // `measure` with `-1` in both directions is GTK's "for no particular size", which
+            // is the minimum itself; asking for a height at a width below the control's
+            // minimum is the case GTK warns about on the console.
+            let (minimum_width, ..) = placed.widget.measure(gtk4::Orientation::Horizontal, -1);
+            let (minimum_height, ..) = placed.widget.measure(gtk4::Orientation::Vertical, -1);
+            fit.record((asked_width, asked_height), (minimum_width, minimum_height));
+            let holds = focused.is_some_and(|focused| {
+                focused.is_ancestor(&placed.widget) || *focused == placed.widget
+            });
+            write_back(placed, field, widget, holds);
+        }
+    }
+    suppress.set(false);
+    fit
+}
+
+/// The value a field now holds, written back into its control.
+///
+/// ADR 0201: a host keeps the *point* it clicked and never the text, because §12.7.5.3's
+/// truncation means the field can take less than was typed. So the control shows what the field
+/// took — except where the answer says the string is not the field's characters, which is Table
+/// 231 bit 14's password field: writing that back would replace what a person typed with a row of
+/// dots and send those as the next value.
+///
+/// **The refusal is on the answer rather than on the control**, since ADR 0247. It used to be the
+/// `password: false` in the pattern below, which is this host inferring from the control's kind
+/// what the answer now states; `ShownValue::obscured` is the statement, and a control kind that
+/// stopped agreeing with it would have been a silent bug in exactly the place this one was found.
+///
+/// **§12.7.5.2's two toggling kinds** (ADR 0630): a `GtkCheckButton`'s state follows the field, not
+/// only the moment the control was *built*. Otherwise a value the field acquired any other way — an
+/// undo, an imported §12.7.8 data set, a click an assistive technology asked for, or the other
+/// button of a radio set going on — would leave the picture saying one thing and `/V` another.
+/// §12.7.5.2.4 is what makes the last of those a clause rather than an untidiness: with
+/// `RadiosInUnison` clear, "at most one radio button in a field shall be set at a time", and two
+/// buttons would show a tick together.
+///
+/// **A text field's control shows one of two strings, and the keyboard decides which** (ADR 1604):
+/// the field's characters while it holds the keyboard, so that typing starts from the value the
+/// format was made of, and [`FormField::displayed`] — Table 199's `/F` applied — while it does not,
+/// which is what the page shows under it everywhere else. `holds` is whether it has the keyboard.
+pub(crate) fn write_back(placed: &Placed, field: &FormField, widget: &FormWidget, holds: bool) {
+    if let Some(button) = placed.widget.downcast_ref::<gtk4::CheckButton>() {
+        // The same expression `controls::toggle` builds the button with, re-derived from what
+        // `Query::Fields` says *now*: a widget is on when the field's value names its appearance
+        // state, and a widget whose `/AP` names no on state at all falls back to the field's own.
+        let on = widget.on
+            || (matches!(
+                control_kind(&field.control),
+                ControlKind::Check { on: true } | ControlKind::Radio { on: true, .. }
+            ) && widget.on_state.is_none());
+        if button.is_active() != on {
+            button.set_active(on);
+        }
+        return;
+    }
+    let Some(shown) = field.value.as_ref() else {
+        return;
+    };
+    if shown.obscured {
+        return;
+    }
+    let value = shown.text.as_str();
+    let written = if holds {
+        value
+    } else {
+        field.displayed.as_deref().unwrap_or(value)
+    };
+    match &placed.kind {
+        ControlKind::Entry {
+            multiline: false, ..
+        } => {
+            if let Some(entry) = placed.widget.downcast_ref::<gtk4::Entry>()
+                && entry.text() != written
+            {
+                // GTK selects an entry's whole text as it takes the keyboard; the characters that
+                // replace the displayed string keep that, and otherwise the caret is after them.
+                let whole = entry.selection_bounds().is_some_and(|(start, end)| {
+                    start == 0 && usize::try_from(end).ok() == Some(entry.text().chars().count())
+                });
+                entry.set_text(written);
+                if holds && whole {
+                    entry.select_region(0, -1);
+                } else if holds {
+                    entry.set_position(-1);
+                }
+            }
+        }
+        ControlKind::Entry {
+            multiline: true, ..
+        } => {
+            if let Some(scroller) = placed.widget.downcast_ref::<gtk4::ScrolledWindow>()
+                && let Some(view) = scroller.child().and_downcast::<gtk4::TextView>()
+            {
+                let buffer = view.buffer();
+                let (start, end) = buffer.bounds();
+                if buffer.text(&start, &end, false) != written {
+                    buffer.set_text(written);
+                }
+            }
+        }
+        // Table 233 bit 19 set: the text box half of `controls::editable_combo`, which is where a
+        // row picked out of the drop-down arrives — the list sends a position and the field
+        // resolves it to the string Table 234's `/Opt` entry displays, so the entry shows what the
+        // *field* holds rather than what this host guessed it would.
+        ControlKind::Combo { editable: true, .. } => {
+            if let Some(entry) = placed
+                .widget
+                .downcast_ref::<gtk4::Box>()
+                .and_then(WidgetExt::first_child)
+                .and_downcast::<gtk4::Entry>()
+                && entry.text() != value
+            {
+                entry.set_text(value);
+            }
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod deep_names;
 #[cfg(test)]

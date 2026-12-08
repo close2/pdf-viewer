@@ -14,13 +14,17 @@
 //! point after the batch's commands — which is when the in-process window asks them, after the
 //! pointer's command — and they are answered here for that point only, as the find bar's places
 //! are for its needle. Any other point is [`Answer::None`] until the next exchange.
+//!
+//! **The fields and the open popups are asked every exchange** (ADRs 5141, 5142), whole, as the
+//! in-process window asks its viewer on every refresh: what the controls over the page and
+//! §12.5.6.14's windows show is read from them.
 
 use std::borrow::Cow;
 
 use pdf_model::view::{FieldName, ShownValue};
 use pdf_syntax::ObjectId;
 use viewer_confined::{Confined, ConfinedError, Reply};
-use viewer_core::{Answer, Query, Selected};
+use viewer_core::{Answer, FormField, PopupWindow, Query, Selected};
 use viewer_host::answering::Answering;
 
 /// The answers that crossed with the last exchange.
@@ -36,6 +40,11 @@ pub(crate) struct Heard {
     focus: Option<(ObjectId, [f32; 8])>,
     /// The three positional questions, at the point the batch carried.
     pointed: Option<Pointed>,
+    /// [`Query::Fields`]: the form fields with a widget on the page shown, which the window's
+    /// controls are placed over (ADR 5141).
+    fields: Vec<FormField>,
+    /// [`Query::Popups`]: §12.5.6.14's windows open on the page shown (ADR 5142).
+    popups: Vec<PopupWindow>,
 }
 
 /// What the worker answered about one point of the viewport (ADR 5101).
@@ -109,12 +118,25 @@ impl Heard {
             _ => None,
         };
         let pointed = point.map(|at| Pointed::ask(confined, at)).transpose()?;
+        // Every exchange, as the in-process window asks its viewer on every refresh: a field's
+        // value, a widget's place and a window's opening are each a command's consequence, and the
+        // command may be any of them — a scroll moves widgets, a click opens a window.
+        let fields = match confined.query(Query::Fields)? {
+            Reply::Fields(fields) => fields,
+            _ => Vec::new(),
+        };
+        let popups = match confined.query(Query::Popups)? {
+            Reply::Popups(popups) => popups,
+            _ => Vec::new(),
+        };
         Ok(Self {
             selected,
             found,
             highlighted,
             focus,
             pointed,
+            fields,
+            popups,
         })
     }
 
@@ -172,6 +194,8 @@ impl Answering for Heard {
                 },
                 _ => Answer::None,
             },
+            Query::Fields => Answer::Fields(self.fields.clone()),
+            Query::Popups => Answer::Popups(self.popups.clone()),
             _ => Answer::None,
         }
     }
@@ -196,6 +220,8 @@ mod tests {
             highlighted: Vec::new(),
             focus: None,
             pointed: None,
+            fields: Vec::new(),
+            popups: Vec::new(),
         };
         let Answer::Selected(selected) = heard.query(Query::Selection) else {
             panic!("a held selection is answered");

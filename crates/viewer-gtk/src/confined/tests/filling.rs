@@ -1,0 +1,306 @@
+//! Form fields filled and §12.5.6.14's windows opened through the confined window, against the
+//! in-process viewer given the same commands (ADRs 5141, 5142).
+//!
+//! The comparison is 2612's (`super::pointer`): the in-process window asks its
+//! `viewer_core::Viewer`, the confined window asks what its courier heard, and both read the
+//! answers through the same `viewer-host` functions — [`viewer_host::form::fields`] and
+//! [`viewer_host::popup::open`]. The confined window's controls are driven as GTK drives them,
+//! through their own signals, so what reaches the worker is what a person's typing sends.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gtk4::prelude::*;
+use pdf_model::view::QualifiedName;
+use viewer_core::{Command, Committing, Edit, Entered, PointerAction, Query, Viewer};
+
+use super::pointer::{both_sides, hover, on_page_one, point};
+use super::{shown, turn_until, written};
+use crate::confined::{ConfinedWindow, Content};
+
+/// One page of 300 by 200 points holding three fields and a note: a text field `name` (`/V` Ada)
+/// over [160 140 280 180]; a check box `agree`, off, over [20 20 40 40], whose `/AP` names its on
+/// state `/Yes` (§12.7.5.2.3); a combo box `colour` (Table 233 bit 18) choosing among Red, Green and
+/// Blue, Red chosen, over [160 20 280 50]; and a §12.5.6.4 text annotation over [20 150 44 174]
+/// whose §12.5.6.14 popup, closed, is [60 60 150 130]. The `/DA` is §12.7.4.3's, for the values'
+/// appearances.
+fn a_form() -> Vec<u8> {
+    let content = "BT /F1 24 Tf 20 100 Td (Hello) Tj ET";
+    let mark = "0 g 3 3 14 14 re f";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [8 0 R 10 0 R 11 0 R] /DR << /Font \
+         << /F1 3 0 R >> >> /DA (/F1 12 Tf 0 g) >> >>"
+            .to_owned(),
+        "<< /Type /Pages /Count 1 /Kids [4 0 R] >>".to_owned(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 3 0 R \
+         >> >> /Contents 9 0 R /Annots [8 0 R 10 0 R 11 0 R 12 0 R 13 0 R] >>"
+            .to_owned(),
+        // Unused, so that the objects keep the numbers the dictionaries above name.
+        "<< >>".to_owned(),
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Length {} >>\nstream\n{mark}\n\
+             endstream",
+            mark.len().saturating_add(1)
+        ),
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Length 0 >>\nstream\n\nendstream"
+            .to_owned(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (Ada) /F 4 /DA (/F1 12 Tf 0 g) \
+         /Rect [160 140 280 180] /P 4 0 R >>"
+            .to_owned(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len().saturating_add(1)
+        ),
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /T (agree) /V /Off /AS /Off /F 4 /Rect [20 20 \
+         40 40] /AP << /N << /Yes 6 0 R /Off 7 0 R >> >> /P 4 0 R >>"
+            .to_owned(),
+        "<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 131072 /T (colour) /Opt [(Red) (Green) \
+         (Blue)] /V (Red) /F 4 /DA (/F1 12 Tf 0 g) /Rect [160 20 280 50] /P 4 0 R >>"
+            .to_owned(),
+        "<< /Type /Annot /Subtype /Text /Rect [20 150 44 174] /Contents (A note through the pipe) \
+         /T (Ada) /Popup 13 0 R /P 4 0 R >>"
+            .to_owned(),
+        "<< /Type /Annot /Subtype /Popup /Rect [60 60 150 130] /Parent 12 0 R /Open false >>"
+            .to_owned(),
+    ];
+    let mut out = b"%PDF-2.0\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(
+            format!("{} 0 obj\n{body}\nendobj\n", index.saturating_add(1)).as_bytes(),
+        );
+    }
+    let xref = out.len();
+    let size = objects.len().saturating_add(1);
+    out.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
+    for offset in offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+    );
+    out
+}
+
+/// The control the confined window placed for the field named `name`, as the widget it is.
+pub(super) fn control<W: IsA<gtk4::Widget>>(window: &Rc<RefCell<ConfinedWindow>>, name: &str) -> W {
+    turn_until(window, "placed the field's control", |window| {
+        window
+            .placed
+            .iter()
+            .any(|placed| placed.key.0 == QualifiedName::root(name))
+    });
+    let window = window.borrow();
+    let placed = window
+        .placed
+        .iter()
+        .find(|placed| placed.key.0 == QualifiedName::root(name))
+        .expect("the control was placed above");
+    placed
+        .widget
+        .clone()
+        .downcast::<W>()
+        .expect("the field's control is the widget the in-process window builds for its type")
+}
+
+/// The window's loop turned until the worker has answered everything sent.
+fn settled(window: &Rc<RefCell<ConfinedWindow>>) {
+    turn_until(window, "answered every batch", |window| {
+        window.held.is_empty() && window.worker.as_ref().is_some_and(|worker| !worker.busy)
+    });
+}
+
+/// The commands given to the in-process viewer, and its frame asked for, as the courier asks the
+/// worker's after every batch.
+fn give(viewer: &mut Viewer, commands: Vec<Command>) {
+    for command in commands {
+        let _ = viewer.handle(command).count();
+    }
+    let _ = viewer.query(Query::Frame);
+}
+
+/// The value the field named `name` holds, as `Query::Fields` answered it.
+fn value_of(fields: &[viewer_core::FormField], name: &str) -> Option<String> {
+    fields
+        .iter()
+        .find(|field| field.name.qualified == QualifiedName::root(name))
+        .and_then(|field| field.value.as_ref())
+        .map(|shown| shown.text.clone())
+}
+
+/// Page one's pixels as the window shows them.
+fn page_one(window: &ConfinedWindow) -> Option<Vec<u8>> {
+    window.slots.iter().find_map(|slot| match &slot.content {
+        Content::Pixels(raster, _) if slot.page == 0 => Some(raster.data.clone()),
+        _ => None,
+    })
+}
+
+/// **A value typed into the control is the worker's field value, as it is the in-process
+/// viewer's** (ADR 5141): the window places the in-process window's entry over `name`, showing
+/// the value the worker read; text set into it and Enter send `Edit::SetField` and
+/// `Command::CommitField` to the worker, the in-process viewer is given the same two commands, and
+/// both answer the same fields afterwards. The page the worker draws back shows the new
+/// appearance, the entry shows what the field took, and the window says once that the fill is
+/// not saved from it.
+#[gtk4::test]
+fn a_value_typed_through_the_worker_is_the_field_s_value_as_in_process() {
+    let path = written("typed", &a_form());
+    let (window, mut viewer) = both_sides(&path);
+    let entry = control::<gtk4::Entry>(&window, "name");
+    settled(&window);
+    assert_eq!(entry.text(), "Ada");
+    assert_eq!(
+        viewer_host::form::fields(&window.borrow().heard),
+        viewer_host::form::fields(&viewer)
+    );
+    let before = page_one(&window.borrow());
+    entry.set_text("Grace");
+    entry.emit_activate();
+    let name = QualifiedName::root("name");
+    give(
+        &mut viewer,
+        vec![
+            Command::Edit(Edit::SetField {
+                field: name.clone(),
+                value: Entered::Text("Grace".to_owned()),
+            }),
+            Command::CommitField {
+                field: name,
+                by: Committing::Enter,
+            },
+        ],
+    );
+    assert_eq!(
+        value_of(&viewer_host::form::fields(&viewer), "name").as_deref(),
+        Some("Grace")
+    );
+    turn_until(&window, "heard the field take the typed value", |window| {
+        value_of(&viewer_host::form::fields(&window.heard), "name").as_deref() == Some("Grace")
+    });
+    settled(&window);
+    assert_eq!(
+        viewer_host::form::fields(&window.borrow().heard),
+        viewer_host::form::fields(&viewer)
+    );
+    turn_until(&window, "showed the field's new appearance", |window| {
+        shown(window, 0) && page_one(window) != before
+    });
+    assert_eq!(entry.text(), "Grace");
+    assert!(
+        window.borrow().unsaved_said,
+        "the window says a fill is not saved from it"
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+/// **A check box ticked and a drop-down's option chosen are the same choices through the worker**
+/// (ADR 5141): each control's own signal sends what the in-process window's sends — the check
+/// box's §12.7.5.2.3 on state, through `viewer_host::toggling`, and the drop-down's position in
+/// Table 234's `/Opt` — and both viewers answer the same fields afterwards, which the controls show.
+#[gtk4::test]
+fn a_box_ticked_and_an_option_chosen_through_the_worker_are_as_in_process() {
+    let path = written("chosen", &a_form());
+    let (window, mut viewer) = both_sides(&path);
+    let check = control::<gtk4::CheckButton>(&window, "agree");
+    let drop = control::<gtk4::DropDown>(&window, "colour");
+    settled(&window);
+    assert!(!check.is_active());
+    assert_eq!(drop.selected(), 0);
+    check.set_active(true);
+    drop.set_selected(1);
+    let fields = viewer_host::form::fields(&viewer);
+    let agree = fields
+        .iter()
+        .find(|field| field.name.qualified == QualifiedName::root("agree"))
+        .expect("the in-process viewer names the check box");
+    let widget = &agree.widgets[0];
+    let viewer_host::form::Clicked::Toggles { entered, .. } = viewer_host::toggling(
+        &agree.name,
+        widget.annotation,
+        agree.read_only,
+        true,
+        false,
+        widget.on_state.as_deref(),
+    ) else {
+        panic!("a check box that is not read-only toggles");
+    };
+    give(
+        &mut viewer,
+        vec![
+            Command::Edit(Edit::SetField {
+                field: QualifiedName::root("agree"),
+                value: entered,
+            }),
+            Command::Edit(Edit::SetField {
+                field: QualifiedName::root("colour"),
+                value: Entered::Chosen(vec![1]),
+            }),
+        ],
+    );
+    assert_eq!(
+        value_of(&viewer_host::form::fields(&viewer), "colour").as_deref(),
+        Some("Green")
+    );
+    settled(&window);
+    assert_eq!(
+        viewer_host::form::fields(&window.borrow().heard),
+        viewer_host::form::fields(&viewer)
+    );
+    assert!(check.is_active());
+    assert_eq!(drop.selected(), 1);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// No window open.
+const NONE: [viewer_core::PopupWindow; 0] = [];
+
+/// The window's popup layer's children.
+fn popups_placed(window: &ConfinedWindow) -> usize {
+    std::iter::successors(window.popups.first_child(), WidgetExt::next_sibling).count()
+}
+
+/// A click — the pointer moved there, then a press and a release at that point — on both sides.
+fn click(window: &Rc<RefCell<ConfinedWindow>>, viewer: &mut Viewer, at: (f32, f32)) {
+    hover(window, viewer, at);
+    let _ = point(window, viewer, at, PointerAction::Pressed);
+    let _ = point(window, viewer, at, PointerAction::Released);
+    let _ = viewer.query(Query::Frame);
+}
+
+/// **A note's popup opens and closes through the worker as in process** (ADR 5142): a click on
+/// the §12.5.6.4 text annotation reaches the worker's viewer as `Command::Pointer`, which opens
+/// §12.5.6.14's window (§12.5.1's "opening a popup window displaying a text note"); both viewers
+/// then answer the same open window, the confined window puts it in its popup layer, and a second
+/// click closes it on both sides.
+#[gtk4::test]
+fn a_note_s_popup_opens_and_closes_through_the_worker_as_in_process() {
+    let path = written("popup", &a_form());
+    let (window, mut viewer) = both_sides(&path);
+    settled(&window);
+    assert_eq!(viewer_host::popup::open(&viewer), NONE);
+    assert_eq!(viewer_host::popup::open(&window.borrow().heard), NONE);
+    // Near the `/Rect`'s top-left corner: a text annotation "shall behave as if the NoZoom and
+    // NoRotate annotation flags ... were always set" (§12.5.6.4), so its icon keeps its size as
+    // the page is magnified and the `/Rect`'s middle at this magnification is off it.
+    let on_the_note = on_page_one(&viewer, (22.0, 172.0));
+    click(&window, &mut viewer, on_the_note);
+    let opened = viewer_host::popup::open(&viewer);
+    assert_eq!(opened.len(), 1, "a click on the note opens its window");
+    turn_until(&window, "showed the note's window", |window| {
+        popups_placed(window) == 1
+    });
+    settled(&window);
+    assert_eq!(viewer_host::popup::open(&window.borrow().heard), opened);
+    assert_eq!(popups_placed(&window.borrow()), 1);
+    click(&window, &mut viewer, on_the_note);
+    assert_eq!(viewer_host::popup::open(&viewer), NONE);
+    turn_until(&window, "closed the note's window", |window| {
+        popups_placed(window) == 0
+    });
+    settled(&window);
+    assert_eq!(viewer_host::popup::open(&window.borrow().heard), NONE);
+    let _ = std::fs::remove_file(&path);
+}

@@ -105,6 +105,7 @@ mod typing_tests;
 mod window;
 
 use notes::{NoteEditor, PlacedPopup};
+pub(crate) use notes::{keys_held, popup_widget};
 /// The registered application the confined window's tests open it on, as this window's do.
 #[cfg(test)]
 pub(crate) use test_application::registered as test_application_registered;

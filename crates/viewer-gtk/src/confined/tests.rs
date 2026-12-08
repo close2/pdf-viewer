@@ -29,6 +29,9 @@ mod pointer;
 /// The password and the fragment the window opens with (ADR 5103).
 mod opening;
 
+/// Fields filled and popups opened, against the in-process viewer (ADRs 5141, 5142).
+mod filling;
+
 /// The window's loop, turned until `done` holds or two minutes pass.
 fn turn_until(
     window: &Rc<RefCell<ConfinedWindow>>,

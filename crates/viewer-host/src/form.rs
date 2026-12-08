@@ -591,6 +591,20 @@ pub fn field_at(viewer: &dyn Answering, at: (f32, f32)) -> Option<FieldName> {
     }
 }
 
+/// The form fields with a widget on the page being shown, asked of the viewer wherever it lives:
+/// [`viewer_core::Query::Fields`], or none where the viewer has no document.
+///
+/// What both GTK windows place their controls over (ADR 5141): the in-process window asks its
+/// viewer on every refresh, and the confined window asks the answers its courier brought back with
+/// the frame, so a field's value, flags and widgets are read in one place either side of the pipe.
+#[must_use]
+pub fn fields(viewer: &dyn Answering) -> Vec<viewer_core::FormField> {
+    match viewer.query(Query::Fields) {
+        Answer::Fields(fields) => fields,
+        _ => Vec::new(),
+    }
+}
+
 /// What a click at a point of the page's viewport comes to, asked of the viewer.
 ///
 /// **Two questions and not one**, for the reason `viewer-ui` has asked them in this order since

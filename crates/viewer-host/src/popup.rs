@@ -107,6 +107,17 @@ pub struct Window<'a> {
     pub rich: Option<&'a pdf_model::popup::RichNote>,
 }
 
+/// §12.5.6.14's windows open on the page being shown, asked of the viewer wherever it lives:
+/// [`viewer_core::Query::Popups`], in the `/Annots` array's order, or none where the viewer has no
+/// document. Both GTK windows place what this answers through [`windows`] (ADR 5142).
+#[must_use]
+pub fn open(viewer: &dyn crate::answering::Answering) -> Vec<PopupWindow> {
+    match viewer.query(viewer_core::Query::Popups) {
+        viewer_core::Answer::Popups(popups) => popups,
+        _ => Vec::new(),
+    }
+}
+
 /// Every window in an answer that has somewhere to go, in the order the page listed them.
 ///
 /// **A window with no area is left out**, and it is the one refusal here. Table 166 makes `/Rect`
