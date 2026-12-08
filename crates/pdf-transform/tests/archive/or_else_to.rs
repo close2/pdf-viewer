@@ -6,16 +6,13 @@
 //! section 5.1, `doc/rfc/0006` section 5.7); the second is PDF/A-2b, which the same page meets.
 
 use super::*;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
-/// A fresh directory for one test, named by process and counter.
-fn scratch() -> PathBuf {
-    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("or-else-to-{}-{serial}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("the temporary directory is writable");
-    dir
+/// A new directory for one test, which no other run's files are in and which is removed when the
+/// test ends.
+fn scratch() -> ScratchDir {
+    ScratchDir::new("or-else-to")
 }
 
 /// Runs the program in `dir`, answering the exit status and standard error.

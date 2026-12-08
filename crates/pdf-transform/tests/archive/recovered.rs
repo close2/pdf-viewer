@@ -1372,8 +1372,7 @@ fn t02_03_006_is_refused_by_name_with_exit_4_and_the_checker_s_sentence() {
         ),
         "{sentence}"
     );
-    let directory = std::env::temp_dir().join(format!("r-t02-03-006-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).expect("a scratch directory");
+    let directory = ScratchDir::new("r-t02-03-006");
     std::fs::write(directory.join("in.pdf"), &source).expect("the source is written");
     for profile in ["as-if-printed", "state-every-loss"] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_quorra-transform"))
@@ -1395,7 +1394,6 @@ fn t02_03_006_is_refused_by_name_with_exit_4_and_the_checker_s_sentence() {
         assert!(stderr.contains(&sentence), "{profile}: {stderr}");
         assert!(!directory.join("out.pdf").exists(), "{profile}");
     }
-    let _ = std::fs::remove_dir_all(&directory);
 }
 
 /// The conversion of `source` to `target` under the profile `text`, with the authorisations it

@@ -12,6 +12,12 @@
 //! face the viewer already draws, unmodified**, and state **the advances it is already laid out
 //! at** as `/Widths`, so a reader draws the same outlines at the same positions.
 //!
+//! The save's construction, [`for_an_unembedded_font`], takes the same face to two more shapes
+//! the viewer draws from it: a simple font outside the fourteen that the file states with no
+//! descriptor, and one whose descriptor names no program, which keeps its own descriptor and
+//! widths (ADR 5149). Where the file's widths are not the face's, the face is not embedded:
+//! that would need the program or the layout changed, which `doc/questions/Q2116` asks.
+//!
 //! This is `pdf-font`'s because every input is: the face, the code table it is reached by, the
 //! advances and the glyph names are what this crate reads a font dictionary into, and the writers
 //! above it number the objects and judge what a conversion may lose (ADR 5117).
@@ -27,8 +33,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pdf_syntax::Document;
 use pdf_syntax::object::{Dictionary, Name, Object, ObjectId};
+use pdf_syntax::serialize::{Assembly, Form, Options, serialize};
+use pdf_syntax::{Document, Limits, Version};
 use skrifa::MetadataProvider as _;
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
@@ -41,14 +48,14 @@ use crate::standard::ShippedFace;
 use crate::substitute::{Family, Format, Request};
 use crate::{Code, LoadedFont};
 
-/// What a standard font's dictionary is given so that the shipped face is its program.
+/// What an unembedded simple font's dictionary is given so that the shipped face is its program.
 ///
 /// The writer numbers three objects from it: the program stream (under [`Self::key`], with
 /// [`Self::stream_subtype`] and Table 125's `/Length1` where [`Self::length1`] asks), the
 /// descriptor naming it, and the font dictionary — the file's own entries with [`Self::entries`]
 /// written over them and `/FontDescriptor` naming the descriptor.
 #[derive(Debug, Clone)]
-pub struct StandardProgram {
+pub struct ShippedProgram {
     /// The face's bytes, compiled into this binary and embedded unmodified.
     pub program: &'static [u8],
     /// The face, described for a person; one document shares one program stream per face.
@@ -59,21 +66,23 @@ pub struct StandardProgram {
     pub stream_subtype: Option<&'static str>,
     /// Whether the stream owes Table 125's `/Length1`, which a `/FontFile2` does.
     pub length1: bool,
-    /// The descriptor, naming no program yet: the writer adds [`Self::key`].
+    /// The descriptor, naming no program yet: the writer adds [`Self::key`]. Measured off the face
+    /// where the file wrote none; the file's own, restated, where it wrote one.
     pub descriptor: Dictionary,
     /// What the font dictionary gains or restates besides `/FontDescriptor`: `/Subtype` where the
-    /// kind changes, `/Encoding` where it is restated, and `/FirstChar`, `/LastChar`, `/Widths`.
+    /// kind changes, `/Encoding` where it is restated, and `/FirstChar`, `/LastChar`, `/Widths`
+    /// where the file stated none.
     pub entries: Dictionary,
 }
 
 /// Why a font is not given the shipped face as its program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum NotEmbedded {
-    /// The font is not a `Type1` dictionary naming one of §9.6.2.2's fourteen with neither a
-    /// descriptor nor `/Widths`: the file stated its own layout or description, which the
-    /// archive's fuller construction reads and this one does not.
-    #[error("the font is not one of the standard 14 stated by name alone")]
-    NotStandardByName,
+    /// The font is not a `Type1`, `MMType1` or `TrueType` dictionary — the simple fonts §9.6
+    /// describes a program for — with a `/BaseFont` name and no program: a composite font, a
+    /// Type 3 font, or one already embedded.
+    #[error("the font is not an unembedded simple font with a BaseFont name")]
+    NotAnUnembeddedSimpleFont,
     /// No shipped face covers the font, or the font could not be read.
     #[error("no face this program ships draws the font")]
     NoShippedFace,
@@ -84,52 +93,79 @@ pub enum NotEmbedded {
     /// A code the content shows reaches no glyph of the shipped face.
     #[error("a shown code reaches no glyph of the shipped face")]
     ShownCodeNotDrawn,
-    /// The face's advance for a shown code is not the width the text is laid out by.
+    /// The width a shown code is laid out by is not the face's advance for it, or the viewer
+    /// fits the face to the file's widths: embedding the face unmodified would make the
+    /// dictionary and the program disagree (`doc/questions/Q2116`).
     #[error("the shipped face's advance for a shown code is not the width it is laid out by")]
     WidthsNotTheFaces,
     /// The face's program could not be measured for the descriptor, or is of a format no row of
     /// Table 124 opens under the dictionary this would write.
     #[error("the shipped face could not be described for embedding")]
     NotDescribed,
+    /// The font as it would be written, read back by this crate's own reader, does not draw a
+    /// shown code with the glyph and advance the viewer drew it with.
+    #[error("the embedded font would not draw what the viewer drew")]
+    DrawnDifferently,
 }
 
-/// The shipped face as the program of the standard font `dict`, for content showing the
+/// The shipped face as the program of the unembedded simple font `dict`, for content showing the
 /// single-byte codes `shown`.
 ///
-/// The face is the one the viewer draws the font from, refused where the viewer draws another
-/// ([`LoadedFont::substitute_program`]); every shown code must reach a glyph of it, whose advance
-/// agrees with the width the code is laid out at — ISO 14289-1 section 7.21.5 and ISO 19005-2
-/// section 6.2.11.5 want the dictionary and the program consistent, and the face's licence
-/// reserves its name for an unmodified program, so neither is restated.
+/// Three shapes of font take it, each drawn today from the face this program ships:
+///
+/// - **one of §9.6.2.2's fourteen stated by name alone**, which Table 109 lets leave out
+///   `/FirstChar`, `/LastChar`, `/Widths` and `/FontDescriptor`;
+/// - **any other simple font the file states without a descriptor**, which Table 109 required to
+///   have one — given a descriptor measured off the face, and the widths the text is laid out at
+///   where the file stated none;
+/// - **a font the file describes without a program** (§9.8.1's descriptor naming none of Table
+///   124's keys) — given the face under its own descriptor, its `/Widths` kept, as the archive's
+///   ADR 2147 does.
+///
+/// In every shape the face is the one the viewer draws the font from, refused where the viewer
+/// draws another ([`LoadedFont::substitute_program`]) or fits the face to the file's widths
+/// ([`LoadedFont::stretch`]); every shown code must reach a glyph of it, whose advance agrees with
+/// the width the code is laid out at — ISO 14289-1 section 7.21.5 and ISO 19005-2 section
+/// 6.2.11.5 want the dictionary and the program consistent, and the face's licence reserves its
+/// name for an unmodified program, so neither is restated. The font as it would be written is
+/// then read back by [`LoadedFont`] and held to the viewer's drawing, code by code: the same
+/// glyph of the same program at the same advance, and no substitute.
 ///
 /// # Errors
 ///
 /// [`NotEmbedded`], naming which of the conditions above failed.
-pub fn for_a_standard_font(
+pub fn for_an_unembedded_font(
     document: &Document,
     dict: &Dictionary,
     name: &str,
     shown: &BTreeSet<u8>,
-) -> Result<StandardProgram, NotEmbedded> {
-    let subtype = document.get_key(dict, "Subtype");
-    let base_font = document.get_key(dict, "BaseFont");
-    let requested = base_font
+) -> Result<ShippedProgram, NotEmbedded> {
+    let stated_kind = document
+        .get_key(dict, "Subtype")
         .as_name()
-        // not a repair: a /BaseFont that is not UTF-8 is no standard name, and the font is refused.
-        .and_then(|name| std::str::from_utf8(name.as_bytes()).ok())
-        .filter(|name| crate::standard::is_standard_name(name))
-        .ok_or(NotEmbedded::NotStandardByName)?;
-    if subtype.as_name().map(Name::as_bytes) != Some(&b"Type1"[..])
-        || !document.get_key(dict, "FontDescriptor").is_null()
-        || !document.get_key(dict, "Widths").is_null()
-    {
-        return Err(NotEmbedded::NotStandardByName);
-    }
+        .map(|kind| kind.as_bytes().to_vec())
+        .filter(|kind| matches!(kind.as_slice(), b"Type1" | b"MMType1" | b"TrueType"))
+        .ok_or(NotEmbedded::NotAnUnembeddedSimpleFont)?;
+    let base_font = document
+        .get_key(dict, "BaseFont")
+        .as_name()
+        .map(|name| name.as_bytes().to_vec())
+        .ok_or(NotEmbedded::NotAnUnembeddedSimpleFont)?;
+    let described = match crate::shown::embedding(document, dict) {
+        crate::shown::Embedding::NoDescriptor => false,
+        crate::shown::Embedding::NoProgram => true,
+        _ => return Err(NotEmbedded::NotAnUnembeddedSimpleFont),
+    };
     let face = crate::standard::shipped_face(document, dict, name)
         .map_err(|_| NotEmbedded::NoShippedFace)?;
     let source = LoadedFont::load(document, dict, name).map_err(|_| NotEmbedded::NoShippedFace)?;
     if source.substitute_program() != Some(face.program) {
         return Err(NotEmbedded::AnotherFaceIsDrawn);
+    }
+    // A face fitted to the file's widths is drawn narrower or wider than its program; the
+    // program embedded unmodified would not be (the archive names that loss, ADR 2262).
+    if source.stretch().to_bits() != 1.0_f32.to_bits() {
+        return Err(NotEmbedded::WidthsNotTheFaces);
     }
     for &byte in shown {
         let code = Code::single_byte(byte);
@@ -144,7 +180,11 @@ pub fn for_a_standard_font(
         }
     }
     let symbolic = matches!(face.request.family, Family::Symbol | Family::ZapfDingbats);
-    // Table 124's rows for the two formats the fourteen ship in: a bare Compact Font Format
+    // A dictionary that is not `Type1`, given a Compact Font Format face with no encoding of its
+    // own, would take the program's built-in table once embedded (§9.6.5.1) and lose the names
+    // the viewer drew by, so they are stated (ADR 2147).
+    let loses_names = stated_kind != b"Type1" && document.get_key(dict, "Encoding").is_null();
+    // Table 124's rows for the two formats the faces ship in: a bare Compact Font Format
     // program is "/FontFile3 ... Type1C" under a `Type1` dictionary, and a `glyf` sfnt is
     // `/FontFile2` under a `TrueType` one.
     let (kind, key, stream_subtype, encoding) = match face.format {
@@ -152,7 +192,7 @@ pub fn for_a_standard_font(
             "Type1",
             "FontFile3",
             Some("Type1C"),
-            symbolic.then(|| restated_encoding(&source, None, &BTreeMap::new())),
+            (symbolic || loses_names).then(|| restated_encoding(&source, None, &BTreeMap::new())),
         ),
         Format::Sfnt
             if crate::embedding::sfnt_tables(face.program)
@@ -167,10 +207,15 @@ pub fn for_a_standard_font(
         }
         _ => return Err(NotEmbedded::NotDescribed),
     };
-    let measured = Measured::of(&face).ok_or(NotEmbedded::NotDescribed)?;
-    let descriptor = measured.descriptor(requested.as_bytes(), face.request, None);
+    let descriptor = if described {
+        held_descriptor(document, dict, kind)
+    } else {
+        Measured::of(&face)
+            .ok_or(NotEmbedded::NotDescribed)?
+            .descriptor(&base_font, face.request, None)
+    };
     let mut entries = Dictionary::new();
-    if kind != "Type1" {
+    if kind.as_bytes() != stated_kind.as_slice() {
         entries.insert(
             Name::new(&b"Subtype"[..]),
             Object::Name(Name::new(kind.as_bytes())),
@@ -179,8 +224,12 @@ pub fn for_a_standard_font(
     if let Some(encoding) = encoding {
         entries.insert(Name::new(&b"Encoding"[..]), Object::Dictionary(encoding));
     }
-    state_widths(&mut entries, &|code| source.advance(code));
-    Ok(StandardProgram {
+    // Table 109 makes the three present or absent together; a file that stated them laid its
+    // text out by them, and they stay.
+    if document.get_key(dict, "Widths").is_null() {
+        state_widths(&mut entries, &|code| source.advance(code));
+    }
+    let program = ShippedProgram {
         program: face.program,
         face: face.describe(),
         key,
@@ -188,7 +237,187 @@ pub fn for_a_standard_font(
         length1: key == "FontFile2",
         descriptor,
         entries,
-    })
+    };
+    let written = loaded_as_written(document, dict, name, &program)?;
+    if !drawn_alike(&source, &written, shown) {
+        return Err(NotEmbedded::DrawnDifferently);
+    }
+    Ok(program)
+}
+
+/// The file's own descriptor, as the copy the face is embedded into: its references resolved,
+/// the keys that name or describe another program taken out (Table 124's three, and `/CharSet`
+/// and `/CIDSet`, which list a program's glyphs), and — under a `TrueType` dictionary — the
+/// `/Flags` of the non-symbolic font its restated encoding makes it.
+///
+/// **Why non-symbolic**: §9.6.5.4 builds the code-to-name route a TrueType font reaches its
+/// glyphs by only where the encoding is one of the two named ones or the Nonsymbolic flag is set,
+/// and [`truetype_encoding`] states one built on `WinAnsiEncoding` over a face whose every glyph
+/// it reaches is in Annex D.2's Latin set; Table 121 requires exactly one of the two flags. So
+/// Symbolic (bit 3) is cleared and Nonsymbolic (bit 6) set, every other bit the file's — the
+/// archive's reading (ADR 2278), and the read-back proof holds the result to the viewer's drawing.
+fn held_descriptor(document: &Document, dict: &Dictionary, kind: &str) -> Dictionary {
+    const SYMBOLIC: i64 = 1 << 2;
+    const NONSYMBOLIC: i64 = 1 << 5;
+    let stated = document.get_key(dict, "FontDescriptor");
+    let Object::Dictionary(mut descriptor) = resolved(document, &stated, 4) else {
+        return Dictionary::new();
+    };
+    for key in ["FontFile", "FontFile2", "FontFile3", "CharSet", "CIDSet"] {
+        descriptor.remove(key);
+    }
+    if kind == "TrueType" {
+        let flags = descriptor
+            .get("Flags")
+            .and_then(Object::as_integer)
+            // not a repair: Table 121's flags are bits, and an absent `/Flags` sets none; the
+            // restatement then sets only the Nonsymbolic bit its encoding makes true.
+            .unwrap_or(0);
+        descriptor.insert(
+            Name::new(&b"Flags"[..]),
+            Object::Integer((flags & !SYMBOLIC) | NONSYMBOLIC),
+        );
+    }
+    descriptor
+}
+
+/// `value` with its references followed into a copy, `depth` levels deep.
+///
+/// Deep enough for what a font dictionary holds — an encoding dictionary whose `/Differences` is
+/// itself an object, a `/Widths` array of indirect numbers — and bounded, because a reference
+/// cycle is a malformed file and not a reason to recurse forever. A stream is left out: the only
+/// one a simple font dictionary or its descriptor names that selects a glyph is the program,
+/// which the caller writes itself.
+fn resolved(document: &Document, value: &Object, depth: u8) -> Object {
+    let Some(deeper) = depth.checked_sub(1) else {
+        return Object::Null;
+    };
+    match document.resolve(value) {
+        Object::Array(items) => Object::Array(
+            items
+                .iter()
+                .map(|item| resolved(document, item, deeper))
+                .collect(),
+        ),
+        Object::Dictionary(dict) => {
+            let mut out = Dictionary::new();
+            for (key, item) in dict.iter() {
+                out.insert(key.clone(), resolved(document, item, deeper));
+            }
+            Object::Dictionary(out)
+        }
+        Object::Stream(_) | Object::Reference(_) => Object::Null,
+        other => other,
+    }
+}
+
+/// The font `program` describes, written with its program into a file of its own and read back
+/// by [`LoadedFont`] — the reader every viewer of this program draws it with.
+///
+/// # Errors
+///
+/// [`NotEmbedded::DrawnDifferently`] where the file cannot be written or read back: a font this
+/// cannot hold to the drawing is not one it may write.
+fn loaded_as_written(
+    document: &Document,
+    dict: &Dictionary,
+    name: &str,
+    program: &ShippedProgram,
+) -> Result<LoadedFont, NotEmbedded> {
+    // Every step's own error is the one refusal: the font could not be held to the drawing.
+    fn unheld<E>(_: E) -> NotEmbedded {
+        NotEmbedded::DrawnDifferently
+    }
+    let mut assembly = Assembly::new(Vec::new());
+    let mut stream = Dictionary::new();
+    if let Some(subtype) = program.stream_subtype {
+        stream.insert(
+            Name::new(&b"Subtype"[..]),
+            Object::Name(Name::new(subtype.as_bytes())),
+        );
+    }
+    if program.length1 {
+        stream.insert(
+            Name::new(&b"Length1"[..]),
+            Object::Integer(i64::try_from(program.program.len()).map_err(unheld)?),
+        );
+    }
+    let program_at = assembly
+        .add(Object::Stream(std::sync::Arc::new(pdf_syntax::Stream {
+            dict: stream,
+            data: program.program.to_vec().into(),
+            decryption_failed: false,
+        })))
+        .map_err(unheld)?;
+    let mut descriptor = program.descriptor.clone();
+    descriptor.insert(
+        Name::new(program.key.as_bytes()),
+        Object::Reference(program_at),
+    );
+    let descriptor_at = assembly
+        .add(Object::Dictionary(descriptor))
+        .map_err(unheld)?;
+    let mut font = Dictionary::new();
+    for (key, value) in dict.iter() {
+        // `/ToUnicode` selects no glyph, and the descriptor is the one written above.
+        if !matches!(key.as_bytes(), b"ToUnicode" | b"FontDescriptor") {
+            font.insert(key.clone(), resolved(document, value, 4));
+        }
+    }
+    for (key, value) in program.entries.iter() {
+        font.insert(key.clone(), value.clone());
+    }
+    font.insert(
+        Name::new(&b"FontDescriptor"[..]),
+        Object::Reference(descriptor_at),
+    );
+    let font_at = assembly.add(Object::Dictionary(font)).map_err(unheld)?;
+    let mut pages = Dictionary::new();
+    pages.insert(
+        Name::new(&b"Type"[..]),
+        Object::Name(Name::new(&b"Pages"[..])),
+    );
+    pages.insert(Name::new(&b"Kids"[..]), Object::Array(Vec::new().into()));
+    pages.insert(Name::new(&b"Count"[..]), Object::Integer(0));
+    let pages_at = assembly.add(Object::Dictionary(pages)).map_err(unheld)?;
+    let mut catalog = Dictionary::new();
+    catalog.insert(
+        Name::new(&b"Type"[..]),
+        Object::Name(Name::new(&b"Catalog"[..])),
+    );
+    catalog.insert(Name::new(&b"Pages"[..]), Object::Reference(pages_at));
+    let root = assembly.add(Object::Dictionary(catalog)).map_err(unheld)?;
+    assembly.set_root(root);
+    let mut bytes = Vec::new();
+    serialize(
+        &assembly,
+        Version { major: 1, minor: 7 },
+        Options::new(Form::Table),
+        &mut bytes,
+    )
+    .map_err(unheld)?;
+    let written = Document::open_with_limits(bytes, Limits::DEFAULT).map_err(unheld)?;
+    let font = written
+        .get(font_at)
+        .as_dict()
+        .cloned()
+        .ok_or(NotEmbedded::DrawnDifferently)?;
+    LoadedFont::load(&written, &font, name).map_err(unheld)
+}
+
+/// Whether `written` draws every shown code as the viewer draws `source`: from its own program,
+/// at no horizontal scale, and code by code the same glyph — the embedded program being the very
+/// face the source is drawn from, a glyph index names the same outline in both — at the same
+/// advance, bit for bit, since each is one reading of one statement and any difference is a
+/// difference in what is drawn.
+fn drawn_alike(source: &LoadedFont, written: &LoadedFont, shown: &BTreeSet<u8>) -> bool {
+    written.substitute_program().is_none()
+        && written.stretch().to_bits() == 1.0_f32.to_bits()
+        && shown.iter().all(|&byte| {
+            let code = Code::single_byte(byte);
+            written.glyph_index(code) == source.glyph_index(code)
+                && written.advance(code).to_bits() == source.advance(code).to_bits()
+        })
 }
 
 /// Whether a stated width and a program's advance, in ems, are consistent: no more than one
@@ -749,7 +978,7 @@ mod tests {
 
     use pdf_syntax::object::Object;
 
-    use super::{NotEmbedded, for_a_standard_font};
+    use super::{NotEmbedded, for_an_unembedded_font};
     use crate::fixture::font_dictionary;
 
     /// Table 124's two rows for the shapes the fourteen ship in: Helvetica's `glyf` face under a
@@ -760,7 +989,7 @@ mod tests {
     fn each_shape_of_the_fourteen_takes_its_table_124_row() {
         let shown: BTreeSet<u8> = b"Ab".iter().copied().collect();
         let (document, dict) = font_dictionary("/BaseFont /Helvetica");
-        let sans = for_a_standard_font(&document, &dict, "F1", &shown).expect("Helvetica");
+        let sans = for_an_unembedded_font(&document, &dict, "F1", &shown).expect("Helvetica");
         assert_eq!(
             (sans.key, sans.stream_subtype, sans.length1),
             ("FontFile2", None, true)
@@ -782,7 +1011,7 @@ mod tests {
         assert_eq!(widths.get(a).and_then(Object::as_integer), Some(667));
 
         let (document, dict) = font_dictionary("/BaseFont /Times-Roman");
-        let serif = for_a_standard_font(&document, &dict, "F1", &shown).expect("Times");
+        let serif = for_an_unembedded_font(&document, &dict, "F1", &shown).expect("Times");
         assert_eq!(
             (serif.key, serif.stream_subtype, serif.length1),
             ("FontFile3", Some("Type1C"), false)
@@ -793,22 +1022,70 @@ mod tests {
         );
     }
 
-    /// A font that is not one of the fourteen named alone is the archive's fuller construction's
-    /// or nobody's: a name §9.6.2.2 does not list, or a standard name whose file states its own
-    /// widths, is refused by name.
+    /// A simple font outside the fourteen, stated with no descriptor, is drawn from the shipped
+    /// face as one of the fourteen is, and takes the same construction: a descriptor measured off
+    /// the face under the file's own `/BaseFont`, and the widths it is laid out at.
     #[test]
-    fn a_font_not_stated_by_a_standard_name_alone_is_refused() {
+    fn a_font_outside_the_fourteen_stated_by_name_alone_is_given_the_face_it_is_drawn_from() {
         let shown = BTreeSet::from(*b"A");
-        for entries in [
-            "/BaseFont /Arial",
-            "/BaseFont /Helvetica /FirstChar 65 /LastChar 65 /Widths [600]",
-        ] {
-            let (document, dict) = font_dictionary(entries);
-            assert_eq!(
-                for_a_standard_font(&document, &dict, "F1", &shown).err(),
-                Some(NotEmbedded::NotStandardByName),
-                "{entries}"
-            );
-        }
+        let (document, dict) = font_dictionary("/BaseFont /Arial");
+        let arial = for_an_unembedded_font(&document, &dict, "F1", &shown).expect("Arial");
+        assert_eq!((arial.key, arial.length1), ("FontFile2", true));
+        assert_eq!(
+            arial
+                .descriptor
+                .get("FontName")
+                .and_then(Object::as_name)
+                .map(pdf_syntax::Name::as_bytes),
+            Some(&b"Arial"[..]),
+            "Table 120: the descriptor's FontName is the dictionary's BaseFont"
+        );
+        assert!(arial.entries.get("Widths").is_some(), "Table 109's widths");
+    }
+
+    /// A font whose descriptor names no program keeps that descriptor — Table 124's key is all
+    /// it gains — and the widths it stated, where they are the face's own advances.
+    #[test]
+    fn a_described_font_whose_widths_are_the_faces_keeps_its_descriptor_and_widths() {
+        let shown = BTreeSet::from(*b"A");
+        let (document, dict) = font_dictionary(
+            "/BaseFont /Arial /FirstChar 65 /LastChar 65 /Widths [667] /Encoding \
+             /WinAnsiEncoding /FontDescriptor << /Type /FontDescriptor /FontName /Arial /Flags 32 \
+             /FontBBox [-665 -325 2000 1006] /ItalicAngle 0 /Ascent 905 /Descent -212 \
+             /CapHeight 716 /StemV 80 /CharSet (/A) >>",
+        );
+        let arial = for_an_unembedded_font(&document, &dict, "F1", &shown).expect("Arial");
+        assert!(
+            arial.entries.get("Widths").is_none(),
+            "the file's widths stay"
+        );
+        assert_eq!(
+            arial
+                .descriptor
+                .get("CapHeight")
+                .and_then(Object::as_integer),
+            Some(716),
+            "the file's own descriptor"
+        );
+        assert!(
+            arial.descriptor.get("CharSet").is_none(),
+            "a glyph list of another program is not carried"
+        );
+    }
+
+    /// A described font whose widths are not the face's own, which the viewer draws fitted to
+    /// them, is refused by name: the unmodified face would disagree with the widths.
+    #[test]
+    fn a_font_whose_widths_are_not_the_faces_is_refused() {
+        let shown = BTreeSet::from(*b"A");
+        let (document, dict) = font_dictionary(
+            "/BaseFont /Arial /FirstChar 65 /LastChar 65 /Widths [500] /FontDescriptor << \
+             /Type /FontDescriptor /FontName /Arial /Flags 32 /FontBBox [-665 -325 2000 1006] \
+             /ItalicAngle 0 /Ascent 905 /Descent -212 /CapHeight 716 /StemV 80 >>",
+        );
+        assert_eq!(
+            for_an_unembedded_font(&document, &dict, "F1", &shown).err(),
+            Some(NotEmbedded::WidthsNotTheFaces)
+        );
     }
 }

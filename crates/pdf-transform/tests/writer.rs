@@ -129,8 +129,7 @@ fn a_file_is_attached_by_an_update_the_source_stays_under_and_this_reader_reads_
     let again = attach(&source, payload, "notes.txt", Some("a note"), None).expect("attached");
     assert_eq!(updated, again);
 
-    let dir = std::env::temp_dir().join(format!("pdf-transform-writer-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("writable");
+    let dir = support::scratch_dir::ScratchDir::new("pdf-transform-writer");
     let path = dir.join("attached.pdf");
     std::fs::write(&path, &updated).expect("written");
     match qpdf_accepts(&path) {
@@ -217,9 +216,7 @@ fn attaching_into_an_existing_tree_keeps_its_files_and_the_clauses_order() {
         other => panic!("a name the tree holds is refused: {other:?}"),
     }
 
-    let dir =
-        std::env::temp_dir().join(format!("pdf-transform-writer-{}-tree", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("writable");
+    let dir = support::scratch_dir::ScratchDir::new("pdf-transform-writer-tree");
     let path = dir.join("twice.pdf");
     std::fs::write(&path, &twice).expect("written");
     if let Some(accepted) = qpdf_accepts(&path) {
@@ -538,9 +535,7 @@ fn a_file_attached_to_a_page_is_listed_there_and_its_icon_is_drawn_inside_its_re
     assert!(inside > 0);
     assert_eq!(outside, 0, "nothing outside /Rect changed");
 
-    let dir =
-        std::env::temp_dir().join(format!("pdf-transform-writer-{}-page", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("writable");
+    let dir = support::scratch_dir::ScratchDir::new("pdf-transform-writer-page");
     let path = dir.join("on-page.pdf");
     std::fs::write(&path, &updated).expect("written");
     if let Some(accepted) = qpdf_accepts(&path) {
@@ -695,11 +690,7 @@ fn a_file_removed_is_gone_from_the_tree_and_its_objects_are_marked_free_in_place
         other => panic!("a name the tree no longer holds is refused: {other:?}"),
     }
 
-    let dir = std::env::temp_dir().join(format!(
-        "pdf-transform-writer-{}-removed",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).expect("writable");
+    let dir = support::scratch_dir::ScratchDir::new("pdf-transform-writer-removed");
     let path = dir.join("removed.pdf");
     std::fs::write(&path, &removed).expect("written");
     if let Some(accepted) = qpdf_accepts(&path) {
@@ -710,8 +701,7 @@ fn a_file_removed_is_gone_from_the_tree_and_its_objects_are_marked_free_in_place
 /// Through the program: the flags, the exit status, and the listing of the output.
 #[test]
 fn the_program_attaches_and_lists_it_back() {
-    let dir = std::env::temp_dir().join(format!("pdf-transform-writer-{}-cli", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("writable");
+    let dir = support::scratch_dir::ScratchDir::new("pdf-transform-writer-cli");
     std::fs::write(dir.join("report.csv"), "a,b\n1,2\n").expect("written");
     let source = committed("PDF20_AN001-BPC.pdf");
     let output = Command::new(env!("CARGO_BIN_EXE_quorra-transform"))
@@ -929,9 +919,7 @@ fn a_names_dictionary_that_is_indirect_is_the_object_rewritten_and_the_catalog_i
         [(1, "table.csv".to_owned())]
     );
 
-    let dir =
-        std::env::temp_dir().join(format!("pdf-transform-writer-{}-names", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("writable");
+    let dir = support::scratch_dir::ScratchDir::new("pdf-transform-writer-names");
     for (file, bytes) in [("attached.pdf", &updated), ("removed.pdf", &none_left)] {
         let path = dir.join(file);
         std::fs::write(&path, bytes).expect("written");

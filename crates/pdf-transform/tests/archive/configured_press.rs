@@ -352,10 +352,10 @@ fn run_in(at: &std::path::Path, arguments: &[&str]) -> (bool, String, String) {
 }
 
 /// A scratch directory holding `in.pdf` and `company/press.toml` naming `company/<press>`.
-fn a_company(name: &str, press: &str, bytes: &[u8]) -> Scratch {
-    let scratch = Scratch::make(name);
-    std::fs::write(scratch.0.join("in.pdf"), cmyk_without_an_intent()).expect("the source");
-    let company = scratch.0.join("company");
+fn a_company(name: &str, press: &str, bytes: &[u8]) -> ScratchDir {
+    let scratch = ScratchDir::new(&format!("quorra-remedy-{name}"));
+    std::fs::write(scratch.join("in.pdf"), cmyk_without_an_intent()).expect("the source");
+    let company = scratch.join("company");
     std::fs::create_dir_all(&company).expect("the company's directory");
     std::fs::write(
         company.join("press.toml"),
@@ -363,7 +363,7 @@ fn a_company(name: &str, press: &str, bytes: &[u8]) -> Scratch {
     )
     .expect("the configuration");
     std::fs::write(company.join(press), bytes).expect("the press");
-    std::fs::write(scratch.0.join("gracol.icc"), PRESS).expect("the flag's profile");
+    std::fs::write(scratch.join("gracol.icc"), PRESS).expect("the flag's profile");
     scratch
 }
 
@@ -372,7 +372,7 @@ fn the_command_line_reads_the_press_beside_its_configuration_and_the_flag_outran
     let scratch = a_company("press-beside", "inks.icc", INKS);
     // Run from the scratch directory, so `inks.icc` resolves only against the configuration's own.
     let (ok, said, warned) = run_in(
-        &scratch.0,
+        &scratch,
         &[
             "archive",
             "in.pdf",
@@ -393,11 +393,11 @@ fn the_command_line_reads_the_press_beside_its_configuration_and_the_flag_outran
         warned.contains("the press your configuration names"),
         "{said}\n{warned}"
     );
-    let output = std::fs::read(scratch.0.join("out.pdf")).expect("written");
+    let output = std::fs::read(scratch.join("out.pdf")).expect("written");
     assert_eq!(destination_profile(&output), INKS);
 
     let (ok, said, warned) = run_in(
-        &scratch.0,
+        &scratch,
         &[
             "archive",
             "in.pdf",
@@ -412,7 +412,7 @@ fn the_command_line_reads_the_press_beside_its_configuration_and_the_flag_outran
         ],
     );
     assert!(ok, "{said}\n{warned}");
-    let output = std::fs::read(scratch.0.join("flag.pdf")).expect("written");
+    let output = std::fs::read(scratch.join("flag.pdf")).expect("written");
     assert_eq!(destination_profile(&output), PRESS);
 }
 
@@ -420,7 +420,7 @@ fn the_command_line_reads_the_press_beside_its_configuration_and_the_flag_outran
 fn the_command_line_refuses_a_press_it_cannot_use_naming_the_file() {
     let scratch = a_company("press-refused", "srgb.icc", SRGB);
     let (ok, _, warned) = run_in(
-        &scratch.0,
+        &scratch,
         &[
             "archive",
             "in.pdf",
@@ -439,12 +439,12 @@ fn the_command_line_refuses_a_press_it_cannot_use_naming_the_file() {
         "{warned}"
     );
     std::fs::write(
-        scratch.0.join("company/press.toml"),
+        scratch.join("company/press.toml"),
         "[profile]\nbase = \"as-if-printed\"\npress = \"missing.icc\"\n",
     )
     .expect("the configuration");
     let (ok, _, warned) = run_in(
-        &scratch.0,
+        &scratch,
         &[
             "archive",
             "in.pdf",
@@ -461,5 +461,5 @@ fn the_command_line_refuses_a_press_it_cannot_use_naming_the_file() {
         warned.contains("[profile] press names company/missing.icc, which cannot be read"),
         "{warned}"
     );
-    assert!(!scratch.0.join("out.pdf").exists());
+    assert!(!scratch.join("out.pdf").exists());
 }

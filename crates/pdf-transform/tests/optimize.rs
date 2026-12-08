@@ -135,16 +135,10 @@ fn draw(bytes: &[u8], index: usize) -> Option<Vec<u8>> {
 
 /// `qpdf --check` on these bytes, where qpdf is installed: `Some(accepted)`.
 fn qpdf_accepts(bytes: &[u8]) -> Option<bool> {
-    let directory = std::env::temp_dir().join(format!(
-        "pdfv-optimize-{}-{}",
-        std::process::id(),
-        bytes.len()
-    ));
-    std::fs::create_dir_all(&directory).ok()?;
+    let directory = support::scratch_dir::ScratchDir::new("pdfv-optimize");
     let path = directory.join("out.pdf");
     std::fs::write(&path, bytes).ok()?;
     let output = Command::new("qpdf").arg("--check").arg(&path).output().ok();
-    let _ = std::fs::remove_dir_all(&directory);
     Some(output?.status.success())
 }
 

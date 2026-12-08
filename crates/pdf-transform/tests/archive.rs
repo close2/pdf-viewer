@@ -29,6 +29,10 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
+#[path = "../../../tools/conformance/test-support/scratch_dir.rs"]
+mod scratch_dir;
+use scratch_dir::ScratchDir;
+
 use pdf_archive::{Flavour, Level, Outcome, Target, Verdict};
 use pdf_syntax::object::ObjectId;
 use pdf_syntax::{Document, Limits};
@@ -8122,7 +8126,7 @@ fn the_command_line_program_reads_a_file_beside_the_document_and_refuses_everyth
     // what `doc/adr/1155`'s rule permits, and the second pass writes the file. The same run shows
     // the rule refusing a specification of more than one component, because both streams are in
     // one document and only one of them is resolvable.
-    let scratch = Scratch::make("external");
+    let scratch = ScratchDir::new("quorra-remedy-external");
     let outside = stream(
         "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << >> /F (logo.dat) \
          /Length 0",
@@ -8142,14 +8146,14 @@ fn the_command_line_program_reads_a_file_beside_the_document_and_refuses_everyth
         ..Conforming::default()
     }
     .build();
-    let at = scratch.0.join("in.pdf");
+    let at = scratch.join("in.pdf");
     std::fs::write(&at, &source).expect("the source");
     std::fs::write(
-        scratch.0.join("logo.dat"),
+        scratch.join("logo.dat"),
         b"% the file this stream pointed at\n",
     )
     .expect("the file the document names");
-    let out = scratch.0.join("out.pdf");
+    let out = scratch.join("out.pdf");
 
     let run = std::process::Command::new(env!("CARGO_BIN_EXE_quorra-transform"))
         .args([
@@ -8906,24 +8910,6 @@ fn an_embedded_file_the_target_does_not_admit_is_taken_out_of_the_document() {
     );
 }
 
-/// A directory this test owns, removed when the guard goes out of scope.
-struct Scratch(std::path::PathBuf);
-
-impl Scratch {
-    fn make(name: &str) -> Self {
-        let at = std::env::temp_dir().join(format!("quorra-remedy-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&at);
-        std::fs::create_dir_all(&at).expect("a scratch directory");
-        Self(at)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// A stand-in for a real converter, shipped by this test as a shell script.
 ///
 /// **Said plainly, because `CLAUDE.md` principle 1 asks it**: nothing on the machine this suite
@@ -9005,8 +8991,8 @@ fn a_configured_derive_asks_the_caller_for_the_tool_rather_than_running_it() {
     // `doc/questions/A54`: `apply` returns a request — the program, the args, the input, the
     // expected type and the bounds — and never spawns. So a first pass writes nothing and the
     // requirement is refused for that pass with the fifth kind of *no*.
-    let scratch = Scratch::make("asks");
-    let script = a_stand_in_converter(&scratch.0, b"unused");
+    let scratch = ScratchDir::new("quorra-remedy-asks");
+    let script = a_stand_in_converter(&scratch, b"unused");
     let site = "embedded-files/embedded-file-is-itself-pdfa-in-the-plain-profile";
     let target = Target::Four(Flavour::Plain);
     let plan = plan_from(&a_derive_configuration(site, &script), target);
@@ -9047,9 +9033,9 @@ fn a_configured_derive_runs_end_to_end_and_the_attachment_becomes_what_the_tool_
     // The whole of `doc/questions/A54` in one test: `apply` asks, the shared executor runs, the
     // second pass writes the file. `quorra-transform archive` does exactly this loop, which is why
     // the owner's "a normal user would expect it just to happen" is true of one command.
-    let scratch = Scratch::make("end-to-end");
+    let scratch = ScratchDir::new("quorra-remedy-end-to-end");
     let derived = Conforming::default().build();
-    let script = a_stand_in_converter(&scratch.0, &derived);
+    let script = a_stand_in_converter(&scratch, &derived);
     let site = "embedded-files/embedded-file-is-itself-pdfa-in-the-plain-profile";
     let target = Target::Four(Flavour::Plain);
     let mut plan = plan_from(&a_derive_configuration(site, &script), target);
@@ -9159,9 +9145,9 @@ fn a_replayed_tool_output_converts_to_the_same_bytes() {
     // 6.6.6 asks the recorded action for is the one input that is not data, so the plan states it
     // (ADR 2306); `the_same_input_twice_produces_identical_bytes` is where the flagless claim is
     // made over a document that records nothing.
-    let scratch = Scratch::make("replay");
+    let scratch = ScratchDir::new("quorra-remedy-replay");
     let derived = Conforming::default().build();
-    let script = a_stand_in_converter(&scratch.0, &derived);
+    let script = a_stand_in_converter(&scratch, &derived);
     let site = "embedded-files/embedded-file-is-itself-pdfa-in-the-plain-profile";
     let target = Target::Four(Flavour::Plain);
     let mut plan = plan_from(&a_derive_configuration(site, &script), target);
@@ -9422,19 +9408,19 @@ fn one_command_converts_a_document_whose_configuration_names_a_tool() {
     // program, and the file is written. `apply` still starts nothing — the program between the two
     // passes is started by `quorra-transform`'s own loop through the shared executor, which is the
     // only code in this tree that spawns a process.
-    let scratch = Scratch::make("one-command");
+    let scratch = ScratchDir::new("quorra-remedy-one-command");
     let derived = Conforming::default().build();
-    let script = a_stand_in_converter(&scratch.0, &derived);
+    let script = a_stand_in_converter(&scratch, &derived);
     let site = "embedded-files/embedded-file-is-itself-pdfa-in-the-plain-profile";
-    let source = scratch.0.join("in.pdf");
+    let source = scratch.join("in.pdf");
     std::fs::write(
         &source,
         a_part_four_document_with_an_attachment(Some("text#2Fcsv")),
     )
     .expect("the source");
-    let config = scratch.0.join("remedies.toml");
+    let config = scratch.join("remedies.toml");
     std::fs::write(&config, a_derive_configuration(site, &script)).expect("the configuration");
-    let out = scratch.0.join("out.pdf");
+    let out = scratch.join("out.pdf");
 
     let run = std::process::Command::new(env!("CARGO_BIN_EXE_quorra-transform"))
         .args([
@@ -9477,19 +9463,19 @@ fn one_command_converts_a_document_whose_configuration_names_a_tool() {
 /// operator's arguments: no usage text above it.
 #[test]
 fn a_tool_that_cannot_be_attempted_is_status_six_and_no_usage() {
-    let scratch = Scratch::make("unattempted");
+    let scratch = ScratchDir::new("quorra-remedy-unattempted");
     let derived = Conforming::default().build();
-    let script = a_stand_in_converter(&scratch.0, &derived);
+    let script = a_stand_in_converter(&scratch, &derived);
     let site = "embedded-files/embedded-file-is-itself-pdfa-in-the-plain-profile";
-    let source = scratch.0.join("in.pdf");
+    let source = scratch.join("in.pdf");
     std::fs::write(
         &source,
         a_part_four_document_with_an_attachment(Some("text#2Fcsv")),
     )
     .expect("the source");
-    let config = scratch.0.join("remedies.toml");
+    let config = scratch.join("remedies.toml");
     std::fs::write(&config, a_derive_configuration(site, &script)).expect("the configuration");
-    let out = scratch.0.join("out.pdf");
+    let out = scratch.join("out.pdf");
     let run = std::process::Command::new(env!("CARGO_BIN_EXE_quorra-transform"))
         .args([
             "archive",
@@ -9501,7 +9487,7 @@ fn a_tool_that_cannot_be_attempted_is_status_six_and_no_usage() {
             "-o",
             out.to_str().expect("utf-8"),
         ])
-        .env("TMPDIR", scratch.0.join("no-such-directory"))
+        .env("TMPDIR", scratch.join("no-such-directory"))
         .output()
         .expect("the program runs");
     let said = String::from_utf8_lossy(&run.stderr).into_owned();
@@ -12808,10 +12794,10 @@ fn one_command_fetches_what_a_locator_names_and_writes_it_into_the_stream() {
     // proved here is the seam rather than somebody's fetcher. It reads the specification on
     // standard input — where §7.11.5's locator travels, because `doc/rfc/0007` section 4.1 keeps
     // everything document-derived out of the argument vector — and writes the bytes back.
-    let scratch = Scratch::make("resolve-external");
-    let data = scratch.0.join("logo.dat");
+    let scratch = ScratchDir::new("quorra-remedy-resolve-external");
+    let data = scratch.join("logo.dat");
     std::fs::write(&data, b"% what the locator pointed at\n").expect("the file");
-    let script = scratch.0.join("fetch");
+    let script = scratch.join("fetch");
     std::fs::write(
         &script,
         format!(
@@ -12821,19 +12807,19 @@ fn one_command_fetches_what_a_locator_names_and_writes_it_into_the_stream() {
         ),
     )
     .expect("the script");
-    let source = scratch.0.join("in.pdf");
+    let source = scratch.join("in.pdf");
     std::fs::write(
         &source,
         a_document_whose_stream_names_a_url("file:///logo.dat", Packet::Unnamed),
     )
     .expect("the source");
-    let config = scratch.0.join("remedies.toml");
+    let config = scratch.join("remedies.toml");
     std::fs::write(
         &config,
         a_resolve_configuration("/bin/sh", &format!("{:?}", script.to_string_lossy())),
     )
     .expect("the configuration");
-    let out = scratch.0.join("out.pdf");
+    let out = scratch.join("out.pdf");
 
     let run = std::process::Command::new(env!("CARGO_BIN_EXE_quorra-transform"))
         .args([

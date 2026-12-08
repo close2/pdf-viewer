@@ -137,13 +137,10 @@ fn encoded_contents(document: &Document, index: usize) -> Option<Vec<u8>> {
 
 /// `qpdf --check` on these bytes, where qpdf is installed: `Some(accepted)`.
 fn qpdf_accepts(bytes: &[u8]) -> Option<bool> {
-    let directory =
-        std::env::temp_dir().join(format!("pdfv-merge-{}-{}", std::process::id(), bytes.len()));
-    std::fs::create_dir_all(&directory).ok()?;
+    let directory = support::scratch_dir::ScratchDir::new("pdfv-merge");
     let path = directory.join("merged.pdf");
     std::fs::write(&path, bytes).ok()?;
     let output = Command::new("qpdf").arg("--check").arg(&path).output().ok();
-    let _ = std::fs::remove_dir_all(&directory);
     Some(output?.status.success())
 }
 

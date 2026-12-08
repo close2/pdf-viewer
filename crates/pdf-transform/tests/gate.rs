@@ -76,11 +76,9 @@ fn require_the_sandbox() {
     }
 }
 
-/// A fresh directory for the run's outputs.
-fn scratch() -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("pdf-transform-gate-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("the temporary directory is writable");
-    dir
+/// A new directory for the run's outputs, removed when the run ends.
+fn scratch() -> support::scratch_dir::ScratchDir {
+    support::scratch_dir::ScratchDir::new("pdf-transform-gate")
 }
 
 #[test]

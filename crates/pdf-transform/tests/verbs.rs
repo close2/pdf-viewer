@@ -43,17 +43,10 @@ fn corpus(name: &str) -> Option<PathBuf> {
     path.exists().then_some(path)
 }
 
-/// A fresh directory for one test's outputs, named by process and counter so that the
-/// harness's threads do not share one.
-fn scratch() -> PathBuf {
-    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "pdf-transform-test-{}-{serial}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).expect("the temporary directory is writable");
-    dir
+/// A new directory for one test's outputs, which no other run's files are in and which is removed
+/// when the test ends.
+fn scratch() -> ScratchDir {
+    ScratchDir::new("pdf-transform-test")
 }
 
 /// Runs the program with these arguments in `dir`, answering (exit code, stdout, stderr).
@@ -70,6 +63,7 @@ fn run(dir: &Path, arguments: &[&str]) -> (i32, Vec<u8>, String) {
     )
 }
 
+use support::scratch_dir::ScratchDir;
 use support::{decode_png, oracle};
 
 /// The rendered page is `render-cpu`'s own raster, through the seam and through the program,
@@ -1466,7 +1460,6 @@ fn a_redaction_with_a_refused_page_writes_a_file_only_when_asked() {
         stderr.contains("standard output carries no name"),
         "{stderr}"
     );
-    std::fs::remove_dir_all(&dir).expect("removable");
 }
 
 /// Every file in `dir`, by name, hidden ones included.
@@ -1551,7 +1544,6 @@ fn a_name_the_document_chose_never_replaces_a_file() {
         saved,
         "a second run replaced a file a first one wrote"
     );
-    std::fs::remove_dir_all(&dir).expect("removable");
 }
 
 /// 2397-C02 and A1413: an output that is an input — by device and inode, so a hard link or a
@@ -1612,7 +1604,6 @@ fn an_output_that_is_an_input_is_refused_unless_replace_input_is_given() {
             .expect("written")
             .starts_with(b"%PDF-")
     );
-    std::fs::remove_dir_all(&dir).expect("removable");
 }
 
 /// Two empty pages, 100 and 300 points square: at 72 dots per inch, 10 000 and 90 000 pixels.
@@ -1655,7 +1646,6 @@ fn a_run_refused_in_part_with_files_written_exits_five() {
     let (status, _, stderr) = render("2", "q-%d.png");
     assert_eq!(status, 4, "{stderr}");
     assert!(!dir.join("q-1.png").exists());
-    std::fs::remove_dir_all(&dir).expect("removable");
 }
 
 /// 2397-C14 and A1412: a confined worker that does not start is this program failing to run, not
@@ -1676,7 +1666,6 @@ fn a_worker_that_cannot_start_is_status_six() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(6), "{stderr}");
     assert!(!dir.join("page-1.png").exists());
-    std::fs::remove_dir_all(&dir).expect("removable");
 }
 
 /// 2397-C04: an argument that is not Unicode is a usage error that names it, never a panic. The
@@ -1700,7 +1689,6 @@ fn an_argument_that_is_not_unicode_is_a_usage_error() {
         stderr.contains("caf\u{fffd}.pdf"),
         "the argument is named: {stderr}"
     );
-    std::fs::remove_dir_all(&dir).expect("removable");
 }
 
 /// 2397-C06: under `-o -` the archive conversion's report still reaches standard error — ADR
@@ -1742,7 +1730,6 @@ fn standard_output_keeps_the_conversion_report_and_refuses_a_listing() {
     assert_eq!(status, 1, "{stderr}");
     assert!(stdout.is_empty(), "nothing on standard output");
     assert!(stderr.contains("--list"), "{stderr}");
-    std::fs::remove_dir_all(&dir).expect("removable");
 }
 
 /// 2397-C07: `--report=json` answers on the failure path too — the report's fields, empty, and an
@@ -1772,7 +1759,6 @@ fn a_failed_run_still_answers_report_json() {
     assert!(report.contains("\"error\": {"), "{report}");
     assert!(report.contains("\"status\": 2"), "{report}");
     assert!(report.contains("past the end"), "{report}");
-    std::fs::remove_dir_all(&dir).expect("removable");
 }
 
 /// 2397-C05: a flag that belongs to another verb is a usage error naming the flag and the verb,
@@ -1819,7 +1805,6 @@ fn a_flag_of_another_verb_is_a_usage_error() {
     let (status, _, stderr) = run(&dir, &["merge", path, "--info", "Title=x", "-o", "out.pdf"]);
     assert!(matches!(status, 0 | 3), "{status}: {stderr}");
     assert!(dir.join("out.pdf").exists(), "{stderr}");
-    std::fs::remove_dir_all(&dir).expect("removable");
 }
 
 /// The last line of `stderr` that begins `error: `, which is the one sentence a usage error ends
@@ -1845,7 +1830,6 @@ fn a_colon_in_a_name_is_a_range_only_for_merge() {
         "the file named doc:1 is the one opened: {stderr}"
     );
     assert!(dir.join("page.png").exists(), "{stderr}");
-    std::fs::remove_dir_all(&dir).expect("removable");
 }
 
 /// 2397-C13: standard input is not an input of this program, and `-` given as one is refused by
@@ -1883,7 +1867,6 @@ fn the_three_edges_of_the_argument_grammar() {
         "the flag taken as a value is named: {stderr}"
     );
     assert!(!dir.join("--report=json").exists(), "nothing written");
-    std::fs::remove_dir_all(&dir).expect("removable");
 }
 
 /// 2397-C15: a pack directory the person named that is not there is said to be not there, rather
@@ -1909,7 +1892,6 @@ fn a_named_pack_directory_that_is_not_there_is_named() {
         );
     }
     assert!(!dir.join("out.pdf").exists(), "nothing written");
-    std::fs::remove_dir_all(&dir).expect("removable");
 }
 
 /// 2397-C16: a refusal about one input of several names that input's file, not its position
@@ -1928,7 +1910,6 @@ fn a_refusal_about_an_input_names_its_file() {
         "no position from zero: {stderr}"
     );
     assert!(!dir.join("out.pdf").exists(), "nothing written");
-    std::fs::remove_dir_all(&dir).expect("removable");
 }
 
 /// 2397-C17: a flag that takes one value, given two, is a usage error naming it — not the last
@@ -1974,7 +1955,6 @@ fn a_single_valued_flag_given_twice_is_a_usage_error() {
         matches!(status, 0 | 3),
         "--info repeats: {status}: {stderr}"
     );
-    std::fs::remove_dir_all(&dir).expect("removable");
 }
 
 /// 2397-C18: an embedded file whose stream does not decode is refused in a sentence that names
@@ -2007,5 +1987,4 @@ fn an_attachment_that_does_not_decode_is_refused_in_a_sentence() {
     );
     assert!(!refused.contains('{'), "no Debug rendering: {stderr}");
     assert_eq!(status, 4, "{stderr}");
-    std::fs::remove_dir_all(&dir).expect("removable");
 }

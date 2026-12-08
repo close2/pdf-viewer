@@ -12,8 +12,13 @@
               failure, and the offsets of a four-object file are far below any integer's range"
 )]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
+
+#[path = "../../../tools/conformance/test-support/scratch_dir.rs"]
+mod scratch_dir;
+
+use scratch_dir::ScratchDir;
 
 /// The binary under test.
 const DRAW: &str = env!("CARGO_BIN_EXE_quorra-draw");
@@ -55,10 +60,10 @@ fn half_red_page() -> Vec<u8> {
     file
 }
 
-/// A directory of the test's own, holding the page.
-fn fixture(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("quorra-draw-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("the temporary directory is writable");
+/// A directory of the test's own, holding the page, which no other run's files are in and which
+/// is removed when the test ends.
+fn fixture(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(&format!("quorra-draw-{name}"));
     std::fs::write(dir.join("page.pdf"), half_red_page()).expect("the fixture is written");
     dir
 }
@@ -112,7 +117,6 @@ fn a_page_is_drawn_at_its_size_in_dots_and_its_colour() {
         [255, 255, 255, 255],
         "the page's white beside it"
     );
-    std::fs::remove_dir_all(&dir).expect("the temporary directory is removed");
 }
 
 #[test]
@@ -135,7 +139,6 @@ fn a_page_the_document_does_not_have_is_declined_with_status_four() {
         !dir.join("page.png").exists(),
         "nothing is written for a declined page"
     );
-    std::fs::remove_dir_all(&dir).expect("the temporary directory is removed");
 }
 
 #[test]
@@ -148,5 +151,4 @@ fn a_file_that_does_not_exist_is_status_one_and_bad_arguments_status_two() {
         Some(1)
     );
     assert_eq!(run(&[&path(&dir, "page.pdf")]).status.code(), Some(2));
-    std::fs::remove_dir_all(&dir).expect("the temporary directory is removed");
 }

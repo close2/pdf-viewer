@@ -1070,8 +1070,9 @@ fn embedded_liberation_objects() -> Vec<String> {
 
 /// ADR 4989: a value a person types into a field of a document claiming part 1 is drawn, as ISO
 /// 32000-2 §12.7.4.3 builds it, in the font the producer's `/DA` names from `/DR`; where that font
-/// embeds no program and is not one of the fourteen the shipped face can be given to (ADR 5118),
-/// the appearance breaks part 1 section 7.21.4.1, and the save removes the claim naming it. A
+/// embeds no program and the shipped face cannot be given to it unmodified (ADRs 5118, 5149) —
+/// here a described font whose widths are not the face's — the appearance breaks part 1 section
+/// 7.21.4.1, and the save removes the claim naming it. A
 /// `/DR` that keeps an unembedded font beside the embedded one the `/DA` names removes nothing,
 /// since only the font the text is shown in is used for rendering.
 #[test]
@@ -1085,7 +1086,14 @@ fn a_typed_field_value_in_an_unembedded_da_font_removes_the_claim_naming_it() {
             "",
             &format!(
                 "/AcroForm << /Fields [10 0 R] /DA (/{da_font} 12 Tf 0 g) /DR << /Font << /Ari << \
-                 /Type /Font /Subtype /Type1 /BaseFont /Arial >> /Lib 12 0 R >> >> >> "
+                 /Type /Font /Subtype /TrueType /BaseFont /Arial /Encoding /WinAnsiEncoding \
+                 /FirstChar 32 /LastChar 126 /Widths [{}] /FontDescriptor << /Type \
+                 /FontDescriptor /FontName /Arial /Flags 32 /FontBBox [-665 -325 2000 1006] \
+                 /ItalicAngle 0 /Ascent 905 /Descent -212 /CapHeight 716 /StemV 80 >> >> \
+                 /Lib 12 0 R >> >> >> ",
+                // Every code as wide as every other: not the face's advances, so the viewer
+                // fits the face to them and the save cannot embed it unmodified (Q2116).
+                ["500"; 95].join(" ")
             ),
             &embedded_liberation_objects(),
         );
@@ -1121,6 +1129,100 @@ fn a_typed_field_value_in_an_unembedded_da_font_removes_the_claim_naming_it() {
 /// substitute, the same program, and every typed code advanced as the producer's font laid it out.
 #[test]
 fn a_typed_value_in_a_standard_da_font_embeds_the_shipped_face_and_keeps_the_claim() {
+    let (document, saved) = jane_typed_in("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    let font = embedded_beside_the_producers(&document, &saved);
+    assert_eq!(
+        saved
+            .get_key(&font, "Subtype")
+            .as_name()
+            .map(pdf_syntax::Name::as_bytes),
+        Some(&b"TrueType"[..]),
+        "Table 124 opens /FontFile2 to a glyf face under a TrueType dictionary alone"
+    );
+}
+
+/// A2096, ADR 5149: a simple font outside the fourteen, stated by name alone, is drawn from the
+/// shipped face as one of the fourteen is — Arial from Liberation Sans — and is given the same
+/// construction, under the file's own `/BaseFont`, so the claim is kept.
+#[test]
+fn a_typed_value_in_a_da_font_outside_the_fourteen_embeds_the_face_it_is_drawn_from() {
+    let (document, saved) = jane_typed_in("<< /Type /Font /Subtype /Type1 /BaseFont /Arial >>");
+    let font = embedded_beside_the_producers(&document, &saved);
+    let descriptor = saved
+        .get_key(&font, "FontDescriptor")
+        .as_dict()
+        .cloned()
+        .expect("a descriptor");
+    assert_eq!(
+        saved
+            .get_key(&descriptor, "FontName")
+            .as_name()
+            .map(pdf_syntax::Name::as_bytes),
+        Some(&b"Arial"[..]),
+        "Table 120: FontName is the dictionary's BaseFont"
+    );
+}
+
+/// A2096, ADR 5149: a font the producer describes without a program, at widths that are the
+/// shipped face's own advances, is given the face under the producer's own descriptor and
+/// widths, so the claim is kept and nothing the producer stated about its layout moves.
+#[test]
+fn a_typed_value_in_a_described_da_font_at_the_faces_widths_keeps_the_claim() {
+    let widths = the_shipped_sans_widths();
+    let (document, saved) = jane_typed_in(&format!(
+        "<< /Type /Font /Subtype /TrueType /BaseFont /Arial /Encoding /WinAnsiEncoding \
+         /FirstChar 32 /LastChar 126 /Widths [{widths}] /FontDescriptor << /Type /FontDescriptor \
+         /FontName /Arial /Flags 32 /FontBBox [-665 -325 2000 1006] /ItalicAngle 0 /Ascent 905 \
+         /Descent -212 /CapHeight 716 /StemV 80 >> >>"
+    ));
+    let font = embedded_beside_the_producers(&document, &saved);
+    assert_eq!(
+        saved
+            .get_key(&font, "Widths")
+            .as_array()
+            .map(<[Object]>::len),
+        Some(95),
+        "the producer's widths"
+    );
+    let descriptor = saved
+        .get_key(&font, "FontDescriptor")
+        .as_dict()
+        .cloned()
+        .expect("a descriptor");
+    assert_eq!(
+        saved.get_key(&descriptor, "CapHeight").as_integer(),
+        Some(716),
+        "the producer's descriptor"
+    );
+}
+
+/// The advances, in thousandths of an em, the viewer lays codes 32 to 126 out at in the shipped
+/// Liberation Sans face — Helvetica's published metrics, which the face matches.
+fn the_shipped_sans_widths() -> String {
+    let document = with_a_producers_annotation_and(
+        "<< /Type /Annot /Subtype /Widget /Rect [0 0 1 1] /P 3 0 R >>",
+        "Form",
+        "",
+        "",
+        &["<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned()],
+    );
+    let font = document.get(ObjectId::new(12, 0));
+    let font = pdf_font::LoadedFont::load(&document, font.as_dict().expect("a font"), "F")
+        .expect("the standard font");
+    (32_u8..=126)
+        .map(|byte| {
+            format!(
+                "{}",
+                font.advance(pdf_font::Code::single_byte(byte)) * 1000.0
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The document whose form's `/DA` names `font` (object 12) from `/DR`, and its save once "Jane"
+/// is typed into its one text field, the claim asserted kept.
+fn jane_typed_in(font: &str) -> (Document, Document) {
     let widget = "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Name) /TU (Your name) \
                   /Rect [20 20 120 40] /F 4 /P 3 0 R /StructParent 1 >>";
     let document = with_a_producers_annotation_and(
@@ -1129,7 +1231,7 @@ fn a_typed_value_in_a_standard_da_font_embeds_the_shipped_face_and_keeps_the_cla
         "",
         "/AcroForm << /Fields [10 0 R] /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 12 0 R >> >> \
          >> ",
-        &["<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned()],
+        &[font.to_owned()],
     );
     let mut view = crate::view::ViewState::of(&document);
     view.set_typing_language(crate::view::LanguageTag::stated("en-GB").expect("a tag"));
@@ -1148,11 +1250,19 @@ fn a_typed_value_in_a_standard_da_font_embeds_the_shipped_face_and_keeps_the_cla
         written.accessibility
     );
     let saved = Document::open(written.bytes).expect("what was written opens");
+    (document, saved)
+}
 
+/// The font the saved field appearance names under `/Helv`: a new object beside the producer's
+/// (object 12, left as it was), embedding the shipped face unmodified, and drawing the typed codes
+/// as the viewer drew the producer's.
+fn embedded_beside_the_producers(document: &Document, saved: &Document) -> pdf_syntax::Dictionary {
     let producers = saved.get(ObjectId::new(12, 0));
     let producers = producers.as_dict().expect("the producer's font");
-    assert!(
-        saved.get_key(producers, "FontDescriptor").is_null(),
+    let original = document.get(ObjectId::new(12, 0));
+    assert_eq!(
+        Some(producers),
+        original.as_dict(),
         "the producer's font object is as it was"
     );
     let annot = saved.get(ObjectId::new(10, 0));
@@ -1174,39 +1284,35 @@ fn a_typed_value_in_a_standard_da_font_embeds_the_shipped_face_and_keeps_the_cla
     };
     assert_ne!(*written_at, ObjectId::new(12, 0));
     let font = saved.get(*written_at);
-    let font = font.as_dict().expect("a font dictionary");
+    let font = font.as_dict().expect("a font dictionary").clone();
     assert_eq!(
-        saved
-            .get_key(font, "Subtype")
-            .as_name()
-            .map(pdf_syntax::Name::as_bytes),
-        Some(&b"TrueType"[..]),
-        "Table 124 opens /FontFile2 to a glyf face under a TrueType dictionary alone"
-    );
-    assert_eq!(
-        pdf_font::shown::embedding(&saved, font),
+        pdf_font::shown::embedding(saved, &font),
         pdf_font::shown::Embedding::Embedded,
     );
     let descriptor = saved
-        .get_key(font, "FontDescriptor")
+        .get_key(&font, "FontDescriptor")
         .as_dict()
         .cloned()
         .expect("a descriptor");
-    let Object::Stream(file) = saved.get_key(&descriptor, "FontFile2") else {
-        panic!("the program under /FontFile2");
-    };
+    let file = ["FontFile2", "FontFile3"]
+        .into_iter()
+        .find_map(|key| match saved.get_key(&descriptor, key) {
+            Object::Stream(file) => Some(file),
+            _ => None,
+        })
+        .expect("the program");
     let program = saved
         .decoded_stream_data(&file)
         .expect("the program decodes");
     let shipped =
-        pdf_font::standard::shipped_face(&document, producers, "Helv").expect("the shipped face");
+        pdf_font::standard::shipped_face(document, producers, "Helv").expect("the shipped face");
     assert_eq!(
         &program[..],
         shipped.program,
         "the face is embedded unmodified"
     );
-
-    read_back_as_drawn(&document, producers, &saved, font);
+    read_back_as_drawn(document, producers, saved, &font);
+    font
 }
 
 /// Whether the font `saved` holds as `font` draws, with no substitute, the glyphs and advances the

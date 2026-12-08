@@ -3,12 +3,13 @@
 //!
 //! ISO 32000-2 §12.7.4.3 builds a field's appearance from the font its `/DA` names in `/DR`: "\[t]he
 //! resource dictionary ( Resources ) shall be created using resources from the interactive form
-//! dictionary's DR entry". Where that font is one of §9.6.2.2's fourteen stated by name alone, the
-//! value is drawn from the face this program ships, and ISO 14289-1 section 7.21.4.1 wants every
-//! font used for rendering embedded. So the appearance's own resources name a **new font object
-//! beside the producer's**: the producer's dictionary, with the descriptor, widths and encoding
-//! [`pdf_font::shipped_program::for_a_standard_font`] states, and the face it draws embedded
-//! unmodified. The producer's font object is not touched, so every other appearance that names it
+//! dictionary's DR entry". Where that font embeds no program — one of §9.6.2.2's fourteen stated
+//! by name alone, another simple font stated without a descriptor, or one whose descriptor names
+//! no program — the value is drawn from the face this program ships, and ISO 14289-1 section
+//! 7.21.4.1 wants every font used for rendering embedded. So the appearance's own resources name a
+//! **new font object beside the producer's**: the producer's dictionary, with the descriptor,
+//! widths and encoding [`pdf_font::shipped_program::for_an_unembedded_font`] states, and the face
+//! it draws embedded unmodified (ADRs 5118, 5149). The producer's font object is not touched, so every other appearance that names it
 //! is as it was, and the producer's bytes stay in the file under §7.5.6's update.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -82,12 +83,12 @@ pub(super) fn shown_codes(content: &[u8]) -> BTreeMap<Vec<u8>, BTreeSet<u8>> {
 }
 
 impl Update {
-    /// `stream` with each unembedded standard font it shows text in replaced, in its own
+    /// `stream` with each unembedded simple font it shows text in replaced, in its own
     /// resources, by a font object embedding the face the viewer drew it from.
     ///
-    /// A font [`pdf_font::shipped_program::for_a_standard_font`] refuses — one the file describes
-    /// itself, or one the viewer drew from another face — is left as the producer named it, and
-    /// the caller's check then names the claim's loss (ADR 4989).
+    /// A font [`pdf_font::shipped_program::for_an_unembedded_font`] refuses — one whose widths
+    /// are not the face's, or one the viewer drew from another face — is left as the producer
+    /// named it, and the caller's check then names the claim's loss (ADR 4989).
     pub(super) fn embed_shipped_faces(&mut self, document: &Document, stream: Object) -> Object {
         let Object::Stream(written) = &stream else {
             return stream;
@@ -109,14 +110,14 @@ impl Update {
             };
             if !matches!(
                 pdf_font::shown::embedding(document, &font),
-                pdf_font::shown::Embedding::NoDescriptor
+                pdf_font::shown::Embedding::NoDescriptor | pdf_font::shown::Embedding::NoProgram
             ) {
                 continue;
             }
             let resource = String::from_utf8_lossy(&name).into_owned();
-            let Ok(program) =
-                pdf_font::shipped_program::for_a_standard_font(document, &font, &resource, &codes)
-            else {
+            let Ok(program) = pdf_font::shipped_program::for_an_unembedded_font(
+                document, &font, &resource, &codes,
+            ) else {
                 continue;
             };
             let source = match entry {
@@ -159,7 +160,7 @@ impl Update {
     fn write_shipped_font(
         &mut self,
         producers: &Dictionary,
-        program: pdf_font::shipped_program::StandardProgram,
+        program: pdf_font::shipped_program::ShippedProgram,
     ) -> ObjectId {
         let program_at = if let Some(id) = self.shipped.programs.get(program.face) {
             *id
@@ -193,7 +194,7 @@ impl Update {
 
 /// The face's program as §9.9's embedded font stream: `FlateDecode`d where the encoder answers,
 /// Table 125's `/Length1` on a `/FontFile2` and its `/Subtype` on a `/FontFile3`.
-fn program_stream(program: &pdf_font::shipped_program::StandardProgram) -> Object {
+fn program_stream(program: &pdf_font::shipped_program::ShippedProgram) -> Object {
     let mut dict = Dictionary::new();
     if let Some(subtype) = program.stream_subtype {
         dict.insert(

@@ -15,8 +15,13 @@
     reason = "a fixture's object numbers are sums of a handful of small counts"
 )]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
+
+#[path = "../../../tools/conformance/test-support/scratch_dir.rs"]
+mod scratch_dir;
+
+use scratch_dir::ScratchDir;
 
 /// A document of three empty pages, its cross-reference table at the offsets it states.
 fn three_pages() -> Vec<u8> {
@@ -50,15 +55,10 @@ fn three_pages() -> Vec<u8> {
     file
 }
 
-/// A fresh directory under the system's temporary one.
-fn scratch(label: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "pdf-transform-panics-{}-{label}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("the temporary directory is writable");
-    dir
+/// A new directory under the system's temporary one, which no other run's files are in and which
+/// is removed when the test lets go of it.
+fn scratch(label: &str) -> ScratchDir {
+    ScratchDir::new(&format!("pdf-transform-panics-{label}"))
 }
 
 /// Every file in `at`, by name.
@@ -118,6 +118,5 @@ fn a_panic_after_an_output_is_staged_is_status_six_and_leaves_no_hidden_file() {
             std::fs::read(dir.join("out-2.pdf")).expect("the earlier file reads"),
             b"keep"
         );
-        std::fs::remove_dir_all(&dir).expect("the directory is removable");
     }
 }

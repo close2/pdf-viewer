@@ -20,6 +20,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "../../../tools/conformance/test-support/scratch_dir.rs"]
+mod scratch_dir;
+
+use scratch_dir::ScratchDir;
+
 /// A committed document under `doc/`.
 fn committed(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -35,16 +40,10 @@ fn corpus(name: &str) -> Option<PathBuf> {
     path.exists().then_some(path)
 }
 
-/// A fresh directory for one run's outputs.
-fn scratch(label: &str) -> PathBuf {
-    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "pdf-transform-confined-{}-{label}-{serial}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).expect("the temporary directory is writable");
-    dir
+/// A new directory for one run's outputs, which no other run's files are in and which is removed
+/// when the run lets go of it.
+fn scratch(label: &str) -> ScratchDir {
+    ScratchDir::new(&format!("pdf-transform-confined-{label}"))
 }
 
 /// What one run left: its status, its standard output and error, and every file it wrote.
@@ -66,7 +65,7 @@ fn run(arguments: &[&str], extra: Option<&str>) -> Ran {
     }
     let output = command.output().expect("the program runs");
     let mut files = BTreeMap::new();
-    let mut pending = vec![dir.clone()];
+    let mut pending = vec![dir.to_path_buf()];
     while let Some(at) = pending.pop() {
         for entry in std::fs::read_dir(&at).expect("the directory is readable") {
             let path = entry.expect("an entry").path();
@@ -82,7 +81,6 @@ fn run(arguments: &[&str], extra: Option<&str>) -> Ran {
             files.insert(name, std::fs::read(&path).expect("the output is readable"));
         }
     }
-    std::fs::remove_dir_all(&dir).expect("the directory is removable");
     Ran {
         status: output.status.code().expect("the program exited"),
         stdout: output.stdout,

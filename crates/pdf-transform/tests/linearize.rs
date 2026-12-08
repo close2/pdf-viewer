@@ -1547,15 +1547,13 @@ fn every_statement_the_annex_lets_a_reader_check_holds_and_a_planted_fault_is_na
 fn qpdf_checks_the_linearisation_this_writer_wrote() {
     for (name, shape) in fixtures() {
         let out = linearised(shape);
-        let directory = std::env::temp_dir().join(format!("pdfv-linearize-{}", std::process::id()));
-        std::fs::create_dir_all(&directory).expect("a scratch directory");
+        let directory = support::scratch_dir::ScratchDir::new("pdfv-linearize");
         let path = directory.join("out.pdf");
         std::fs::write(&path, &out).expect("written");
         let Ok(output) = Command::new("qpdf").arg("--check").arg(&path).output() else {
             eprintln!("skipped: qpdf is not installed");
             return;
         };
-        let _ = std::fs::remove_dir_all(&directory);
         let text = String::from_utf8_lossy(&output.stdout).into_owned()
             + &String::from_utf8_lossy(&output.stderr);
         eprintln!("{name}: qpdf --check: {}", text.trim());

@@ -8,6 +8,8 @@
 )]
 
 pub(crate) mod linearized;
+#[path = "../../../../tools/conformance/test-support/scratch_dir.rs"]
+pub(crate) mod scratch_dir;
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;

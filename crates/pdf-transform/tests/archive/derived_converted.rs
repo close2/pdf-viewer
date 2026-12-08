@@ -108,14 +108,14 @@ fn the_attachment(output: &[u8]) -> (Vec<u8>, Option<Vec<u8>>) {
 
 #[test]
 fn at_part_two_the_tools_pdf_is_converted_to_part_two_before_it_is_attached() {
-    let scratch = Scratch::make("derived-2b");
+    let scratch = ScratchDir::new("quorra-remedy-derived-2b");
     let returned = a_pdf_without_metadata(Target::Two(Level::B));
     assert_ne!(
         holds(&returned, Target::Two(Level::B)).verdict(),
         Verdict::Conforms,
         "the premise: what the tool returns would not be admitted as it stands"
     );
-    let script = a_stand_in_converter(&scratch.0, &returned);
+    let script = a_stand_in_converter(&scratch, &returned);
     let target = Target::Two(Level::B);
     let mut plan = plan_from(&a_derive_configuration(PART_TWO_SITE, &script), target);
     let (report, output) = both_passes(
@@ -164,9 +164,9 @@ fn at_part_two_the_tools_pdf_is_converted_to_part_two_before_it_is_attached() {
 
 #[test]
 fn at_part_four_the_converted_attachment_states_it_is_an_alternative() {
-    let scratch = Scratch::make("derived-4");
+    let scratch = ScratchDir::new("quorra-remedy-derived-4");
     let returned = a_pdf_without_metadata(Target::Four(Flavour::Plain));
-    let script = a_stand_in_converter(&scratch.0, &returned);
+    let script = a_stand_in_converter(&scratch, &returned);
     let target = Target::Four(Flavour::Plain);
     let mut plan = plan_from(&a_derive_configuration(PART_FOUR_SITE, &script), target);
     let (report, output) = both_passes(
@@ -197,8 +197,8 @@ fn a_derived_pdf_carrying_an_attachment_is_the_inner_runs_and_no_second_program_
     // The plant of this round's claim: the tool returns a PDF that itself holds a file section 6.8
     // does not admit. The inner conversion carries no program, so it answers the file with what
     // the configuration answers without one — here nothing — and the outer site is refused by name.
-    let scratch = Scratch::make("derived-nested");
-    let script = a_stand_in_converter(&scratch.0, &a_part_two_document_with_an_attachment());
+    let scratch = ScratchDir::new("quorra-remedy-derived-nested");
+    let script = a_stand_in_converter(&scratch, &a_part_two_document_with_an_attachment());
     let target = Target::Two(Level::B);
     let mut plan = plan_from(&a_derive_configuration(PART_TWO_SITE, &script), target);
     let (report, output) = both_passes(
@@ -228,9 +228,9 @@ fn a_derived_pdf_carrying_an_attachment_is_the_inner_runs_and_no_second_program_
 
 #[test]
 fn a_derived_pdf_past_what_the_budget_leaves_is_refused_by_name_before_it_is_opened() {
-    let scratch = Scratch::make("derived-budget");
+    let scratch = ScratchDir::new("quorra-remedy-derived-budget");
     let returned = a_pdf_without_metadata(Target::Two(Level::B));
-    let script = a_stand_in_converter(&scratch.0, &returned);
+    let script = a_stand_in_converter(&scratch, &returned);
     let source = a_part_two_document_with_an_attachment();
     let target = Target::Two(Level::B);
     // One byte under the tool's file: every stream of the source is far below it, so the source
@@ -303,9 +303,9 @@ fn appended_the_converted_pdfs_pages_follow_the_documents_and_the_attachment_goe
             a_part_four_document_with_an_attachment(Some("text#2Fcsv")),
         ),
     ] {
-        let scratch = Scratch::make(&format!("derived-append-{target}"));
+        let scratch = ScratchDir::new(&format!("quorra-remedy-derived-append-{target}"));
         let returned = a_pdf_without_metadata(target);
-        let script = a_stand_in_converter(&scratch.0, &returned);
+        let script = a_stand_in_converter(&scratch, &returned);
         let mut plan = plan_from(&an_appending_configuration(site, &script), target);
         let (report, output) = both_passes(&source, &mut plan, &Budget::default());
         let output = output.unwrap_or_else(|| {
@@ -340,7 +340,7 @@ fn appended_the_converted_pdfs_pages_follow_the_documents_and_the_attachment_goe
             packet.contains("was removed, and its pages appended from"),
             "{target}: the history says the pages are derived: {packet}"
         );
-        std::fs::write(scratch.0.join("out.pdf"), &output).expect("kept for veraPDF");
+        std::fs::write(scratch.join("out.pdf"), &output).expect("kept for veraPDF");
         if let Ok(keep) = std::env::var("DERIVED_APPEND_KEEP") {
             std::fs::write(
                 format!("{keep}/append-{}.pdf", target.to_string().replace('/', "-")),
@@ -355,10 +355,10 @@ fn appended_the_converted_pdfs_pages_follow_the_documents_and_the_attachment_goe
 fn appended_into_a_tagged_document_the_marks_are_refused_by_name() {
     // The pages are marks this converter does not describe: §14.8.2.2.1 would make them artifacts
     // of a tagged document, and their structure is the program's, so the conversion refuses.
-    let scratch = Scratch::make("derived-append-tagged");
+    let scratch = ScratchDir::new("quorra-remedy-derived-append-tagged");
     let target = Target::Four(Flavour::Plain);
     let returned = a_pdf_without_metadata(target);
-    let script = a_stand_in_converter(&scratch.0, &returned);
+    let script = a_stand_in_converter(&scratch, &returned);
     let data = b"name,amount\n";
     let embedded = stream(
         &format!(
@@ -443,9 +443,9 @@ fn appended_a_derived_page_carries_its_content_and_its_annotations_appearances()
             a_part_four_document_with_an_attachment(Some("text#2Fcsv")),
         ),
     ] {
-        let scratch = Scratch::make(&format!("derived-append-drawn-{target}"));
+        let scratch = ScratchDir::new(&format!("quorra-remedy-derived-append-drawn-{target}"));
         let returned = a_drawn_pdf_without_metadata(target);
-        let script = a_stand_in_converter(&scratch.0, &returned);
+        let script = a_stand_in_converter(&scratch, &returned);
         let mut plan = plan_from(&an_appending_configuration(site, &script), target);
         let (report, output) = both_passes(&source, &mut plan, &Budget::default());
         let output = output.unwrap_or_else(|| {
