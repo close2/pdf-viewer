@@ -122,20 +122,22 @@ GTK under `Xvfb`, the breach with `SIGKILL` and the device on the adapter the en
 answers it from `Heard`, the answers its courier asks for in the same exchange as the frame. The
 chrome layer's questions, the copy's guard and the search's sentences are written once against it
 in `viewer-host`, and on it the confined window selects all (Ctrl+A), draws the selection, copies
-(Ctrl+C) and finds (Ctrl+F). **It is off by default** because the rest of what the window does is
-not on it yet; each stays in process, by name, in this order (ADR 5006 has the messages each
-already has on the wire):
+(Ctrl+C) and finds (Ctrl+F). **The pointer is on it** (ADR 5101): a move, a press, a drag and a
+release go to the worker's viewer as `Command::Pointer`, the pointer's last point travels with each
+batch and the courier asks `LinkAt`, `TextAt` and `FieldAt` about it in the same exchange, so a drag
+selects, a link is followed — a URI at the reader's `--links` level, through the in-process
+window's decision and question (ADR 5102) — the cursor is `viewer_host::Under`'s, and a click on a
+field names it. **It asks for a password and follows the fragment** (ADR 5103): §7.6.4.1's prompt is
+the GTK window's own, the password crosses inside `Command::Open` and is kept for a restart, and
+Annex O's fragment reaches the first open. **It is off by default** because the rest of what the window does is not on it yet;
+each stays in process, by name, in this order (ADR 5006 has the messages each already has on the
+wire):
 
-1. **The pointer**: a press, a drag and a hover sent as `Command::Pointer`/`Pressed`/`Dragged`, and
-   the positional questions (`LinkAt`, `TextAt`, `FieldAt`), which cannot be held ahead of time and
-   need an asked-and-answered round trip on the courier. A selection by drag, links and fields all
-   start here.
-2. §7.6.4.1's prompt (the window stops by name on an encrypted document today), Annex O's fragment
-   and a second document (each said on standard error).
-3. Form fields, annotations and popups.
-4. The panels, accessibility (`Reply::Accessibility` into `viewer_accessibility::Bridge`), printing
-   and links.
-5. Media, scripts, the archival conversion and saving, which `quorra-confined` serves and this
+1. A second document (said on standard error today), which needs tabs.
+2. Form fields (filling one needs `Query::Fields` beside `FieldAt`), annotations and popups.
+3. The panels, accessibility (`Reply::Accessibility` into `viewer_accessibility::Bridge`), printing,
+   and the links that name a file (`Event::NeedsFile`: a remote go-to, a launch).
+4. Media, scripts, the archival conversion and saving, which `quorra-confined` serves and this
    window names.
 
 Then `--confined` becomes the default, `viewer-qt` follows on the same `viewer-host` work, and only

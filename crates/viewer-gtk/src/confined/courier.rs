@@ -34,12 +34,15 @@ pub(crate) struct Exchanged {
     pub heard: Heard,
 }
 
-/// What the window sends the courier: the reader's commands, and the find bar's needle the
-/// answers are to be asked about.
+/// What the window sends the courier: the reader's commands, and the find bar's needle and the
+/// pointer's last point the answers are to be asked about.
 #[derive(Debug, Default)]
 pub(crate) struct Batch {
     pub commands: Vec<Command>,
     pub needle: String,
+    /// Where the pointer last was over the pages, in device pixels of the viewport: the point
+    /// `LinkAt`, `TextAt` and `FieldAt` are asked about after the commands (ADR 5101).
+    pub pointer: Option<(f32, f32)>,
 }
 
 /// What the courier tells the window.
@@ -48,8 +51,9 @@ pub(crate) enum Told {
     /// The worker is running and confined, and this is how long that took — the cost the launch
     /// path pays for the boundary, said rather than hidden (`doc/todo/15`).
     Started(std::time::Duration),
-    /// One batch, answered.
-    Exchanged(Exchanged),
+    /// One batch, answered; boxed, because the answers it carries make it many times the size of
+    /// the other two and every message on the channel would pay for it.
+    Exchanged(Box<Exchanged>),
     /// The worker is gone or unusable, and this is why. The courier ends after saying it, and
     /// the worker it held is dropped, which kills and reaps it.
     Failed(ConfinedError),
@@ -91,7 +95,7 @@ pub(crate) fn start(
             let mut batch = opening;
             loop {
                 let answer = match exchange(&mut confined, &batch) {
-                    Ok(exchanged) => Told::Exchanged(exchanged),
+                    Ok(exchanged) => Told::Exchanged(Box::new(exchanged)),
                     Err(problem) => {
                         // Dropped before the window hears of it, so a window that starts another
                         // worker at once never has two alive (ADR 0734's restart).
@@ -126,7 +130,7 @@ fn exchange(confined: &mut Confined, batch: &Batch) -> Result<Exchanged, Confine
         Reply::View(view) => Some(view),
         _ => None,
     };
-    let heard = Heard::ask(confined, &batch.needle)?;
+    let heard = Heard::ask(confined, &batch.needle, batch.pointer)?;
     Ok(Exchanged {
         events,
         frames,

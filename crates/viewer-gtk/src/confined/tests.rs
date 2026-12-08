@@ -23,6 +23,12 @@ mod gpu_lock;
 #[path = "../../../../tools/conformance/test-support/gpu_lock_hook.rs"]
 mod gpu_lock_hook;
 
+/// The pointer, against the in-process viewer (ADR 5101).
+mod pointer;
+
+/// The password and the fragment the window opens with (ADR 5103).
+mod opening;
+
 /// The window's loop, turned until `done` holds or two minutes pass.
 fn turn_until(
     window: &Rc<RefCell<ConfinedWindow>>,
@@ -73,6 +79,8 @@ fn a_window_on(
             restrictions: viewer_core::RestrictionPolicy::uniform(
                 viewer_core::RestrictionLevel::Off,
             ),
+            links: viewer_host::Links::Refuse,
+            fragment: None,
         },
         device,
         Trace::off(Instant::now()),

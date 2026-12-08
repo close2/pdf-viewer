@@ -29,6 +29,8 @@ use pdf_model::form::{ChoiceControl, Control, TextControl};
 use pdf_model::view::{FieldAddress, FieldName, QualifiedName};
 use viewer_core::{Answer, Query, Viewer};
 
+use crate::answering::Answering;
+
 /// Which platform control a field is.
 ///
 /// One variant per control a toolkit has for the job, rather than one per §12.7.5 type: the clause's
@@ -574,6 +576,21 @@ pub fn toggling(
 /// a radio button field's default value, which is this string read forwards.
 const OFF: &str = "Off";
 
+/// The form field whose widget is under `at`, in device pixels of the viewport, where there is
+/// one: [`viewer_core::Query::FieldAt`], the model's own hit test, asked of the viewer wherever it
+/// lives.
+///
+/// The first of [`clicked`]'s two questions, alone, because it is the one a confined window can
+/// ask of its worker at a press's point and read back with the next exchange (ADR 5101); which
+/// of §12.7.5's types the field is waits for the field's own row of `doc/todo/15`.
+#[must_use]
+pub fn field_at(viewer: &dyn Answering, at: (f32, f32)) -> Option<FieldName> {
+    match viewer.query(Query::FieldAt(at)) {
+        Answer::Field { name, .. } => Some(name),
+        _ => None,
+    }
+}
+
 /// What a click at a point of the page's viewport comes to, asked of the viewer.
 ///
 /// **Two questions and not one**, for the reason `viewer-ui` has asked them in this order since
@@ -592,7 +609,7 @@ const OFF: &str = "Off";
 /// is what almost every click is.
 #[must_use]
 pub fn clicked(viewer: &Viewer, at: (f32, f32)) -> Clicked {
-    let Answer::Field { name, .. } = viewer.query(Query::FieldAt(at)) else {
+    let Some(name) = field_at(viewer, at) else {
         return Clicked::Page;
     };
     let Answer::Fields(fields) = viewer.query(Query::Fields) else {

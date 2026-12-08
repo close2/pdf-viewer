@@ -26,11 +26,22 @@
 //! a copy need in the same exchange as the frame ([`heard`]), and the decisions — the chrome
 //! layer's shapes, the copy's guard, the search's sentences — are `viewer-host`'s, the same the
 //! in-process window takes. Ctrl+A selects the page, Ctrl+C copies, Ctrl+F opens the find bar.
-//! What the in-process window does beyond that — a drag, form fields, annotations, the panels,
-//! accessibility, printing and links — is **not** served here yet, and each is said by name on
-//! standard error when the worker's viewer asks for it rather than dropped; `doc/todo/15` lists
-//! each in order (ADR 5006). That is why the switch is off by default: a default window that could
-//! no longer select text by dragging would be a regression wearing a security fix.
+//!
+//! **The pointer is served the same way** (ADR 5101): a press, a drag, a release and a move go to
+//! the worker's viewer as `Command::Pointer`, so a drag selects there and a click follows
+//! §12.6.4's actions there, and the point travels with the batch so that the courier asks
+//! `LinkAt`, `TextAt` and `FieldAt` about it in the same exchange. The cursor is
+//! [`viewer_host::Under`]'s decision over those answers, a URI a link hands over is
+//! [`viewer_host::link`]'s level and question (ADR 5102), and a click on a form field names the
+//! field rather than filling it. **An encrypted document is prompted for** with the GTK window's
+//! own §7.6.4.1 prompt, the password crossing inside `Command::Open`, and Annex O's fragment
+//! reaches the first open (ADR 5103).
+//!
+//! What the in-process window does beyond that — filling form fields, annotations, the panels,
+//! accessibility and printing — is **not** served here yet, and each is said by name on standard
+//! error when the worker's viewer asks for it rather than dropped; `doc/todo/15` lists each in
+//! order (ADR 5006). That is why the switch is off by default: a default window that could no
+//! longer fill a form would be a regression wearing a security fix.
 //!
 //! # What the boundary costs the launch
 //!
@@ -56,7 +67,9 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use pdf_render::{DisplayList, Raster, TargetSpec};
 use viewer_confined::{Canceller, ConfinedError, Framed, Payload, Reopen, Resume, Resuming};
-use viewer_core::{Command, DocumentId, Event, Find, PageTarget, Rendered, Selection, Zoom};
+use viewer_core::{
+    Command, DocumentId, Event, Find, PageTarget, PointerAction, Rendered, Selection, Zoom,
+};
 use viewer_device::renderer::ReadBack;
 use viewer_host::drawing::{DrawRequest, Drawing, Finished, PageLane, SETTLE};
 use viewer_host::trace::{Topic, Trace};
@@ -220,6 +233,12 @@ pub struct Confining {
     pub reader: viewer_host::ReaderWords,
     /// The reader's levels over what a document restricts, for `Command::Restrict`.
     pub restrictions: viewer_core::RestrictionPolicy,
+    /// The level a §12.6.4.8 link is handed to another program at (ADR 1155), as `--links` set
+    /// it: the in-process window's, so a click on a link does the same in both (ADR 5102).
+    pub links: viewer_host::Links,
+    /// Annex O's fragment identifier the document was named with — the text after `#`, as it was
+    /// written — which the worker's viewer follows on the first open (ADR 5103).
+    pub fragment: Option<String>,
 }
 
 /// The GTK window whose pages come from the confined worker.
@@ -235,6 +254,8 @@ pub struct ConfinedWindow {
     trace: Trace,
     /// The toplevel.
     window: gtk4::ApplicationWindow,
+    /// The area the pages are over, which takes the pointer and shows its cursor.
+    area: gtk4::DrawingArea,
     /// The pages, placed at their origins.
     fixed: gtk4::Fixed,
     /// One picture per page shown, reused across frames.
@@ -265,6 +286,12 @@ pub struct ConfinedWindow {
     unserved: BTreeSet<&'static str>,
     /// What the worker answered with the last exchange: the viewer this window asks (ADR 5069).
     heard: Heard,
+    /// §7.6.4.1's attempts, counted as every window counts them (ADR 5103).
+    asking: viewer_host::password::Asking,
+    /// The password the document was last opened with, lent to a restarted worker's open.
+    kept: viewer_host::password::Kept,
+    /// §7.6.4.1's prompt, while it is up.
+    prompt: Option<gtk4::Window>,
     /// The shapes the chrome layer draws over the pages, from [`Self::heard`].
     chrome: Rc<RefCell<crate::host::Chrome>>,
     /// The layer they are drawn in.
@@ -278,6 +305,13 @@ pub struct ConfinedWindow {
     pages_left: usize,
     /// The answers are owed again without a command — the needle changed while nothing was out.
     reask: bool,
+    /// Where the pointer last was over the pages, in device pixels of the viewport: the point
+    /// each batch asks the positional questions about (ADR 5101). `None` once it has left.
+    pointer: Option<(f32, f32)>,
+    /// Where the button last went down, until it comes up: a release there is a click.
+    pressed_at: Option<(f32, f32)>,
+    /// What the cursor shows the pointer is over, as last set.
+    under: viewer_host::Under,
     /// The last sentence the window said, which a test reads.
     said: Option<String>,
     /// The poll, while the courier or the drawing thread has work out.
@@ -343,6 +377,7 @@ impl ConfinedWindow {
                 confining,
                 trace,
                 window: window.clone(),
+                area: area.clone(),
                 fixed,
                 pictures: Vec::new(),
                 slots: Vec::new(),
@@ -357,12 +392,18 @@ impl ConfinedWindow {
                 at: None,
                 unserved: BTreeSet::new(),
                 heard: Heard::default(),
+                asking: viewer_host::password::Asking::new(),
+                kept: viewer_host::password::Kept::new(),
+                prompt: None,
                 chrome,
                 chrome_layer,
                 find,
                 needle: String::new(),
                 pages_left: 0,
                 reask: false,
+                pointer: None,
+                pressed_at: None,
+                under: viewer_host::Under::Nothing,
                 said: None,
                 poll: None,
                 drawing_said: None,
@@ -425,6 +466,7 @@ impl ConfinedWindow {
             glib::Propagation::Stop
         });
         area.add_controller(wheel);
+        Self::connect_the_pointer(this, area);
         let (bar, entry) = this.borrow().find.clone();
         let me = Rc::downgrade(this);
         entry.connect_search_changed(move |entry| {
@@ -456,11 +498,60 @@ impl ConfinedWindow {
         });
     }
 
+    /// The pointer over the page area: a move and an arrival as [`PointerAction::Moved`], for
+    /// §12.5.5's rollover appearances as much as for the cursor, and the primary button's drag
+    /// as a press, its steps and a release — the in-process window's gestures (ADR 5101).
+    fn connect_the_pointer(this: &Rc<RefCell<Self>>, area: &gtk4::DrawingArea) {
+        let motion = gtk4::EventControllerMotion::new();
+        let me = Rc::downgrade(this);
+        motion.connect_motion(move |_, x, y| {
+            if let Some(this) = me.upgrade() {
+                this.borrow_mut().pointer(x, y, PointerAction::Moved);
+            }
+        });
+        let me = Rc::downgrade(this);
+        motion.connect_enter(move |_, x, y| {
+            if let Some(this) = me.upgrade() {
+                this.borrow_mut().pointer(x, y, PointerAction::Moved);
+            }
+        });
+        let me = Rc::downgrade(this);
+        motion.connect_leave(move |_| {
+            if let Some(this) = me.upgrade() {
+                this.borrow_mut().left();
+            }
+        });
+        area.add_controller(motion);
+        let drag = gtk4::GestureDrag::new();
+        let me = Rc::downgrade(this);
+        drag.connect_drag_begin(move |_, x, y| {
+            if let Some(this) = me.upgrade() {
+                this.borrow_mut().pointer(x, y, PointerAction::Pressed);
+            }
+        });
+        let me = Rc::downgrade(this);
+        drag.connect_drag_update(move |gesture, dx, dy| {
+            if let (Some(this), Some((x, y))) = (me.upgrade(), gesture.start_point()) {
+                this.borrow_mut()
+                    .pointer(x + dx, y + dy, PointerAction::Dragged);
+            }
+        });
+        let me = Rc::downgrade(this);
+        drag.connect_drag_end(move |gesture, dx, dy| {
+            if let (Some(this), Some((x, y))) = (me.upgrade(), gesture.start_point()) {
+                this.borrow_mut()
+                    .pointer(x + dx, y + dy, PointerAction::Released);
+            }
+        });
+        area.add_controller(drag);
+    }
+
     /// The commands that open the document in a new worker: the reader's words and levels first,
-    /// because a policy applied halfway through is not a policy, then the open itself.
-    fn opening(&self) -> Result<Vec<Command>, String> {
-        let bytes = pdf_syntax::FileBytes::on_disk(&self.path)
-            .map_err(|problem| format!("cannot open {}: {problem}", self.path.display()))?;
+    /// because a policy applied halfway through is not a policy, then the open itself — with the
+    /// password the document was opened with, and with Annex O's fragment only where this is not
+    /// a restart, which goes back to the reader's view instead.
+    fn opening(&self, restart: bool) -> Result<Vec<Command>, String> {
+        let bytes = self.bytes()?;
         let supply = self.confining.reader.commands();
         for refusal in &supply.refused {
             eprintln!("note: {refusal}");
@@ -478,16 +569,83 @@ impl ConfinedWindow {
         opening.push(Command::Open {
             id: DOCUMENT,
             bytes,
-            password: None,
-            fragment: None,
+            password: self.kept.lend(DOCUMENT),
+            fragment: if restart {
+                None
+            } else {
+                self.confining.fragment.clone()
+            },
         });
         Ok(opening)
+    }
+
+    /// The document's bytes, read from this side's filesystem for the worker; this process maps
+    /// them and never parses them.
+    fn bytes(&self) -> Result<pdf_syntax::FileBytes, String> {
+        pdf_syntax::FileBytes::on_disk(&self.path)
+            .map_err(|problem| format!("cannot open {}: {problem}", self.path.display()))
+    }
+
+    /// §7.6.4.1: the document is encrypted and the worker's viewer could not open it with what it
+    /// was given. The prompt goes up while attempts are left, and the attempts' end is said and
+    /// leaves the window open — [`viewer_host::password`]'s rules, every window's (ADR 5103).
+    fn password_required(&mut self) {
+        match self.asking.required() {
+            viewer_host::password::Ask::Prompt { attempt, of } => {
+                let me = self.me.clone();
+                self.prompt = Some(crate::host::password_window(
+                    &self.window,
+                    &self.name,
+                    attempt,
+                    of,
+                    Rc::new(move |typed| {
+                        if let Some(this) = me.upgrade() {
+                            this.borrow_mut().password_supplied(typed);
+                        }
+                    }),
+                ));
+            }
+            viewer_host::password::Ask::Exhausted => {
+                self.say(viewer_host::password::EXHAUSTED);
+            }
+        }
+    }
+
+    /// What the prompt was answered with: the document opened again in the same worker with the
+    /// password inside `Command::Open` (ADR 0718's direction), or the decline said.
+    fn password_supplied(&mut self, typed: Option<viewer_core::Secret>) {
+        self.prompt = None;
+        let typed = typed.map_or(viewer_host::password::Supplied::Cancelled, |typed| {
+            viewer_host::password::supplied(typed)
+        });
+        match typed {
+            viewer_host::password::Supplied::Open(password) => {
+                let bytes = match self.bytes() {
+                    Ok(bytes) => bytes,
+                    Err(problem) => {
+                        self.stop(problem);
+                        return;
+                    }
+                };
+                self.kept.keep(DOCUMENT, &password);
+                self.dispatch(Command::Open {
+                    id: DOCUMENT,
+                    bytes,
+                    password: Some(password),
+                    fragment: self.confining.fragment.clone(),
+                });
+            }
+            viewer_host::password::Supplied::Cancelled => {
+                self.kept.forget(DOCUMENT);
+                self.say(viewer_host::password::CANCELLED);
+            }
+        }
     }
 
     /// Starts a worker on a courier of its own, opening the document in it, and going back to
     /// `reopen`'s view where this is a restart.
     fn start_worker(&mut self, reopen: Option<Reopen>) {
-        let mut opening = match self.opening() {
+        let mut opening = match self.opening(reopen.is_some()) {
             Ok(opening) => opening,
             Err(problem) => {
                 self.stop(problem);
@@ -505,6 +663,7 @@ impl ConfinedWindow {
         let opening = Batch {
             commands: opening,
             needle: self.needle.clone(),
+            pointer: self.pointer,
         };
         if let Err(problem) = courier::start(canceller.clone(), opening, asked, tell, wake) {
             self.stop(format!(
@@ -560,6 +719,20 @@ impl ConfinedWindow {
             self.held
                 .retain(|held| !matches!(held, Command::Resize { .. }));
         }
+        // A move or a drag step behind another of its kind replaces it: the pointer's newest
+        // place is the one the reader is at, and the viewer reads a drag from its press to its
+        // latest point. Only the last held command, so a press or a release is never passed over.
+        if let (
+            Command::Pointer {
+                action: newest @ (PointerAction::Moved | PointerAction::Dragged),
+                ..
+            },
+            Some(Command::Pointer { action: held, .. }),
+        ) = (&command, self.held.last())
+            && newest == held
+        {
+            self.held.pop();
+        }
         self.held.push(command);
         self.send_held();
     }
@@ -576,6 +749,7 @@ impl ConfinedWindow {
         let batch = Batch {
             commands: std::mem::take(&mut self.held),
             needle: self.needle.clone(),
+            pointer: self.pointer,
         };
         if worker.asks.send(batch).is_err() {
             // The courier has ended; what it said on the way out is in `told`, and `look` takes it.
@@ -631,6 +805,103 @@ impl ConfinedWindow {
         };
         self.dispatch(command);
         true
+    }
+
+    /// The pointer, in logical pixels of the page area, told to the worker's viewer in device
+    /// pixels as the in-process window tells its own (ADR 5101).
+    ///
+    /// A release where the button went down is a click, and a click on a form field's widget is
+    /// answered from what the worker said about that point — late by at most the exchange the
+    /// press was in, as every answer held here is (ADR 5069).
+    pub(crate) fn pointer(&mut self, x: f64, y: f64, action: PointerAction) {
+        // A window that takes no more commands says so for a press, and a move is not news.
+        if self.stopped.is_some() && action != PointerAction::Pressed {
+            return;
+        }
+        let scale = self.viewport.map_or(1.0, |viewport| f64::from(viewport.2));
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a pointer position inside a window is far inside f32's exact integer range"
+        )]
+        let at = ((x * scale) as f32, (y * scale) as f32);
+        self.pointer = Some(at);
+        match action {
+            PointerAction::Pressed => {
+                self.pressed_at = Some(at);
+                self.area.grab_focus();
+            }
+            PointerAction::Released => {
+                if self.pressed_at.take() == Some(at) {
+                    self.clicked(at);
+                }
+            }
+            PointerAction::Moved | PointerAction::Dragged => {}
+        }
+        self.dispatch(Command::Pointer { at, action });
+    }
+
+    /// The pointer left the page area: nothing is asked about a point any more, and the cursor is
+    /// the toolkit's own again.
+    fn left(&mut self) {
+        self.pointer = None;
+        self.show_what_is_under();
+    }
+
+    /// A click at `at`, where the worker said a form field's widget is: named, because filling it
+    /// is `doc/todo/15`'s next rows and a click that did nothing silently would be trap 5.
+    fn clicked(&mut self, at: (f32, f32)) {
+        if let Some(name) = viewer_host::field_at(&self.heard, at) {
+            self.say(&format!(
+                "the field {} is not filled in the confined GTK window yet (doc/todo/15); open \
+                 the document without --confined to fill it",
+                name.shown()
+            ));
+        }
+    }
+
+    /// The cursor over the point the worker last answered about, as [`viewer_host::Under`] decides
+    /// it for every window (ADRs 2856, 5101), set only when it changes. ISO 32000-2 states no
+    /// cursor, so the names are GTK's convention, the in-process window's.
+    fn show_what_is_under(&mut self) {
+        let under = match (self.pointer, self.heard.pointed()) {
+            (Some(_), Some(pointed)) => viewer_host::Under::at(&self.heard, pointed.at),
+            _ => viewer_host::Under::Nothing,
+        };
+        if under == self.under {
+            return;
+        }
+        self.under = under;
+        self.area.set_cursor_from_name(match under {
+            viewer_host::Under::Link => Some("pointer"),
+            viewer_host::Under::Text => Some("text"),
+            viewer_host::Under::Nothing => None,
+        });
+    }
+
+    /// §12.6.4.8's URI, which the worker's viewer handed over rather than opened: resolved against
+    /// the document's place and carried out at the reader's level, the in-process window's
+    /// decision and words (ADR 5102). Nothing the document says changes the level.
+    fn follow_the_link(&mut self, uri: &str) {
+        let uri = viewer_host::resolve_uri(Some(&self.path), uri);
+        match viewer_host::link(&uri, self.confining.links) {
+            viewer_host::Link::Say(note) => self.say(&note),
+            viewer_host::Link::Ask(words) => {
+                let me = self.me.clone();
+                crate::host::question_window(
+                    &self.window,
+                    viewer_host::native_window::Asked::Link { uri: uri.clone() }
+                        .subject()
+                        .title(),
+                    &words,
+                    Rc::new(move |proceed| {
+                        let said = viewer_host::answered(&uri, proceed);
+                        if let Some(this) = me.upgrade() {
+                            this.borrow_mut().say(&said);
+                        }
+                    }),
+                );
+            }
+        }
     }
 
     /// Copies what is selected, where the worker last said anything is (ADR 5069): the same guard
@@ -763,7 +1034,7 @@ impl ConfinedWindow {
                     if let Some(worker) = self.worker.as_mut() {
                         worker.busy = false;
                     }
-                    self.exchanged(exchanged);
+                    self.exchanged(*exchanged);
                     self.send_held();
                 }
                 Told::Failed(problem) => {
@@ -786,6 +1057,7 @@ impl ConfinedWindow {
         } = exchanged;
         self.heard = heard;
         self.mark();
+        self.show_what_is_under();
         for event in events {
             self.event(event);
         }
@@ -814,11 +1086,8 @@ impl ConfinedWindow {
             Event::OpenFailed { reason, .. } => {
                 self.stop(format!("cannot open {}: {reason}", self.path.display()));
             }
-            Event::PasswordRequired { .. } => self.stop(format!(
-                "{} is encrypted, and the confined GTK window does not yet put §7.6.4.1's prompt \
-                 (doc/todo/15); open it without --confined",
-                self.path.display()
-            )),
+            Event::PasswordRequired { .. } => self.password_required(),
+            Event::Opened { .. } => self.asking.opened(),
             Event::Refused { notes, .. } => {
                 eprintln!(
                     "note: {}",
@@ -871,9 +1140,10 @@ impl ConfinedWindow {
                     self.dispatch(Command::Find(Find::Continue));
                 }
             }
+            Event::OpenUri { uri, .. } => self.follow_the_link(&uri),
             // What the window needs nothing from: the count arrives with `PageChanged`, and a
             // damaged region is in the next frame the batch already asked for.
-            Event::Opened { .. } | Event::Damage(_) | Event::Dirty { .. } => {}
+            Event::Damage(_) | Event::Dirty { .. } => {}
             other => {
                 let what = unserved(&other);
                 if self.unserved.insert(what) {
@@ -1239,7 +1509,6 @@ fn unserved(event: &Event) -> &'static str {
         Event::RecipientRequired { .. } => "§7.6.5's recipient key",
         Event::Closed(_) => "a document closed",
         Event::NeedsRender(_) => "a page drawn by this side",
-        Event::OpenUri { .. } => "a link to another program (§12.6.4.8)",
         Event::Submit { .. } => "a form sent to a server (§12.7.6.2)",
         Event::NeedsFile { .. } => "a file the document names",
         Event::SignaturePoliciesPublished { .. } => "a signature policy fetched",
@@ -1271,6 +1540,7 @@ fn unserved(event: &Event) -> &'static str {
         | Event::Warned { .. }
         | Event::Reported { .. }
         | Event::Copied { .. }
-        | Event::Searched { .. } => "nothing — served",
+        | Event::Searched { .. }
+        | Event::OpenUri { .. } => "nothing — served",
     }
 }

@@ -7,9 +7,17 @@
 //! [`viewer_host::answering::Answering`] lends them back in `viewer-core`'s shapes, so
 //! [`viewer_host::answering::marked`] and [`viewer_host::copying::copy_command`] read them exactly
 //! as they read the in-process viewer.
+//!
+//! **The positional questions are asked at one point** (ADR 5101): `LinkAt`, `TextAt` and
+//! `FieldAt` depend on where the pointer is, so no answer to them can be held ahead of time. The
+//! window sends the pointer's last point with each batch, the courier asks the three about that
+//! point after the batch's commands — which is when the in-process window asks them, after the
+//! pointer's command — and they are answered here for that point only, as the find bar's places
+//! are for its needle. Any other point is [`Answer::None`] until the next exchange.
 
 use std::borrow::Cow;
 
+use pdf_model::view::{FieldName, ShownValue};
 use pdf_syntax::ObjectId;
 use viewer_confined::{Confined, ConfinedError, Reply};
 use viewer_core::{Answer, Query, Selected};
@@ -26,12 +34,60 @@ pub(crate) struct Heard {
     highlighted: Vec<[f32; 8]>,
     /// [`Query::Focus`].
     focus: Option<(ObjectId, [f32; 8])>,
+    /// The three positional questions, at the point the batch carried.
+    pointed: Option<Pointed>,
+}
+
+/// What the worker answered about one point of the viewport (ADR 5101).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Pointed {
+    /// The point, in device pixels from the viewport's top-left corner.
+    pub at: (f32, f32),
+    /// [`Query::LinkAt`]: a §12.5.6.5 link would be followed by a press there.
+    pub link: bool,
+    /// [`Query::TextAt`]: a glyph of the page's text is there.
+    pub text: bool,
+    /// [`Query::FieldAt`]: the form field whose widget is there, and what it says now.
+    pub field: Option<(FieldName, Option<ShownValue>)>,
+}
+
+impl Pointed {
+    /// Asks `confined` the three questions about `at`.
+    fn ask(confined: &mut Confined, at: (f32, f32)) -> Result<Self, ConfinedError> {
+        let link = matches!(confined.query(Query::LinkAt(at))?, Reply::Link(true));
+        let text = matches!(confined.query(Query::TextAt(at))?, Reply::OverText(true));
+        let field = match confined.query(Query::FieldAt(at))? {
+            Reply::Field {
+                qualified,
+                alternative,
+                value,
+            } => Some((
+                FieldName {
+                    qualified,
+                    alternative,
+                },
+                value,
+            )),
+            _ => None,
+        };
+        Ok(Self {
+            at,
+            link,
+            text,
+            field,
+        })
+    }
 }
 
 impl Heard {
     /// Asks `confined` the questions the window reads between exchanges; `needle` is the find
-    /// bar's, and an empty one is not asked about.
-    pub(crate) fn ask(confined: &mut Confined, needle: &str) -> Result<Self, ConfinedError> {
+    /// bar's, and an empty one is not asked about, and `point` is the pointer's last point over
+    /// the pages, where it is over them.
+    pub(crate) fn ask(
+        confined: &mut Confined,
+        needle: &str,
+        point: Option<(f32, f32)>,
+    ) -> Result<Self, ConfinedError> {
         let selected = match confined.query(Query::Selection)? {
             Reply::Selected { text, quads } => Some((text, quads)),
             _ => None,
@@ -52,12 +108,19 @@ impl Heard {
             Reply::Focus { object, quad } => Some((object, quad)),
             _ => None,
         };
+        let pointed = point.map(|at| Pointed::ask(confined, at)).transpose()?;
         Ok(Self {
             selected,
             found,
             highlighted,
             focus,
+            pointed,
         })
+    }
+
+    /// What the worker answered about the point the last batch carried, where it carried one.
+    pub(crate) fn pointed(&self) -> Option<&Pointed> {
+        self.pointed.as_ref()
     }
 
     /// The selected text, where anything is selected.
@@ -88,6 +151,27 @@ impl Answering for Heard {
                 Some((object, quad)) => Answer::Focus { object, quad },
                 None => Answer::None,
             },
+            // Only the point that was asked, for the needle's reason: an answer about another
+            // point would put a link's cursor over a picture.
+            Query::LinkAt(at) => match &self.pointed {
+                Some(pointed) if pointed.at == at => Answer::Link(pointed.link),
+                _ => Answer::None,
+            },
+            Query::TextAt(at) => match &self.pointed {
+                Some(pointed) if pointed.at == at => Answer::OverText(pointed.text),
+                _ => Answer::None,
+            },
+            Query::FieldAt(at) => match &self.pointed {
+                Some(Pointed {
+                    at: asked,
+                    field: Some((name, value)),
+                    ..
+                }) if *asked == at => Answer::Field {
+                    name: name.clone(),
+                    value: value.clone(),
+                },
+                _ => Answer::None,
+            },
             _ => Answer::None,
         }
     }
@@ -98,7 +182,7 @@ mod tests {
     use viewer_core::{Answer, Query};
     use viewer_host::answering::{Answering, marked};
 
-    use super::Heard;
+    use super::{Heard, Pointed};
 
     const QUAD: [f32; 8] = [1.0, 1.0, 9.0, 1.0, 9.0, 5.0, 1.0, 5.0];
 
@@ -111,6 +195,7 @@ mod tests {
             found: Some(("Hello".to_owned(), vec![vec![QUAD]])),
             highlighted: Vec::new(),
             focus: None,
+            pointed: None,
         };
         let Answer::Selected(selected) = heard.query(Query::Selection) else {
             panic!("a held selection is answered");
@@ -125,5 +210,50 @@ mod tests {
             Heard::default().query(Query::Selection),
             Answer::None
         ));
+    }
+
+    /// The positional answers are the point's that was asked, and no other point's: a pointer
+    /// that has moved on since is answered by the next exchange, not by this one (ADR 5101).
+    #[test]
+    fn positional_answers_are_for_the_point_asked_only() {
+        use pdf_model::view::{FieldName, QualifiedName};
+
+        let name = FieldName {
+            qualified: QualifiedName::root("name"),
+            alternative: Some("Your name".to_owned()),
+        };
+        let heard = Heard {
+            pointed: Some(Pointed {
+                at: (10.0, 20.0),
+                link: true,
+                text: false,
+                field: Some((name.clone(), None)),
+            }),
+            ..Heard::default()
+        };
+        assert!(matches!(
+            heard.query(Query::LinkAt((10.0, 20.0))),
+            Answer::Link(true)
+        ));
+        assert!(matches!(
+            heard.query(Query::TextAt((10.0, 20.0))),
+            Answer::OverText(false)
+        ));
+        assert_eq!(viewer_host::field_at(&heard, (10.0, 20.0)), Some(name));
+        assert_eq!(
+            viewer_host::Under::at(&heard, (10.0, 20.0)),
+            viewer_host::Under::Link
+        );
+        for elsewhere in [
+            Query::LinkAt((10.0, 21.0)),
+            Query::TextAt((11.0, 20.0)),
+            Query::FieldAt((0.0, 0.0)),
+        ] {
+            assert!(matches!(heard.query(elsewhere), Answer::None));
+        }
+        assert_eq!(
+            viewer_host::Under::at(&heard, (11.0, 20.0)),
+            viewer_host::Under::Nothing
+        );
     }
 }

@@ -16,8 +16,9 @@
 //! viewer gives where it has nothing to say.
 //!
 //! What is decided against it here, once for every window: the four shapes the chrome layer
-//! draws ([`marked`]). The copy's guard is [`crate::copying::copy_command`] and the search's
-//! sentences are [`crate::finding`].
+//! draws ([`marked`]). The copy's guard is [`crate::copying::copy_command`], the search's
+//! sentences are [`crate::finding`], and what is under the pointer is [`crate::Under::at`] and
+//! [`crate::form::field_at`], asked about the pointer's point (ADR 5101).
 
 use viewer_core::{Answer, Query, Viewer};
 

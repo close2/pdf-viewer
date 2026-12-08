@@ -157,185 +157,47 @@ impl Host {
         );
     }
 
-    /// One question, two buttons, and whatever the person pressed handed to `answer`.
-    ///
-    /// **The modal shape §7.6.4.1's password already had**, and deliberately the same one: both
-    /// are this program holding something until a person says a word, and a reader who has met one
-    /// of them has met the other. What is different is the answer — two buttons rather than a
-    /// text field — and what a dismissed window means, which is [`viewer_host::restriction::DO_NOT`] for the
-    /// reason `viewer_host::restriction` records: going ahead on a question nobody answered would
-    /// be the *off* level under another name.
+    /// One question, two buttons, and whatever the person pressed handed to `answer`: the
+    /// dialogue [`question_window`] puts up over this window, answered on this host.
     pub(super) fn put_a_question(
         &mut self,
         title: &str,
         words: &viewer_host::Question,
         answer: Answered,
     ) {
-        let dialog = gtk4::Window::new();
-        dialog.set_title(Some(title));
-        dialog.set_modal(true);
-        dialog.set_transient_for(Some(&self.ui.window));
-        dialog.set_default_size(420, -1);
-        let column = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-        column.set_margin_top(12);
-        column.set_margin_bottom(12);
-        column.set_margin_start(12);
-        column.set_margin_end(12);
-        for (text, dim) in [(&words.reasons, false), (&words.choice, true)] {
-            let label = gtk4::Label::new(Some(text));
-            label.set_xalign(0.0);
-            label.set_wrap(true);
-            if dim {
-                label.add_css_class("dim-label");
-            }
-            column.append(&label);
-        }
-        let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        buttons.set_halign(gtk4::Align::End);
-        // Whether it was answered lives beside the dialogue rather than on the host, for
-        // `ask_for_a_password`'s reason: `GtkWindow::close` fires `close-request` synchronously,
-        // so a flag the host set afterwards would still be false when the close handler read it.
-        let answered = Rc::new(Cell::new(false));
-        for (label, proceed) in [
-            (viewer_host::restriction::DO_NOT, false),
-            (viewer_host::restriction::GO_AHEAD, true),
-        ] {
-            let button = gtk4::Button::with_label(label);
-            if proceed {
-                button.add_css_class("suggested-action");
-            }
-            let me = self.me.clone();
-            let dialogue = dialog.clone();
-            let done = Rc::clone(&answered);
-            let said = Rc::clone(&answer);
-            button.connect_clicked(move |_| {
-                done.set(true);
-                dialogue.close();
-                with(&me, |host| said(host, proceed));
-            });
-            buttons.append(&button);
-        }
-        column.append(&buttons);
-        dialog.set_child(Some(&column));
-        // Closing without pressing anything is a decline rather than silence — trap 5, in a window
-        // a person walked away from — and it has to reach the core, which is holding the edit.
         let me = self.me.clone();
-        dialog.connect_close_request(move |_| {
-            if !answered.get() {
-                with(&me, |host| answer(host, false));
-            }
-            glib::Propagation::Proceed
-        });
-        // A plain `GtkWindow` binds nothing, so Escape is bound by hand, exactly as the password
-        // prompt binds it.
-        let keys = gtk4::EventControllerKey::new();
-        let dialogue = dialog.clone();
-        keys.connect_key_pressed(move |_, key, _, _| {
-            if key == gtk4::gdk::Key::Escape {
-                dialogue.close();
-                return glib::Propagation::Stop;
-            }
-            glib::Propagation::Proceed
-        });
-        dialog.add_controller(keys);
-        dialog.present();
+        question_window(
+            &self.ui.window,
+            title,
+            words,
+            Rc::new(move |proceed| with(&me, |host| answer(host, proceed))),
+        );
     }
 
-    /// §7.6.4.1's prompt, in a window of the platform's own.
-    ///
-    /// The words are [`viewer_host::password`]'s so that three hosts ask the same question; the
-    /// `gtk4::PasswordEntry` is this toolkit's answer to *what a password entry is* and is the
-    /// whole of what this method adds.
+    /// §7.6.4.1's prompt, in a window of the platform's own: [`password_window`] over this
+    /// window, about the document the event named, and its answer handed to the shared policy.
     pub(super) fn ask_for_a_password(&mut self, document: DocumentId, attempt: u32, of: u32) {
-        let dialog = gtk4::Window::new();
-        dialog.set_title(Some("Password"));
-        dialog.set_modal(true);
-        dialog.set_transient_for(Some(&self.ui.window));
-        dialog.set_default_size(360, -1);
-        let column = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-        column.set_margin_top(12);
-        column.set_margin_bottom(12);
-        column.set_margin_start(12);
-        column.set_margin_end(12);
         let asked_about = match self.state.arrivals.named_mut(document) {
             Some(arriving) => viewer_host::documents::label(&arriving.named.path),
             None => named(&self.state.showing.path),
         };
-        let words = viewer_host::password::prompt(&asked_about, attempt, of);
-        let label = gtk4::Label::new(Some(&words.question));
-        label.set_xalign(0.0);
-        label.set_wrap(true);
-        column.append(&label);
-        let entry = gtk4::PasswordEntry::new();
-        entry.set_show_peek_icon(true);
-        entry.set_activates_default(true);
-        column.append(&entry);
-        let count = gtk4::Label::new(Some(&words.counted));
-        count.set_xalign(0.0);
-        count.add_css_class("dim-label");
-        column.append(&count);
-        let open = gtk4::Button::with_label("Open");
-        open.add_css_class("suggested-action");
-        column.append(&open);
-        dialog.set_child(Some(&column));
-
-        // **Whether the prompt was answered lives beside the dialogue rather than on the host**,
-        // and that is not a style choice: `GtkWindow::close` fires `close-request`
-        // *synchronously*, so a flag set inside the handler that runs after it is still false when
-        // the close handler reads it — which is what happened here first time, and every password
-        // supplied was reported as a decline.
-        let answered = Rc::new(Cell::new(false));
-
         let me = self.me.clone();
-        let dialogue = dialog.clone();
-        let typed = entry.clone();
-        let done = Rc::clone(&answered);
-        open.connect_clicked(move |_| {
-            let password = taken_from(&typed);
-            done.set(true);
-            dialogue.close();
-            with(&me, |host| host.password_supplied(document, password));
-        });
-        let me = self.me.clone();
-        let dialogue = dialog.clone();
-        let done = Rc::clone(&answered);
-        entry.connect_activate(move |typed| {
-            let password = taken_from(typed);
-            done.set(true);
-            dialogue.close();
-            with(&me, |host| host.password_supplied(document, password));
-        });
-        // Escape is the platform's own way out of a modal window, and closing it without typing has
-        // to be a *decline* rather than silence — trap 5, in a window a person walked away from.
-        // `close-request` fires for the button and for the key alike, so it answers only where
-        // nothing was supplied through the two handlers above.
-        let me = self.me.clone();
-        dialog.connect_close_request(move |_| {
-            if !answered.get() {
+        password_window(
+            &self.ui.window,
+            &asked_about,
+            attempt,
+            of,
+            Rc::new(move |typed| {
                 with(&me, |host| {
-                    host.say(viewer_host::password::CANCELLED);
-                    host.cancelled(document);
+                    if let Some(password) = typed {
+                        host.password_supplied(document, password);
+                    } else {
+                        host.say(viewer_host::password::CANCELLED);
+                        host.cancelled(document);
+                    }
                 });
-            }
-            glib::Propagation::Proceed
-        });
-        // **Escape closes it, and this is the toolkit's own gap rather than an extra.** A
-        // `GtkDialog` binds that key and is deprecated in the release this crate targets; a plain
-        // `GtkWindow` binds nothing, so without this controller the only way out of the prompt is
-        // the window manager's close button — and a reader with a keyboard could not decline at
-        // all. Driven under `Xvfb`, where there is no window manager to have hidden it: the other
-        // two hosts declined on Escape and this one did nothing.
-        let dialogue = dialog.clone();
-        let keys = gtk4::EventControllerKey::new();
-        keys.connect_key_pressed(move |_, key, _, _| {
-            if key == gtk4::gdk::Key::Escape {
-                dialogue.close();
-                return glib::Propagation::Stop;
-            }
-            glib::Propagation::Proceed
-        });
-        dialog.add_controller(keys);
-        dialog.present();
+            }),
+        );
     }
 }
 
@@ -425,3 +287,187 @@ fn script_choices(
 
 /// What a script's dialogue does with the person's answer, once (ADR 1628).
 type ScriptAnswered = Rc<dyn Fn(&mut Host, viewer_core::ScriptAnswer)>;
+
+/// One question, two buttons, and whatever the person pressed handed to `answer`.
+///
+/// **The modal shape §7.6.4.1's password already had**, and deliberately the same one: both
+/// are this program holding something until a person says a word, and a reader who has met one
+/// of them has met the other. What is different is the answer — two buttons rather than a
+/// text field — and what a dismissed window means, which is [`viewer_host::restriction::DO_NOT`] for the
+/// reason `viewer_host::restriction` records: going ahead on a question nobody answered would
+/// be the *off* level under another name.
+///
+/// A free function rather than [`Host`]'s, because the confined window puts the same question
+/// about a §12.6.4.8 link (ADR 5102): one dialogue, whichever window asks.
+pub(crate) fn question_window(
+    parent: &impl IsA<gtk4::Window>,
+    title: &str,
+    words: &viewer_host::Question,
+    answer: Rc<dyn Fn(bool)>,
+) {
+    let dialog = gtk4::Window::new();
+    dialog.set_title(Some(title));
+    dialog.set_modal(true);
+    dialog.set_transient_for(Some(parent));
+    dialog.set_default_size(420, -1);
+    let column = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    column.set_margin_top(12);
+    column.set_margin_bottom(12);
+    column.set_margin_start(12);
+    column.set_margin_end(12);
+    for (text, dim) in [(&words.reasons, false), (&words.choice, true)] {
+        let label = gtk4::Label::new(Some(text));
+        label.set_xalign(0.0);
+        label.set_wrap(true);
+        if dim {
+            label.add_css_class("dim-label");
+        }
+        column.append(&label);
+    }
+    let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    buttons.set_halign(gtk4::Align::End);
+    // Whether it was answered lives beside the dialogue rather than on the host, for
+    // `ask_for_a_password`'s reason: `GtkWindow::close` fires `close-request` synchronously,
+    // so a flag the host set afterwards would still be false when the close handler read it.
+    let answered = Rc::new(Cell::new(false));
+    for (label, proceed) in [
+        (viewer_host::restriction::DO_NOT, false),
+        (viewer_host::restriction::GO_AHEAD, true),
+    ] {
+        let button = gtk4::Button::with_label(label);
+        if proceed {
+            button.add_css_class("suggested-action");
+        }
+        let dialogue = dialog.clone();
+        let done = Rc::clone(&answered);
+        let said = Rc::clone(&answer);
+        button.connect_clicked(move |_| {
+            done.set(true);
+            dialogue.close();
+            said(proceed);
+        });
+        buttons.append(&button);
+    }
+    column.append(&buttons);
+    dialog.set_child(Some(&column));
+    // Closing without pressing anything is a decline rather than silence — trap 5, in a window
+    // a person walked away from — and it has to reach the core, which is holding the edit.
+    dialog.connect_close_request(move |_| {
+        if !answered.get() {
+            answer(false);
+        }
+        glib::Propagation::Proceed
+    });
+    // A plain `GtkWindow` binds nothing, so Escape is bound by hand, exactly as the password
+    // prompt binds it.
+    let keys = gtk4::EventControllerKey::new();
+    let dialogue = dialog.clone();
+    keys.connect_key_pressed(move |_, key, _, _| {
+        if key == gtk4::gdk::Key::Escape {
+            dialogue.close();
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    dialog.add_controller(keys);
+    dialog.present();
+}
+
+/// §7.6.4.1's prompt, in a window of the platform's own, over `parent`, about the document
+/// called `asked_about`; `answer` is given what was typed, or `None` for a prompt closed without
+/// it. The window is returned so that its caller can hold it.
+///
+/// The words are [`viewer_host::password`]'s so that three hosts ask the same question; the
+/// `gtk4::PasswordEntry` is this toolkit's answer to *what a password entry is* and is the
+/// whole of what this function adds. A free function rather than [`Host`]'s, because the confined
+/// window puts the same prompt (ADR 5103).
+pub(crate) fn password_window(
+    parent: &impl IsA<gtk4::Window>,
+    asked_about: &str,
+    attempt: u32,
+    of: u32,
+    answer: Rc<dyn Fn(Option<viewer_core::Secret>)>,
+) -> gtk4::Window {
+    let dialog = gtk4::Window::new();
+    dialog.set_title(Some("Password"));
+    dialog.set_modal(true);
+    dialog.set_transient_for(Some(parent));
+    dialog.set_default_size(360, -1);
+    let column = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    column.set_margin_top(12);
+    column.set_margin_bottom(12);
+    column.set_margin_start(12);
+    column.set_margin_end(12);
+    let words = viewer_host::password::prompt(asked_about, attempt, of);
+    let label = gtk4::Label::new(Some(&words.question));
+    label.set_xalign(0.0);
+    label.set_wrap(true);
+    column.append(&label);
+    let entry = gtk4::PasswordEntry::new();
+    entry.set_show_peek_icon(true);
+    entry.set_activates_default(true);
+    column.append(&entry);
+    let count = gtk4::Label::new(Some(&words.counted));
+    count.set_xalign(0.0);
+    count.add_css_class("dim-label");
+    column.append(&count);
+    let open = gtk4::Button::with_label("Open");
+    open.add_css_class("suggested-action");
+    column.append(&open);
+    dialog.set_child(Some(&column));
+
+    // **Whether the prompt was answered lives beside the dialogue rather than on the host**,
+    // and that is not a style choice: `GtkWindow::close` fires `close-request`
+    // *synchronously*, so a flag set inside the handler that runs after it is still false when
+    // the close handler reads it — which is what happened here first time, and every password
+    // supplied was reported as a decline.
+    let answered = Rc::new(Cell::new(false));
+
+    let dialogue = dialog.clone();
+    let typed = entry.clone();
+    let done = Rc::clone(&answered);
+    let said = Rc::clone(&answer);
+    open.connect_clicked(move |_| {
+        let password = taken_from(&typed);
+        done.set(true);
+        dialogue.close();
+        said(Some(password));
+    });
+    let dialogue = dialog.clone();
+    let done = Rc::clone(&answered);
+    let said = Rc::clone(&answer);
+    entry.connect_activate(move |typed| {
+        let password = taken_from(typed);
+        done.set(true);
+        dialogue.close();
+        said(Some(password));
+    });
+    // Escape is the platform's own way out of a modal window, and closing it without typing has
+    // to be a *decline* rather than silence — trap 5, in a window a person walked away from.
+    // `close-request` fires for the button and for the key alike, so it answers only where
+    // nothing was supplied through the two handlers above.
+    dialog.connect_close_request(move |_| {
+        if !answered.get() {
+            answer(None);
+        }
+        glib::Propagation::Proceed
+    });
+    // **Escape closes it, and this is the toolkit's own gap rather than an extra.** A
+    // `GtkDialog` binds that key and is deprecated in the release this crate targets; a plain
+    // `GtkWindow` binds nothing, so without this controller the only way out of the prompt is
+    // the window manager's close button — and a reader with a keyboard could not decline at
+    // all. Driven under `Xvfb`, where there is no window manager to have hidden it: the other
+    // two hosts declined on Escape and this one did nothing.
+    let dialogue = dialog.clone();
+    let keys = gtk4::EventControllerKey::new();
+    keys.connect_key_pressed(move |_, key, _, _| {
+        if key == gtk4::gdk::Key::Escape {
+            dialogue.close();
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    dialog.add_controller(keys);
+    dialog.present();
+    dialog
+}

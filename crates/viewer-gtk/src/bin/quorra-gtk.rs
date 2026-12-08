@@ -198,16 +198,12 @@ fn confined(arguments: &Arguments, trace: Trace) -> glib::ExitCode {
             arguments.also.len()
         );
     }
-    if arguments.document.fragment.is_some() {
-        eprintln!(
-            "note: the confined window does not yet follow Annex O's fragment; the document opens \
-             at its own first view (doc/todo/15)"
-        );
-    }
     let path = arguments.document.path.clone();
     let confining = viewer_gtk::Confining {
         reader: arguments.reader.clone(),
         restrictions: arguments.settings.restrictions,
+        links: arguments.settings.links,
+        fragment: arguments.document.fragment.clone(),
     };
     // The graphics device comes up beside the worker's start and GTK's, and the marks that cross
     // are offered to it first, as the in-process window's pages are (ADR 5023).

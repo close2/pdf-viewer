@@ -5,7 +5,9 @@
 //! window names its own. *Which* of the three the pointer is over is one decision for every
 //! window, and it is made here so that no two windows make it differently (ADR 2856).
 
-use viewer_core::{Answer, Query, Viewer};
+use viewer_core::{Answer, Query};
+
+use crate::answering::Answering;
 
 /// What the pointer is over, in the order a press would act on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -24,9 +26,11 @@ impl Under {
     ///
     /// **A link wins over the text it lies on**, because a press there follows the link rather
     /// than starting a selection — and a cursor is a promise about what a press will do. Both
-    /// are queries, asked at pointer speed (ADR 0166, ADR 2856).
+    /// are queries, asked at pointer speed (ADR 0166, ADR 2856), of the viewer wherever it lives:
+    /// a confined window answers them from what its worker said at the pointer's last point
+    /// (ADR 5101).
     #[must_use]
-    pub fn at(viewer: &Viewer, at: (f32, f32)) -> Self {
+    pub fn at(viewer: &dyn Answering, at: (f32, f32)) -> Self {
         if matches!(viewer.query(Query::LinkAt(at)), Answer::Link(true)) {
             Self::Link
         } else if matches!(viewer.query(Query::TextAt(at)), Answer::OverText(true)) {
