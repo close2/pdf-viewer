@@ -65,8 +65,8 @@ use std::time::{Duration, Instant};
 
 use pdf_render::{DisplayList, Raster, Rasterizer as _, TargetSpec};
 use render_raster::{FrameCost, QuorraRasterizer};
-use viewer_core::{RenderRequest, Rendered};
-use viewer_host::drawing::{Finished, Handed, POLL, PageLane};
+use viewer_core::{DocumentId, RenderRequest, Rendered};
+use viewer_host::drawing::{DrawRequest, Finished, Handed, POLL, PageLane};
 
 use viewer_host::oversize::Window;
 
@@ -78,7 +78,7 @@ use crate::stale::{Depicts, Picture, Placed};
 /// Lives on the window's thread and never leaves it; the device is on a thread of its own from
 /// [`Self::bring_up`] on.
 #[derive(Debug)]
-pub struct ReadBack {
+pub struct ReadBack<R: DrawRequest + Clone = RenderRequest> {
     /// What the thread calls once something it sent has landed, where the window's loop can be
     /// woken; `None` for a window that looks on its own timer ([`Self::interval`]).
     wake: Option<crate::Wake>,
@@ -91,16 +91,16 @@ pub struct ReadBack {
     /// What the device refused.
     refusals: Refusals,
     /// The page the thread is drawing.
-    in_flight: Option<Flight>,
+    in_flight: Option<Flight<R>>,
     /// What is asked for and not yet sent — one request per page of a document, the newest.
-    queued: VecDeque<Queued>,
+    queued: VecDeque<Queued<R>>,
     /// The transform each page was last offered at, newest first: a page offered at another is a
     /// view that moved, whose window is drawn ahead of it ([`Self::ahead_of`]).
-    views: VecDeque<(viewer_core::DocumentId, usize, pdf_render::Transform)>,
+    views: VecDeque<(DocumentId, usize, pdf_render::Transform)>,
     /// The requests handed back to the drawing thread whose draws are this lane's to price.
     priced: Vec<Placed>,
     /// What [`PageLane::collect`] hands back next.
-    handed: Handed,
+    handed: Handed<R>,
     /// ADR 1831's sentence about the last page drawn elsewhere than on the device.
     title: Option<String>,
     /// How much of a launch's settling budget has been spent waiting, as `viewer_host::Drawing`
@@ -200,8 +200,8 @@ const VIEWS: usize = 4;
 
 /// A request waiting for the device, and the window to draw of it first, where there is one.
 #[derive(Debug)]
-struct Queued {
-    request: RenderRequest,
+struct Queued<R> {
+    request: R,
     /// The part of the page the viewport showed when it was offered, and the lane to draw it on;
     /// taken when it is sent, so the page follows it.
     ahead: Option<(Window, raster_gpu::Coverage)>,
@@ -218,9 +218,9 @@ struct Job {
 
 /// The page the thread is drawing, as the window remembers it.
 #[derive(Debug)]
-struct Flight {
+struct Flight<R> {
     serial: u64,
-    request: RenderRequest,
+    request: R,
     asked: Instant,
     coverage: raster_gpu::Coverage,
     /// The window drawn ahead of the page, or `None` for the page itself.
@@ -250,7 +250,7 @@ enum Message {
     NoDevice(u64),
 }
 
-impl ReadBack {
+impl<R: DrawRequest + Clone> ReadBack<R> {
     /// A lane with no thread and no device yet, waking the window with `wake` where it has one.
     #[must_use]
     pub fn new(wake: Option<crate::Wake>) -> Self {
@@ -310,13 +310,15 @@ impl ReadBack {
 
     /// Whether the device has `request`, or the drawing thread is to draw it — and why, where it
     /// is.
-    fn choose(&mut self, request: &RenderRequest) -> bool {
+    fn choose(&mut self, request: &R) -> bool {
         if matches!(self.device, Device::Absent(_)) {
             return false;
         }
         let placed = placed_of(request);
-        let coverage =
-            crate::lane::coverage_for(request.target.transform, crate::lane::CoverageChoice::Auto);
+        let coverage = crate::lane::coverage_for(
+            request.target().transform,
+            crate::lane::CoverageChoice::Auto,
+        );
         let pages = std::slice::from_ref(&placed);
         if let Some((said, _)) = self.refusals.said(pages, coverage) {
             let said = said.to_owned();
@@ -331,7 +333,7 @@ impl ReadBack {
             let chose = prediction.said();
             self.handed.traced.push(format!(
                 "page {} processor chosen: {chose}",
-                request.page.saturating_add(1)
+                request.page().saturating_add(1)
             ));
             self.hand_to_the_processor(placed, &chose);
             return false;
@@ -370,7 +372,7 @@ impl ReadBack {
                 return;
             };
             let coverage = crate::lane::coverage_for(
-                queued.request.target.transform,
+                queued.request.target().transform,
                 crate::lane::CoverageChoice::Auto,
             );
             (queued.request, None, coverage)
@@ -382,8 +384,10 @@ impl ReadBack {
         self.serial = self.serial.wrapping_add(1);
         let job = Job {
             serial,
-            list: Arc::clone(&request.list),
-            target: window.map_or(request.target, |window| window.target_of(request.target)),
+            list: Arc::clone(request.list()),
+            target: window.map_or(request.target(), |window| {
+                window.target_of(request.target())
+            }),
             coverage,
         };
         let sent = self
@@ -416,28 +420,30 @@ impl ReadBack {
     /// is up and has not refused that lane for the page (ADR 2322). Remembers the view either way.
     fn ahead_of(
         &mut self,
-        request: &RenderRequest,
+        request: &R,
         shown: Option<Window>,
     ) -> Option<(Window, raster_gpu::Coverage)> {
-        let same =
-            |&(document, page, _): &(viewer_core::DocumentId, usize, pdf_render::Transform)| {
-                (document, page) == (request.document, request.page)
-            };
+        let same = |&(document, page, _): &(DocumentId, usize, pdf_render::Transform)| {
+            (document, page) == (document_of(request), request.page())
+        };
         let before = self.views.iter().position(same);
         let last = before
             .and_then(|at| self.views.remove(at))
             .map(|(_, _, transform)| transform);
-        self.views
-            .push_front((request.document, request.page, request.target.transform));
+        self.views.push_front((
+            document_of(request),
+            request.page(),
+            request.target().transform,
+        ));
         self.views.truncate(VIEWS);
         let shown = shown?;
         let last =
-            last.filter(|&last| !crate::lane::same_transform(last, request.target.transform))?;
+            last.filter(|&last| !crate::lane::same_transform(last, request.target().transform))?;
         let Device::Up(adapter) = &self.device else {
             return None;
         };
         let coverage = crate::lane::lane_for(
-            request.target.transform,
+            request.target().transform,
             Some(last),
             None,
             &[],
@@ -514,7 +520,7 @@ impl ReadBack {
                             None,
                         );
                         self.handed.traced.push(phases_of(
-                            &format!("page {}'s", flight.request.page.saturating_add(1)),
+                            &format!("page {}'s", flight.request.page().saturating_add(1)),
                             &phases,
                         ));
                         self.handed.finished.push(Finished {
@@ -537,7 +543,7 @@ impl ReadBack {
                         self.handed.traced.push(format!(
                             "page {} refused by the graphics device under {:?}, drawn on the \
                              processor: {said}",
-                            flight.request.page.saturating_add(1),
+                            flight.request.page().saturating_add(1),
                             flight.coverage
                         ));
                         self.hand_to_the_processor(
@@ -556,13 +562,13 @@ impl ReadBack {
     /// Neither lane's price is measured by it: a window is not the page the forecast is for.
     fn window_drawn(
         &mut self,
-        flight: Flight,
+        flight: Flight<R>,
         window: Window,
         outcome: Result<Raster, (String, Option<Kept>)>,
         took: Duration,
         phases: &FrameCost,
     ) {
-        let page = flight.request.page.saturating_add(1);
+        let page = flight.request.page().saturating_add(1);
         let subject = format!(
             "page {page}'s window {}x{} at {},{}, its",
             window.width, window.height, window.x, window.y
@@ -639,14 +645,14 @@ impl ReadBack {
     }
 }
 
-impl PageLane for ReadBack {
-    fn offer(&mut self, request: RenderRequest, shown: Option<Window>) -> Option<RenderRequest> {
+impl<R: DrawRequest + Clone + std::fmt::Debug> PageLane<R> for ReadBack<R> {
+    fn offer(&mut self, request: R, shown: Option<Window>) -> Option<R> {
         let ahead = self.ahead_of(&request, shown);
         if !self.choose(&request) {
             return Some(request);
         }
-        let same = |queued: &RenderRequest| {
-            queued.document == request.document && queued.page == request.page
+        let same = |queued: &R| {
+            document_of(queued) == document_of(&request) && queued.page() == request.page()
         };
         // A newer request for a page replaces the one queued for it, which the core has stopped
         // holding the token of — `viewer_host::Drawing::ask`'s rule; the one in flight cannot be
@@ -665,7 +671,7 @@ impl PageLane for ReadBack {
         None
     }
 
-    fn collect(&mut self, settle: Option<Duration>) -> Handed {
+    fn collect(&mut self, settle: Option<Duration>) -> Handed<R> {
         self.drain();
         if let Some(budget) = settle {
             self.settle(budget);
@@ -674,7 +680,7 @@ impl PageLane for ReadBack {
         std::mem::take(&mut self.handed)
     }
 
-    fn processor_drew(&mut self, request: &RenderRequest, cost: Duration) {
+    fn processor_drew(&mut self, request: &R, cost: Duration) {
         let placed = placed_of(request);
         let Some(at) = self.priced.iter().position(|priced| priced.is(&placed)) else {
             return;
@@ -725,12 +731,21 @@ impl Prediction {
     }
 }
 
+/// The document a request is of, as this lane keys pages and pictures.
+///
+/// A request of a window that holds one document names none ([`DrawRequest::document`]), and every
+/// page such a window offers is of that one document, so they share one identity here. A window
+/// holding more than one names each, and never mixes the two kinds: a lane is one window's.
+fn document_of<R: DrawRequest>(request: &R) -> DocumentId {
+    request.document().unwrap_or(DocumentId(0))
+}
+
 /// A request as the lane records price and refusals by: the page, its ink, and its target.
-fn placed_of(request: &RenderRequest) -> Placed {
+fn placed_of<R: DrawRequest>(request: &R) -> Placed {
     Placed {
-        of: Picture::new(request.document, request.page, request.ink),
-        list: Arc::clone(&request.list),
-        target: request.target,
+        of: Picture::new(document_of(request), request.page(), request.ink()),
+        list: Arc::clone(request.list()),
+        target: request.target(),
         depicts: Depicts::Page,
     }
 }

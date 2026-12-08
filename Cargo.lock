@@ -6484,6 +6484,7 @@ dependencies = [
  "pdf-sandbox",
  "pdf-signature",
  "pdf-syntax",
+ "raster-gpu",
  "render-cpu",
  "thiserror 2.0.21",
  "viewer-accessibility",

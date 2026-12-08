@@ -1,6 +1,7 @@
 //! The confined window, through GTK under `Xvfb`: pages from the worker on both payload arms, a
 //! turn, the reader's abort of the worker and of the drawing thread, and a worker killed mid-page
-//! answered by another at the reader's view (ADR 5005).
+//! answered by another at the reader's view (ADR 5005); and page one's marks drawn on the graphics
+//! device (ADR 5023).
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -10,11 +11,17 @@ use std::time::{Duration, Instant};
 use gtk4::glib;
 use viewer_host::trace::Trace;
 
-use super::{ConfinedWindow, Confining, Content};
+use super::{ConfinedDevice, ConfinedWindow, Confining, Content};
 
 /// The hostile fan-out `viewer-confined`'s own cancel test draws (ADR 0241), one file for both.
 #[path = "../../../viewer-confined/tests/support/amplification.rs"]
 mod amplification;
+
+/// The shared adapter's lock, held by the device test's device for its life (ADR 2675).
+#[path = "../../../../tools/conformance/test-support/gpu_lock.rs"]
+mod gpu_lock;
+#[path = "../../../../tools/conformance/test-support/gpu_lock_hook.rs"]
+mod gpu_lock_hook;
 
 /// The window's loop, turned until `done` holds or two minutes pass.
 fn turn_until(
@@ -46,8 +53,16 @@ fn written(name: &str, bytes: &[u8]) -> PathBuf {
     path
 }
 
-/// A confined window on `path`, with nothing restricted.
+/// A confined window on `path`, with nothing restricted, drawing marks on the processor.
 fn a_window(path: &std::path::Path) -> Rc<RefCell<ConfinedWindow>> {
+    a_window_on(path, None)
+}
+
+/// A confined window on `path`, with nothing restricted, offering marks to `device` first.
+fn a_window_on(
+    path: &std::path::Path,
+    device: Option<ConfinedDevice>,
+) -> Rc<RefCell<ConfinedWindow>> {
     crate::host::require_the_view_worker();
     let app = crate::host::test_application_registered();
     ConfinedWindow::open(
@@ -59,6 +74,7 @@ fn a_window(path: &std::path::Path) -> Rc<RefCell<ConfinedWindow>> {
                 viewer_core::RestrictionLevel::Off,
             ),
         },
+        device,
         Trace::off(Instant::now()),
     )
 }
@@ -291,5 +307,41 @@ fn a_worker_killed_mid_page_is_replaced_at_the_readers_view() {
         2,
         "a worker the reader ended is not restarted"
     );
+    let _ = std::fs::remove_file(&path);
+}
+
+/// **Page one's marks are drawn on the graphics device** (`CLAUDE.md` principle 2, ADR 5023): the
+/// confined window offers the marks that crossed to the device's read-back lane before its drawing
+/// thread, as the in-process window offers the viewer's requests, and the page is put up from what
+/// the device read back. Page one is empty, so nothing the device was priced at sends it to the
+/// processor; where no device comes up the lane hands every page back, and the page is still shown.
+///
+/// Run on the adapter the environment selects — the software one with `WGPU_BACKEND=vulkan` and
+/// `lvp_icd.json`, the hardware one otherwise — and printed, because the adapter is the record of
+/// which device it drew on (ADR 2663). A hardware device holds the shared lock for its life.
+#[gtk4::test]
+fn page_one_s_marks_are_drawn_on_the_graphics_device() {
+    gpu_lock_hook::install();
+    let path = written("device", &a_page_of_each_arm());
+    let window = a_window_on(&path, Some(ConfinedDevice::bring_up()));
+    turn_until(&window, "showed page one", |window| shown(window, 0));
+    let crossed = window.borrow().crossed;
+    assert!(
+        crossed[0] == 0 && crossed[1] > 0,
+        "page one crosses as its marks: {crossed:?}"
+    );
+    let adapter = window
+        .borrow()
+        .lane
+        .as_ref()
+        .and_then(|lane| lane.adapter().map(str::to_owned));
+    println!("the confined window's device: {adapter:?}");
+    if adapter.is_some() {
+        assert!(
+            window.borrow().on_the_device > 0,
+            "page one's marks were drawn on the device that came up"
+        );
+    }
+    assert!(window.borrow().stopped.is_none());
     let _ = std::fs::remove_file(&path);
 }

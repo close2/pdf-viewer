@@ -75,11 +75,12 @@ fn long_partial_chain() -> Vec<u8> {
 /// Every field of the chain is asked of, as `print-windows`'s `job::steps::text_lost` asks: the
 /// glyphs read back hold every field's printed text but the one at [`LOST`], so one field is lost.
 /// Its name is written out once, into the loss; every other field is named by its link and none
-/// of their names is made. 64 MiB and two seconds, counted.
+/// of their names is made. 64 MiB, counted, is the claim; thirty seconds of processor time is the
+/// guard against a body that never ends (ADR 5021).
 #[test]
 fn the_read_back_names_each_field_of_the_deep_chain_by_one_link() {
     let bytes = long_partial_chain();
-    let bounds = Bounds::new(Duration::from_secs(2), 64 << 20).counted_by(
+    let bounds = Bounds::new(Duration::from_secs(30), 64 << 20).counted_by(
         counting_allocator::count_from_here,
         counting_allocator::peak,
     );

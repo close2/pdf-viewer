@@ -37,6 +37,11 @@ impl DrawRequest for Page {
     fn target(&self) -> TargetSpec {
         self.target
     }
+
+    fn ink(&self) -> u64 {
+        // The example interprets its one page once, so every request of it is one picture.
+        0
+    }
 }
 
 #[expect(

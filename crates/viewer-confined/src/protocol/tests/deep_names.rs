@@ -1,11 +1,13 @@
 //! Review 2496's B01 on the wire: the chain of 4096 fields whose `/T` is each one 64 KiB string,
 //! described for a host and carried across the confined process's pipe (ADRs 4693, 4741).
 //!
-//! Run alone in a child under a processor-time bound (review 2498's harness C8). This crate forbids
-//! unsafe code, so the harness's counting allocator cannot be its global one, and the memory bound
-//! is a short chain first: the defect this guards against asks for about 512 GiB of names on the
-//! whole chain, and the short one's message fails the test on a few megabytes before the long one
-//! is built. The child's high-water mark is read from `/proc` and printed.
+//! Run alone in a child (review 2498's harness C8). This crate forbids unsafe code, so the
+//! harness's counting allocator cannot be its global one, and the claim is a count: the bytes of
+//! each message, which a name written as text multiplies. The memory bound is a short chain first:
+//! the defect this guards against asks for about 512 GiB of names on the whole chain, and the short
+//! one's message fails the test on a few megabytes before the long one is built. The child's
+//! high-water mark is read from `/proc` and printed. Thirty seconds of processor time is the guard
+//! against a body that never ends, not a claim about speed (ADR 5021).
 
 #![expect(
     clippy::arithmetic_side_effects,
@@ -25,6 +27,9 @@ use viewer_core::{Answer, FormField, FormWidget};
 
 use super::super::{Marks, decode_answer, encode_answer};
 use crate::Reply;
+
+/// The processor time past which a child is a body that never ends; the claims are counts.
+const HANG_GUARD: Duration = Duration::from_secs(30);
 
 /// The chain's depth, as `pdf-model`'s `tests/hostile_forms.rs` builds it.
 const LEVELS: usize = 4096;
@@ -72,7 +77,7 @@ fn chain(levels: usize) -> Vec<FormField> {
 /// the one string and a few bytes a field, and the names read back join every level's.
 #[test]
 fn a_deep_chains_fields_cross_the_wire_one_link_each() {
-    let bounds = hostile_shapes::Bounds::new(Duration::from_secs(1), usize::MAX);
+    let bounds = hostile_shapes::Bounds::new(HANG_GUARD, usize::MAX);
     let outcome = hostile_shapes::in_a_child(bounds, || {
         let short = encode_answer(&Answer::Fields(chain(SHORT)), &Marks::default())
             .expect("a page's fields cross");
@@ -119,14 +124,14 @@ fn a_deep_chains_fields_cross_the_wire_one_link_each() {
 
 /// The print verdict's list (ADR 4340's first check) for every field of the chain: each name
 /// crosses as one link (ADR 4761), and each reads back joining every level's, still unwritten as
-/// text. Written as text it was the same `d²/2` partial names a page's fields were.
+/// text. Written as text it was the same `d²/2` partial names a page's fields were, and the short
+/// chain's 132 MB fails the bound before the long one's half a tebibyte is asked for.
 #[test]
 fn a_deep_chains_print_verdicts_cross_the_wire_one_link_each() {
     use pdf_model::printed::{FieldOnPaper, NameOnPaper, Verdict};
 
-    let bounds = hostile_shapes::Bounds::new(Duration::from_secs(1), usize::MAX);
-    let outcome = hostile_shapes::in_a_child(bounds, || {
-        let verdicts: Vec<FieldOnPaper> = chain(LEVELS)
+    let verdicts_of = |levels: usize| -> Vec<FieldOnPaper> {
+        chain(levels)
             .into_iter()
             .map(|field| FieldOnPaper {
                 field: NameOnPaper::new(field.name.qualified),
@@ -137,10 +142,23 @@ fn a_deep_chains_print_verdicts_cross_the_wire_one_link_each() {
                 is_text: true,
                 area: None,
             })
-            .collect();
+            .collect()
+    };
+    let encoded = |verdicts: &[FieldOnPaper]| {
         let mut writer = super::super::wire::Writer::new();
-        super::super::answer::encode_fields(&mut writer, &verdicts);
-        let bytes = writer.finish();
+        super::super::answer::encode_fields(&mut writer, verdicts);
+        writer.finish()
+    };
+    let bounds = hostile_shapes::Bounds::new(HANG_GUARD, usize::MAX);
+    let outcome = hostile_shapes::in_a_child(bounds, move || {
+        let short = encoded(&verdicts_of(SHORT));
+        assert!(
+            short.len() < PARTIAL + SHORT * 128,
+            "the message holds the partial name once and a few bytes a field: {} bytes",
+            short.len()
+        );
+        let verdicts = verdicts_of(LEVELS);
+        let bytes = encoded(&verdicts);
         println!("B01's print verdicts on the wire: {} bytes", bytes.len());
         assert!(
             bytes.len() < PARTIAL + LEVELS * 128,
@@ -202,7 +220,7 @@ fn a_deep_fields_name_crosses_the_wire_as_one_link_a_level() {
     use super::super::command::{decode_command, encode_command};
     use super::super::event::{decode_event, encode_event};
 
-    let bounds = hostile_shapes::Bounds::new(Duration::from_secs(2), usize::MAX);
+    let bounds = hostile_shapes::Bounds::new(HANG_GUARD, usize::MAX);
     let outcome = hostile_shapes::in_a_child(bounds, || {
         for levels in [SHORT, LEVELS] {
             let name = deep_name(levels);

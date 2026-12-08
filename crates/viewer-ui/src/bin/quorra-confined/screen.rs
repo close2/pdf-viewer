@@ -70,6 +70,11 @@ impl DrawRequest for Draw {
     fn target(&self) -> TargetSpec {
         self.target
     }
+
+    fn ink(&self) -> u64 {
+        // No lane is offered this window's requests, and the drawing thread reads no ink.
+        0
+    }
 }
 
 /// What one page of the arrangement has come to on this side of the pipe.

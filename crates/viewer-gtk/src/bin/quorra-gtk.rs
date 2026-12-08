@@ -209,6 +209,10 @@ fn confined(arguments: &Arguments, trace: Trace) -> glib::ExitCode {
         reader: arguments.reader.clone(),
         restrictions: arguments.settings.restrictions,
     };
+    // The graphics device comes up beside the worker's start and GTK's, and the marks that cross
+    // are offered to it first, as the in-process window's pages are (ADR 5023).
+    let device =
+        std::cell::Cell::new((!arguments.processor).then(viewer_gtk::ConfinedDevice::bring_up));
     let app = gtk4::Application::new(Some("org.pdfviewer.gtk"), gio::ApplicationFlags::NON_UNIQUE);
     let held = std::cell::RefCell::new(Vec::new());
     app.connect_activate(move |app| {
@@ -217,6 +221,7 @@ fn confined(arguments: &Arguments, trace: Trace) -> glib::ExitCode {
             app,
             &path,
             confining.clone(),
+            device.take(),
             trace,
         ));
     });

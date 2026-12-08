@@ -156,6 +156,13 @@ pub trait DrawRequest: Send + 'static {
     fn list(&self) -> &Arc<DisplayList>;
     /// The pixels to draw them into, and the transform to them.
     fn target(&self) -> TargetSpec;
+    /// Which state of the document's ink [`Self::list`] was drawn from: with the page and the
+    /// document, the identity of the picture, which a lane prices and remembers a refusal by
+    /// (`viewer_core::RenderRequest::ink` says why the list alone cannot be that identity).
+    ///
+    /// Equal for two requests means the same marks; a host that cannot know the viewer's count
+    /// counts the lists it was sent of a page instead, which errs only towards a new picture.
+    fn ink(&self) -> u64;
 }
 
 impl DrawRequest for RenderRequest {
@@ -173,6 +180,10 @@ impl DrawRequest for RenderRequest {
 
     fn target(&self) -> TargetSpec {
         self.target
+    }
+
+    fn ink(&self) -> u64 {
+        self.ink
     }
 }
 
@@ -356,18 +367,18 @@ impl Partial {
 /// **What it hands back is answered by the same code as the drawing thread's pages**
 /// (`NativeWindow::take_the_drawn`), so the stand-ins, the oversized windows and the answer to the
 /// core cannot tell the two lanes apart — which is what `Rendered::Raster` was for.
-pub trait PageLane: std::fmt::Debug {
+pub trait PageLane<R: DrawRequest = RenderRequest>: std::fmt::Debug {
     /// Takes `request` to draw, or hands it back where the drawing thread is to draw it.
     ///
     /// `shown` is the part of the page the viewport shows where that is less than the page: a
     /// lane may draw it ahead of the page and hand it back in [`Handed::windows`] (ADR 2322).
-    fn offer(&mut self, request: RenderRequest, shown: Option<Window>) -> Option<RenderRequest>;
+    fn offer(&mut self, request: R, shown: Option<Window>) -> Option<R>;
     /// What the lane has finished since it was last asked, and the requests it hands back — after
     /// waiting at most `settle` for a page in flight, which only a window with nothing on the
     /// screen yet passes ([`Drawing::settle`]'s reason, and its budget, [`SETTLE`]).
-    fn collect(&mut self, settle: Option<Duration>) -> Handed;
+    fn collect(&mut self, settle: Option<Duration>) -> Handed<R>;
     /// The drawing thread drew `request` in `cost`: the processor's price for the next forecast.
-    fn processor_drew(&mut self, request: &RenderRequest, cost: Duration);
+    fn processor_drew(&mut self, request: &R, cost: Duration);
     /// When the window should look again, or `None` while nothing is out — [`Drawing::interval`]'s
     /// rule, so a window at rest wakes for this exactly never.
     fn interval(&self) -> Option<Duration>;
@@ -377,21 +388,34 @@ pub trait PageLane: std::fmt::Debug {
 }
 
 /// What a [`PageLane`] hands back to the window.
-#[derive(Debug, Default)]
-pub struct Handed {
+#[derive(Debug)]
+pub struct Handed<R = RenderRequest> {
     /// The pages it drew, answered as the drawing thread's are.
-    pub finished: Vec<Finished>,
+    pub finished: Vec<Finished<R>>,
     /// The windows it drew ahead of their pages, each the part of its page the viewport showed
     /// when the page was offered: a picture of the request until the page lands, and no answer
     /// to the viewer (ADR 2322).
-    pub windows: Vec<(Finished, Window)>,
+    pub windows: Vec<(Finished<R>, Window)>,
     /// The requests it hands to the drawing thread: refused, predicted slower, or with no device.
-    pub back: Vec<RenderRequest>,
+    pub back: Vec<R>,
     /// What changed about the lane that a person is told: on the terminal and in the status line.
     pub said: Vec<String>,
     /// The frames trace's lines: the adapter the device came up on, a lane chosen, a refusal in
     /// the adapter's words in full.
     pub traced: Vec<String>,
+}
+
+// Not derived: a derived `Default` would ask `R: Default`, and no request is.
+impl<R> Default for Handed<R> {
+    fn default() -> Self {
+        Self {
+            finished: Vec::new(),
+            windows: Vec::new(),
+            back: Vec::new(),
+            said: Vec::new(),
+            traced: Vec::new(),
+        }
+    }
 }
 
 /// One finished page, on its way to the viewer that asked for it.

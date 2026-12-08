@@ -60,5 +60,5 @@ mod page;
 mod pages;
 mod tree;
 
-pub use confined::{ConfinedWindow, Confining};
+pub use confined::{ConfinedDevice, ConfinedWindow, Confining};
 pub use host::{Host, HostError, Opening, device_lane};

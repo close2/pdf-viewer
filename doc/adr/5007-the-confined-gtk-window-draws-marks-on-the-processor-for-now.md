@@ -1,6 +1,6 @@
 # 5007 — The confined GTK window draws marks on the processor, and the device lane is owed
 
-Session 2600. Status: **accepted**, with its cost written down. ADRs 2049, 2070, 0725, 5005;
+Session 2600. Status: **superseded by ADR 5023**, which carries the marks to the device. ADRs 2049, 2070, 0725, 5005;
 `CLAUDE.md` principle 2.
 
 ## Context

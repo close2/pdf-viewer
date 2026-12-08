@@ -4,9 +4,10 @@
 //! process never reads a byte of the document**: the file crosses to the worker as a descriptor
 //! beside `Command::Open` (ADR 0812), the worker parses and interprets it under seccomp-BPF,
 //! Landlock and an address-space ceiling, and what comes back is a page's pixels or its marks,
-//! chosen per page by size (ADR 0607, ADR 0633). Marks are drawn here by `render-cpu` on
-//! [`viewer_host::drawing`]'s interruptible thread — the worker draws nothing it sends (ADR 0640)
-//! — and pixels are put up as they arrived. `CLAUDE.md` principle 3 is what it answers to, and
+//! chosen per page by size (ADR 0607, ADR 0633). Marks are drawn here — on the graphics device
+//! where its lane takes them, by `render-cpu` on [`viewer_host::drawing`]'s interruptible thread
+//! where it does not; the worker draws nothing it sends (ADR 0640) — and pixels are put up as they
+//! arrived. `CLAUDE.md` principle 3 is what it answers to, and
 //! `doc/todo/15` is the move it is one window of (ADR 5005).
 //!
 //! # What it does, and what it does not yet
@@ -31,10 +32,12 @@
 //!
 //! The worker's start is a process spawn and a confinement handshake, on the courier's thread
 //! rather than GTK's, so it overlaps the window's own bring-up as `quorra-confined`'s does (ADR
-//! 1539); `--trace=launch` says how long it took. This window draws on the processor: the device's
-//! read-back lane takes the in-process viewer's own requests, whose token a confined host cannot
-//! hold, so page one going to the graphics device by default is the in-process window's and
-//! carrying it here is the first item `doc/todo/15` leaves (ADR 5007).
+//! 1539); `--trace=launch` says how long it took. **Marks go to the graphics device** as the
+//! in-process window's pages do (`CLAUDE.md` principle 2): the device's read-back lane takes this
+//! window's own request ([`Draw`]) where it took only the viewer's, and is offered each page before
+//! the drawing thread, which keeps the pages the lane hands back — refused, predicted slower, or
+//! with no device — and Escape's interrupt for them (ADR 5023). The device is brought up by the
+//! caller before GTK, beside the worker's start ([`ConfinedDevice::bring_up`]).
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -50,7 +53,8 @@ use gtk4::prelude::*;
 use pdf_render::{DisplayList, Raster, TargetSpec};
 use viewer_confined::{Canceller, ConfinedError, Framed, Payload, Reopen, Resume, Resuming};
 use viewer_core::{Command, DocumentId, Event, PageTarget, Rendered, Zoom};
-use viewer_host::drawing::{DrawRequest, Drawing, Finished};
+use viewer_device::renderer::ReadBack;
+use viewer_host::drawing::{DrawRequest, Drawing, Finished, PageLane, SETTLE};
 use viewer_host::trace::{Topic, Trace};
 
 mod courier;
@@ -113,6 +117,10 @@ struct Draw {
     list: Arc<DisplayList>,
     /// What the worker would have drawn into.
     target: TargetSpec,
+    /// Which of the lists this window was sent of the page this one is, counted on this side:
+    /// the viewer's own count stays with the worker. A list that crossed again as the same `Arc`
+    /// (ADR 0725) keeps its number, and any other is a new picture to the device's lane.
+    ink: u64,
 }
 
 impl DrawRequest for Draw {
@@ -126,6 +134,31 @@ impl DrawRequest for Draw {
 
     fn target(&self) -> TargetSpec {
         self.target
+    }
+
+    fn ink(&self) -> u64 {
+        self.ink
+    }
+}
+
+/// The graphics device for a confined window's marks, brought up on a thread of its own from the
+/// moment it is made (ADR 5023).
+///
+/// Made by the caller before GTK, as the in-process window's lane is, so that the device's
+/// bring-up overlaps GTK's own and the worker's start rather than following them.
+#[derive(Debug)]
+pub struct ConfinedDevice(ReadBack<Draw>);
+
+impl ConfinedDevice {
+    /// Starts the device's bring-up; nothing waits for it, and the first page offered before it is
+    /// up waits in its queue or goes to the processor as its prediction says.
+    ///
+    /// Its wake is the couriers' (`wake`): a page read back is taken in on GTK's next turn.
+    #[must_use]
+    pub fn bring_up() -> Self {
+        let mut lane = ReadBack::new(Some(viewer_device::Wake::new(wake)));
+        lane.bring_up();
+        Self(lane)
     }
 }
 
@@ -156,8 +189,8 @@ struct Slot {
     /// What is to be shown of it.
     content: Content,
     /// The marks it was last drawn from, so an unchanged page across the pipe is not drawn again
-    /// (ADR 0725's `Arc` identity).
-    drawn_from: Option<(Arc<DisplayList>, TargetSpec)>,
+    /// (ADR 0725's `Arc` identity), and their [`Draw::ink`].
+    drawn_from: Option<(Arc<DisplayList>, TargetSpec, u64)>,
 }
 
 /// The worker as this window holds it: the courier's two ends and the kill.
@@ -202,8 +235,14 @@ pub struct ConfinedWindow {
     pictures: Vec<gtk4::Picture>,
     /// The frame, page by page.
     slots: Vec<Slot>,
-    /// The interruptible drawing thread for pages that crossed as marks (ADR 0650).
+    /// The interruptible drawing thread for pages that crossed as marks (ADR 0650), and for the
+    /// pages the device's lane hands back.
     drawing: Drawing<Draw>,
+    /// The graphics device, offered each page's marks first (ADR 5023); `None` for a window told to
+    /// draw on the processor.
+    lane: Option<ReadBack<Draw>>,
+    /// How many lists of any page this window has been sent: the last [`Draw::ink`] given.
+    inks: u64,
     /// The worker, while there is one.
     worker: Option<Worker>,
     /// What the reader did while a batch was out, sent as the next batch.
@@ -225,6 +264,8 @@ pub struct ConfinedWindow {
     /// How many pages have crossed as pixels and as marks, in that order: what the window tests
     /// read to know both of ADR 0607's arms were taken.
     crossed: [usize; 2],
+    /// How many pages the device's lane drew and handed back: what the device test reads.
+    on_the_device: usize,
     /// How many workers this window has started.
     workers: usize,
     /// This window, weakly, for the callbacks it installs.
@@ -236,12 +277,14 @@ impl ConfinedWindow {
     ///
     /// The worker is started on the courier's thread at once, before GTK has sized the window:
     /// it is told there is no viewport yet, so page one is interpreted without being drawn at a
-    /// size nobody asked for, and the first `Resize` then reaches the page's marks.
+    /// size nobody asked for, and the first `Resize` then reaches the page's marks. `device` is
+    /// the graphics device marks are offered to first, and `None` draws them all on the processor.
     #[must_use]
     pub fn open(
         app: &gtk4::Application,
         path: &Path,
         confining: Confining,
+        device: Option<ConfinedDevice>,
         trace: Trace,
     ) -> Rc<RefCell<Self>> {
         let area = gtk4::DrawingArea::new();
@@ -271,6 +314,8 @@ impl ConfinedWindow {
                 pictures: Vec::new(),
                 slots: Vec::new(),
                 drawing: Drawing::new(),
+                lane: device.map(|device| device.0),
+                inks: 0,
                 worker: None,
                 held: Vec::new(),
                 resuming: Resuming::new(),
@@ -281,6 +326,7 @@ impl ConfinedWindow {
                 poll: None,
                 drawing_said: None,
                 crossed: [0, 0],
+                on_the_device: 0,
                 workers: 0,
                 me: me.clone(),
             })
@@ -723,26 +769,35 @@ impl ConfinedWindow {
                     // its picture is worth drawing now (ADR 0657).
                     Some(old)
                         if !matches!(old.content, Content::Stopped)
-                            && old
-                                .drawn_from
-                                .as_ref()
-                                .is_some_and(|(drawn, drawn_target)| {
+                            && old.drawn_from.as_ref().is_some_and(
+                                |(drawn, drawn_target, _)| {
                                     Arc::ptr_eq(drawn, &list) && *drawn_target == target
-                                }) =>
+                                },
+                            ) =>
                     {
                         Slot { origin, ..old }
                     }
                     _ => {
-                        self.drawing.ask(Draw {
+                        let same_marks = old
+                            .as_ref()
+                            .and_then(|old| old.drawn_from.as_ref())
+                            .filter(|(drawn, _, _)| Arc::ptr_eq(drawn, &list))
+                            .map(|(_, _, ink)| *ink);
+                        let ink = same_marks.unwrap_or_else(|| {
+                            self.inks = self.inks.saturating_add(1);
+                            self.inks
+                        });
+                        self.ask(Draw {
                             page,
                             list: Arc::clone(&list),
                             target,
+                            ink,
                         });
                         Slot {
                             page,
                             origin,
                             content: Content::Drawing(Arc::clone(&list), target),
-                            drawn_from: Some((list, target)),
+                            drawn_from: Some((list, target, ink)),
                         }
                     }
                 },
@@ -758,9 +813,73 @@ impl ConfinedWindow {
         self.present();
     }
 
-    /// What the drawing thread finished, put in its page's slot where it is still that page's.
+    /// One page's marks to draw: the device's lane is offered them first, and the drawing thread
+    /// draws what it hands back at once ([`PageLane::offer`]) or later ([`Self::take_the_lane`]).
+    fn ask(&mut self, draw: Draw) {
+        let draw = match self.lane.as_mut() {
+            Some(lane) => lane.offer(draw, None),
+            None => Some(draw),
+        };
+        if let Some(draw) = draw {
+            self.drawing.ask(draw);
+        }
+    }
+
+    /// What the device's lane finished, with what it said traced and told and the pages it handed
+    /// back given to the drawing thread — `NativeWindow::take_the_lane`'s steps, less the windows
+    /// drawn ahead of a page, which this window never asks for (it offers no `shown`).
+    ///
+    /// The lane waits for a page in flight only while no page is on the screen, and for at most
+    /// [`SETTLE`]: page one shown a poll sooner, as the in-process window's is.
+    fn take_the_lane(&mut self) -> Vec<Finished<Draw>> {
+        let nothing_shown = !self
+            .slots
+            .iter()
+            .any(|slot| matches!(slot.content, Content::Pixels(..)));
+        let Some(lane) = self.lane.as_mut() else {
+            return Vec::new();
+        };
+        let title = lane.title().map(str::to_owned);
+        let handed = lane.collect(nothing_shown.then_some(SETTLE));
+        let retitle = lane.title() != title.as_deref();
+        for traced in &handed.traced {
+            self.trace.say(Topic::Frames, format_args!("{traced}"));
+        }
+        for said in &handed.said {
+            eprintln!("note: {said}");
+        }
+        for draw in handed.back {
+            self.drawing.ask(draw);
+        }
+        for done in &handed.finished {
+            self.trace.say(
+                Topic::Frames,
+                format_args!(
+                    "page {} drawn on the graphics device and read back in {:?}, waited {:?}",
+                    done.request.page.saturating_add(1),
+                    done.cost,
+                    done.waited
+                ),
+            );
+        }
+        if retitle {
+            self.retitle();
+        }
+        self.on_the_device = self.on_the_device.saturating_add(handed.finished.len());
+        handed.finished
+    }
+
+    /// What the device's lane and the drawing thread finished, put in its page's slot where it is
+    /// still that page's; the drawing thread's cost is the lane's price for its next prediction.
     fn take_the_drawn(&mut self) {
-        let finished: Vec<Finished<Draw>> = self.drawing.collect();
+        let laned = self.take_the_lane();
+        let drawn: Vec<Finished<Draw>> = self.drawing.collect();
+        if let Some(lane) = self.lane.as_mut() {
+            for done in drawn.iter().filter(|done| done.outcome.is_some()) {
+                lane.processor_drew(&done.request, done.cost);
+            }
+        }
+        let finished: Vec<Finished<Draw>> = laned.into_iter().chain(drawn).collect();
         let mut changed = false;
         for done in finished {
             let Some(slot) = self.slots.iter_mut().find(|slot| {
@@ -874,6 +993,17 @@ impl ConfinedWindow {
             title.push_str(" — ");
             title.push_str(said);
         }
+        // ADR 1831's sentence, as the in-process window's title carries it (ADR 3984).
+        let lane = self
+            .lane
+            .as_ref()
+            .map_or(Some(viewer_host::native_window::NO_DEVICE_TITLE), |lane| {
+                lane.title()
+            });
+        if let Some(lane) = lane {
+            title.push_str(" — ");
+            title.push_str(lane);
+        }
         self.window.set_title(Some(&title));
     }
 
@@ -882,7 +1012,11 @@ impl ConfinedWindow {
     fn keep_polling(&mut self) {
         let wanted = self.worker.as_ref().is_some_and(|worker| worker.busy)
             || self.drawing.interval().is_some()
-            || self.drawing.inside().is_some();
+            || self.drawing.inside().is_some()
+            || self
+                .lane
+                .as_ref()
+                .is_some_and(|lane| lane.interval().is_some());
         match (wanted, self.poll.is_some()) {
             (true, false) => {
                 let me = self.me.clone();

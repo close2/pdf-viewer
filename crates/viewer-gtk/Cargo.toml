@@ -45,6 +45,9 @@ pango.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+# `tools/conformance/test-support/gpu_lock_hook.rs`, which the confined window's device test
+# installs as `raster_gpu`'s section hook so that a hardware device holds the shared lock (ADR 2675).
+raster-gpu.workspace = true
 # `tests/launch_path.rs` prints each launch figure beside its band and the distance to its nearer
 # edge, in the shape every other band in this tree prints (ADR 2125).
 gate-ratchet.workspace = true

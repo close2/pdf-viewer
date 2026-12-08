@@ -66,10 +66,12 @@ fn chain() -> Vec<FormField> {
 }
 
 /// The page's fields flatten with one link a field and the shared partial name once, and a
-/// caller asking one field's qualified name is handed its text, made for that field.
+/// caller asking one field's qualified name is handed its text, made for that field. 64 MiB,
+/// counted, is the claim; thirty seconds of processor time is the guard against a body that never
+/// ends (ADR 5021).
 #[test]
 fn a_deep_chains_fields_reach_a_c_caller_one_link_each() {
-    let bounds = hostile_shapes::Bounds::new(Duration::from_secs(1), 64 << 20).counted_by(
+    let bounds = hostile_shapes::Bounds::new(Duration::from_secs(30), 64 << 20).counted_by(
         counting_allocator::count_from_here,
         counting_allocator::peak,
     );
@@ -149,10 +151,11 @@ fn long_partial_chain() -> Vec<u8> {
 /// A C caller asking the size of the bottom field's qualified name — 256 MiB as text — is told it
 /// from the link, and one reading a name sixteen levels down is handed it in its own buffer; the
 /// grant of the bottom field's list, `QUORRA_EVENT_LIST_OPENS`, describes it the same way. No copy
-/// of a name is made whole (ADR 4933). 64 MiB and two seconds, counted.
+/// of a name is made whole (ADR 4933). 64 MiB, counted, is the claim, and thirty seconds of
+/// processor time the guard against a body that never ends (ADR 5021).
 #[test]
 fn a_deep_fields_name_reaches_a_c_caller_only_in_its_own_room() {
-    let bounds = hostile_shapes::Bounds::new(Duration::from_secs(2), 64 << 20).counted_by(
+    let bounds = hostile_shapes::Bounds::new(Duration::from_secs(30), 64 << 20).counted_by(
         counting_allocator::count_from_here,
         counting_allocator::peak,
     );

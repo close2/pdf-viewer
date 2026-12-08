@@ -113,21 +113,22 @@ measurement asks for more.
 `quorra-gtk --confined` is `viewer_gtk::ConfinedWindow` (ADR 5005): this process reads no byte of the
 document, pages come from `pdf-view-worker` on both payload arms, the exchange runs on a courier
 thread so GTK's never waits on the pipe, Escape kills the worker and takes the drawing thread back,
-and a worker killed mid-page is replaced at the reader's view by `Resuming`. Its tests drive it
-through GTK under `Xvfb`, the breach with `SIGKILL`. **It is off by default** because what the window
+and a worker killed mid-page is replaced at the reader's view by `Resuming`. The marks that cross are
+offered to the graphics device's read-back lane before the drawing thread, as the default window's
+pages are (ADR 5023: `PageLane` and `ReadBack` generic over `DrawRequest`). Its tests drive it through
+GTK under `Xvfb`, the breach with `SIGKILL` and the device on the adapter the environment selects.
+**It is off by default** because what the window
 does beyond drawing is not on it yet; each stays in process, by name, in this order (ADR 5006 has the
 messages each already has on the wire):
 
-1. **The graphics device** for the marks arm (ADR 5007): `PageLane` and `ReadBack` generic over
-   `DrawRequest`, so page one of the confined window goes to the device as the default window's does.
-2. **A viewer behind a pipe in `viewer-host`**: `NativeWindow` reads `WindowState::viewer` directly
+1. **A viewer behind a pipe in `viewer-host`**: `NativeWindow` reads `WindowState::viewer` directly
    and is shared by the GTK, Qt and C windows, so every row below moves once, there, not per host.
-3. §7.6.4.1's prompt (the window stops by name on an encrypted document today), Annex O's fragment
+2. §7.6.4.1's prompt (the window stops by name on an encrypted document today), Annex O's fragment
    and a second document (each said on standard error).
-4. Selection and copy, find, form fields, annotations and popups.
-5. The panels, accessibility (`Reply::Accessibility` into `viewer_accessibility::Bridge`), printing
+3. Selection and copy, find, form fields, annotations and popups.
+4. The panels, accessibility (`Reply::Accessibility` into `viewer_accessibility::Bridge`), printing
    and links.
-6. Media, scripts, the archival conversion and saving, which `quorra-confined` serves and this
+5. Media, scripts, the archival conversion and saving, which `quorra-confined` serves and this
    window names.
 
 Then `--confined` becomes the default, `viewer-qt` follows on the same `viewer-host` work, and only

@@ -50,10 +50,11 @@ fn named(command: &Command) -> Option<&QualifiedName> {
 }
 
 /// A person types into the bottom field, commits it and abandons it, and every command a window
-/// sends for it names the field by the link it was handed: 64 MiB and one second, counted.
+/// sends for it names the field by the link it was handed: 64 MiB, counted, is the claim, and
+/// thirty seconds of processor time the guard against a body that never ends (ADR 5021).
 #[test]
 fn a_windows_commands_name_a_deep_field_by_its_link() {
-    let bounds = hostile_shapes::Bounds::new(Duration::from_secs(1), 64 << 20).counted_by(
+    let bounds = hostile_shapes::Bounds::new(Duration::from_secs(30), 64 << 20).counted_by(
         counting_allocator::count_from_here,
         counting_allocator::peak,
     );

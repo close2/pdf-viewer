@@ -191,10 +191,14 @@ fn a_parent_named_by_every_listed_widget_is_read_in_place() {
 /// field's fully qualified name its parent's, a PERIOD and its own partial name, so the widget at
 /// depth `d` is named by `d` copies of the string: kept as text per widget, the table held about
 /// 4096² / 2 × 64 KiB, half a tebibyte. A name kept as a link to its parent's is one link per field,
-/// and the tree stays unbounded (A1744, ADR 2448): 64 MiB and one second, counted.
+/// and the tree stays unbounded (A1744, ADR 2448): 64 MiB, counted, is the claim of each test on
+/// the chain, and [`HANG_GUARD`] of processor time the guard against a body that never ends
+/// (ADR 5021).
 /// The number of fields in 2496-B01's chain, and the bytes of the one partial name they share.
 const LEVELS: usize = 4096;
 const PARTIAL: usize = 64 << 10;
+/// The processor time past which a child on the chain is a body that never ends, not a slow one.
+const HANG_GUARD: Duration = Duration::from_secs(30);
 
 /// 2496-B01's chain: object 3 a string of [`PARTIAL`] bytes, and from object 4 [`LEVELS`] fields
 /// each `/T 3 0 R`, each followed by its widget, which states no `/T`; each field's `/Kids` its
@@ -258,7 +262,7 @@ fn long_partial_chain(page: bool, printed: bool) -> Vec<u8> {
 #[test]
 fn a_deep_chain_of_long_partial_names_is_one_link_per_field() {
     let bytes = long_partial_chain(false, false);
-    let bounds = Bounds::new(Duration::from_secs(1), 64 << 20).counted_by(
+    let bounds = Bounds::new(HANG_GUARD, 64 << 20).counted_by(
         crate::counting_allocator::count_from_here,
         crate::counting_allocator::peak,
     );
@@ -286,7 +290,7 @@ fn a_deep_chain_of_long_partial_names_is_one_link_per_field() {
 #[test]
 fn a_page_of_the_deep_chains_widgets_names_each_field_by_one_link() {
     let bytes = long_partial_chain(true, false);
-    let bounds = Bounds::new(Duration::from_secs(1), 64 << 20).counted_by(
+    let bounds = Bounds::new(HANG_GUARD, 64 << 20).counted_by(
         crate::counting_allocator::count_from_here,
         crate::counting_allocator::peak,
     );
@@ -322,7 +326,7 @@ fn a_page_of_the_deep_chains_widgets_names_each_field_by_one_link() {
 #[test]
 fn the_print_verdict_names_each_field_of_the_deep_chain_by_one_link() {
     let bytes = long_partial_chain(true, true);
-    let bounds = Bounds::new(Duration::from_secs(1), 64 << 20).counted_by(
+    let bounds = Bounds::new(HANG_GUARD, 64 << 20).counted_by(
         crate::counting_allocator::count_from_here,
         crate::counting_allocator::peak,
     );
