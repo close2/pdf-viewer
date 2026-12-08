@@ -15,9 +15,9 @@ use super::Host;
 use super::chrome_tests::{a_window_on, click, descendant, dialogue};
 
 #[path = "../../../../tools/conformance/test-support/typed_note.rs"]
-mod typed_note;
+pub(crate) mod typed_note;
 #[path = "../../../../tools/conformance/test-support/typing_question.rs"]
-mod typing_question;
+pub(crate) mod typing_question;
 
 /// A window over a fresh copy of the claiming document, a note typed into it.
 fn typed_into(test: &str) -> (Rc<RefCell<Host>>, std::path::PathBuf) {

@@ -189,16 +189,11 @@ fn main() -> glib::ExitCode {
 
 /// The window on the confined boundary: nothing of the document is read on this side, so there is
 /// no opening to start before GTK, and the worker's start overlaps GTK's own on the courier's
-/// thread instead (ADR 5005).
+/// thread instead (ADR 5005). Every document named after the first opens behind it in a worker
+/// and a tab of its own (ADR 5166).
 fn confined(arguments: &Arguments, trace: Trace) -> glib::ExitCode {
-    if !arguments.also.is_empty() {
-        eprintln!(
-            "note: the confined window holds one document; {} more named on the command line \
-             are not opened (doc/todo/15)",
-            arguments.also.len()
-        );
-    }
     let path = arguments.document.path.clone();
+    let also = arguments.also.clone();
     let confining = viewer_gtk::Confining {
         reader: arguments.reader.clone(),
         restrictions: arguments.settings.restrictions,
@@ -213,13 +208,10 @@ fn confined(arguments: &Arguments, trace: Trace) -> glib::ExitCode {
     let held = std::cell::RefCell::new(Vec::new());
     app.connect_activate(move |app| {
         trace.say(Topic::Launch, format_args!("GTK ready"));
-        held.borrow_mut().push(viewer_gtk::ConfinedWindow::open(
-            app,
-            &path,
-            confining.clone(),
-            device.take(),
-            trace,
-        ));
+        let window =
+            viewer_gtk::ConfinedWindow::open(app, &path, confining.clone(), device.take(), trace);
+        window.borrow().open_behind(also.clone());
+        held.borrow_mut().push(window);
     });
     app.run_with_args::<&str>(&[])
 }

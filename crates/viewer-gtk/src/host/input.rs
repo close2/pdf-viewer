@@ -242,11 +242,10 @@ impl Host {
     /// A note's editor that the same press opened keeps the keyboard it was given (ADR 1726).
     fn page_takes_the_keyboard(&mut self) {
         let focused = GtkWindowExt::focus(&self.ui.window);
-        let in_the_note = self.note_editor.as_ref().is_some_and(|editor| {
-            focused.as_ref().is_some_and(|focused| {
-                *focused == editor.frame || focused.is_ancestor(&editor.frame)
-            })
-        });
+        let in_the_note = self
+            .note_editor
+            .as_ref()
+            .is_some_and(|editor| editor.has_the_keyboard(focused.as_ref()));
         if in_the_note || self.ui.find_entry.has_focus() {
             return;
         }
@@ -990,7 +989,7 @@ fn presses(overlay: &gtk4::Overlay, me: &Weak<RefCell<Host>>) {
 
 /// Where a raw event happened, in `widget`'s own coordinates: GDK states an event's position on its
 /// surface, and the native widget that owns the surface may sit inside it by a transform.
-fn in_widget(widget: &gtk4::Widget, event: &gtk4::gdk::Event) -> Option<(f64, f64)> {
+pub(crate) fn in_widget(widget: &gtk4::Widget, event: &gtk4::gdk::Event) -> Option<(f64, f64)> {
     let native = widget.native()?;
     let (x, y) = event.position()?;
     let (left, top) = native.surface_transform();
@@ -1006,7 +1005,7 @@ fn in_widget(widget: &gtk4::Widget, event: &gtk4::gdk::Event) -> Option<(f64, f6
 ///
 /// A letter arrives in both cases because GDK reports the shifted one and none of the letters the
 /// table binds means a second thing when shifted.
-pub(super) fn key_pressed(key: gtk4::gdk::Key) -> Option<viewer_host::Key> {
+pub(crate) fn key_pressed(key: gtk4::gdk::Key) -> Option<viewer_host::Key> {
     use gtk4::gdk::Key as Gdk;
     use viewer_host::Key as Stated;
     Some(match key {

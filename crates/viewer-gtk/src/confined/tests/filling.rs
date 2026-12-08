@@ -24,7 +24,7 @@ use crate::confined::{ConfinedWindow, Content};
 /// Blue, Red chosen, over [160 20 280 50]; and a §12.5.6.4 text annotation over [20 150 44 174]
 /// whose §12.5.6.14 popup, closed, is [60 60 150 130]. The `/DA` is §12.7.4.3's, for the values'
 /// appearances.
-fn a_form() -> Vec<u8> {
+pub(super) fn a_form() -> Vec<u8> {
     let content = "BT /F1 24 Tf 20 100 Td (Hello) Tj ET";
     let mark = "0 g 3 3 14 14 re f";
     let objects = [
@@ -106,7 +106,7 @@ pub(super) fn control<W: IsA<gtk4::Widget>>(window: &Rc<RefCell<ConfinedWindow>>
 }
 
 /// The window's loop turned until the worker has answered everything sent.
-fn settled(window: &Rc<RefCell<ConfinedWindow>>) {
+pub(super) fn settled(window: &Rc<RefCell<ConfinedWindow>>) {
     turn_until(window, "answered every batch", |window| {
         window.held.is_empty() && window.worker.as_ref().is_some_and(|worker| !worker.busy)
     });
@@ -114,7 +114,7 @@ fn settled(window: &Rc<RefCell<ConfinedWindow>>) {
 
 /// The commands given to the in-process viewer, and its frame asked for, as the courier asks the
 /// worker's after every batch.
-fn give(viewer: &mut Viewer, commands: Vec<Command>) {
+pub(super) fn give(viewer: &mut Viewer, commands: Vec<Command>) {
     for command in commands {
         let _ = viewer.handle(command).count();
     }
@@ -143,8 +143,8 @@ fn page_one(window: &ConfinedWindow) -> Option<Vec<u8>> {
 /// the value the worker read; text set into it and Enter send `Edit::SetField` and
 /// `Command::CommitField` to the worker, the in-process viewer is given the same two commands, and
 /// both answer the same fields afterwards. The page the worker draws back shows the new
-/// appearance, the entry shows what the field took, and the window says once that the fill is
-/// not saved from it.
+/// appearance, the entry shows what the field took, and the worker says the document holds an
+/// unsaved edit.
 #[gtk4::test]
 fn a_value_typed_through_the_worker_is_the_field_s_value_as_in_process() {
     let path = written("typed", &a_form());
@@ -190,8 +190,8 @@ fn a_value_typed_through_the_worker_is_the_field_s_value_as_in_process() {
     });
     assert_eq!(entry.text(), "Grace");
     assert!(
-        window.borrow().unsaved_said,
-        "the window says a fill is not saved from it"
+        window.borrow().dirty,
+        "the worker says the document holds an edit no save has written"
     );
     let _ = std::fs::remove_file(&path);
 }
@@ -258,12 +258,12 @@ fn a_box_ticked_and_an_option_chosen_through_the_worker_are_as_in_process() {
 const NONE: [viewer_core::PopupWindow; 0] = [];
 
 /// The window's popup layer's children.
-fn popups_placed(window: &ConfinedWindow) -> usize {
+pub(super) fn popups_placed(window: &ConfinedWindow) -> usize {
     std::iter::successors(window.popups.first_child(), WidgetExt::next_sibling).count()
 }
 
 /// A click — the pointer moved there, then a press and a release at that point — on both sides.
-fn click(window: &Rc<RefCell<ConfinedWindow>>, viewer: &mut Viewer, at: (f32, f32)) {
+pub(super) fn click(window: &Rc<RefCell<ConfinedWindow>>, viewer: &mut Viewer, at: (f32, f32)) {
     hover(window, viewer, at);
     let _ = point(window, viewer, at, PointerAction::Pressed);
     let _ = point(window, viewer, at, PointerAction::Released);

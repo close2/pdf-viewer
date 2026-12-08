@@ -32,6 +32,15 @@ mod opening;
 /// Fields filled and popups opened, against the in-process viewer (ADRs 5141, 5142).
 mod filling;
 
+/// A press on a control and a note's text typed, against the in-process viewer (ADR 5165).
+mod pressing;
+
+/// A second document in a worker and a tab of its own (ADR 5166).
+mod tabs;
+
+/// A save written by this side from the worker's bytes, with the language question (ADR 5167).
+mod saving;
+
 /// The window's loop, turned until `done` holds or two minutes pass.
 fn turn_until(
     window: &Rc<RefCell<ConfinedWindow>>,

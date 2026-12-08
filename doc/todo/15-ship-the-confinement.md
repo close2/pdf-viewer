@@ -133,18 +133,19 @@ Annex O's fragment reaches the first open. **It fills fields and opens popups th
 (ADRs 5141, 5142): the courier asks `Fields` and `Popups` with each exchange, the in-process window's
 own controls (`controls::build_all`, `controls::place`) stand over the widgets the answer names and
 send its commands, §12.5.6.14's windows the worker's viewer opened on a click are shown in a layer
-of their own, and a fill that leaves the document changed is said once as not saved here. **It is off by default** because the rest of what the window does is not on it yet;
+of their own; a press on a control is told to the worker's viewer too, so a widget's `/AA` `/D` and
+`/U` run there, and a note's window takes the in-process window's editor (ADR 5165). **It holds a
+second document in a worker of its own** (ADR 5166): a strip of tabs, Ctrl+O, Ctrl+Tab and Ctrl+W,
+the device's lane with the front tab. **It saves** (ADR 5167): the worker sends the update's bytes,
+the language question is the in-process window's, and this side writes the file beside the
+document. **It is off by default** because the rest of what the window does is not on it yet;
 each stays in process, by name, in this order (ADR 5006 has the messages each already has on the
 wire):
 
-1. A second document (said on standard error today), which needs tabs.
-2. What is left of form fields and popups: a press on a control told to the worker's viewer as well
-   (the in-process window's `pointer_through_a_control`, for a widget's `/AA` `D` and `U`), and a
-   note's text edited in its window (`Edit::SetNoteText`, ADR 1726).
-3. The panels, accessibility (`Reply::Accessibility` into `viewer_accessibility::Bridge`), printing,
+1. The panels, accessibility (`Reply::Accessibility` into `viewer_accessibility::Bridge`), printing,
    and the links that name a file (`Event::NeedsFile`: a remote go-to, a launch).
-4. Media, scripts, the archival conversion and saving, which `quorra-confined` serves and this
-   window names.
+2. Media, scripts, the archival conversion and a copy encrypted afresh, which `quorra-confined`
+   serves and this window names.
 
 Then `--confined` becomes the default, `viewer-qt` follows on the same `viewer-host` work, and only
 when all three are confined does `doc/todo/10` §6 let the counting bounds relax.

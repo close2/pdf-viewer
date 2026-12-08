@@ -102,13 +102,17 @@ mod trusted_lists_shift_t;
 mod typing;
 #[cfg(test)]
 mod typing_tests;
+/// The language question's shared test support, which the confined window's tests read too.
+#[cfg(test)]
+pub(crate) use typing_tests::{typed_note, typing_question};
 mod window;
 
-use notes::{NoteEditor, PlacedPopup};
-pub(crate) use notes::{keys_held, popup_widget};
+pub(crate) use input::{in_widget, key_pressed};
+pub(crate) use notes::{NoteEditor, PlacedPopup, keys_held, note_place};
 /// The registered application the confined window's tests open it on, as this window's do.
 #[cfg(test)]
 pub(crate) use test_application::registered as test_application_registered;
+pub(crate) use typing::typing_question;
 /// The check the confined window's tests make before they spawn `pdf-view-worker` (trap 10, ADR
 /// 4750), here because the shared check is compiled once per crate, as this module.
 #[cfg(test)]

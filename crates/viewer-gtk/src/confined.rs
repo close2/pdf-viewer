@@ -40,13 +40,22 @@
 //! 5142): the courier asks `Fields` and `Popups` in the same exchange, the in-process window's own
 //! controls are placed over the widgets the answer names, a change to one is sent as the in-process
 //! window's commands, and the value and appearance the worker's document took come back with the
-//! next exchange. A filled document is not saved from here, and the window says so once.
+//! next exchange. A press on a control is told to the worker's viewer as well, so a widget's `/AA`
+//! `/D` and `/U` run there, and a press on a note's open window gives it the in-process window's
+//! editor, its text sent as `Edit::SetNoteText` (ADR 5165).
 //!
-//! What the in-process window does beyond that — editing a note's text, the panels,
-//! accessibility, printing and saving — is **not** served here yet, and each is said by name on standard
-//! error when the worker's viewer asks for it rather than dropped; `doc/todo/15` lists each in
-//! order (ADR 5006). That is why the switch is off by default: a default window that could no
-//! longer fill a form would be a regression wearing a security fix.
+//! **A second document opens beside the first in a worker of its own** ([`tabs`], ADR 5166): a
+//! strip of tabs as the in-process window's, Ctrl+O, Ctrl+Tab and Ctrl+W, the device's lane with
+//! the front tab. **A save is written by this side** ([`saving`], ADR 5167): the worker sends the
+//! update's bytes, the language question is the in-process window's, and
+//! [`viewer_host::saving::saved`] writes the file beside the document.
+//!
+//! What the in-process window does beyond that — the panels, accessibility, printing, the links
+//! that name a file, media, scripts and the archival conversion — is **not** served here yet, and
+//! each is said by name on standard error when the worker's viewer asks for it rather than
+//! dropped; `doc/todo/15` lists each in order (ADR 5006). That is why the switch is off by
+//! default: a default window that could no longer print would be a regression wearing a security
+//! fix.
 //!
 //! # What the boundary costs the launch
 //!
@@ -82,6 +91,8 @@ use viewer_host::trace::{Topic, Trace};
 mod courier;
 mod filling;
 mod heard;
+mod saving;
+mod tabs;
 #[cfg(test)]
 mod tests;
 
@@ -258,8 +269,12 @@ pub struct ConfinedWindow {
     confining: Confining,
     /// What `--trace` asked to hear.
     trace: Trace,
-    /// The toplevel.
+    /// The toplevel, which every document of its strip shares.
     window: gtk4::ApplicationWindow,
+    /// The strip of documents this one is a tab of (ADR 5166).
+    strip: Rc<tabs::Strip>,
+    /// This document's page of the strip: the find bar over the pages.
+    column: gtk4::Box,
     /// The area the pages are over, which takes the pointer and shows its cursor.
     area: gtk4::DrawingArea,
     /// The pages, placed at their origins.
@@ -282,8 +297,17 @@ pub struct ConfinedWindow {
     popups: gtk4::Fixed,
     /// The windows the worker last said are open, as placed.
     popups_shown: Vec<viewer_core::PopupWindow>,
-    /// Whether the window has said that a fill is not saved from it.
-    unsaved_said: bool,
+    /// Those windows as put in [`Self::popups`], whose labels say where a press on a note's text is.
+    popups_put: Vec<crate::host::PlacedPopup>,
+    /// A note's text being typed, in its window's place (ADR 5165).
+    note_editor: Option<crate::host::NoteEditor>,
+    /// The note a press opened an editor on: the drag and the release of that press go no further.
+    pressed_a_note: Option<pdf_syntax::ObjectId>,
+    /// The primary button went down on a placed control, so its release is told too (ADR 5165).
+    pressed_a_control: bool,
+    /// Whether the worker's document holds an edit no save has written, as `Event::Dirty` last
+    /// said.
+    dirty: bool,
     /// One picture per page shown, reused across frames.
     pictures: Vec<gtk4::Picture>,
     /// The frame, page by page.
@@ -363,12 +387,43 @@ impl ConfinedWindow {
     /// it is told there is no viewport yet, so page one is interpreted without being drawn at a
     /// size nobody asked for, and the first `Resize` then reaches the page's marks. `device` is
     /// the graphics device marks are offered to first, and `None` draws them all on the processor.
+    /// The window is a strip of one tab; another document opens beside it (`tabs`, ADR 5166).
     #[must_use]
     pub fn open(
         app: &gtk4::Application,
         path: &Path,
         confining: Confining,
         device: Option<ConfinedDevice>,
+        trace: Trace,
+    ) -> Rc<RefCell<Self>> {
+        let fragment = confining.fragment.clone();
+        let strip = tabs::Strip::new(app, confining, trace);
+        *strip.spare.borrow_mut() = device.map(|device| device.0);
+        let this = strip.open(path, fragment, false);
+        strip.window.present();
+        this.borrow().area.grab_focus();
+        this
+    }
+
+    /// Documents named after the first, each opened in a worker and a tab of its own behind it
+    /// once its first page is on the screen (ADRs 1275, 5166).
+    pub fn open_behind(&self, named: Vec<viewer_host::Named>) {
+        self.strip.open_behind(named);
+    }
+
+    /// Another document beside this one, in front, in a worker and a tab of its own (ADR 5166):
+    /// what Ctrl+O's chooser opens.
+    #[must_use]
+    pub fn open_beside(&self, path: &Path) -> Rc<RefCell<Self>> {
+        self.strip.open(path, None, false)
+    }
+
+    /// One document of `strip`, in a worker of its own started at once; its page of the strip is
+    /// [`Self::column`], which the strip puts in a tab. The device's lane is the strip's to give.
+    fn in_a_tab(
+        strip: &Rc<tabs::Strip>,
+        path: &Path,
+        confining: Confining,
         trace: Trace,
     ) -> Rc<RefCell<Self>> {
         let area = gtk4::DrawingArea::new();
@@ -397,9 +452,7 @@ impl ConfinedWindow {
         let column = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         column.append(&find.0);
         column.append(&overlay);
-        let window = gtk4::ApplicationWindow::new(app);
-        window.set_default_size(800, 1000);
-        window.set_child(Some(&column));
+        let window = strip.window.clone();
         let name = path.file_name().map_or_else(
             || path.to_string_lossy().into_owned(),
             |name| name.to_string_lossy().into_owned(),
@@ -411,6 +464,8 @@ impl ConfinedWindow {
                 confining,
                 trace,
                 window: window.clone(),
+                strip: Rc::clone(strip),
+                column: column.clone(),
                 area: area.clone(),
                 fixed,
                 overlay: overlay.clone(),
@@ -422,11 +477,15 @@ impl ConfinedWindow {
                 keys_told: pdf_model::view::Keys::default(),
                 popups,
                 popups_shown: Vec::new(),
-                unsaved_said: false,
+                popups_put: Vec::new(),
+                note_editor: None,
+                pressed_a_note: None,
+                pressed_a_control: false,
+                dirty: false,
                 pictures: Vec::new(),
                 slots: Vec::new(),
                 drawing: Drawing::new(),
-                lane: device.map(|device| device.0),
+                lane: None,
                 inks: 0,
                 worker: None,
                 held: Vec::new(),
@@ -459,19 +518,12 @@ impl ConfinedWindow {
         });
         WINDOWS.with(|windows| windows.borrow_mut().push(Rc::downgrade(&this)));
         this.borrow_mut().start_worker(None);
-        Self::connect(&this, &area, &window);
-        this.borrow().retitle();
-        window.present();
-        area.grab_focus();
+        Self::connect(&this, &area);
         this
     }
 
     /// The window's signals, each holding the window weakly.
-    fn connect(
-        this: &Rc<RefCell<Self>>,
-        area: &gtk4::DrawingArea,
-        window: &gtk4::ApplicationWindow,
-    ) {
+    fn connect(this: &Rc<RefCell<Self>>, area: &gtk4::DrawingArea) {
         let me = Rc::downgrade(this);
         area.connect_resize(move |area, width, height| {
             if let Some(this) = me.upgrade() {
@@ -479,20 +531,6 @@ impl ConfinedWindow {
                 this.borrow_mut().resized(width, height, scale);
             }
         });
-        let keys = gtk4::EventControllerKey::new();
-        let me = Rc::downgrade(this);
-        keys.connect_key_pressed(move |_, key, _, modifiers| {
-            let Some(this) = me.upgrade() else {
-                return glib::Propagation::Proceed;
-            };
-            let taken = this.borrow_mut().pressed(key, modifiers);
-            if taken {
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
-            }
-        });
-        window.add_controller(keys);
         let wheel = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::BOTH_AXES);
         let me = Rc::downgrade(this);
         wheel.connect_scroll(move |_, dx, dy| {
@@ -510,6 +548,7 @@ impl ConfinedWindow {
         });
         area.add_controller(wheel);
         Self::connect_the_pointer(this, area);
+        filling::connect_the_controls_presses(this);
         let (bar, entry) = this.borrow().find.clone();
         let me = Rc::downgrade(this);
         entry.connect_search_changed(move |entry| {
@@ -530,14 +569,6 @@ impl ConfinedWindow {
             {
                 this.borrow_mut().stop_finding();
             }
-        });
-        let me = Rc::downgrade(this);
-        window.connect_close_request(move |_| {
-            if let Some(this) = me.upgrade() {
-                // The courier's end let go: the worker is killed and reaped as the thread ends.
-                this.borrow_mut().worker = None;
-            }
-            glib::Propagation::Proceed
         });
     }
 
@@ -707,6 +738,7 @@ impl ConfinedWindow {
             commands: opening,
             needle: self.needle.clone(),
             pointer: self.pointer,
+            dirty: false,
         };
         if let Err(problem) = courier::start(canceller.clone(), opening, asked, tell, wake) {
             self.stop(format!(
@@ -793,6 +825,7 @@ impl ConfinedWindow {
             commands: std::mem::take(&mut self.held),
             needle: self.needle.clone(),
             pointer: self.pointer,
+            dirty: self.dirty,
         };
         if worker.asks.send(batch).is_err() {
             // The courier has ended; what it said on the way out is in `told`, and `look` takes it.
@@ -802,7 +835,8 @@ impl ConfinedWindow {
         self.keep_polling();
     }
 
-    /// What a key means here; `true` where it was taken.
+    /// What a key means here; `true` where it was taken. The strip gives the front document every
+    /// key its own three rows do not take ([`tabs::Strip`]).
     fn pressed(&mut self, key: gtk4::gdk::Key, modifiers: gtk4::gdk::ModifierType) -> bool {
         use gtk4::gdk::Key;
         if modifiers.contains(gtk4::gdk::ModifierType::CONTROL_MASK) {
@@ -814,6 +848,8 @@ impl ConfinedWindow {
                     self.find.1.grab_focus();
                 }
                 Key::g => self.find_next(modifiers.contains(gtk4::gdk::ModifierType::SHIFT_MASK)),
+                // §7.5.6's save, on the key every window binds it to (ADR 5167).
+                Key::s => self.save(),
                 _ => return false,
             }
             return true;
@@ -836,6 +872,10 @@ impl ConfinedWindow {
                 zoom: Zoom::Out,
                 at: None,
             },
+            Key::s => {
+                self.save();
+                return true;
+            }
             Key::Escape => {
                 self.abort();
                 return true;
@@ -854,24 +894,35 @@ impl ConfinedWindow {
     /// pixels as the in-process window tells its own (ADR 5101).
     ///
     /// What a click comes to is the worker's viewer's decision — a link followed, a push-button's
-    /// action, §12.5.6.14's window opened or closed — and a click on a field that takes a value
-    /// never arrives here, since its control is over it and takes the press (ADR 5141).
+    /// action, §12.5.6.14's window opened or closed. A click on a field that takes a value never
+    /// arrives here, since its control is over it and takes the press, which
+    /// [`Self::pointer_through_a_control`] tells (ADR 5165); a press on an open note's window gives
+    /// it an editor instead (`filling`).
     pub(crate) fn pointer(&mut self, x: f64, y: f64, action: PointerAction) {
         // A window that takes no more commands says so for a press, and a move is not news.
         if self.stopped.is_some() && action != PointerAction::Pressed {
             return;
         }
+        let at = self.in_device_pixels(x, y);
+        self.pointer = Some(at);
+        if self.a_note_takes(at, (x, y), action) {
+            return;
+        }
+        if action == PointerAction::Pressed {
+            self.area.grab_focus();
+        }
+        self.dispatch(Command::Pointer { at, action });
+    }
+
+    /// A point in logical pixels of the page area, in the device pixels the viewer speaks.
+    fn in_device_pixels(&self, x: f64, y: f64) -> (f32, f32) {
         let scale = self.viewport.map_or(1.0, |viewport| f64::from(viewport.2));
         #[expect(
             clippy::cast_possible_truncation,
             reason = "a pointer position inside a window is far inside f32's exact integer range"
         )]
         let at = ((x * scale) as f32, (y * scale) as f32);
-        self.pointer = Some(at);
-        if action == PointerAction::Pressed {
-            self.area.grab_focus();
-        }
-        self.dispatch(Command::Pointer { at, action });
+        at
     }
 
     /// The pointer left the page area: nothing is asked about a point any more, and the cursor is
@@ -1168,7 +1219,8 @@ impl ConfinedWindow {
             // What the window needs nothing from: the count arrives with `PageChanged`, and a
             // damaged region is in the next frame the batch already asked for.
             Event::Damage(_) => {}
-            Event::Dirty { dirty, .. } => self.dirtied(dirty),
+            Event::Dirty { dirty, .. } => self.dirty = dirty,
+            Event::Saved { bytes, .. } => self.saved(&bytes),
             Event::ListOpens { field, .. } => self.open_list(field),
             other => {
                 let what = unserved(&other);
@@ -1444,6 +1496,9 @@ impl ConfinedWindow {
             picture.set_visible(false);
             picture.set_paintable(None::<&gtk4::gdk::Paintable>);
         }
+        if used > 0 && self.strip.is_front(self.column.upcast_ref()) {
+            self.strip.a_page_is_shown();
+        }
     }
 
     /// The title: the file, the page, and what the window is saying about a draw or the worker.
@@ -1472,7 +1527,39 @@ impl ConfinedWindow {
             title.push_str(" — ");
             title.push_str(lane);
         }
-        self.window.set_title(Some(&title));
+        if self.strip.is_front(self.column.upcast_ref()) {
+            self.window.set_title(Some(&title));
+        }
+    }
+
+    /// This document leaves the front: the device's lane goes back to the strip for the next
+    /// front, and a page this document had out on it is drawn again when it is in front again,
+    /// since what the lane finishes now is no longer this document's to collect (ADR 5166).
+    fn lose_the_front(&mut self) -> Option<ReadBack<Draw>> {
+        let lane = self.lane.take()?;
+        for slot in &mut self.slots {
+            if matches!(slot.content, Content::Drawing(..)) {
+                slot.content = Content::Stopped;
+            }
+        }
+        Some(lane)
+    }
+
+    /// This document comes to the front with the device's lane, where there is one: its title is
+    /// the window's, and a page left unfinished behind is asked for again.
+    fn gain_the_front(&mut self, lane: Option<ReadBack<Draw>>) {
+        if lane.is_some() {
+            self.lane = lane;
+        }
+        self.retitle();
+        if self
+            .slots
+            .iter()
+            .any(|slot| matches!(slot.content, Content::Stopped))
+        {
+            self.reask = true;
+            self.send_held();
+        }
     }
 
     /// Keeps the poll alive while the courier or the drawing thread has work out, and lets it go
@@ -1539,8 +1626,8 @@ fn unserved(event: &Event) -> &'static str {
         Event::NeedsFile { .. } => "a file the document names",
         Event::SignaturePoliciesPublished { .. } => "a signature policy fetched",
         Event::Transition { .. } => "a presentation's transition (§12.4.4.2)",
-        Event::Saved { .. } | Event::FreshCopyOffered { .. } | Event::FreshCopy { .. } => {
-            "saving the document"
+        Event::FreshCopyOffered { .. } | Event::FreshCopy { .. } => {
+            "a copy encrypted afresh (§7.6)"
         }
         Event::Extracted { .. } => "an attachment extracted",
         Event::Media { .. } | Event::OperateMedia { .. } | Event::Poster { .. } => {
@@ -1561,6 +1648,7 @@ fn unserved(event: &Event) -> &'static str {
         | Event::PageChanged { .. }
         | Event::Damage(_)
         | Event::Dirty { .. }
+        | Event::Saved { .. }
         | Event::ListOpens { .. }
         | Event::Refused { .. }
         | Event::Warned { .. }

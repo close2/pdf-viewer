@@ -18,17 +18,25 @@
 //! itself, since GTK picks a widget by its whole box; a control placed by the overlay is picked
 //! only where it is, so a press beside one still reaches the page.
 //!
+//! **A press on a control is the pointer's too** (ADR 5165): read off the raw events before the
+//! control's own gesture claims it, and told to the worker's viewer as `Command::Pointer`, as the
+//! in-process window's `pointer_through_a_control` tells its own (ADR 1752), so Table 194's `/D`
+//! and `/U` and Table 197's `/Fo` and `/Bl` run in the worker.
+//!
 //! §12.5.6.14's windows go in a layer that takes no pointer, as the in-process window's do; a
 //! press on the annotation that owns one reaches the worker's viewer as `Command::Pointer`, which
-//! opens or closes it (§12.5.1), and the next exchange's `Query::Popups` shows it.
+//! opens or closes it (§12.5.1), and the next exchange's `Query::Popups` shows it. A press on an
+//! open window whose text is a note gives it the in-process window's editor
+//! ([`crate::host::NoteEditor`], ADR 1726), every change sent as `Edit::SetNoteText`, and the
+//! editor is drawn as the worker's answer then draws the window.
 
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use gtk4::glib;
 use gtk4::prelude::*;
 use pdf_model::view::QualifiedName;
-use viewer_core::Command;
+use viewer_core::{Command, Edit, PointerAction};
 
 use super::ConfinedWindow;
 use crate::controls::{self, FieldChange};
@@ -57,6 +65,55 @@ pub(super) fn position_of(
         minimum.width(),
         minimum.height(),
     ))
+}
+
+/// A press on one of §12.7's controls read off the raw events before the control sees it, told to
+/// the worker's viewer, and passed on untouched (`ConfinedWindow::pointer_through_a_control`), as
+/// the in-process window reads it (ADR 5165).
+pub(super) fn connect_the_controls_presses(this: &Rc<RefCell<ConfinedWindow>>) {
+    let raw = gtk4::EventControllerLegacy::new();
+    raw.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    let me = Rc::downgrade(this);
+    raw.connect_event(move |controller, event| {
+        let action = match event.event_type() {
+            gtk4::gdk::EventType::ButtonPress => PointerAction::Pressed,
+            gtk4::gdk::EventType::ButtonRelease => PointerAction::Released,
+            _ => return glib::Propagation::Proceed,
+        };
+        let primary = event
+            .downcast_ref::<gtk4::gdk::ButtonEvent>()
+            .is_some_and(|button| button.button() == gtk4::gdk::BUTTON_PRIMARY);
+        if let (true, Some(widget)) = (primary, controller.widget())
+            && let Some((x, y)) = crate::host::in_widget(&widget, event)
+        {
+            later(&me, move |window| {
+                window.pointer_through_a_control(x, y, action);
+            });
+        }
+        glib::Propagation::Proceed
+    });
+    this.borrow().overlay.add_controller(raw);
+}
+
+/// `what` done to the window now, or from an idle where the window is already borrowed — GTK emits
+/// a widget's signal from inside a call this window made — in order either way.
+pub(super) fn later(
+    me: &Weak<RefCell<ConfinedWindow>>,
+    what: impl FnOnce(&mut ConfinedWindow) + 'static,
+) {
+    let Some(this) = me.upgrade() else {
+        return;
+    };
+    if let Ok(mut window) = this.try_borrow_mut() {
+        what(&mut window);
+        return;
+    }
+    let me = me.clone();
+    glib::idle_add_local_once(move || {
+        if let Some(this) = me.upgrade() {
+            what(&mut this.borrow_mut());
+        }
+    });
 }
 
 impl ConfinedWindow {
@@ -89,44 +146,69 @@ impl ConfinedWindow {
                 ),
             );
         }
-        if self.placed.is_empty() {
+        let mut positions = Vec::with_capacity(self.placed.len().saturating_add(1));
+        if !self.placed.is_empty() {
+            let scale = self.viewport.map_or(1.0, |viewport| f64::from(viewport.2));
+            let focused = GtkWindowExt::focus(&self.window);
+            let _fit = controls::place(
+                &self.placed,
+                &fields,
+                (scale, focused.as_ref()),
+                &self.suppress,
+                |widget, at| positions.push((widget.clone(), at)),
+            );
+        }
+        // A note's editor is placed by its window's answer (`place_popups`), and kept here.
+        let editor = self
+            .note_editor
+            .as_ref()
+            .map(|editor| editor.frame.clone().upcast());
+        positions.extend(
+            self.positions
+                .borrow()
+                .iter()
+                .filter(|(widget, _)| Some(widget) == editor.as_ref())
+                .cloned(),
+        );
+        if positions.is_empty() && self.positions.borrow().is_empty() {
             return;
         }
-        let scale = self.viewport.map_or(1.0, |viewport| f64::from(viewport.2));
-        let focused = GtkWindowExt::focus(&self.window);
-        let mut positions = Vec::with_capacity(self.placed.len());
-        let _fit = controls::place(
-            &self.placed,
-            &fields,
-            (scale, focused.as_ref()),
-            &self.suppress,
-            |widget, at| positions.push((widget.clone(), at)),
-        );
         *self.positions.borrow_mut() = positions;
         self.overlay.queue_allocate();
     }
 
     /// §12.5.6.14's open windows, from the worker's last answer: rebuilt where they changed, since
-    /// a window holds no keyboard and no half-typed value (`Host::place_popups`' reason).
+    /// a window holds no keyboard and no half-typed value (`Host::place_popups`' reason). The note
+    /// being typed into keeps its editor where its window is, drawn as the window now would draw
+    /// it, so that a keystroke that changes the window's text does not take the keyboard away
+    /// (ADR 1782); a window that closed or scrolled away takes its editor with it.
     pub(super) fn place_popups(&mut self) {
         let popups = viewer_host::popup::open(&self.heard);
         if popups == self.popups_shown {
             return;
         }
-        while let Some(child) = self.popups.first_child() {
-            self.popups.remove(&child);
+        for placed in self.popups_put.drain(..) {
+            self.popups.remove(&placed.widget);
         }
         let scale = self.viewport.map_or(1.0, |viewport| f64::from(viewport.2));
         let windows = viewer_host::popup::windows(&popups);
+        let editing = self.note_editor.as_ref().map(|editor| editor.note);
         for window in &windows {
-            let (x, y, width, height) = window.place;
-            let widget = crate::host::popup_widget(window);
-            widget.set_size_request(
-                crate::host::logical(f64::from(width), scale),
-                crate::host::logical(f64::from(height), scale),
-            );
+            if let Some(editor) = self
+                .note_editor
+                .as_mut()
+                .filter(|editor| window.note == Some(editor.note))
+            {
+                let at = editor.follow(window, scale);
+                let frame = editor.frame.clone().upcast();
+                self.put_the_editor(frame, at);
+                continue;
+            }
+            let (x, y, ..) = window.place;
+            let placed = crate::host::PlacedPopup::new(window, scale);
             self.popups
-                .put(&widget, f64::from(x) / scale, f64::from(y) / scale);
+                .put(&placed.widget, f64::from(x) / scale, f64::from(y) / scale);
+            self.popups_put.push(placed);
         }
         if !popups.is_empty() || !self.popups_shown.is_empty() {
             self.trace.say(
@@ -138,7 +220,158 @@ impl ConfinedWindow {
                 ),
             );
         }
+        let editor_kept = editing.is_none() || windows.iter().any(|window| window.note == editing);
         self.popups_shown = popups;
+        if !editor_kept {
+            self.end_note();
+        }
+    }
+
+    /// The note's editor at `at`, in logical pixels of the overlay, among the controls' positions.
+    fn put_the_editor(&mut self, frame: gtk4::Widget, at: (f64, f64)) {
+        let mut positions = self.positions.borrow_mut();
+        positions.retain(|(widget, _)| *widget != frame);
+        positions.push((frame, at));
+        drop(positions);
+        self.overlay.queue_allocate();
+    }
+
+    /// §12.5.6.14's popup "shall be used for editing the parent's text": a press on an open window
+    /// whose text is a note a person may retype gives it an editor, and the press, its drag and its
+    /// release go no further — the window is over the page, and the page saw no press. The
+    /// in-process window's rule (ADR 1726), here over the worker's answer (ADR 5165). `at` is in
+    /// device pixels, `logical` the same point in the page area's logical pixels.
+    pub(super) fn a_note_takes(
+        &mut self,
+        at: (f32, f32),
+        logical: (f64, f64),
+        action: PointerAction,
+    ) -> bool {
+        match action {
+            PointerAction::Pressed => {
+                self.pressed_a_note = self
+                    .popups_shown
+                    .iter()
+                    .rev()
+                    .find(|window| viewer_host::covers(window.quad, at))
+                    .and_then(|window| window.note);
+                let Some(note) = self.pressed_a_note else {
+                    return false;
+                };
+                let place = crate::host::note_place(
+                    &self.popups,
+                    &self.popups_shown,
+                    &self.popups_put,
+                    note,
+                    logical,
+                );
+                self.edit_note(note, place);
+                true
+            }
+            PointerAction::Dragged | PointerAction::Released if self.pressed_a_note.is_some() => {
+                if action == PointerAction::Released {
+                    self.pressed_a_note = None;
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Gives a person the note's text to type into, in its window's place: the in-process
+    /// window's editor ([`crate::host::NoteEditor`]), every change sent to the worker's viewer as
+    /// `Edit::SetNoteText`, whose answer — the window's text and runs — comes back with the next
+    /// exchange and is what the editor is drawn as (ADR 5165).
+    fn edit_note(&mut self, note: pdf_syntax::ObjectId, place: Option<usize>) {
+        if self
+            .note_editor
+            .as_ref()
+            .is_some_and(|editor| editor.note == note)
+        {
+            return;
+        }
+        self.end_note();
+        let Some(window) = self
+            .popups_shown
+            .iter()
+            .find(|window| window.note == Some(note))
+        else {
+            return;
+        };
+        let scale = self.viewport.map_or(1.0, |viewport| f64::from(viewport.2));
+        let me = self.me.clone();
+        let typed = move |text: String| {
+            let edit = Command::Edit(Edit::SetNoteText {
+                annotation: note,
+                text,
+            });
+            later(&me, move |window| window.dispatch(edit));
+        };
+        let me = self.me.clone();
+        let escaped = move || {
+            let me = me.clone();
+            glib::idle_add_local_once(move || later(&me, ConfinedWindow::end_note));
+        };
+        let (editor, at, said) =
+            crate::host::NoteEditor::open(window, note, place, scale, typed, escaped);
+        let frame: gtk4::Widget = editor.frame.clone().upcast();
+        self.overlay.add_overlay(&frame);
+        // Under the chrome layer, over the windows' layer, which takes no pointer: the editor is a
+        // control a person clicks into, as a field's is.
+        frame.insert_before(&self.overlay, Some(&self.chrome_layer));
+        self.say(&said);
+        editor.take_the_keyboard();
+        self.note_editor = Some(editor);
+        self.put_the_editor(frame, at);
+        // The window under the editor is taken away by the next placement.
+        self.popups_shown.clear();
+        self.place_popups();
+    }
+
+    /// Takes the note's editor away and gives the keyboard back to the page.
+    pub(super) fn end_note(&mut self) {
+        let Some(editor) = self.note_editor.take() else {
+            return;
+        };
+        let frame: gtk4::Widget = editor.frame.upcast();
+        self.positions
+            .borrow_mut()
+            .retain(|(widget, _)| *widget != frame);
+        self.overlay.remove_overlay(&frame);
+        self.say("the keyboard is back on the page");
+        self.popups_shown.clear();
+        self.place_popups();
+        self.area.grab_focus();
+    }
+
+    /// Whether the point, in the overlay's logical pixels, is over one of §12.7's controls this
+    /// window placed — the control or a widget it is built of (`Host::in_a_control`).
+    fn in_a_control(&self, x: f64, y: f64) -> bool {
+        self.overlay
+            .pick(x, y, gtk4::PickFlags::DEFAULT)
+            .is_some_and(|picked| {
+                self.placed
+                    .iter()
+                    .any(|placed| picked == placed.widget || picked.is_ancestor(&placed.widget))
+            })
+    }
+
+    /// A press or a release of the primary button that one of §12.7's placed controls takes, told
+    /// to the worker's viewer as the pointer's own: the press that went down on a control, and its
+    /// release wherever it lands — the in-process window's `pointer_through_a_control` (ADRs 1752,
+    /// 5165). GTK's own gesture inside an entry or a list claims the sequence before the page area
+    /// sees it, so without this a field a person clicks into would raise none of Table 197's `/D`,
+    /// `/U`, `/Fo` and `/Bl` in the worker — the events whose actions and scripts a form runs there.
+    /// The keyboard stays with the control.
+    pub(super) fn pointer_through_a_control(&mut self, x: f64, y: f64, action: PointerAction) {
+        match action {
+            PointerAction::Pressed if self.in_a_control(x, y) => self.pressed_a_control = true,
+            PointerAction::Released if std::mem::take(&mut self.pressed_a_control) => {}
+            _ => return,
+        }
+        let at = self.in_device_pixels(x, y);
+        self.pointer = Some(at);
+        self.dispatch(Command::Pointer { at, action });
     }
 
     /// What a control does when a person changes it: the in-process window's commands, sent to
@@ -270,18 +503,4 @@ impl ConfinedWindow {
             .find(|placed| placed.key.0 == *field)
             .and_then(|placed| controls::descendant_popover(&placed.widget))
     }
-
-    /// `Event::Dirty`: a value the worker's document now holds is not saved from this window, which
-    /// is said once, as an unserved request is (`doc/todo/15`'s fourth item; ADR 5141).
-    pub(super) fn dirtied(&mut self, dirty: bool) {
-        if dirty && !self.unsaved_said {
-            self.unsaved_said = true;
-            self.say(UNSAVED);
-        }
-    }
 }
-
-/// What the window says the first time a fill leaves the document changed.
-pub(super) const UNSAVED: &str = "the form's new values are held by the confined viewer and are not \
-     saved from the confined GTK window yet (doc/todo/15); open the document without --confined to \
-     save them";

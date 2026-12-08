@@ -45,6 +45,10 @@ pub(crate) struct Heard {
     fields: Vec<FormField>,
     /// [`Query::Popups`]: §12.5.6.14's windows open on the page shown (ADR 5142).
     popups: Vec<PopupWindow>,
+    /// [`Query::SaveReadsTypingLanguage`]: whether a save now would state the language the person
+    /// types in, asked only while the document holds an unsaved edit, since a save of an
+    /// unedited document writes nothing a person typed (ADR 5167).
+    save_reads_typing_language: bool,
 }
 
 /// What the worker answered about one point of the viewport (ADR 5101).
@@ -91,11 +95,12 @@ impl Pointed {
 impl Heard {
     /// Asks `confined` the questions the window reads between exchanges; `needle` is the find
     /// bar's, and an empty one is not asked about, and `point` is the pointer's last point over
-    /// the pages, where it is over them.
+    /// the pages, where it is over them. `dirty` is whether the document holds an unsaved edit.
     pub(crate) fn ask(
         confined: &mut Confined,
         needle: &str,
         point: Option<(f32, f32)>,
+        dirty: bool,
     ) -> Result<Self, ConfinedError> {
         let selected = match confined.query(Query::Selection)? {
             Reply::Selected { text, quads } => Some((text, quads)),
@@ -129,6 +134,11 @@ impl Heard {
             Reply::Popups(popups) => popups,
             _ => Vec::new(),
         };
+        let save_reads_typing_language = dirty
+            && matches!(
+                confined.query(Query::SaveReadsTypingLanguage)?,
+                Reply::SaveReadsTypingLanguage(true)
+            );
         Ok(Self {
             selected,
             found,
@@ -137,6 +147,7 @@ impl Heard {
             pointed,
             fields,
             popups,
+            save_reads_typing_language,
         })
     }
 
@@ -196,6 +207,9 @@ impl Answering for Heard {
             },
             Query::Fields => Answer::Fields(self.fields.clone()),
             Query::Popups => Answer::Popups(self.popups.clone()),
+            Query::SaveReadsTypingLanguage => {
+                Answer::SaveReadsTypingLanguage(self.save_reads_typing_language)
+            }
             _ => Answer::None,
         }
     }
@@ -222,6 +236,7 @@ mod tests {
             pointed: None,
             fields: Vec::new(),
             popups: Vec::new(),
+            save_reads_typing_language: false,
         };
         let Answer::Selected(selected) = heard.query(Query::Selection) else {
             panic!("a held selection is answered");

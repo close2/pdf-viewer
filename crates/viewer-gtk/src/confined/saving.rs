@@ -1,0 +1,101 @@
+//! §7.5.6's save from the confined window: the worker writes the update's bytes, this side writes
+//! the file (ADR 5167).
+//!
+//! **The seam is the in-process window's.** A save is `Command::Save` with Table 166's clock
+//! before it ([`viewer_host::modification::before`]) and, where the document claims ISO 14289 and
+//! the save writes text the person typed, the language they type in: the reader's word, or the
+//! question put once with GTK's own dialogue ([`crate::host::typing_question`]) and remembered for
+//! the window's life ([`viewer_host::typing::Typing`], ADR 5125). Whether the save would read it is
+//! the worker's viewer's answer to `Query::SaveReadsTypingLanguage`, which the courier asks with
+//! each exchange while the document holds an unsaved edit.
+//!
+//! **The broker writes, the worker never opens a path.** `Event::Saved` carries the update's bytes
+//! across the pipe, and [`viewer_host::saving::saved`] — the one writer every window uses —
+//! writes them beside the document on this side, never over it (ADR 4031). The worker's
+//! confinement is unchanged: it can name no file and was given none.
+
+use gtk4::prelude::*;
+use viewer_core::{Answer, Command, Query};
+use viewer_host::answering::Answering as _;
+use viewer_host::typing::Step;
+
+use super::ConfinedWindow;
+use super::filling::later;
+
+impl ConfinedWindow {
+    /// A person asked to save: the clock, the language where it is stated, and the save, to the
+    /// worker in that order — or the save held while the person is asked.
+    pub(super) fn save(&mut self) {
+        let reads = matches!(
+            self.heard.query(Query::SaveReadsTypingLanguage),
+            Answer::SaveReadsTypingLanguage(true)
+        );
+        let step = self
+            .strip
+            .typing
+            .borrow_mut()
+            .ahead(&Command::Save, || reads);
+        match step {
+            Step::Run(language) => {
+                if let Some(clock) = viewer_host::modification::before(&Command::Save) {
+                    self.dispatch(clock);
+                }
+                if let Some(language) = language {
+                    self.dispatch(language);
+                }
+                self.dispatch(Command::Save);
+            }
+            Step::Ask(question) => self.ask_typing_language(&question),
+            Step::Waiting => {
+                self.say("the save waits for the language you type in; answer the question first");
+            }
+        }
+    }
+
+    /// The language question, over this window, its answers given back to this document.
+    fn ask_typing_language(&self, question: &viewer_host::typing::Question) {
+        let me = self.me.clone();
+        let answered = move |text: String| {
+            later(&me, move |window| window.typing_language_answered(&text));
+        };
+        let me = self.me.clone();
+        let withdrawn = move || later(&me, ConfinedWindow::typing_language_withdrawn);
+        crate::host::typing_question(self.window.upcast_ref(), question, answered, withdrawn);
+    }
+
+    /// The person answered with `answer`: the window keeps it and says so, and makes the save
+    /// that asked; a tag of the wrong shape puts the question again with the reason
+    /// (`NativeWindow::typing_language_answered`'s steps).
+    fn typing_language_answered(&mut self, answer: &str) {
+        let answered = self.strip.typing.borrow_mut().answered(answer);
+        match answered {
+            Ok((said, held)) => {
+                self.say(&said);
+                if held {
+                    self.save();
+                }
+            }
+            Err(again) => {
+                self.say(&again.refused);
+                self.ask_typing_language(&again);
+            }
+        }
+    }
+
+    /// The question was closed unanswered: nothing is saved, and the next save asks again.
+    fn typing_language_withdrawn(&mut self) {
+        let held = self.strip.typing.borrow_mut().withdrawn();
+        if held {
+            self.say(
+                "not saved: the language you type in was not answered, and the next save asks again",
+            );
+        }
+    }
+
+    /// `Event::Saved`: the update the worker's viewer wrote, written beside the document by
+    /// [`viewer_host::saving::saved`] on this side.
+    pub(super) fn saved(&mut self, bytes: &[u8]) {
+        let said = viewer_host::saving::saved(&self.path, bytes);
+        self.say(&said.unwrap_or_else(|refusal| refusal));
+    }
+}

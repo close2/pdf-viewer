@@ -43,6 +43,8 @@ pub(crate) struct Batch {
     /// Where the pointer last was over the pages, in device pixels of the viewport: the point
     /// `LinkAt`, `TextAt` and `FieldAt` are asked about after the commands (ADR 5101).
     pub pointer: Option<(f32, f32)>,
+    /// The document held an unsaved edit before the batch (ADR 5167).
+    pub dirty: bool,
 }
 
 /// What the courier tells the window.
@@ -130,7 +132,12 @@ fn exchange(confined: &mut Confined, batch: &Batch) -> Result<Exchanged, Confine
         Reply::View(view) => Some(view),
         _ => None,
     };
-    let heard = Heard::ask(confined, &batch.needle, batch.pointer)?;
+    // The batch's own edit counts: a save may follow it before another exchange.
+    let dirty = events.iter().fold(batch.dirty, |dirty, event| match event {
+        Event::Dirty { dirty, .. } => *dirty,
+        _ => dirty,
+    });
+    let heard = Heard::ask(confined, &batch.needle, batch.pointer, dirty)?;
     Ok(Exchanged {
         events,
         frames,

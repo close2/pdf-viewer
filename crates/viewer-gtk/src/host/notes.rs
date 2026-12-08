@@ -30,7 +30,7 @@ impl Host {
         let placed = viewer_host::popup::windows(popups);
         let editing = self.note_editor.as_ref().map(|editor| editor.note);
         for window in &placed {
-            let (x, y, width, height) = window.place;
+            let (x, y, ..) = window.place;
             // The note being typed into keeps its editor where its window is, so that a keystroke
             // that changes the window's text does not take the keyboard away from it; the editor
             // draws the note as the window now would (ADR 1782).
@@ -39,29 +39,15 @@ impl Host {
                 .as_mut()
                 .filter(|editor| window.note == Some(editor.note))
             {
-                editor.styled.style(window.text, window.rich);
-                editor.frame.set_size_request(
-                    logical(f64::from(width), scale),
-                    logical(f64::from(height), scale),
-                );
-                self.ui
-                    .fixed
-                    .move_(&editor.frame, f64::from(x) / scale, f64::from(y) / scale);
+                let (x, y) = editor.follow(window, scale);
+                self.ui.fixed.move_(&editor.frame, x, y);
                 continue;
             }
-            let (widget, texts) = popup_window(window);
-            widget.set_size_request(
-                logical(f64::from(width), scale),
-                logical(f64::from(height), scale),
-            );
+            let placed = PlacedPopup::new(window, scale);
             self.ui
                 .popups
-                .put(&widget, f64::from(x) / scale, f64::from(y) / scale);
-            self.popups.push(PlacedPopup {
-                widget,
-                note: window.note,
-                texts,
-            });
+                .put(&placed.widget, f64::from(x) / scale, f64::from(y) / scale);
+            self.popups.push(placed);
         }
         // On what the *answer* held rather than on what was placed, so that a window the page
         // states and this host could not put anywhere is a line rather than a silence — which is
@@ -83,15 +69,9 @@ impl Host {
         }
     }
 
-    /// Gives a person the note's text to type into, in its window's place (ADR 1726).
-    ///
-    /// A `GtkTextView` over the window, holding Table 166's `/Contents` as the window shows it, and
-    /// every change sent as `Edit::SetNoteText` — the whole text, as a field's value is sent.
-    /// Escape, or the window closing, gives the keyboard back to the page. Where the window draws
-    /// the note from Table 172's `/RC`, the editor sets each run's face over the characters of
-    /// `/Contents` it is, and says under the text what of the paragraphs it does not draw; where a
-    /// retyping makes the window plain — its characters no longer `/Contents`' (ADR 1721) — the
-    /// editor is plain too, so a person types into what the window shows (ADR 1782).
+    /// Gives a person the note's text to type into, in its window's place (ADR 1726): a
+    /// [`NoteEditor`] whose every change is sent as `Edit::SetNoteText`, and whose Escape gives
+    /// the keyboard back to the page.
     ///
     /// The caret starts at `place`, the byte of `/Contents` the press that opened the editor was
     /// on ([`Host::note_place`]), and at the text's end where the press was on no character.
@@ -111,72 +91,28 @@ impl Host {
         else {
             return;
         };
-        let (x, y, width, height) = viewer_host::bounds(window.quad);
-        let text = window.text.clone().unwrap_or_default();
-        // Before the handler is connected, so that putting the text in sends no edit.
-        let (view, styled) = NoteStyle::editor(&text, window.rich.as_ref());
-        let (buffer, said) = (styled.buffer.clone(), styled.said.clone());
-        // A text buffer counts its offsets in characters, the place is a byte of the same text.
-        let caret = place
-            .and_then(|byte| text.get(..byte))
-            .and_then(|before| i32::try_from(before.chars().count()).ok());
-        buffer
-            .place_cursor(&caret.map_or_else(|| buffer.end_iter(), |at| buffer.iter_at_offset(at)));
         let me = self.me.clone();
-        buffer.connect_changed(move |buffer| {
-            let text = buffer
-                .text(&buffer.start_iter(), &buffer.end_iter(), false)
-                .to_string();
+        let typed = move |text: String| {
             with(&me, |host| {
                 host.dispatch(Command::Edit(Edit::SetNoteText {
                     annotation: note,
                     text,
                 }));
             });
-        });
-        let keys = gtk4::EventControllerKey::new();
+        };
         let me = self.me.clone();
-        keys.connect_key_pressed(move |_, key, _, _| {
-            if key != gtk4::gdk::Key::Escape {
-                return glib::Propagation::Proceed;
-            }
+        let escaped = move || {
             let me = me.clone();
             glib::idle_add_local_once(move || with(&me, Host::end_note));
-            glib::Propagation::Stop
-        });
-        view.add_controller(keys);
-        let scroller = gtk4::ScrolledWindow::new();
-        scroller.set_child(Some(&view));
-        scroller.set_vexpand(true);
-        let frame = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        frame.append(&scroller);
-        frame.append(&said);
-        frame.set_overflow(gtk4::Overflow::Hidden);
-        let scale = self.scale;
-        frame.set_size_request(
-            logical(f64::from(width), scale),
-            logical(f64::from(height), scale),
-        );
+        };
+        let (editor, (x, y), said) =
+            NoteEditor::open(window, note, place, self.scale, typed, escaped);
         // In the controls' layer rather than the windows', which takes no pointer: the editor is a
         // control a person clicks into, as a field's is, and the keyboard there is a control's.
-        self.ui
-            .fixed
-            .put(&frame, f64::from(x) / scale, f64::from(y) / scale);
-        // Where the caret starts, as the byte of `/Contents` it stands before, as `quorra` says it.
-        let start = place
-            .filter(|byte| text.is_char_boundary(*byte))
-            .unwrap_or(text.len());
-        self.say(&format!(
-            "typing into the text note {} {} at {start} of {}",
-            note.number,
-            note.generation,
-            text.len()
-        ));
-        self.note_editor = Some(NoteEditor {
-            note,
-            frame,
-            styled,
-        });
+        self.ui.fixed.put(&editor.frame, x, y);
+        self.say(&said);
+        editor.take_the_keyboard();
+        self.note_editor = Some(editor);
         // The window under the editor is taken away by the next placement.
         self.popups_shown.clear();
         let popups = match self.state.viewer.query(Query::Popups) {
@@ -184,10 +120,6 @@ impl Host {
             _ => Vec::new(),
         };
         self.place_popups(&popups);
-        let focused = view.clone();
-        glib::idle_add_local_once(move || {
-            focused.grab_focus();
-        });
     }
 
     /// Tells the core the keyboard's Shift and Control, read off the display's keyboard, where they
@@ -217,71 +149,7 @@ impl Host {
     /// is drawn from Table 172's `/RC` (ADR 1770). `None` for a press on no label of the text — the
     /// title bar, a reply, the paper below the last line.
     pub(super) fn note_place(&self, note: pdf_syntax::ObjectId, at: (f64, f64)) -> Option<usize> {
-        let window = self
-            .popups_shown
-            .iter()
-            .find(|window| window.note == Some(note))?;
-        let contents = window.text.as_deref().unwrap_or_default();
-        let placed = self
-            .popups
-            .iter()
-            .find(|placed| placed.note == Some(note))?;
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "a pointer position inside a window is far inside f32's exact integer range"
-        )]
-        let point = gtk4::graphene::Point::new(at.0 as f32, at.1 as f32);
-        placed.texts.iter().find_map(|text| {
-            let inside = self.ui.popups.compute_point(&text.label, &point)?;
-            if !text
-                .label
-                .contains(f64::from(inside.x()), f64::from(inside.y()))
-            {
-                return None;
-            }
-            let layout = text.label.layout();
-            let (left, top) = text.label.layout_offsets();
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "a point inside a label, in Pango units, is far inside i32's range"
-            )]
-            let (_, index, trailing) = layout.xy_to_index(
-                ((f64::from(inside.x()) - f64::from(left)) * f64::from(pango::SCALE)) as i32,
-                ((f64::from(inside.y()) - f64::from(top)) * f64::from(pango::SCALE)) as i32,
-            );
-            let shown = layout.text();
-            let shown = shown.as_str();
-            let at = usize::try_from(index).ok()?;
-            // Pango answers the character a point is on and whether it is on its trailing half,
-            // which puts the caret after it.
-            let byte = match usize::try_from(trailing).ok().filter(|count| *count > 0) {
-                Some(count) => shown
-                    .get(at..)?
-                    .char_indices()
-                    .nth(count)
-                    .map_or(shown.len(), |(after, _)| at.saturating_add(after)),
-                None => at,
-            };
-            match text.paragraph {
-                None => contents.is_char_boundary(byte).then_some(byte),
-                Some(paragraph) => {
-                    let rich = window.rich.as_ref()?;
-                    let runs: String = rich
-                        .paragraphs
-                        .get(paragraph)?
-                        .runs
-                        .iter()
-                        .map(|run| run.text.as_str())
-                        .collect();
-                    // A list item's tag stands before its runs in the label and is no part of
-                    // `/Contents`.
-                    let prefix = shown.strip_suffix(runs.as_str())?.len();
-                    let within = byte.saturating_sub(prefix).min(runs.len());
-                    let tables = viewer_host::popup::rich_offsets(contents, rich)?;
-                    tables.get(paragraph)?.get(within).copied()
-                }
-            }
-        })
+        note_place(&self.ui.popups, &self.popups_shown, &self.popups, note, at)
     }
 
     /// Takes the note's editor away and gives the keyboard back to the page.
@@ -301,14 +169,200 @@ impl Host {
     }
 }
 
-/// A note's window being typed into: which note, and the editor placed where its window is.
-pub(super) struct NoteEditor {
-    /// The text note `Edit::SetNoteText` names.
+/// The byte of a note's `/Contents` that a press at `at`, in logical pixels of `layer`, the layer
+/// its window was put in, is on: [`Host::note_place`]'s reading, which the confined window takes
+/// too (ADR 5165). `windows` are the windows as answered and `placed` as put up.
+pub(crate) fn note_place(
+    layer: &impl IsA<gtk4::Widget>,
+    windows: &[viewer_core::PopupWindow],
+    placed: &[PlacedPopup],
     note: pdf_syntax::ObjectId,
+    at: (f64, f64),
+) -> Option<usize> {
+    let window = windows.iter().find(|window| window.note == Some(note))?;
+    let contents = window.text.as_deref().unwrap_or_default();
+    let placed = placed.iter().find(|placed| placed.note == Some(note))?;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a pointer position inside a window is far inside f32's exact integer range"
+    )]
+    let point = gtk4::graphene::Point::new(at.0 as f32, at.1 as f32);
+    placed.texts.iter().find_map(|text| {
+        let inside = layer.compute_point(&text.label, &point)?;
+        if !text
+            .label
+            .contains(f64::from(inside.x()), f64::from(inside.y()))
+        {
+            return None;
+        }
+        let layout = text.label.layout();
+        let (left, top) = text.label.layout_offsets();
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a point inside a label, in Pango units, is far inside i32's range"
+        )]
+        let (_, index, trailing) = layout.xy_to_index(
+            ((f64::from(inside.x()) - f64::from(left)) * f64::from(pango::SCALE)) as i32,
+            ((f64::from(inside.y()) - f64::from(top)) * f64::from(pango::SCALE)) as i32,
+        );
+        let shown = layout.text();
+        let shown = shown.as_str();
+        let at = usize::try_from(index).ok()?;
+        // Pango answers the character a point is on and whether it is on its trailing half,
+        // which puts the caret after it.
+        let byte = match usize::try_from(trailing).ok().filter(|count| *count > 0) {
+            Some(count) => shown
+                .get(at..)?
+                .char_indices()
+                .nth(count)
+                .map_or(shown.len(), |(after, _)| at.saturating_add(after)),
+            None => at,
+        };
+        match text.paragraph {
+            None => contents.is_char_boundary(byte).then_some(byte),
+            Some(paragraph) => {
+                let rich = window.rich.as_ref()?;
+                let runs: String = rich
+                    .paragraphs
+                    .get(paragraph)?
+                    .runs
+                    .iter()
+                    .map(|run| run.text.as_str())
+                    .collect();
+                // A list item's tag stands before its runs in the label and is no part of
+                // `/Contents`.
+                let prefix = shown.strip_suffix(runs.as_str())?.len();
+                let within = byte.saturating_sub(prefix).min(runs.len());
+                let tables = viewer_host::popup::rich_offsets(contents, rich)?;
+                tables.get(paragraph)?.get(within).copied()
+            }
+        }
+    })
+}
+
+/// A note's window being typed into: which note, and the editor placed where its window is
+/// (ADR 1726) — the in-process window's and the confined window's one editor (ADR 5165).
+///
+/// A `GtkTextView` over the window, holding Table 166's `/Contents` as the window shows it, every
+/// change handed to the window that opened it as the whole text, as a field's value is sent.
+/// Where the window draws the note from Table 172's `/RC`, the editor sets each run's face over
+/// the characters of `/Contents` it is, and says under the text what of the paragraphs it does not
+/// draw; where a retyping makes the window plain — its characters no longer `/Contents`' (ADR
+/// 1721) — the editor is plain too, so a person types into what the window shows (ADR 1782).
+#[derive(Debug)]
+pub(crate) struct NoteEditor {
+    /// The text note `Edit::SetNoteText` names.
+    pub(crate) note: pdf_syntax::ObjectId,
     /// The scrolled `GtkTextView` and the sentence under it, in the controls' layer.
-    pub(super) frame: gtk4::Box,
+    pub(crate) frame: gtk4::Box,
+    /// The text view, which takes the keyboard.
+    view: gtk4::TextView,
     /// The runs' faces over the editor's text.
     styled: NoteStyle,
+}
+
+impl NoteEditor {
+    /// An editor over `window`, the open window of `note`, with the caret at `place`, the byte of
+    /// `/Contents` a press was on (the text's end where there is none); `typed` is given the whole
+    /// text after every change and `escaped` is called for Escape. Returned with its corner in
+    /// logical pixels at `scale` and the sentence the window says, which names the note and where
+    /// the caret starts as `quorra` says it.
+    pub(crate) fn open(
+        window: &viewer_core::PopupWindow,
+        note: pdf_syntax::ObjectId,
+        place: Option<usize>,
+        scale: f64,
+        typed: impl Fn(String) + 'static,
+        escaped: impl Fn() + 'static,
+    ) -> (Self, (f64, f64), String) {
+        let (x, y, width, height) = viewer_host::bounds(window.quad);
+        let text = window.text.clone().unwrap_or_default();
+        // Before the handler is connected, so that putting the text in sends no edit.
+        let (view, styled) = NoteStyle::editor(&text, window.rich.as_ref());
+        let (buffer, said) = (styled.buffer.clone(), styled.said.clone());
+        // A text buffer counts its offsets in characters, the place is a byte of the same text.
+        let caret = place
+            .and_then(|byte| text.get(..byte))
+            .and_then(|before| i32::try_from(before.chars().count()).ok());
+        buffer
+            .place_cursor(&caret.map_or_else(|| buffer.end_iter(), |at| buffer.iter_at_offset(at)));
+        buffer.connect_changed(move |buffer| {
+            typed(
+                buffer
+                    .text(&buffer.start_iter(), &buffer.end_iter(), false)
+                    .to_string(),
+            );
+        });
+        let keys = gtk4::EventControllerKey::new();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key != gtk4::gdk::Key::Escape {
+                return glib::Propagation::Proceed;
+            }
+            escaped();
+            glib::Propagation::Stop
+        });
+        view.add_controller(keys);
+        let scroller = gtk4::ScrolledWindow::new();
+        scroller.set_child(Some(&view));
+        scroller.set_vexpand(true);
+        let frame = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        frame.append(&scroller);
+        frame.append(&said);
+        frame.set_overflow(gtk4::Overflow::Hidden);
+        frame.set_size_request(
+            logical(f64::from(width), scale),
+            logical(f64::from(height), scale),
+        );
+        // Where the caret starts, as the byte of `/Contents` it stands before.
+        let start = place
+            .filter(|byte| text.is_char_boundary(*byte))
+            .unwrap_or(text.len());
+        let said = format!(
+            "typing into the text note {} {} at {start} of {}",
+            note.number,
+            note.generation,
+            text.len()
+        );
+        let editor = Self {
+            note,
+            frame,
+            view,
+            styled,
+        };
+        (editor, (f64::from(x) / scale, f64::from(y) / scale), said)
+    }
+
+    /// The editor drawn as its window, now answered as `window`, would draw the note, and sized to
+    /// it: its corner in logical pixels at `scale` is returned for the window to move it to.
+    pub(crate) fn follow(&mut self, window: &viewer_host::Window<'_>, scale: f64) -> (f64, f64) {
+        let (x, y, width, height) = window.place;
+        self.styled.style(window.text, window.rich);
+        self.frame.set_size_request(
+            logical(f64::from(width), scale),
+            logical(f64::from(height), scale),
+        );
+        (f64::from(x) / scale, f64::from(y) / scale)
+    }
+
+    /// The keyboard into the editor, from an idle: after GTK's own handling of the press that
+    /// opened it, which would otherwise move the focus again.
+    pub(crate) fn take_the_keyboard(&self) {
+        let view = self.view.clone();
+        glib::idle_add_local_once(move || {
+            view.grab_focus();
+        });
+    }
+
+    /// The editor's text, which a test types into as a person's keys would.
+    #[cfg(test)]
+    pub(crate) fn buffer(&self) -> gtk4::TextBuffer {
+        self.view.buffer()
+    }
+
+    /// Whether the keyboard is in the editor.
+    pub(crate) fn has_the_keyboard(&self, focused: Option<&gtk4::Widget>) -> bool {
+        focused.is_some_and(|focused| *focused == self.frame || focused.is_ancestor(&self.frame))
+    }
 }
 
 /// The faces a rich note's runs are set in over the characters of `/Contents` its editor holds,
@@ -319,6 +373,7 @@ pub(super) struct NoteEditor {
 /// spans are [`viewer_host::popup::run_spans`] of the text as it now stands. A buffer's tags are
 /// no text, so setting them sends no edit and is not a step a person undoes. Pango states no glyph
 /// scale for a tag either, so a font scale is said here as the label says it.
+#[derive(Debug)]
 struct NoteStyle {
     /// The editor's text.
     buffer: gtk4::TextBuffer,
@@ -421,16 +476,35 @@ pub(super) fn label_size(widget: &impl IsA<gtk4::Widget>) -> f32 {
 }
 
 /// A popup window placed over the page, and the labels that set its text (ADR 1770).
-pub(super) struct PlacedPopup {
+#[derive(Debug)]
+pub(crate) struct PlacedPopup {
     /// The window.
-    widget: gtk4::Overlay,
+    pub(crate) widget: gtk4::Overlay,
     /// [`viewer_core::PopupWindow::note`]: the note a press on this window retypes.
     note: Option<pdf_syntax::ObjectId>,
     /// The labels that set the note's own text, in order.
     texts: Vec<NoteText>,
 }
 
+impl PlacedPopup {
+    /// The widgets of `window`, sized to it at `scale`, for a layer to put at its corner.
+    pub(crate) fn new(window: &viewer_host::Window<'_>, scale: f64) -> Self {
+        let (_, _, width, height) = window.place;
+        let (widget, texts) = popup_window(window);
+        widget.set_size_request(
+            logical(f64::from(width), scale),
+            logical(f64::from(height), scale),
+        );
+        Self {
+            widget,
+            note: window.note,
+            texts,
+        }
+    }
+}
+
 /// One label that sets a note window's text, and which of it.
+#[derive(Debug)]
 pub(super) struct NoteText {
     /// The label, whose Pango layout says which character a point is on.
     pub(super) label: gtk4::Label,
@@ -623,10 +697,4 @@ pub(crate) fn keys_held(arrows: bool) -> Option<pdf_model::view::Keys> {
         modifier: held.contains(gtk4::gdk::ModifierType::CONTROL_MASK),
         arrows,
     })
-}
-
-/// One of §12.5.6.14's windows as the widget the in-process window puts over the page, for a
-/// window that shows it and offers no editor in it: the confined window (ADR 5142).
-pub(crate) fn popup_widget(window: &viewer_host::Window<'_>) -> gtk4::Widget {
-    popup_window(window).0.upcast()
 }
