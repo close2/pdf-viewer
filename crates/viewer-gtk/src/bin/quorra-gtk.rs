@@ -198,6 +198,8 @@ fn confined(arguments: &Arguments, trace: Trace) -> glib::ExitCode {
         reader: arguments.reader.clone(),
         restrictions: arguments.settings.restrictions,
         links: arguments.settings.links,
+        remote_documents: arguments.settings.remote_documents,
+        import_data: arguments.settings.import_data,
         fragment: arguments.document.fragment.clone(),
     };
     // The graphics device comes up beside the worker's start and GTK's, and the marks that cross

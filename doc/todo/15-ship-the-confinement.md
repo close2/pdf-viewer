@@ -138,12 +138,23 @@ of their own; a press on a control is told to the worker's viewer too, so a widg
 second document in a worker of its own** (ADR 5166): a strip of tabs, Ctrl+O, Ctrl+Tab and Ctrl+W,
 the device's lane with the front tab. **It saves** (ADR 5167): the worker sends the update's bytes,
 the language question is the in-process window's, and this side writes the file beside the
-document. **It is off by default** because the rest of what the window does is not on it yet;
-each stays in process, by name, in this order (ADR 5006 has the messages each already has on the
-wire):
+document. **It shows the panels of one answer** (ADR 5189): the panel's key asks for §12.3.3's
+outline, §8.11.4.3's layers, §12.4.3's threads and §14.3.3's properties with the next exchange,
+and their rows are `viewer_host::panel::rows`', the in-process window's. **It opens a file the
+document names on this side** (ADR 5190): `Event::NeedsFile` is decided at the reader's
+remote-documents and import levels by the in-process window's functions, this process reads the
+file and the worker is given its bytes as `Command::Supply`; a remote go-to's document replaces
+the tab's in its worker, and the tab names it. **It is off by default** because the rest of what
+the window does is not on it yet; each stays in process, by name, in this order (ADR 5006 has the
+messages each already has on the wire):
 
-1. The panels, accessibility (`Reply::Accessibility` into `viewer_accessibility::Bridge`), printing,
-   and the links that name a file (`Event::NeedsFile`: a remote go-to, a launch).
+1. Accessibility (`Query::AccessibilityTree`'s `Reply::Accessibility` into
+   `viewer_accessibility::Bridge`, asked as the panels are, when a reader of the tree is there);
+   printing (`Command::Print` and `Query::PrintSize`/`PrintPage`, the marks drawn on this side and
+   handed to the print path the in-process window uses); §12.3.4's miniatures and §7.11.4's files
+   panel (`Command::Extract` and `Event::Extracted` with them); a launched file that is not a PDF
+   handed to this machine's handler at the launched-documents level, and Annex O.4's import named
+   by a URL fetched at the submissions level.
 2. Media, scripts, the archival conversion and a copy encrypted afresh, which `quorra-confined`
    serves and this window names.
 

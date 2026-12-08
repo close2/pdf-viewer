@@ -41,6 +41,12 @@ mod tabs;
 /// A save written by this side from the worker's bytes, with the language question (ADR 5167).
 mod saving;
 
+/// The panels of one answer each, beside the in-process viewer's (ADR 5189).
+mod panels;
+
+/// A file the document names, opened by this side and supplied to the worker (ADR 5190).
+mod files;
+
 /// The window's loop, turned until `done` holds or two minutes pass.
 fn turn_until(
     window: &Rc<RefCell<ConfinedWindow>>,
@@ -81,22 +87,31 @@ fn a_window_on(
     path: &std::path::Path,
     device: Option<ConfinedDevice>,
 ) -> Rc<RefCell<ConfinedWindow>> {
+    a_window_confined(path, device, nothing_restricted())
+}
+
+/// A confined window on `path` under `confining`, offering marks to `device` first.
+fn a_window_confined(
+    path: &std::path::Path,
+    device: Option<ConfinedDevice>,
+    confining: Confining,
+) -> Rc<RefCell<ConfinedWindow>> {
     crate::host::require_the_view_worker();
     let app = crate::host::test_application_registered();
-    ConfinedWindow::open(
-        &app,
-        path,
-        Confining {
-            reader: viewer_host::ReaderWords::default(),
-            restrictions: viewer_core::RestrictionPolicy::uniform(
-                viewer_core::RestrictionLevel::Off,
-            ),
-            links: viewer_host::Links::Refuse,
-            fragment: None,
-        },
-        device,
-        Trace::off(Instant::now()),
-    )
+    ConfinedWindow::open(&app, path, confining, device, Trace::off(Instant::now()))
+}
+
+/// The levels the tests open a window at: nothing a document restricts, and nothing it names
+/// handed over or opened.
+fn nothing_restricted() -> Confining {
+    Confining {
+        reader: viewer_host::ReaderWords::default(),
+        restrictions: viewer_core::RestrictionPolicy::uniform(viewer_core::RestrictionLevel::Off),
+        links: viewer_host::Links::Refuse,
+        remote_documents: viewer_host::RemoteDocuments::Refuse,
+        import_data: viewer_host::ImportedData::Refuse,
+        fragment: None,
+    }
 }
 
 /// A two-page document: page one empty, which crosses as its marks, and page two ninety thousand

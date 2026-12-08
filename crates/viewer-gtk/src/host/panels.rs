@@ -31,29 +31,18 @@ impl Host {
             {
                 Panel::Rows(vec![panel::PanelRow::saying(READING_THE_OUTLINE)])
             }
-            Tab::Contents => Panel::Rows(match self.state.viewer.query(Query::Outline) {
-                Answer::Outline(outline) if !outline.items.is_empty() => {
-                    panel::outline_rows(&outline)
-                }
-                _ => vec![panel::PanelRow::saying("This document states no outline.")],
-            }),
+            // The three panels whose whole content is one answer, in the confined window's words
+            // as well (ADR 5189).
+            Tab::Contents | Tab::Layers | Tab::Articles => {
+                Panel::Rows(panel::rows(tab, &self.state.viewer).unwrap_or_default())
+            }
             // §12.3.4 is a page count and a picture per row rather than a tree — see `crate::pages`
             // for why the count is all that crosses here.
             Tab::Pages => Panel::Pages(match self.state.viewer.query(Query::PageCount) {
                 Answer::Count(count) => count,
                 _ => 0,
             }),
-            Tab::Layers => Panel::Rows(match self.state.viewer.query(Query::Layers) {
-                Answer::Layers(layers) if !layers.is_empty() => panel::layer_rows(&layers),
-                _ => vec![panel::PanelRow::saying(
-                    "This document states no optional content.",
-                )],
-            }),
             Tab::Files => Panel::Rows(self.file_rows()),
-            Tab::Articles => Panel::Rows(match self.state.viewer.query(Query::Articles) {
-                Answer::Articles(threads) => panel::article_rows(&threads),
-                _ => panel::article_rows(&[]),
-            }),
             // The one moment this window reads Table 349, so the tab's name is taken from the same
             // answer rather than from a second decode of §14.3.2's stream (ADR 1275).
             Tab::Document => Panel::Rows(match self.state.viewer.query(Query::Properties) {

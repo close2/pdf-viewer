@@ -49,6 +49,57 @@ pub(crate) struct Heard {
     /// types in, asked only while the document holds an unsaved edit, since a save of an
     /// unedited document writes nothing a person typed (ADR 5167).
     save_reads_typing_language: bool,
+    /// The four answers a panel of one answer is built from, asked only in a batch that wanted
+    /// them (ADR 5189).
+    panels: Option<Box<Panels>>,
+}
+
+/// §12.3.3's outline, §8.11.4.3's layers, §12.4.3's threads and §14.3.3's properties, owned as
+/// they crossed, which `viewer_host::panel::rows` reads as the in-process viewer's own answers.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Panels {
+    outline: pdf_model::outline::Outline,
+    layers: Vec<viewer_core::Layer>,
+    articles: Vec<pdf_model::article::Thread>,
+    information: pdf_model::metadata::Information,
+    metadata: Option<Result<pdf_model::xmp::Xmp, pdf_model::xmp::XmpError>>,
+}
+
+impl Panels {
+    /// Asks the four questions.
+    ///
+    /// **Not every exchange**: a panel is chrome a person opens, and these answers change only
+    /// when the document does or a layer is turned — so they are asked when the panel is shown
+    /// and after a press on one of its rows, never in front of page one (`CLAUDE.md` principle 2's
+    /// "nothing eager").
+    fn ask(confined: &mut Confined) -> Result<Self, ConfinedError> {
+        let outline = match confined.query(Query::Outline)? {
+            Reply::Outline(outline) => outline,
+            _ => pdf_model::outline::Outline::default(),
+        };
+        let layers = match confined.query(Query::Layers)? {
+            Reply::Layers(layers) => layers,
+            _ => Vec::new(),
+        };
+        let articles = match confined.query(Query::Articles)? {
+            Reply::Articles(threads) => threads,
+            _ => Vec::new(),
+        };
+        let (information, metadata) = match confined.query(Query::Properties)? {
+            Reply::Properties {
+                information,
+                metadata,
+            } => (*information, metadata),
+            _ => (pdf_model::metadata::Information::default(), None),
+        };
+        Ok(Self {
+            outline,
+            layers,
+            articles,
+            information,
+            metadata,
+        })
+    }
 }
 
 /// What the worker answered about one point of the viewport (ADR 5101).
@@ -95,12 +146,14 @@ impl Pointed {
 impl Heard {
     /// Asks `confined` the questions the window reads between exchanges; `needle` is the find
     /// bar's, and an empty one is not asked about, and `point` is the pointer's last point over
-    /// the pages, where it is over them. `dirty` is whether the document holds an unsaved edit.
+    /// the pages, where it is over them. `dirty` is whether the document holds an unsaved edit,
+    /// and `panels` whether the batch wanted the panels' answers.
     pub(crate) fn ask(
         confined: &mut Confined,
         needle: &str,
         point: Option<(f32, f32)>,
         dirty: bool,
+        panels: bool,
     ) -> Result<Self, ConfinedError> {
         let selected = match confined.query(Query::Selection)? {
             Reply::Selected { text, quads } => Some((text, quads)),
@@ -139,6 +192,11 @@ impl Heard {
                 confined.query(Query::SaveReadsTypingLanguage)?,
                 Reply::SaveReadsTypingLanguage(true)
             );
+        let panels = if panels {
+            Some(Box::new(Panels::ask(confined)?))
+        } else {
+            None
+        };
         Ok(Self {
             selected,
             found,
@@ -148,7 +206,13 @@ impl Heard {
             fields,
             popups,
             save_reads_typing_language,
+            panels,
         })
+    }
+
+    /// Whether this exchange carried the panels' answers.
+    pub(crate) const fn has_panels(&self) -> bool {
+        self.panels.is_some()
     }
 
     /// What the worker answered about the point the last batch carried, where it carried one.
@@ -210,6 +274,24 @@ impl Answering for Heard {
             Query::SaveReadsTypingLanguage => {
                 Answer::SaveReadsTypingLanguage(self.save_reads_typing_language)
             }
+            Query::Outline => self.panels.as_ref().map_or(Answer::None, |panels| {
+                Answer::Outline(panels.outline.clone())
+            }),
+            Query::Layers => self
+                .panels
+                .as_ref()
+                .map_or(Answer::None, |panels| Answer::Layers(panels.layers.clone())),
+            Query::Articles => self.panels.as_ref().map_or(Answer::None, |panels| {
+                Answer::Articles(panels.articles.clone())
+            }),
+            Query::Properties => {
+                self.panels
+                    .as_ref()
+                    .map_or(Answer::None, |panels| Answer::Properties {
+                        information: panels.information.clone(),
+                        metadata: panels.metadata.clone(),
+                    })
+            }
             _ => Answer::None,
         }
     }
@@ -237,6 +319,7 @@ mod tests {
             fields: Vec::new(),
             popups: Vec::new(),
             save_reads_typing_language: false,
+            panels: None,
         };
         let Answer::Selected(selected) = heard.query(Query::Selection) else {
             panic!("a held selection is answered");

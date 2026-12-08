@@ -45,6 +45,8 @@ pub(crate) struct Batch {
     pub pointer: Option<(f32, f32)>,
     /// The document held an unsaved edit before the batch (ADR 5167).
     pub dirty: bool,
+    /// Whether the panels' answers are wanted with this exchange (ADR 5189).
+    pub panels: bool,
 }
 
 /// What the courier tells the window.
@@ -137,7 +139,7 @@ fn exchange(confined: &mut Confined, batch: &Batch) -> Result<Exchanged, Confine
         Event::Dirty { dirty, .. } => *dirty,
         _ => dirty,
     });
-    let heard = Heard::ask(confined, &batch.needle, batch.pointer, dirty)?;
+    let heard = Heard::ask(confined, &batch.needle, batch.pointer, dirty, batch.panels)?;
     Ok(Exchanged {
         events,
         frames,

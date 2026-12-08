@@ -409,23 +409,7 @@ pub(super) fn build_window(
     // One notebook page per `viewer_host::Tab`, in that list's own order and with that list's own
     // wording — six panels rather than the three this host drew until `doc/todo/30`'s item 4, and
     // a seventh added there appears here without a line changing.
-    let tabs = gtk4::Notebook::new();
-    // **Down the side rather than across the top**, and the screen is what decided it: six labels
-    // do not fit across a sidebar, and a `GtkNotebook` that cannot fit its tabs puts the rest
-    // behind scroll arrows — so four of `viewer_host::Tab`'s six panels were reachable only by
-    // pressing an arrow nobody would look for. A vertical strip holds all six at any width this
-    // panel would sensibly have. `set_scrollable` stays on regardless, because a theme with a
-    // taller font is nobody's to predict.
-    tabs.set_tab_pos(gtk4::PositionType::Left);
-    tabs.set_scrollable(true);
-    let slots: Vec<gtk4::Box> = Tab::ALL
-        .iter()
-        .map(|tab| {
-            let slot = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-            tabs.append_page(&slot, Some(&gtk4::Label::new(Some(tab.label()))));
-            slot
-        })
-        .collect();
+    let (tabs, slots) = panel_notebook(Tab::ALL);
     tabs.set_size_request(PANEL_WIDTH - 20, -1);
 
     let split = gtk4::Paned::new(gtk4::Orientation::Horizontal);
@@ -1065,4 +1049,28 @@ impl ZoomProbe {
             f64::from(content.width()) * scale, f64::from(content.height()) * scale, fixed.width(), fixed.height(),
         ));
     }
+}
+
+/// A notebook down the side with one empty page per panel of `tabs`, in that order and with
+/// [`Tab::label`]'s wording, and the slot each panel's widget goes in — the in-process window's
+/// six and the confined window's four (ADR 5189).
+pub(crate) fn panel_notebook(tabs: &[Tab]) -> (gtk4::Notebook, Vec<gtk4::Box>) {
+    let notebook = gtk4::Notebook::new();
+    // **Down the side rather than across the top**, and the screen is what decided it: six labels
+    // do not fit across a sidebar, and a `GtkNotebook` that cannot fit its tabs puts the rest
+    // behind scroll arrows — so four of `viewer_host::Tab`'s six panels were reachable only by
+    // pressing an arrow nobody would look for. A vertical strip holds all six at any width this
+    // panel would sensibly have. `set_scrollable` stays on regardless, because a theme with a
+    // taller font is nobody's to predict.
+    notebook.set_tab_pos(gtk4::PositionType::Left);
+    notebook.set_scrollable(true);
+    let slots = tabs
+        .iter()
+        .map(|tab| {
+            let slot = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+            notebook.append_page(&slot, Some(&gtk4::Label::new(Some(tab.label()))));
+            slot
+        })
+        .collect();
+    (notebook, slots)
 }

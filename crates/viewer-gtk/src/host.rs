@@ -124,7 +124,7 @@ pub(crate) fn require_the_view_worker() {
 pub(crate) use find::find_bar;
 pub(crate) use questions::{password_window, question_window};
 use window::build_window;
-pub(crate) use window::{chrome_layer, logical, surface_scale};
+pub(crate) use window::{chrome_layer, logical, panel_notebook, surface_scale};
 
 /// Queues `call` on GTK's main context from another thread — a decoding, playing or drawing
 /// thread's wake — so that it runs on the thread that turns the context, where the windows its

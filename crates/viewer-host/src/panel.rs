@@ -348,6 +348,46 @@ impl PanelRow {
     }
 }
 
+/// The rows of one of the four panels whose whole content is one answer — §12.3.3's outline,
+/// §8.11.4.3's layers, §12.4.3's threads and §14.3.3's properties — asked of a viewer that may be
+/// behind the pipe; `None` for [`Tab::Pages`] and [`Tab::Files`], which each window builds from
+/// more than one answer.
+///
+/// **One function rather than the same four arms in two windows** (ADR 5189): the in-process GTK
+/// window asks its own `Viewer` and the confined one asks what its courier heard, and a sentence a
+/// panel says where the document states nothing is the same sentence either side of the pipe.
+#[must_use]
+pub fn rows(tab: Tab, answering: &dyn crate::answering::Answering) -> Option<Vec<PanelRow>> {
+    Some(match tab {
+        Tab::Contents => match answering.query(Query::Outline) {
+            Answer::Outline(outline) if !outline.items.is_empty() => outline_rows(&outline),
+            _ => vec![PanelRow::saying(NO_OUTLINE)],
+        },
+        Tab::Layers => match answering.query(Query::Layers) {
+            Answer::Layers(layers) if !layers.is_empty() => layer_rows(&layers),
+            _ => vec![PanelRow::saying(NO_LAYERS)],
+        },
+        Tab::Articles => match answering.query(Query::Articles) {
+            Answer::Articles(threads) => article_rows(&threads),
+            _ => article_rows(&[]),
+        },
+        Tab::Document => match answering.query(Query::Properties) {
+            Answer::Properties {
+                information,
+                metadata,
+            } => property_rows(&information, metadata.as_ref()),
+            _ => property_rows(&Information::default(), None),
+        },
+        Tab::Pages | Tab::Files => return None,
+    })
+}
+
+/// What the contents panel says where the document states no §12.3.3 outline.
+pub const NO_OUTLINE: &str = "This document states no outline.";
+
+/// What the layers panel says where the document states no §8.11 optional content.
+pub const NO_LAYERS: &str = "This document states no optional content.";
+
 /// §12.3.3's outline, as rows, each in the language §14.9.2.1 gives outline entries.
 #[must_use]
 pub fn outline_rows(outline: &Outline) -> Vec<PanelRow> {

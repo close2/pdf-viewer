@@ -63,6 +63,8 @@ fn a_window_with(path: &std::path::Path, fragment: Option<&str>) -> Rc<RefCell<C
                 viewer_core::RestrictionLevel::Off,
             ),
             links: viewer_host::Links::Refuse,
+            remote_documents: viewer_host::RemoteDocuments::Refuse,
+            import_data: viewer_host::ImportedData::Refuse,
             fragment: fragment.map(str::to_owned),
         },
         None,

@@ -1,0 +1,140 @@
+//! A file the document names, through the worker (ADR 5190): §12.6.4.3's remote go-to asks both
+//! viewers for the same file, and the confined window answers at the reader's level as the
+//! in-process window does — the file read on this side and its bytes supplied, so the worker's
+//! viewer shows the second document at the action's page, or refused out loud.
+
+use gtk4::prelude::*;
+use viewer_core::{Event, PointerAction, Purpose};
+
+use super::panels::a_document;
+use super::pointer::{both_sides, hover, on_page_one, point};
+use super::{a_window_confined, nothing_restricted, turn_until, written};
+use crate::confined::of_the_worker;
+
+/// One page of 300 by 200 points whose §12.5.6.5 link over [20 20 120 50] is a Table 203 remote
+/// go-to to `name`'s page two (`/D [1 /Fit]`, the integer form a remote destination takes).
+fn a_link_to(name: &str) -> Vec<u8> {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R] >>".to_owned(),
+        format!(
+            "<< /Type /Annot /Subtype /Link /Rect [20 20 120 50] /Border [0 0 0] /A << /S /GoToR \
+             /F ({name}) /D [1 /Fit] >> >>"
+        ),
+    ];
+    a_document(&objects, None)
+}
+
+/// Three empty pages of 300 by 200 points.
+fn three_pages() -> Vec<u8> {
+    let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>".to_owned();
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Count 3 /Kids [3 0 R 4 0 R 5 0 R] >>".to_owned(),
+        page.clone(),
+        page.clone(),
+        page,
+    ];
+    a_document(&objects, None)
+}
+
+/// The file the remote go-to names, written beside the document, and that document.
+fn a_pair(stem: &str) -> (std::path::PathBuf, std::path::PathBuf, String) {
+    let target = written(&format!("{stem}-target"), &three_pages());
+    let name = target
+        .file_name()
+        .expect("a written file has a name")
+        .to_string_lossy()
+        .into_owned();
+    let from = written(stem, &a_link_to(&name));
+    (from, target, name)
+}
+
+/// Clicks the link on both sides and returns the in-process viewer's file requests.
+fn click_the_link(
+    window: &std::rc::Rc<std::cell::RefCell<crate::confined::ConfinedWindow>>,
+    viewer: &mut viewer_core::Viewer,
+) -> Vec<(Purpose, String)> {
+    let on_the_link = on_page_one(viewer, (70.0, 35.0));
+    hover(window, viewer, on_the_link);
+    let _ = point(window, viewer, on_the_link, PointerAction::Pressed);
+    point(window, viewer, on_the_link, PointerAction::Released)
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::NeedsFile { purpose, name, .. } => Some((purpose, name)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// **At `open`, the remote go-to opens its file through this side** (ADR 5190): the in-process
+/// viewer asks for the file the action names, the confined window reads it here and supplies its
+/// bytes, and the worker's viewer shows it at the destination's page — page two of three — while
+/// the tab names the file it now shows.
+#[gtk4::test]
+fn a_remote_go_to_opens_the_named_file_through_this_side() {
+    let (from, target, name) = a_pair("remote-open");
+    let (window, mut viewer) = both_sides(&from);
+    // The window `both_sides` opened is at the tests' levels; this one is at `open`.
+    window.borrow().window.close();
+    let window = a_window_confined(
+        &from,
+        None,
+        crate::confined::Confining {
+            remote_documents: viewer_host::RemoteDocuments::Open,
+            ..nothing_restricted()
+        },
+    );
+    turn_until(&window, "showed page one", |window| {
+        window.viewport.is_some() && window.at.is_some()
+    });
+    assert_eq!(
+        click_the_link(&window, &mut viewer),
+        [(Purpose::RemoteDocument, name)],
+        "the in-process viewer asks for the file the action names"
+    );
+    turn_until(&window, "showed the named file at its page two", |window| {
+        window.at.as_ref().is_some_and(|at| at.0 == 1 && at.2 == 3)
+    });
+    assert_eq!(
+        window.borrow().path,
+        target,
+        "the tab names the file it shows"
+    );
+    let _ = std::fs::remove_file(&from);
+    let _ = std::fs::remove_file(&target);
+}
+
+/// **At `refuse`, nothing is read and the refusal is said** (ADR 5190): the same click, the
+/// in-process window's sentence, and the worker's viewer still on the document it was reading.
+#[gtk4::test]
+fn a_remote_go_to_refused_is_said_and_opens_nothing() {
+    let (from, target, name) = a_pair("remote-refuse");
+    let (window, mut viewer) = both_sides(&from);
+    assert_eq!(
+        click_the_link(&window, &mut viewer),
+        [(Purpose::RemoteDocument, name.clone())],
+    );
+    let viewer_host::Remote::Refuse(why) = viewer_host::remote(
+        from.parent(),
+        &name,
+        viewer_host::RemoteDocuments::Refuse,
+        Purpose::RemoteDocument,
+        false,
+    ) else {
+        panic!("the refuse level refuses");
+    };
+    let why = of_the_worker(why);
+    turn_until(&window, "said the refusal", |window| {
+        window.said.as_deref() == Some(why.as_str())
+    });
+    let window = window.borrow();
+    assert_eq!(window.path, from, "the tab still names its own file");
+    assert!(
+        window.at.as_ref().is_some_and(|at| at.0 == 0 && at.2 == 1),
+        "the worker's viewer is still on the document it was reading"
+    );
+    let _ = std::fs::remove_file(&from);
+    let _ = std::fs::remove_file(&target);
+}

@@ -89,8 +89,10 @@ use viewer_host::drawing::{DrawRequest, Drawing, Finished, PageLane, SETTLE};
 use viewer_host::trace::{Topic, Trace};
 
 mod courier;
+mod files;
 mod filling;
 mod heard;
+mod panels;
 mod saving;
 mod tabs;
 #[cfg(test)]
@@ -256,6 +258,11 @@ pub struct Confining {
     /// Annex O's fragment identifier the document was named with — the text after `#`, as it was
     /// written — which the worker's viewer follows on the first open (ADR 5103).
     pub fragment: Option<String>,
+    /// The level a file a document names is opened at — §12.6.4.3's, §12.6.4.6's, §12.6.4.7's and
+    /// §12.7.8's second PDF — as `--remote-documents` set it, the in-process window's (ADR 5190).
+    pub remote_documents: viewer_host::RemoteDocuments,
+    /// The level §12.7.6.4's import of a file beside the document is at (ADR 3991, ADR 5190).
+    pub import_data: viewer_host::ImportedData,
 }
 
 /// The GTK window whose pages come from the confined worker.
@@ -265,6 +272,8 @@ pub struct ConfinedWindow {
     path: PathBuf,
     /// The file's name, for the title.
     name: String,
+    /// The file a remote go-to supplied, until the worker's viewer says it is open (ADR 5190).
+    replacing: Option<PathBuf>,
     /// What the window was told at its start.
     confining: Confining,
     /// What `--trace` asked to hear.
@@ -275,6 +284,8 @@ pub struct ConfinedWindow {
     strip: Rc<tabs::Strip>,
     /// This document's page of the strip: the find bar over the pages.
     column: gtk4::Box,
+    /// The panels beside the page (ADR 5189).
+    side: panels::Side,
     /// The area the pages are over, which takes the pointer and shows its cursor.
     area: gtk4::DrawingArea,
     /// The pages, placed at their origins.
@@ -449,9 +460,11 @@ impl ConfinedWindow {
         let placing = Rc::clone(&positions);
         overlay.connect_get_child_position(move |_, child| filling::position_of(&placing, child));
         let find = crate::host::find_bar();
+        let side = panels::Side::new();
+        let beside = side.beside(&overlay);
         let column = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         column.append(&find.0);
-        column.append(&overlay);
+        column.append(&beside);
         let window = strip.window.clone();
         let name = path.file_name().map_or_else(
             || path.to_string_lossy().into_owned(),
@@ -461,11 +474,13 @@ impl ConfinedWindow {
             RefCell::new(Self {
                 path: path.to_owned(),
                 name,
+                replacing: None,
                 confining,
                 trace,
                 window: window.clone(),
                 strip: Rc::clone(strip),
                 column: column.clone(),
+                side,
                 area: area.clone(),
                 fixed,
                 overlay: overlay.clone(),
@@ -591,8 +606,13 @@ impl ConfinedWindow {
         });
         let me = Rc::downgrade(this);
         motion.connect_leave(move |_| {
-            if let Some(this) = me.upgrade() {
-                this.borrow_mut().left();
+            // A leave can arrive while the window is borrowed: a modal question this window puts
+            // up inside a callback takes the pointer, and GTK says so at once. The pointer is
+            // then over that question, and the next move over the pages says where it is again.
+            if let Some(this) = me.upgrade()
+                && let Ok(mut this) = this.try_borrow_mut()
+            {
+                this.left();
             }
         });
         area.add_controller(motion);
@@ -739,6 +759,7 @@ impl ConfinedWindow {
             needle: self.needle.clone(),
             pointer: self.pointer,
             dirty: false,
+            panels: false,
         };
         if let Err(problem) = courier::start(canceller.clone(), opening, asked, tell, wake) {
             self.stop(format!(
@@ -826,6 +847,7 @@ impl ConfinedWindow {
             needle: self.needle.clone(),
             pointer: self.pointer,
             dirty: self.dirty,
+            panels: std::mem::take(&mut self.side.wanted),
         };
         if worker.asks.send(batch).is_err() {
             // The courier has ended; what it said on the way out is in `told`, and `look` takes it.
@@ -878,6 +900,11 @@ impl ConfinedWindow {
             }
             Key::Escape => {
                 self.abort();
+                return true;
+            }
+            // `viewer_host::WindowAct::Panel`'s key (ADR 5189).
+            Key::o => {
+                self.toggle_panels();
                 return true;
             }
             Key::q => {
@@ -1133,6 +1160,7 @@ impl ConfinedWindow {
         self.show_what_is_under();
         self.place_fields();
         self.place_popups();
+        self.build_panels();
         for event in events {
             self.event(event);
         }
@@ -1162,7 +1190,16 @@ impl ConfinedWindow {
                 self.stop(format!("cannot open {}: {reason}", self.path.display()));
             }
             Event::PasswordRequired { .. } => self.password_required(),
-            Event::Opened { .. } => self.asking.opened(),
+            Event::Opened { .. } => {
+                self.asking.opened();
+                self.replaced();
+            }
+            Event::NeedsFile {
+                purpose,
+                name,
+                beside,
+                ..
+            } => self.needs_file(purpose, &name, beside),
             Event::Refused { notes, .. } => {
                 eprintln!(
                     "note: {}",
@@ -1623,7 +1660,6 @@ fn unserved(event: &Event) -> &'static str {
         Event::Closed(_) => "a document closed",
         Event::NeedsRender(_) => "a page drawn by this side",
         Event::Submit { .. } => "a form sent to a server (§12.7.6.2)",
-        Event::NeedsFile { .. } => "a file the document names",
         Event::SignaturePoliciesPublished { .. } => "a signature policy fetched",
         Event::Transition { .. } => "a presentation's transition (§12.4.4.2)",
         Event::FreshCopyOffered { .. } | Event::FreshCopy { .. } => {
@@ -1655,6 +1691,7 @@ fn unserved(event: &Event) -> &'static str {
         | Event::Reported { .. }
         | Event::Copied { .. }
         | Event::Searched { .. }
-        | Event::OpenUri { .. } => "nothing — served",
+        | Event::OpenUri { .. }
+        | Event::NeedsFile { .. } => "nothing — served",
     }
 }
