@@ -380,20 +380,17 @@ fn assigned_codes(data: &[u8]) -> Box<[bool; 256]> {
         Some(at) => data.get(..at).unwrap_or(data),
         None => data,
     };
-    let mut rest = cleartext;
-    while let Some(at) = find(rest, b"dup ") {
-        // not a repair: an index computation guarded against overflow, this reader's arithmetic.
-        rest = rest.get(at.saturating_add(4)..).unwrap_or_default();
-        let mut fields = rest.splitn(3, u8::is_ascii_whitespace);
-        let (Some(code), Some(name), Some(tail)) = (fields.next(), fields.next(), fields.next())
-        else {
-            continue;
-        };
-        // `dup` appears in a Type 1 program for things other than an encoding assignment — a
-        // `Subrs` entry is `dup <index> <length> RD <binary> NP`. Requiring the `/name put`
-        // shape is what makes this one an assignment, so anything else is passed over rather
-        // than guessed at.
-        if !name.starts_with(b"/") || !tail.starts_with(b"put") {
+    let tokens = PostScriptTokens { rest: cleartext };
+    // An assignment is four tokens in a row — `dup`, an integer, a name, `put` — and anything else
+    // is passed over. `dup` appears in a Type 1 program for things other than an encoding
+    // assignment — a `Subrs` entry is `dup <index> <length> RD <binary> NP` — and requiring the
+    // `/name put` shape is what makes this one an assignment rather than a guess.
+    let mut window: [&[u8]; 4] = [b"", b"", b"", b""];
+    for token in tokens {
+        window.rotate_left(1);
+        window[3] = token;
+        let [keyword, code, name, put] = window;
+        if keyword != b"dup" || !name.starts_with(b"/") || put != b"put" {
             continue;
         }
         // not a repair: bytes that are no UTF-8 are no decimal code either, and the empty text
@@ -410,6 +407,49 @@ fn assigned_codes(data: &[u8]) -> Box<[bool; 256]> {
         }
     }
     assigned
+}
+
+/// The tokens of a stretch of PostScript, as far as [`assigned_codes`] needs them.
+///
+/// The cleartext portion of a Type 1 program is "written using PostScript syntax" (ISO 32000-2
+/// §9.9.1's NOTE 2), where white space separates tokens and a delimiter ends the token before it
+/// and starts its own — the rule §7.2.3 states for PDF in the same characters:
+///
+/// > Any of these delimiters terminates the entity preceding it and is not included in the
+/// > entity.
+///
+/// So `dup 32/space put` is four tokens as `dup 32 /space put` is, and font editors write both.
+/// A name keeps its leading `/`, and every other delimiter is a token of one byte: an encoding
+/// assignment contains none of them, so nothing finer is needed to pass over the rest (ADR 5133).
+struct PostScriptTokens<'a> {
+    rest: &'a [u8],
+}
+
+impl<'a> Iterator for PostScriptTokens<'a> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<&'a [u8]> {
+        // §7.2.3's Table 1 white-space characters, which PostScript shares.
+        let white = |byte: &u8| matches!(byte, b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ');
+        let delimiter = |byte: &u8| b"()<>[]{}/%".contains(byte);
+        let start = self.rest.iter().position(|byte| !white(byte))?;
+        let from = self.rest.get(start..)?;
+        let (&first, after) = from.split_first()?;
+        // not a repair: a token that nothing ends runs to the end of the cleartext, which is where
+        //   the scanned text ends; nothing is substituted.
+        let regular = after
+            .iter()
+            .position(|byte| white(byte) || delimiter(byte))
+            .unwrap_or(after.len());
+        let length = if first == b'/' || !delimiter(&first) {
+            regular.saturating_add(1)
+        } else {
+            1
+        };
+        let (token, rest) = from.split_at_checked(length)?;
+        self.rest = rest;
+        Some(token)
+    }
 }
 
 /// The first offset at which `needle` occurs in `haystack`.
@@ -672,6 +712,29 @@ pub(crate) mod tests {
             "and mentions no other, whatever the map resolves to"
         );
         assert_eq!(assigned.iter().filter(|slot| **slot).count(), 2);
+    }
+
+    #[test]
+    fn an_assignment_whose_name_follows_its_code_without_a_space_is_read() {
+        // `/` is a delimiter in the PostScript syntax the cleartext portion is written in, as it
+        // is in ISO 32000-2 §7.2.3's Table 2, so `32/space` is two tokens. FontForge writes the
+        // array this way, and LibreOffice embeds such programs whole.
+        let tight = b"/Encoding 256 array\n\
+            0 1 255 {1 index exch /.notdef put} for\n\
+            dup 32/space put\n\
+            dup\t65\t/A\tput\n\
+            dup 66/B put readonly def\n\
+            dup 67/C putinterval\n\
+            currentfile eexec\n";
+        let assigned = assigned_codes(tight);
+        assert!(assigned[32], "`dup 32/space put` assigns code 32");
+        assert!(assigned[65], "tabs separate tokens as spaces do");
+        assert!(
+            assigned[66],
+            "an assignment before `readonly def` on one line"
+        );
+        assert!(!assigned[67], "`putinterval` is not `put`");
+        assert_eq!(assigned.iter().filter(|slot| **slot).count(), 3);
     }
 
     #[test]

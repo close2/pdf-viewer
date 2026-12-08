@@ -280,6 +280,7 @@ pub static MAPPING: &[Mapped] = &[
     // validator of sfnt, CFF and Type 1.
     rows("font/sfnt-loca-extent", &[EMBEDDED]),
     rows("font/sfnt-loca-format", &[EMBEDDED]),
+    rows("font/sfnt-loca-floor", &[EMBEDDED]),
     rows("font/sfnt-loca-order", &[EMBEDDED]),
     rows("font/sfnt-cmap-order", &[EMBEDDED]),
     rows("font/sfnt-table-past-the-program", &[EMBEDDED]),

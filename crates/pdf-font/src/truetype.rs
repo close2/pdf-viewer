@@ -549,8 +549,8 @@ pub(crate) mod truetype_encoding_tests {
     };
     use crate::fixture::font_dictionary;
     use crate::sfnt::{
-        be32, glyph_length, repaired_cmap_order, repaired_loca_extent, repaired_loca_format,
-        repaired_loca_order, sfnt_tables,
+        be32, glyph_length, repaired_cmap_order, repaired_loca_extent, repaired_loca_floor,
+        repaired_loca_format, repaired_loca_order, sfnt_tables,
     };
     use skrifa::{FontRef, MetadataProvider};
 
@@ -693,6 +693,78 @@ pub(crate) mod truetype_encoding_tests {
             let at = glyf_at + index * 10 + 3;
             assert_eq!(repaired[at], mark, "glyph {index} keeps its own bytes");
         }
+    }
+
+    /// A packed `glyf` under a short `loca`, as `pdfkit-814-0.pdf` and `prawn-972-1.pdf` write
+    /// one: glyphs end to end, some starting at odd offsets, each offset halved and rounded down.
+    ///
+    /// Glyph 0 and glyph 3 are one-point simple glyphs of 17 bytes — a ten-byte header, one
+    /// `endPtsOfContours`, an `instructionLength` of 0, one flag and a one-byte x and y — and
+    /// glyph 1 a ten-byte glyph of no contours, so glyph 1 begins at 17 and glyph 3 at 27;
+    /// glyph 2 is empty. `padded` puts a pad byte after each odd-length glyph instead, which is
+    /// the well-formed table.
+    fn packed_loca_fixture(padded: bool) -> Vec<u8> {
+        let point = |mark: u8| {
+            let mut bytes = vec![0, 1, 0, 0, 0, mark, 0, 0, 0, 0];
+            // One contour ending at point 0, no instructions, one on-curve flag with one-byte
+            // positive x and y, and the two coordinates.
+            bytes.extend_from_slice(&[0, 0, 0, 0, 0x37, 1, 1]);
+            bytes
+        };
+        let empty = |mark: u8| vec![0, 0, 0, 0, 0, mark, 0, 0, 0, 0];
+        let mut glyf = Vec::new();
+        let mut starts = Vec::new();
+        for glyph in [point(10), empty(11), Vec::new(), point(13)] {
+            starts.push(glyf.len());
+            glyf.extend_from_slice(&glyph);
+            if padded && glyf.len() % 2 == 1 {
+                glyf.push(0);
+            }
+        }
+        starts.push(glyf.len());
+        let mut loca = Vec::new();
+        for at in starts {
+            loca.extend_from_slice(&u16::try_from(at / 2).expect("small").to_be_bytes());
+        }
+        let head = vec![0u8; 54];
+        let mut maxp = vec![0u8; 6];
+        maxp.splice(4..6, 4_u16.to_be_bytes());
+        sfnt(&[
+            (*b"head", head),
+            (*b"maxp", maxp),
+            (*b"loca", loca),
+            (*b"glyf", glyf),
+        ])
+    }
+
+    #[test]
+    fn halved_odd_glyph_offsets_are_restored_where_each_glyph_ends() {
+        let broken = packed_loca_fixture(false);
+        let repaired = repaired_loca_floor(&broken).expect("glyphs 1 and 3 start at odd offsets");
+        let tables = sfnt_tables(&repaired).expect("a directory");
+        let (head, _) = tables[b"head".as_slice()];
+        let (loca_at, _) = tables[b"loca".as_slice()];
+        let (glyf_at, _) = tables[b"glyf".as_slice()];
+        assert_eq!(&repaired[head + 50..head + 52], &1_u16.to_be_bytes());
+        let offsets: Vec<u32> = (0..5)
+            .map(|index| be32(&repaired, loca_at + index * 4).expect("in range"))
+            .collect();
+        assert_eq!(offsets, vec![0, 17, 27, 27, 44]);
+        for (glyph, mark) in [(0usize, 10u8), (1, 11), (3, 13)] {
+            let at = glyf_at + usize::try_from(offsets[glyph]).expect("small") + 5;
+            assert_eq!(repaired[at], mark, "glyph {glyph} starts at its own header");
+        }
+        let made: Vec<&str> = crate::sfnt::repaired_font_program_noting(&broken)
+            .1
+            .iter()
+            .map(|class| class.name)
+            .collect();
+        assert_eq!(made, [crate::repair::SFNT_LOCA_FLOOR.name]);
+    }
+
+    #[test]
+    fn a_short_loca_padded_to_even_starts_is_left_as_written() {
+        assert_eq!(repaired_loca_floor(&packed_loca_fixture(true)), None);
     }
 
     /// One segment of a format 4 subtable: its codes, its `idDelta`, and the `glyphIdArray`

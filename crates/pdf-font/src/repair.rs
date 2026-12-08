@@ -54,6 +54,11 @@ classes! {
     SFNT_LOCA_FORMAT = "font/sfnt-loca-format", "ISO 32000-2 §9.9",
         "an embedded TrueType program whose head table states an indexToLocFormat its loca table \
          contradicts was read in the format the loca and glyf tables agree on, or as written";
+    /// A short `loca` whose halved offsets rounded odd glyph starts down.
+    SFNT_LOCA_FLOOR = "font/sfnt-loca-floor", "ISO 32000-2 §9.9",
+        "an embedded TrueType program whose short loca table halved odd glyph offsets was read \
+         with each glyph starting where the glyph before it ends, every start agreeing with the \
+         stated table";
     /// A `loca` whose offsets do not ascend.
     SFNT_LOCA_ORDER = "font/sfnt-loca-order", "ISO 32000-2 §9.9",
         "an embedded TrueType program whose loca offsets do not ascend was read with glyf and loca \

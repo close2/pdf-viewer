@@ -535,6 +535,13 @@ pub(crate) fn repaired_font_program_noting(
         }
         None => extended,
     };
+    let formatted = match repaired_loca_floor(&formatted) {
+        Some(restored) => {
+            made.push(&repair::SFNT_LOCA_FLOOR);
+            Cow::Owned(restored)
+        }
+        None => formatted,
+    };
     let repaired = match repaired_loca_order(&formatted) {
         Some(ordered) => {
             made.push(&repair::SFNT_LOCA_ORDER);
@@ -699,6 +706,90 @@ pub(crate) fn repaired_loca_order(data: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     // The rebuilt `loca` is long whatever the original was, and `head` has to say so.
+    let slot = repaired.get_mut(head.checked_add(50)?..head.checked_add(52)?)?;
+    slot.copy_from_slice(&1u16.to_be_bytes());
+    Some(repaired)
+}
+
+/// Restores the odd glyph offsets a short `loca` stored halved and rounded down, returning the
+/// program with a long `loca` that states them.
+///
+/// # What the file states, and what was lost
+///
+/// §9.9 Table 124 sends a `/FontFile2` to the TrueType Reference Manual, whose short `loca` stores
+/// each offset divided by two — so it can state only even offsets, and a glyph must begin on one.
+/// `pdfkit-814-0.pdf` and `prawn-972-1.pdf` embed subsets whose producer packed the glyphs end to
+/// end with no padding, so some begin at odd offsets, and wrote each offset halved anyway: glyph 5
+/// of the `pdfkit` subset begins at byte 1645 and `loca` says 822, which reads back as 1644. Read
+/// from 1644, the glyph's `numberOfContours` is the previous glyph's last byte and this one's
+/// first, and the page drew nothing for every glyph so displaced.
+///
+/// # Why it is a derivation and not a guess
+///
+/// A halved offset loses one bit: glyph `i` begins at `2 × loca[i]` or one byte after. **A `glyf`
+/// entry is self-describing** (see [`repaired_loca_order`]), so the bit is recoverable where the
+/// glyphs are packed: the first begins at `2 × loca[0]`, and each next one where the previous one's
+/// own bytes end. That walk is accepted only when every start it reaches is `2 × loca[i]` or one
+/// past it — every one of the `numGlyphs + 1` entries, the terminator included, a check against
+/// the stated table at every glyph — every glyph on the way reads, and the end lies inside `glyf`.
+/// A table padded to even starts, which is every well-formed font, leaves the walk at its first
+/// pad byte; a walk that meets every entry without an odd start finds the offsets already right.
+/// Both answer `None`, and `skrifa`'s reading stands (ADR 5134).
+///
+/// An empty glyph — an entry equal to its successor — adds nothing to the walk, as the glyph
+/// table's own standard writes one.
+pub(crate) fn repaired_loca_floor(data: &[u8]) -> Option<Vec<u8>> {
+    let tables = sfnt_tables(data)?;
+    let (head, head_length) = *tables.get(b"head".as_slice())?;
+    let (maxp, _) = *tables.get(b"maxp".as_slice())?;
+    let (loca_at, loca_length) = *tables.get(b"loca".as_slice())?;
+    let (glyf_at, glyf_length) = *tables.get(b"glyf".as_slice())?;
+    // Only a short `loca` can have lost the bit.
+    if head_length < 52 || be16(data, head.checked_add(50)?)? != 0 {
+        return None;
+    }
+    let glyphs = usize::from(be16(data, maxp.checked_add(4)?)?);
+    let entries = glyphs.checked_add(1)?;
+    if entries.checked_mul(2)? > loca_length {
+        return None;
+    }
+    let stated = |index: usize| -> Option<usize> {
+        usize::from(be16(data, loca_at.checked_add(index.checked_mul(2)?)?)?).checked_mul(2)
+    };
+    let glyf = data.get(glyf_at..glyf_at.checked_add(glyf_length)?)?;
+
+    let mut derived = Vec::with_capacity(entries);
+    let mut at = stated(0)?;
+    let mut odd = false;
+    for index in 0..glyphs {
+        let start = stated(index)?;
+        // The walk's start must be the stated one or one past it, or the table is not halved
+        // packed offsets and this has nothing to say.
+        if at & !1 != start {
+            return None;
+        }
+        odd |= at % 2 == 1;
+        derived.push(at);
+        if stated(index.checked_add(1)?)? != start {
+            at = at.checked_add(glyph_length(glyf, at)?)?;
+        }
+    }
+    if at & !1 != stated(glyphs)? || at > glyf_length {
+        return None;
+    }
+    derived.push(at);
+    if !odd {
+        return None;
+    }
+
+    let mut loca = Vec::with_capacity(entries.checked_mul(4)?);
+    for offset in derived {
+        // not a repair: a count or offset this writer computes, narrowed to the field's width; it
+        // declines on overflow.
+        loca.extend_from_slice(&u32::try_from(offset).ok()?.to_be_bytes());
+    }
+    let mut repaired = rewritten_sfnt(data, &tables, &[(b"loca", loca)])?;
+    // The rewritten `loca` is long, and `head` has to say so; `head_length` was checked above.
     let slot = repaired.get_mut(head.checked_add(50)?..head.checked_add(52)?)?;
     slot.copy_from_slice(&1u16.to_be_bytes());
     Some(repaired)
