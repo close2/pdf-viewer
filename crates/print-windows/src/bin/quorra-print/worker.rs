@@ -23,7 +23,7 @@
 mod options;
 mod run;
 
-use print_windows::confined::{Brokered, Container, Finished, Win32k, finish};
+use print_windows::confined::{Brokered, Container, Finished, Token, Win32k, finish};
 use print_windows::job::Status;
 
 fn main() {
@@ -35,11 +35,13 @@ fn main() {
 fn worker() -> i32 {
     // Before a byte of the document is read (ADRs 5079 and 5157).
     let win32k = Win32k::as_started();
+    let token = Token::as_started();
     let container = Container::as_started();
     let (system, start, document) = match Brokered::greet(
         Box::new(std::io::stdin()),
         Box::new(std::io::stdout()),
         &win32k,
+        &token,
         &container,
     ) {
         Ok(greeted) => greeted,

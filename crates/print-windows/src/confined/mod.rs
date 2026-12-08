@@ -23,8 +23,10 @@
 //! **What is installed is said, layer by layer** ([`Installed`]): the job object's ceiling where the
 //! broker holds the worker in one, win32k where the worker's read-back says it is refused, and the
 //! file system and the network where the worker's token says it is in an `AppContainer` with no
-//! capability (ADR 5159), each named as open where it is not.
+//! capability (ADR 5159), and its privileges where its token holds none but the traverse check's
+//! (ADR 5221), each named as open where it is not.
 
+pub mod band;
 pub mod wire;
 
 use std::io::{PipeReader, PipeWriter, Read, Write};
@@ -53,6 +55,16 @@ pub enum Win32kAtStart {
     Refused,
     /// Not asked for: a probe's control, which shows what the policy takes away.
     Open,
+}
+
+/// Whether the broker creates the worker with a restricted token made from its own (ADR 5221).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenAtStart {
+    /// `CreateRestrictedToken` with `DISABLE_MAX_PRIVILEGE` and the administrators group
+    /// deny-only, combined with the `AppContainer` where one is named.
+    Restricted,
+    /// The broker's own token: a probe's control, which shows what the restriction takes away.
+    Full,
 }
 
 /// The job object's ceiling on each worker process's committed memory (ADR 5078): the confined
@@ -166,6 +178,54 @@ impl Container {
     }
 }
 
+/// Whether the worker's token is restricted, as it read its own token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Token {
+    /// It holds no privilege but `SeChangeNotifyPrivilege`, and no administrators group that
+    /// grants it access.
+    Restricted,
+    /// It holds more, with what it holds.
+    NotRestricted(String),
+    /// This build is not for Windows.
+    NotWindows,
+}
+
+impl Token {
+    /// The worker's token read for its privileges and groups (ADR 5221), beside
+    /// [`Win32k::as_started`].
+    #[must_use]
+    pub fn as_started() -> Self {
+        #[cfg(windows)]
+        {
+            match crate::abi::confine::token_is_restricted() {
+                Ok(()) => Self::Restricted,
+                Err(error) => Self::NotRestricted(error.to_string()),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            Self::NotWindows
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        match self {
+            Self::Restricted => json!({ "restricted": true }),
+            Self::NotRestricted(why) => json!({ "restricted": false, "why": why }),
+            Self::NotWindows => json!({ "restricted": false, "why": null }),
+        }
+    }
+
+    fn from_json(value: &Value) -> Result<Self, WireError> {
+        match (&value["restricted"], &value["why"]) {
+            (Value::Bool(true), _) => Ok(Self::Restricted),
+            (Value::Bool(false), Value::String(why)) => Ok(Self::NotRestricted(why.clone())),
+            (Value::Bool(false), Value::Null) => Ok(Self::NotWindows),
+            _ => Err(wire::shape("the token's state")),
+        }
+    }
+}
+
 /// What confines one worker, each layer as it was found rather than as it was asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installed {
@@ -173,6 +233,8 @@ pub struct Installed {
     pub job_object: Option<u64>,
     /// Whether win32k is refused to it.
     pub win32k: Win32k,
+    /// Whether its token is restricted.
+    pub token: Token,
     /// Whether it runs in an `AppContainer`.
     pub container: Container,
 }
@@ -196,6 +258,15 @@ impl Installed {
             Win32k::NotRefused(why) => open.push(format!("win32k is not refused to it ({why})")),
             Win32k::NotWindows => open.push("win32k is not refused to it".to_owned()),
         }
+        match &self.token {
+            Token::Restricted => held.push(
+                "a restricted token holds no privilege but the traverse check's and no \
+                 administrators group"
+                    .to_owned(),
+            ),
+            Token::NotRestricted(why) => open.push(format!("its token is not restricted ({why})")),
+            Token::NotWindows => open.push("its token is not restricted".to_owned()),
+        }
         match &self.container {
             Container::Inside => held.push(
                 "an AppContainer with no capability closes its file system and network to it"
@@ -217,6 +288,11 @@ impl Installed {
             format!(
                 "the document is read in a worker process{platform}: {}",
                 open.join("; ")
+            )
+        } else if open.is_empty() {
+            format!(
+                "the document is read in a confined worker{platform}: {}",
+                held.join(", and ")
             )
         } else {
             format!(
@@ -381,6 +457,7 @@ pub struct Confined {
     job: crate::abi::confine::Job,
     ceiling: Option<u64>,
     win32k: Win32k,
+    token: Token,
     container: Container,
     times: StartTimes,
 }
@@ -389,8 +466,9 @@ impl Confined {
     /// Starts `command`'s program with its arguments as a worker, its standard streams piped,
     /// held on Windows in a job object whose ceiling is `ceiling` bytes before its first
     /// instruction runs, with win32k refused from its creation where `win32k` asks (ADR 5157),
-    /// and in the `AppContainer` named `container`, with no capability, where one is named (ADR
-    /// 5159); then reads its hello. On Windows only the program and the arguments are read from
+    /// with a restricted token where `token` asks (ADR 5221), and in the `AppContainer` named
+    /// `container`, with no capability, where one is named (ADR 5159) — the two made as one
+    /// token; then reads its hello. On Windows only the program and the arguments are read from
     /// `command`: the worker has this process's environment and directory.
     ///
     /// # Errors
@@ -402,12 +480,13 @@ impl Confined {
         command: &mut Command,
         ceiling: u64,
         win32k: Win32kAtStart,
+        token: TokenAtStart,
         container: Option<&str>,
     ) -> Result<Self, ConfinedError> {
         let asked = std::time::Instant::now();
         #[cfg(windows)]
         let (process, job, input, output, errors, profile) = {
-            use crate::abi::confine::{NotStarted, Started};
+            use crate::abi::confine::{Layers, NotStarted, Started};
             let arguments: Vec<&std::ffi::OsStr> = command.get_args().collect();
             let Started {
                 process,
@@ -420,8 +499,11 @@ impl Confined {
                 command.get_program(),
                 &arguments,
                 ceiling,
-                win32k == Win32kAtStart::Refused,
-                container,
+                Layers {
+                    refuse_win32k: win32k == Win32kAtStart::Refused,
+                    restrict_token: token == TokenAtStart::Restricted,
+                    container,
+                },
             )
             .map_err(|error| match error {
                 NotStarted::Created(error) => ConfinedError::Start(std::io::Error::other(error)),
@@ -433,7 +515,7 @@ impl Confined {
         let (process, input, output, errors) = {
             use std::os::fd::OwnedFd;
             use std::process::Stdio;
-            let _ = (ceiling, win32k, container);
+            let _ = (ceiling, win32k, token, container);
             let mut child = command
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -469,6 +551,7 @@ impl Confined {
             job,
             ceiling: cfg!(windows).then_some(ceiling),
             win32k: Win32k::NotWindows,
+            token: Token::NotWindows,
             container: Container::NotWindows,
             times: StartTimes {
                 profile,
@@ -479,6 +562,7 @@ impl Confined {
         let hello = confined.next(CALL_LIMIT)?;
         confined.times.hello = asked.elapsed().saturating_sub(created);
         confined.win32k = Win32k::from_json(&hello.header["hello"])?;
+        confined.token = Token::from_json(&hello.header["token"])?;
         confined.container = Container::from_json(&hello.header["container"])?;
         Ok(confined)
     }
@@ -489,6 +573,7 @@ impl Confined {
         Installed {
             job_object: self.ceiling,
             win32k: self.win32k.clone(),
+            token: self.token.clone(),
             container: self.container.clone(),
         }
     }
@@ -772,11 +857,16 @@ impl Brokered {
         mut input: Box<dyn Read + Send>,
         mut output: Box<dyn Write + Send>,
         win32k: &Win32k,
+        token: &Token,
         container: &Container,
     ) -> Result<(Self, Start, Vec<u8>), WireError> {
         wire::write(
             &mut output,
-            &json!({ "hello": win32k.to_json(), "container": container.to_json() }),
+            &json!({
+                "hello": win32k.to_json(),
+                "token": token.to_json(),
+                "container": container.to_json(),
+            }),
             &[],
         )?;
         let frame = wire::read(&mut input, DOCUMENT_LIMIT)?

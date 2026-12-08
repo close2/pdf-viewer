@@ -713,12 +713,16 @@ jobs:
   # Each fixture gets a printer of its own on a local port whose name is a file path, so the driver
   # writes there and no "Save As" window opens. The spooler writes the file after `quorra-print`
   # returns (status 0 means the spooler holds the job), so each step waits for it, up to two
-  # minutes. The ceiling is a first estimate, not a reading: the `window` job's build of the same
-  # workspace took 5 to 10 minutes, and the prints are seconds.
+  # minutes. The job's ceiling is read from its runs: 48145334954 and 48159292432 spent 12.6 and
+  # 13.5 minutes in the first build, 9.2 and 9.3 in the C ABI's, 2 printing the fixtures, and were
+  # cancelled at 30 in the confinement step, which rebuilt `print-windows` for 4 minutes and more
+  # because `-p print-windows` alone resolves other features than the first build's set. Every
+  # example the job runs is therefore built by the first build, and the ceiling is half again the
+  # 29 minutes those runs' steps add up to without the rebuilds (ADR 5222).
   print-windows:
     runs-on: windows-latest
     name: print-windows (silent print to PDF)
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
         with:
@@ -730,9 +734,11 @@ jobs:
       # `pdf-sandbox-worker` beside the examples: the check reads a printed page's JPEG strips
       # (`--raster --route gdi`) through the confined decoder (A1129), which it finds one
       # directory above `examples/`. Without it the strips are refused and the page reads blank.
+      # Every example a later step runs is built here, in this one set: a later `cargo build -p
+      # print-windows` resolves other features and relinks the whole graph (ADR 5222).
       - name: Build quorra-print and the check
         id: build
-        run: cargo build --release -p pdf-sandbox --bin pdf-sandbox-worker -p print-windows --bin quorra-print --bin quorra-print-worker --example print_fixtures --example printed_check --example printed_sheet --example glyph_run_probe --example tiled_run_probe --example printed_colour --example printed_rules
+        run: cargo build --release -p pdf-sandbox --bin pdf-sandbox-worker -p print-windows --bin quorra-print --bin quorra-print-worker --example print_fixtures --example printed_check --example printed_sheet --example glyph_run_probe --example tiled_run_probe --example printed_colour --example printed_rules --example confinement_probe --example confinement_worker --example tiled_path_probe --example start_band
 
       # `quorra-print` reads each document in its confined worker unless told otherwise (ADR 5199),
       # and Windows starts that worker in an AppContainer, which runs only a program ALL APPLICATION
@@ -916,12 +922,13 @@ jobs:
           # here is meant to fail; every expectation above has been met, so the step has passed.
           exit 0
 
-      # Phase 4's confined worker (RFC 0017 section 4.4, ADRs 5077 to 5079 and 5157): the worker
+      # Phase 4's confined worker (RFC 0017 section 4.4, ADRs 5077 to 5079, 5157 and 5221): the worker
       # programs are created with win32k refused, which a program importing `user32.dll` or
       # `gdi32.dll` cannot start under, so their import tables are read first and either name is a
       # failure. Each layer that holds the worker is then tried by a worker that does what the layer
       # refuses — memory past the job object's ceiling, a GDI device context under win32k refused,
-      # and the same device context without the policy as the control — and then a job is read in
+      # a file and a socket in the AppContainer, a privilege under the restricted token, each beside
+      # its control without the layer — and then a job is read in
       # the worker and printed: its dry run's package is the in-process one's byte for byte, its
       # report names the job object and win32k refused, and its printed PDF holds check 3's
       # similarity. The probe's verdict is read last, so the print runs whatever it found.
@@ -932,8 +939,6 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo build --release -p print-windows --bin quorra-print-worker --example confinement_probe --example confinement_worker
-          if ($LASTEXITCODE -ne 0) { throw 'the worker and the probe were not built' }
           $bin = 'target/release'
           $work = Join-Path $env:RUNNER_TEMP 'print-check'
           # Each check records its failure and the step goes on to the next, failing at the end
@@ -968,12 +973,18 @@ jobs:
           & "$bare/quorra-print.exe" --install
           if ($LASTEXITCODE -ne 0) { Fail "the copy's --install exited $LASTEXITCODE" }
           # Its start, stage by stage (ADR 5198), three times: the first meets a program the
-          # system has not loaded before.
+          # system has not loaded before and is printed, not judged; the second and third are held
+          # to this runner's band in doc/checks/print-start.toml (ADR 5223).
+          $warm = @()
           foreach ($run in 1..3) {
             $object = (& "$bare/quorra-print.exe" --paper Letter --report json --dry-run (Join-Path $work 'granted.xps') $document) | ConvertFrom-Json
             if ($LASTEXITCODE -ne 0) { Fail "the granted copy's dry run $run exited $LASTEXITCODE" }
-            Write-Output "worker start ${run}: $($object.worker | ConvertTo-Json -Compress)"
+            $start = $object.worker | ConvertTo-Json -Compress
+            Write-Output "worker start ${run}: $start"
+            if ($run -gt 1) { $warm += $start }
           }
+          & "$bin/examples/start_band.exe" github-windows-latest @warm
+          if ($LASTEXITCODE -ne 0) { Fail "a warm start is outside this runner's band, or the runner has none (start_band exited $LASTEXITCODE)" }
           $here = Join-Path $work 'confined-here.xps'
           $there = Join-Path $work 'confined-there.xps'
           & "$bin/quorra-print.exe" --unconfined --paper Letter --dry-run $here $document | Out-Null
@@ -995,6 +1006,7 @@ jobs:
           if ($said -notmatch 'a job object holds its committed memory') { Fail 'the report does not name the job object' }
           if ($said -notmatch "win32k's system calls are refused to it") { Fail 'the report does not say win32k is refused' }
           if ($said -notmatch 'an AppContainer with no capability closes its file system and network') { Fail 'the report does not name the AppContainer' }
+          if ($said -notmatch 'a restricted token holds no privilege') { Fail 'the report does not name the restricted token' }
           if ($printStatus -ne 0) { Fail "the confined print exited $printStatus" }
           else {
             $waited = 0
@@ -1087,7 +1099,6 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: |
-          cargo build --release -p print-windows --example tiled_path_probe
           $bin = 'target/release'
           $work = Join-Path $env:RUNNER_TEMP 'print-check'
           $driver = Get-PrinterDriver | Where-Object { $_.Name -like 'Microsoft Print To PDF' }

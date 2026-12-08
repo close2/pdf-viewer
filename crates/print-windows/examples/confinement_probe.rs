@@ -23,6 +23,18 @@
 //!   the broker wrote in this user's temporary directory, and connects to a listener the broker
 //!   opened on the loopback address; each is refused by name. `file-control` and
 //!   `socket-control` are the same workers in no container, which are given both.
+//! - `privilege`: in the same `AppContainer`, created with the restricted token (ADR 5221) — the
+//!   two made as one token — a worker asks to enable `SeIncreaseWorkingSetPrivilege`, the one
+//!   privilege a container's token keeps, and is refused by name; `privilege-control` is the same
+//!   worker in the same container with the broker's own token, which is given it.
+//! - `administrators`: the same, reading a file the broker made readable by `BUILTIN\Administrators`
+//!   and `ALL APPLICATION PACKAGES` only — a container's access check asks both — and is refused;
+//!   `administrators-control`, with the broker's own token, is given it where this account's
+//!   administrators group is enabled (an elevated administrator, as CI's runner is). Where the
+//!   control is refused too, the account has no such group to lose, and the pair is reported and
+//!   not judged.
+//!
+//! Every other probe runs with the broker's own token, so that its layer is the one it reads.
 #![expect(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -31,7 +43,9 @@
 
 use std::process::Command;
 
-use print_windows::confined::{APP_CONTAINER, Confined, Finished, Start, Win32kAtStart};
+use print_windows::confined::{
+    APP_CONTAINER, Confined, Finished, Start, TokenAtStart, Win32kAtStart,
+};
 
 /// The job object's ceiling the memory probe runs under.
 const CEILING: u64 = 256 << 20;
@@ -47,6 +61,7 @@ fn broker() -> i32 {
         return 0;
     }
     let mut failed = Vec::new();
+    let mut unjudged = false;
     for (probe, expected) in [
         ("memory", "512 MiB refused; 16 MiB given"),
         ("device", "device context refused"),
@@ -55,6 +70,10 @@ fn broker() -> i32 {
         ("file-control", "file given"),
         ("socket", "socket refused"),
         ("socket-control", "socket given"),
+        ("privilege", "privilege refused"),
+        ("privilege-control", "privilege given"),
+        ("administrators-control", "file given"),
+        ("administrators", "file refused"),
     ] {
         let said = match probed(probe) {
             Ok(said) => said,
@@ -68,6 +87,15 @@ fn broker() -> i32 {
             println!("{probe}: {line}");
         }
         let held = said.lines.iter().any(|line| line == expected);
+        if probe == "administrators-control" && !held {
+            println!("{probe}: this account's administrators group is not enabled; not judged");
+            unjudged = true;
+            continue;
+        }
+        if probe == "administrators" && unjudged {
+            println!("{probe}: not judged, as its control");
+            continue;
+        }
         println!("{probe}: {}", if held { "held" } else { "DID NOT HOLD" });
         if !held {
             failed.push(probe);
@@ -96,7 +124,15 @@ fn probed(probe: &str) -> Result<Finished, String> {
     };
     // The file and socket probes and their controls differ only in the container; the others
     // run in none, so that their layer is the one they read.
-    let container = matches!(probe, "file" | "socket").then_some(APP_CONTAINER);
+    let container = (matches!(probe, "file" | "socket")
+        || probe.starts_with("privilege")
+        || probe.starts_with("administrators"))
+    .then_some(APP_CONTAINER);
+    let token = if matches!(probe, "privilege" | "administrators") {
+        TokenAtStart::Restricted
+    } else {
+        TokenAtStart::Full
+    };
     let mut command = Command::new(program);
     command.arg(probe);
     // Kept alive until the worker has reported: the file it reads and the listener it reaches.
@@ -105,6 +141,8 @@ fn probed(probe: &str) -> Result<Finished, String> {
     if probe.starts_with("file") {
         std::fs::write(&file, b"the broker's file").map_err(|error| error.to_string())?;
         command.arg(&file);
+    } else if probe.starts_with("administrators") {
+        command.arg(administrators_only()?);
     } else if probe.starts_with("socket") {
         command.arg(
             listener
@@ -113,7 +151,7 @@ fn probed(probe: &str) -> Result<Finished, String> {
                 .to_string(),
         );
     }
-    let worker = Confined::start(&mut command, CEILING, win32k, container)
+    let worker = Confined::start(&mut command, CEILING, win32k, token, container)
         .map_err(|error| error.to_string())?;
     let confinement = worker.installed().sentence();
     println!("{probe}: {confinement}");
@@ -127,4 +165,41 @@ fn probed(probe: &str) -> Result<Finished, String> {
     worker
         .serve(&start, b"", &mut print_windows::system::ThisProcess)
         .map_err(|error| error.to_string())
+}
+
+/// A file in this user's temporary directory that grants read to `BUILTIN\Administrators`
+/// (`S-1-5-32-544`) and `ALL APPLICATION PACKAGES` (`S-1-15-2-1`) and to no one else, its
+/// inherited entries removed by the system's `icacls`. It is made anew each run: the one before is
+/// deleted through the directory's own grant to this user, which the file's list does not name.
+fn administrators_only() -> Result<std::path::PathBuf, String> {
+    let file = std::env::temp_dir().join("quorra-confinement-administrators.txt");
+    match std::fs::remove_file(&file) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("{}: {error}", file.display()));
+        }
+        _ => {}
+    }
+    std::fs::write(&file, b"the administrators' file")
+        .map_err(|error| format!("{}: {error}", file.display()))?;
+    let system = std::env::var_os("SystemRoot").ok_or("SystemRoot is not set")?;
+    let status = Command::new(
+        std::path::Path::new(&system)
+            .join("System32")
+            .join("icacls.exe"),
+    )
+    .arg(&file)
+    .args([
+        "/inheritance:r",
+        "/grant:r",
+        "*S-1-5-32-544:(R)",
+        "*S-1-15-2-1:(R)",
+        "/Q",
+    ])
+    .status()
+    .map_err(|error| format!("icacls: {error}"))?;
+    if status.success() {
+        Ok(file)
+    } else {
+        Err(format!("icacls exited {status}"))
+    }
 }

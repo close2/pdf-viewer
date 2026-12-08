@@ -141,25 +141,28 @@ fn every_unsafe_token_is_in_the_abi_and_is_one_of_four_forms() {
     // `ask.rs` 3: the lookup, `TaskDialog` and, for a process with no manifest, `MessageBoxW`. `status.rs` 5: the
     // record, connecting, disconnecting, following and `GetJob`. `gdi.rs` 8 (ADR 5054): the device
     // context, the PNG check and its escapes, the job, its `DEVMODE`, the document, a sheet and a
-    // strip. `confine.rs` 14 (ADRs 5078, 5079, 5157, 5159, 5197 and 5198): the worker created, its
+    // strip. `confine.rs` 20 (ADRs 5078, 5079, 5157, 5159, 5197, 5198 and 5221): the worker created, its
     // container's SID and whether its profile exists, a program's access-control list and the
     // rights it gives the container,
-    // its attributes, its pipes, its resumption, the job object made and the worker put in it, its
-    // peak read, its exit read, the policy and the token read back, and the device context the
-    // probe asks for.
+    // its attributes, its process created with or without the restricted token, the restricted
+    // token made, this process's token opened, its pipes, its resumption, the job object made and
+    // the worker put in it, its peak read, its exit read, the policy and the token read back, a
+    // token's information read, its privileges and groups read back, a privilege asked for, and
+    // the device context the probe asks for.
     assert_eq!(
-        signatures, 60,
+        signatures, 66,
         "one unsafe fn per Windows call group and helper"
     );
     // `printers`, `default_printer`, `queue_defaults`, `print_capabilities`, `spool`,
     // `dialog::choose`, `ask::ask`, `gdi::spool`, `gdi::takes_png`, `confine::start`,
     // `confine::peak`, `confine::exit`, `confine::win32k_refused`,
-    // `confine::in_app_container`, `confine::opens_device_context` and
-    // `confine::container_may_run`: the crate's sixteen ways
+    // `confine::in_app_container`, `confine::opens_device_context`,
+    // `confine::container_may_run`, `confine::token_is_restricted` and
+    // `confine::enables_privilege`: the crate's eighteen ways
     // in; and the status sink's `PackageStatusUpdated`, which Windows calls.
     assert_eq!(
-        blocks, 17,
-        "one block in each of the sixteen safe functions and the sink's method"
+        blocks, 19,
+        "one block in each of the eighteen safe functions and the sink's method"
     );
 }
 

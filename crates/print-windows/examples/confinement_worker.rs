@@ -7,7 +7,7 @@
     reason = "a worker's usage goes to its standard error"
 )]
 
-use print_windows::confined::{Brokered, Container, Finished, Win32k, finish};
+use print_windows::confined::{Brokered, Container, Finished, Token, Win32k, finish};
 
 /// The queue every Windows install carries.
 const QUEUE: &str = "Microsoft Print to PDF";
@@ -25,17 +25,20 @@ fn main() {
 /// reported.
 fn worker(probe: &str, target: Option<&str>) -> i32 {
     let win32k = Win32k::as_started();
+    let token = Token::as_started();
     let container = Container::as_started();
     let Ok((_broker, _start, _document)) = Brokered::greet(
         Box::new(std::io::stdin()),
         Box::new(std::io::stdout()),
         &win32k,
+        &token,
         &container,
     ) else {
         return 2;
     };
     let mut lines = vec![
         format!("win32k: {win32k:?}"),
+        format!("token: {token:?}"),
         format!("container: {container:?}"),
     ];
     match probe {
@@ -65,7 +68,7 @@ fn worker(probe: &str, target: Option<&str>) -> i32 {
                 .to_owned(),
             );
         }
-        "file" | "file-control" => {
+        "file" | "file-control" | "administrators" | "administrators-control" => {
             // The file the broker made and named: readable by this user, and by nothing in an
             // AppContainer it was not granted to.
             let answer = std::fs::read(target.unwrap_or_default()).map(|bytes| bytes.len());
@@ -102,6 +105,7 @@ fn worker(probe: &str, target: Option<&str>) -> i32 {
                 .to_owned(),
             );
         }
+        "privilege" | "privilege-control" => lines.extend(privilege()),
         other => lines.push(format!("no probe is named {other:?}")),
     }
     let finished = Finished {
@@ -114,4 +118,20 @@ fn worker(probe: &str, target: Option<&str>) -> i32 {
         Ok(()) => 0,
         Err(_) => 2,
     }
+}
+
+/// `SeIncreaseWorkingSetPrivilege`, which every user holds and an `AppContainer`'s token keeps,
+/// asked for: enabling it is what the restricted token refuses (ADR 5221).
+fn privilege() -> Vec<String> {
+    let answer = print_windows::enables_privilege(print_windows::INCREASE_WORKING_SET_PRIVILEGE)
+        .map_err(|error| error.to_string());
+    vec![
+        format!("enable SeIncreaseWorkingSetPrivilege: {answer:?}"),
+        if answer.is_ok() {
+            "privilege given"
+        } else {
+            "privilege refused"
+        }
+        .to_owned(),
+    ]
 }
