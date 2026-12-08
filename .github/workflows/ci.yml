@@ -732,7 +732,19 @@ jobs:
       # directory above `examples/`. Without it the strips are refused and the page reads blank.
       - name: Build quorra-print and the check
         id: build
-        run: cargo build --release -p pdf-sandbox --bin pdf-sandbox-worker -p print-windows --bin quorra-print --example print_fixtures --example printed_check --example printed_sheet --example glyph_run_probe --example tiled_run_probe --example printed_colour --example printed_rules
+        run: cargo build --release -p pdf-sandbox --bin pdf-sandbox-worker -p print-windows --bin quorra-print --bin quorra-print-worker --example print_fixtures --example printed_check --example printed_sheet --example glyph_run_probe --example tiled_run_probe --example printed_colour --example printed_rules
+
+      # `quorra-print` reads each document in its confined worker unless told otherwise (ADR 5199),
+      # and Windows starts that worker in an AppContainer, which runs only a program ALL APPLICATION
+      # PACKAGES may read and execute (ADR 5197). The grant is the one an unpacked copy makes, by the
+      # program's own `--install`, so every print below goes through the worker as a person's would.
+      - name: Grant the worker's AppContainer its programs, as an install does
+        id: install
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          & target/release/quorra-print.exe --install
+          if ($LASTEXITCODE -ne 0) { throw "quorra-print --install exited $LASTEXITCODE" }
 
       # The library a C program links: `viewer_ffi.dll` and its import library.
       - name: Build the C ABI's library
@@ -936,21 +948,37 @@ jobs:
             Write-Output "imports of ${worker}: $($dlls -join ', ')"
             if ($dlls | Where-Object { $_ -match '^(user32|gdi32)\.dll$' }) { Fail "$worker imports user32.dll or gdi32.dll" }
           }
-          # An AppContainer reads only what ALL APPLICATION PACKAGES (S-1-15-2-1) may read, which
-          # an install under Program Files already grants and this checkout does not (ADR 5159): the
-          # build directory is granted read and execute, and each directory above it traverse.
-          $full = (Resolve-Path $bin).Path
-          icacls $full /grant '*S-1-15-2-1:(OI)(CI)(RX)' /T /Q | Out-Null
-          $parent = Split-Path $full -Parent
-          while ($parent) { icacls $parent /grant '*S-1-15-2-1:(RX)' /Q | Out-Null; $parent = Split-Path $parent -Parent }
+          # An AppContainer reads only what ALL APPLICATION PACKAGES (S-1-15-2-1) may read (ADR 5159).
+          # The build directory was granted by `quorra-print --install` above; the examples' folder
+          # inherits it. A copy in a folder that grants the container nothing is refused by name
+          # before a worker is created, and is started once its own `--install` has run (ADR 5197).
           & "$bin/examples/confinement_probe.exe"
           $probeStatus = $LASTEXITCODE
+          New-Item -ItemType Directory -Force $work | Out-Null
+          $bare = Join-Path $work 'ungranted'
+          New-Item -ItemType Directory -Force $bare | Out-Null
+          icacls $bare /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)(F)" '*S-1-5-18:(OI)(CI)(F)' /Q | Out-Null
+          Copy-Item "$bin/quorra-print.exe", "$bin/quorra-print-worker.exe" $bare
           $document = Join-Path $work 'vector-page.pdf'
+          $said = (& "$bare/quorra-print.exe" --paper Letter --dry-run (Join-Path $work 'ungranted.xps') $document) -join "`n"
+          $bareStatus = $LASTEXITCODE
+          Write-Output $said
+          if ($bareStatus -ne 3) { Fail "the ungranted copy exited $bareStatus, not 3" }
+          if ($said -notmatch 'is not granted read and execute') { Fail 'the ungranted copy did not name the grant' }
+          & "$bare/quorra-print.exe" --install
+          if ($LASTEXITCODE -ne 0) { Fail "the copy's --install exited $LASTEXITCODE" }
+          # Its start, stage by stage (ADR 5198), three times: the first meets a program the
+          # system has not loaded before.
+          foreach ($run in 1..3) {
+            $object = (& "$bare/quorra-print.exe" --paper Letter --report json --dry-run (Join-Path $work 'granted.xps') $document) | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { Fail "the granted copy's dry run $run exited $LASTEXITCODE" }
+            Write-Output "worker start ${run}: $($object.worker | ConvertTo-Json -Compress)"
+          }
           $here = Join-Path $work 'confined-here.xps'
           $there = Join-Path $work 'confined-there.xps'
-          & "$bin/quorra-print.exe" --paper Letter --dry-run $here $document | Out-Null
+          & "$bin/quorra-print.exe" --unconfined --paper Letter --dry-run $here $document | Out-Null
           $hereStatus = $LASTEXITCODE
-          if ($hereStatus -ne 0) { Fail "the in-process dry run exited $hereStatus" }
+          if ($hereStatus -ne 0) { Fail "the --unconfined dry run exited $hereStatus" }
           $said = (& "$bin/quorra-print.exe" --confined --paper Letter --dry-run $there $document) -join "`n"
           $dryStatus = $LASTEXITCODE
           Write-Output $said
@@ -1194,11 +1222,14 @@ jobs:
           # so `FileBytes::descriptor` and `File: From<ReceivedDescriptor>` do not exist on
           # Windows and the crate does not compile there. RFC 0003's file-system faces are both
           # absent on this platform in consequence.
+          # `quorra-print` and its worker are Windows' alone: the print system they speak is
+          # Windows', and the README below says the one step their confinement asks of a person
+          # who unpacks them (ADR 5197).
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             exe: '.exe'
             archive: zip
-            bins: quorra quorra-confined quorra-transform quorra-retrieve pdf-sandbox-worker pdf-view-worker
+            bins: quorra quorra-confined quorra-transform quorra-retrieve quorra-print quorra-print-worker pdf-sandbox-worker pdf-view-worker
     runs-on: ${{ matrix.os }}
     name: snapshot (${{ matrix.target }})
     # Twice the longest of the fifteen green legs of 2026-10-20 to 22, 2016 s, rounded up: that leg
@@ -1339,6 +1370,16 @@ jobs:
           decoder failure costs one image rather than the viewer, and there is no
           address-space ceiling on that process. The viewer says so in its first line."
           fi
+          if [ "$target" = x86_64-pc-windows-msvc ]; then
+            confinement="$confinement
+
+          quorra-print reads each document in quorra-print-worker, which Windows starts in an
+          AppContainer with no capability, held in a job object and refused win32k. An
+          AppContainer runs only a program ALL APPLICATION PACKAGES may read and execute, which
+          a folder you unpacked into does not grant: run quorra-print.exe --install once in this
+          folder. Until then quorra-print refuses to start the worker and says so, and
+          --unconfined reads the document in its own process instead."
+          fi
           # What each file is, in one line. A name with no answer here gets an empty one
           # rather than being left out, so an added binary shows up as an undescribed row
           # instead of vanishing from the manifest.
@@ -1354,6 +1395,8 @@ jobs:
             pdf-sandbox-worker) echo "worker: decodes JBIG2 and JPEG 2000 out of process" ;;
             pdf-view-worker)    echo "worker: the confined viewer that quorra-confined spawns" ;;
             pdf-vfs-worker)     echo "worker: the confined generator the file-system faces spawn" ;;
+            quorra-print)       echo "prints a PDF through Windows' print system with no window; run 'quorra-print --install' once first" ;;
+            quorra-print-worker) echo "worker: reads each document quorra-print prints, in an AppContainer" ;;
             libpdf_vfs_ffi.so)  echo "the C ABI over the file-system core, for the KIO plugin" ;;
             quorra_vfs.h)       echo "that ABI's header" ;;
             pdf.so)             echo "the KIO worker, built against this runner's KF6 -- a plugin is bound to the ABI of the KDE it was compiled against" ;;

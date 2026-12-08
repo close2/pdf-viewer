@@ -142,6 +142,21 @@ fn a_confined_json_report_names_the_worker_and_a_dialog_is_not_built_for_it() {
     );
     assert_eq!(object["status"], 0);
     assert_eq!(object["document"], document.as_ref());
+    // ADR 5198: the start's stages, each a whole number of microseconds, and the job's.
+    for stage in ["profile_us", "created_us", "hello_us", "served_us"] {
+        assert!(object["worker"][stage].is_u64(), "{stage}: {object}");
+    }
+    let (status, report, errors) = run(&[
+        "--unconfined",
+        "--report",
+        "json",
+        "--dry-run",
+        &out.to_string_lossy(),
+        &document,
+    ]);
+    assert_eq!(status, 0, "{report}{errors}");
+    let object: serde_json::Value = serde_json::from_str(report.trim()).expect("one JSON object");
+    assert_eq!(object["worker"], serde_json::Value::Null, "{object}");
     let (status, _, errors) = run(&["--confined", "--choose", &document]);
     assert_eq!(status, 9, "{errors}");
     assert!(errors.contains("--choose with --confined"), "{errors}");

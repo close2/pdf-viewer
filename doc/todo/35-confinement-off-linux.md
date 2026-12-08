@@ -2,8 +2,9 @@
 
 Status: **open for Windows; macOS is done (ADR 4521).** The viewer builds and ships on all three
 platforms (ADR 0194); what is owed here is the confinement itself on the one that has none. The
-printer's worker has its first two layers on Windows behind `quorra-print --confined` (ADRs 5077
-to 5081); the viewer's workers have none.
+printer's worker reads every document `quorra-print` prints on Windows, in an AppContainer, a job
+object and with win32k refused (ADRs 5077 to 5081, 5157, 5159, 5197 to 5199); the viewer's workers
+have none.
 Priority: 35 — capability. Nothing is wrong here; something does not exist.
 Corpus: — (this is not a question about any document)
 Clauses: none. Principle 3, not the standard.
@@ -38,30 +39,28 @@ What it does not get: a system-call filter, so the worker's filesystem and netwo
 process's own; and an address-space ceiling, so a decompression bomb is bounded only by the
 machine.
 
-**The printer, on Windows** (RFC 0017 section 4.4's phase 4): `quorra-print --confined` reads,
+**The printer, on Windows** (RFC 0017 section 4.4's phase 4): `quorra-print` reads,
 interprets and writes each document in a worker — `quorra-print-worker`, a program of its own that
 imports neither `user32.dll` nor `gdi32.dll` — which its broker creates suspended with win32k's
 system calls refused from creation (ADR 5157), in the AppContainer `quorra-print-worker` with no
 capability (ADR 5159), and holds in a job object (5 GiB of committed memory per process, ended with
 the broker, ADR 5078) before it runs; the worker reads the policy and its token back (ADR 5079)
 and every call into the print system is the broker's (ADR 5077). The report's line names each
-layer that holds and each that does not. CI's `print-windows` job checks the worker's imports,
+layer that holds and each that does not. It is the default (ADR 5199): `--unconfined` reads in the
+process and says so, and `--choose` alone does too until item 2 below. The container runs only
+what `ALL APPLICATION PACKAGES` may read and execute, which `quorra-print --install` grants on its
+own folder and the broker reads before it starts a worker, refusing by name (ADR 5197). A warm
+start costs about 21 ms over the in-process job on a two-core notebook (ADR 5198). CI's `print-windows` job checks the worker's imports,
 tries each layer (`examples/confinement_probe.rs`, `examples/confinement_worker.rs`) and prints
 through the worker.
 
 ## The printer's worker: what is left, in order
 
-1. **An installer's grant**: `ALL APPLICATION PACKAGES` read and execute on the directory that
-   holds the worker and `pdf-sandbox`'s decoder (ADR 5159), and `quorra-print` checking it before
-   it starts a worker, refusing by name where it is missing; CI grants it on `target/release`.
-2. **Make `--confined` the default** (ADR 5081's condition met by run 48135688472, ADR 5160) once
-   the grant is made by the install, keeping `--unconfined` only if a measurement argues for it.
-3. **Measure the confined start**: on a two-core Windows 11 notebook the confined dry run of one
-   page took about 6 s; how much is the container's profile and the worker's start is unmeasured.
-4. **A restricted token** (`CreateRestrictedToken`, `CreateProcessAsUserW`), its own tested step.
-5. **The print dialog brokered** (`--choose` with `--confined`, status 9 today): its request and
-   answer carried, the page count read by the worker.
-6. **The C ABI's worker**: `viewer-ffi`'s job runs in-process; a host names the worker's path.
+1. **A restricted token** (`CreateRestrictedToken`, `CreateProcessAsUserW`), its own tested step;
+   with an AppContainer the token is a lowbox token, so the two have to be made as one.
+2. **The print dialog brokered** (`--choose` with `--confined`, status 9 today; `--choose` alone
+   reads in the process, said): its request and answer carried, the page count read by the worker.
+3. **The C ABI's worker**: `viewer-ffi`'s job runs in-process; a host names the worker's path.
 
 ## What is owed: option 1, per platform
 

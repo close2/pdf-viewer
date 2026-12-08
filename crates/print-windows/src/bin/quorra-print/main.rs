@@ -29,6 +29,7 @@
 )]
 
 mod confined;
+mod install;
 mod options;
 mod run;
 
@@ -36,20 +37,31 @@ use options::{Options, Refusal};
 use print_windows::job::Status;
 use run::{Ran, not_run};
 
-/// RFC 0017 section 4.4's stated loss, said on every run: what confines this program here.
+/// RFC 0017 section 4.4's stated loss where a document is read in this process on Windows: what
+/// does not confine it, and why it is read here (ADR 5199).
 #[cfg(windows)]
-pub(crate) const CONFINEMENT: &str = "Windows confinement is not installed (RFC 0017 section 4.4): \
-    decoders run in the worker process under the request deadline and MAX_PIXELS, and the \
-    document is interpreted in this process; --confined reads it in a confined worker";
+fn confinement(options: &Options) -> String {
+    format!(
+        "Windows confinement is not installed for this job (RFC 0017 section 4.4): {}; decoders \
+         run in the worker process under the request deadline and MAX_PIXELS, and the document \
+         is interpreted in this process",
+        options.in_process_because()
+    )
+}
 
 /// RFC 0017 section 4.4's line where the program is built for another system, which spools nothing.
 #[cfg(not(windows))]
-pub(crate) const CONFINEMENT: &str = "Windows confinement is not installed (RFC 0017 section 4.4), and \
-    this build is not for Windows: decoders run in the worker process, and the document is \
-    interpreted in this process";
+fn confinement(_options: &Options) -> String {
+    "Windows confinement is not installed (RFC 0017 section 4.4), and this build is not for \
+     Windows: decoders run in the worker process, and the document is interpreted in this process"
+        .to_owned()
+}
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments == ["--install"] {
+        std::process::exit(install::install().code());
+    }
     let options = match options::parse(&arguments) {
         Ok(options) => options,
         Err(Refusal::Help) => {
@@ -108,9 +120,10 @@ fn job(
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) => {
+            let confinement = confinement(options);
             let lines = vec![
                 format!("document: {path}"),
-                format!("confinement: {CONFINEMENT}"),
+                format!("confinement: {confinement}"),
                 format!("the file cannot be read: {error}"),
             ];
             let report = not_run(
@@ -119,12 +132,12 @@ fn job(
                 &lines[2],
                 &lines,
                 options,
-                CONFINEMENT,
+                &confinement,
             );
             return (lines, Status::Unopened, report);
         }
     };
-    let ran = if options.confined {
+    let ran = if options.confined() {
         match confined::run(path, &bytes, password) {
             Ok(ran) => ran,
             Err((confinement, why)) => {
@@ -150,7 +163,7 @@ fn job(
             bytes,
             options,
             password,
-            CONFINEMENT,
+            &confinement(options),
             Box::new(print_windows::system::ThisProcess),
         )
     };
@@ -188,6 +201,8 @@ fn dry_run(ran: Ran, options: &Options) -> (Vec<String>, Status, serde_json::Val
     }
     if let Some(object) = report.as_object_mut() {
         object.insert("dry_run".to_owned(), dry_run);
+        // ADR 5198's start times, which only a confined job has.
+        object.entry("worker").or_insert(serde_json::Value::Null);
         // The program's status, which a dry run's unwritten file makes 7 after the job's own.
         object.insert("status".to_owned(), status.code().into());
         object.insert("lines".to_owned(), lines.clone().into());

@@ -20,8 +20,10 @@
 //! none it has neither; "Inter-process communication with other processes is restricted" too,
 //! except through the handles it was given — here its three pipes. The container's profile is
 //! made once, by `CreateAppContainerProfile` with no capabilities, and found by
-//! `DeriveAppContainerSidFromAppContainerName` where it already exists; it is left in place, so a
-//! later worker starts in the same one. The worker reads `TokenIsAppContainer` back from its own
+//! `DeriveAppContainerSidFromAppContainerName` and its folder's lookup where it already exists (ADR
+//! 5198); it is left in place, so a later worker starts in the same one. A program the container
+//! cannot read and execute it cannot start, so the broker reads the program's access-control list
+//! first ([`container_may_run`], ADR 5197). The worker reads `TokenIsAppContainer` back from its own
 //! token, as it reads the system-call policy. The policy set on a
 //! running process instead (`SetProcessMitigationPolicy`) was refused on CI with
 //! `ERROR_WRITE_PROTECT` once `user32.dll` was loaded, which is why the worker is a program of its
@@ -56,14 +58,22 @@ use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 
 use windows::Win32::Foundation::{
-    FreeLibrary, HANDLE, HANDLE_FLAG_INHERIT, HMODULE, SetHandleInformation, WAIT_OBJECT_0,
+    FreeLibrary, GENERIC_ALL, GENERIC_EXECUTE, GENERIC_READ, HANDLE, HANDLE_FLAG_INHERIT, HLOCAL,
+    HMODULE, LocalFree, SetHandleInformation, WAIT_OBJECT_0,
+};
+use windows::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
 };
 use windows::Win32::Security::Isolation::{
-    CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
+    CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName, GetAppContainerFolderPath,
 };
 use windows::Win32::Security::{
-    FreeSid, GetTokenInformation, PSID, SECURITY_CAPABILITIES, TOKEN_QUERY, TokenIsAppContainer,
+    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
+    CreateWellKnownSid, DACL_SECURITY_INFORMATION, EqualSid, FreeSid, GetAce, GetAclInformation,
+    GetTokenInformation, INHERIT_ONLY_ACE, PSECURITY_DESCRIPTOR, PSID, SECURITY_CAPABILITIES,
+    SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TokenIsAppContainer, WinBuiltinAnyPackageSid,
 };
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
@@ -73,7 +83,9 @@ use windows::Win32::System::JobObjects::{
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
-use windows::Win32::System::SystemServices::PROCESS_MITIGATION_SYSTEM_CALL_DISABLE_POLICY;
+use windows::Win32::System::SystemServices::{
+    ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, PROCESS_MITIGATION_SYSTEM_CALL_DISABLE_POLICY,
+};
 use windows::Win32::System::Threading::{
     CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
     GetCurrentProcess, GetExitCodeProcess, GetProcessMitigationPolicy, INFINITE,
@@ -99,6 +111,17 @@ const WIN32K_ALWAYS_ON: u64 = 1 << 28;
 /// container that exists.
 const ALREADY_EXISTS: u32 = 0x8007_00B7;
 
+/// `winnt.h`'s `FILE_GENERIC_READ`, the rights `icacls`' `R` grants: the data, its attributes and
+/// extended attributes, the security descriptor read, and the handle waited on.
+const FILE_GENERIC_READ: u32 = 0x0012_0089;
+
+/// `winnt.h`'s `FILE_GENERIC_EXECUTE`, the rights `icacls`' `X` grants: the file executed (an image
+/// mapped for execution), its attributes read, and the handle waited on.
+const FILE_GENERIC_EXECUTE: u32 = 0x0012_00A0;
+
+/// What a container needs on a program to start it: both of the above, which `(RX)` grants.
+const RUNS: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+
 /// A job object this process created and holds; the last handle closed ends every process in it.
 #[derive(Debug)]
 pub(crate) struct Job(OwnedHandle);
@@ -116,6 +139,8 @@ pub(crate) struct Started {
     pub(crate) output: PipeReader,
     /// Its standard error.
     pub(crate) errors: PipeReader,
+    /// How long the container's profile took to make or find (ADR 5198); zero where none was asked.
+    pub(crate) profile: std::time::Duration,
 }
 
 /// Why a worker is not running.
@@ -146,6 +171,17 @@ pub(crate) fn start(
     // call, `line` writable as `CreateProcessW` requires; `created` closes or owns every handle it
     // is given or makes, and frees the container's SID.
     unsafe { created(&name, line, ceiling, refuse_win32k, container.as_deref()) }
+}
+
+/// [`container_reads`]' safe face: whether the file `program` grants `ALL APPLICATION PACKAGES`
+/// (`S-1-15-2-1`) or the `AppContainer` named `container` read and execute (ADR 5197), as its own
+/// access-control list states it.
+pub(crate) fn container_may_run(program: &OsStr, container: &str) -> Result<bool, Error> {
+    let name: Vec<u16> = program.encode_wide().chain([0]).collect();
+    let container: Vec<u16> = container.encode_utf16().chain([0]).collect();
+    // SAFETY: both names are NUL-terminated and outlive the call; `container_reads` frees the
+    // security descriptor the system allocates and the container's SID it derives.
+    unsafe { container_reads(&name, &container) }
 }
 
 /// [`peak_memory`]'s safe face: the most memory any process in the job has committed.
@@ -242,20 +278,33 @@ unsafe fn created(
     refuse_win32k: bool,
     container: Option<&[u16]>,
 ) -> Result<Started, NotStarted> {
+    let asked = std::time::Instant::now();
     let sid = match container {
         Some(container) => Some(container_sid(container).map_err(NotStarted::Created)?),
         None => None,
     };
-    let started = attributed(name, &mut line, ceiling, refuse_win32k, sid);
+    let profile = asked.elapsed();
+    let started = attributed(name, &mut line, ceiling, refuse_win32k, sid)
+        .map(|started| Started { profile, ..started });
     if let Some(sid) = sid {
         FreeSid(sid);
     }
     started
 }
 
-/// The container's SID: its profile made with no capability, or found where it exists.
+/// The container's SID: found where its profile exists, else its profile made with no capability.
+///
+/// Found first (ADR 5198): `CreateAppContainerProfile` asked of a profile that exists answers
+/// `ERROR_ALREADY_EXISTS` only after about 16 ms on a two-core Windows 11 notebook, every job,
+/// while the SID is a hash of the name and the profile's folder is one lookup.
 unsafe fn container_sid(container: &[u16]) -> Result<PSID, Error> {
     let name = PCWSTR(container.as_ptr());
+    let derived = DeriveAppContainerSidFromAppContainerName(name)
+        .map_err(failed("DeriveAppContainerSidFromAppContainerName"))?;
+    if profile_exists(derived) {
+        return Ok(derived);
+    }
+    FreeSid(derived);
     match CreateAppContainerProfile(name, name, name, None) {
         Ok(sid) => Ok(sid),
         Err(error) if error.code().0.cast_unsigned() == ALREADY_EXISTS => {
@@ -263,6 +312,28 @@ unsafe fn container_sid(container: &[u16]) -> Result<PSID, Error> {
                 .map_err(failed("DeriveAppContainerSidFromAppContainerName"))
         }
         Err(error) => Err(failed("CreateAppContainerProfile")(error)),
+    }
+}
+
+/// Whether the profile of the container whose SID is `sid` exists: `GetAppContainerFolderPath`
+/// answers its folder only once `CreateAppContainerProfile` has made it. Any failure here, of the
+/// lookup or of the SID's text, answers false, and the caller then takes the full route, which
+/// makes the profile or finds it and reports its own failure.
+unsafe fn profile_exists(sid: PSID) -> bool {
+    let mut text = PWSTR::null();
+    if ConvertSidToStringSidW(sid, &raw mut text).is_err() {
+        return false;
+    }
+    let found = GetAppContainerFolderPath(PCWSTR(text.0));
+    // The SID's text was allocated by the call for this process to free; see `container_reads`
+    // for why `LocalFree`'s answer is not read.
+    let _ = LocalFree(Some(HLOCAL(text.0.cast())));
+    match found {
+        Ok(folder) => {
+            CoTaskMemFree(Some(folder.0.cast_const().cast()));
+            true
+        }
+        Err(_) => false,
     }
 }
 
@@ -367,6 +438,7 @@ unsafe fn attributed(
         input,
         output,
         errors,
+        profile: std::time::Duration::ZERO,
     })
 }
 
@@ -554,4 +626,101 @@ unsafe fn device_context(printer: &[u16]) -> Result<(), Error> {
     };
     drop(FreeLibrary(library));
     answer
+}
+
+/// The file's discretionary access-control list read, and the rights it gives the two SIDs an
+/// `AppContainer` with no capability is matched by: `ALL APPLICATION PACKAGES` and its own.
+/// A file with no list (a null DACL) grants every access to everyone.
+unsafe fn container_reads(name: &[u16], container: &[u16]) -> Result<bool, Error> {
+    let mut list: *mut ACL = std::ptr::null_mut();
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    GetNamedSecurityInfoW(
+        PCWSTR(name.as_ptr()),
+        SE_FILE_OBJECT,
+        DACL_SECURITY_INFORMATION,
+        None,
+        None,
+        Some(&raw mut list),
+        None,
+        &raw mut descriptor,
+    )
+    .ok()
+    .map_err(failed("GetNamedSecurityInfoW"))?;
+    let rights = if list.is_null() {
+        Ok(RUNS)
+    } else {
+        match DeriveAppContainerSidFromAppContainerName(PCWSTR(container.as_ptr())) {
+            Ok(own) => {
+                let rights = rights_of(list, own);
+                FreeSid(own);
+                rights
+            }
+            Err(error) => Err(failed("DeriveAppContainerSidFromAppContainerName")(error)),
+        }
+    };
+    // The list points into the descriptor, which the call allocated for this process to free.
+    // `LocalFree` answers the block back only where it was not freed: a few hundred bytes of this
+    // process's own memory, which nothing here could free better, so the answer is not read.
+    let _ = LocalFree(Some(HLOCAL(descriptor.0)));
+    rights.map(|rights| rights & RUNS == RUNS)
+}
+
+/// The rights `list` gives `ALL APPLICATION PACKAGES` and `own`, read the way the system reads a
+/// list in its canonical order: each right is decided by the first entry naming it, an allowing
+/// entry grants what no earlier entry denied, and a denying one denies what none granted
+/// (<https://learn.microsoft.com/windows/win32/secauthz/how-dacls-control-access-to-an-object>).
+/// An entry that is only inherited by children (`INHERIT_ONLY_ACE`) does not apply to the file.
+/// Entries for any other SID are not read: a container is matched by no group but these, so a
+/// grant to `Everyone` or to the user does not reach it.
+unsafe fn rights_of(list: *const ACL, own: PSID) -> Result<u32, Error> {
+    let mut any = [0_u8; SECURITY_MAX_SID_SIZE as usize];
+    let mut size = SECURITY_MAX_SID_SIZE;
+    let any = PSID(any.as_mut_ptr().cast());
+    CreateWellKnownSid(WinBuiltinAnyPackageSid, None, Some(any), &raw mut size)
+        .map_err(failed("CreateWellKnownSid"))?;
+    let mut information = ACL_SIZE_INFORMATION::default();
+    GetAclInformation(
+        list,
+        (&raw mut information).cast(),
+        u32::try_from(size_of::<ACL_SIZE_INFORMATION>()).unwrap_or(u32::MAX),
+        AclSizeInformation,
+    )
+    .map_err(failed("GetAclInformation"))?;
+    let (mut allowed, mut denied) = (0_u32, 0_u32);
+    for index in 0..information.AceCount {
+        let mut entry: *mut c_void = std::ptr::null_mut();
+        GetAce(list, index, &raw mut entry).map_err(failed("GetAce"))?;
+        let header = entry.cast::<ACE_HEADER>().read_unaligned();
+        let kind = u32::from(header.AceType);
+        if u32::from(header.AceFlags) & INHERIT_ONLY_ACE.0 != 0
+            || (kind != ACCESS_ALLOWED_ACE_TYPE && kind != ACCESS_DENIED_ACE_TYPE)
+        {
+            continue;
+        }
+        // An allowing and a denying entry are laid out alike: the header, the mask, the SID.
+        let allowing = entry.cast::<ACCESS_ALLOWED_ACE>();
+        let sid = PSID((&raw mut (*allowing).SidStart).cast());
+        if EqualSid(sid, any).is_err() && EqualSid(sid, own).is_err() {
+            continue;
+        }
+        let mask = mapped((&raw const (*allowing).Mask).read_unaligned());
+        if kind == ACCESS_ALLOWED_ACE_TYPE {
+            allowed |= mask & !denied;
+        } else {
+            denied |= mask & !allowed;
+        }
+    }
+    Ok(allowed)
+}
+
+/// A mask's generic rights mapped to a file's, as `winnt.h`'s generic mapping for files does.
+fn mapped(mask: u32) -> u32 {
+    let mut rights = mask & !(GENERIC_READ.0 | GENERIC_EXECUTE.0 | GENERIC_ALL.0);
+    if mask & (GENERIC_READ.0 | GENERIC_ALL.0) != 0 {
+        rights |= FILE_GENERIC_READ;
+    }
+    if mask & (GENERIC_EXECUTE.0 | GENERIC_ALL.0) != 0 {
+        rights |= FILE_GENERIC_EXECUTE;
+    }
+    rights
 }
