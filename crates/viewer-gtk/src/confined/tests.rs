@@ -163,7 +163,9 @@ fn both_payload_arms_reach_the_screen_and_a_key_turns_the_page() {
         "page one crosses as its marks: {crossed:?}"
     );
     assert!(window.borrow().stopped.is_none());
-    window.borrow_mut().pressed(gtk4::gdk::Key::Page_Down);
+    window
+        .borrow_mut()
+        .pressed(gtk4::gdk::Key::Page_Down, gtk4::gdk::ModifierType::empty());
     turn_until(&window, "turned to page two", |window| {
         shown(window, 1) && window.at.as_ref().is_some_and(|at| at.0 == 1)
     });
@@ -196,8 +198,12 @@ fn escape_ends_a_busy_worker_without_blocking() {
     });
     let pid = the_workers_process(&window.borrow()).expect("the worker is running");
     let pressed = Instant::now();
-    window.borrow_mut().pressed(gtk4::gdk::Key::Escape);
+    window
+        .borrow_mut()
+        .pressed(gtk4::gdk::Key::Escape, gtk4::gdk::ModifierType::empty());
     let took = pressed.elapsed();
+    // Time is the claim here (ADR 5070): the key returns without waiting for a worker that would
+    // not finish for minutes, which is a latency the reader feels.
     assert!(
         took < Duration::from_millis(250),
         "the abort waited {took:?} for a worker it was ending"
@@ -230,16 +236,21 @@ fn escape_takes_the_drawing_thread_back() {
         window.drawing.inside().is_some()
     });
     let pressed = Instant::now();
-    window.borrow_mut().pressed(gtk4::gdk::Key::Escape);
+    window
+        .borrow_mut()
+        .pressed(gtk4::gdk::Key::Escape, gtk4::gdk::ModifierType::empty());
+    // Time is the claim of this one, as in the test above (ADR 5070).
     assert!(pressed.elapsed() < Duration::from_millis(250));
-    let began = Instant::now();
     turn_until(&window, "took the drawing thread back", |window| {
         window.drawing.inside().is_none()
     });
-    assert!(
-        began.elapsed() < Duration::from_secs(5),
-        "the drawing thread came back after {:?}",
-        began.elapsed()
+    // The claim is the draw's verdict, not its time: it came back by its interrupt, which a draw
+    // left to finish never does — so a loaded machine that slows the hand-back cannot fail it, and
+    // `turn_until`'s two minutes are the hang guard (ADR 5070).
+    assert_eq!(
+        window.borrow().interrupted,
+        1,
+        "the draw came back by its interrupt rather than with a picture"
     );
     assert!(window.borrow().stopped.is_some());
     let _ = std::fs::remove_file(&path);
@@ -299,7 +310,9 @@ fn a_worker_killed_mid_page_is_replaced_at_the_readers_view() {
     );
     turn_until(&window, "let the killed worker be reaped", |_| gone(pid));
     let second = the_workers_process(&window.borrow()).expect("the second worker is running");
-    window.borrow_mut().pressed(gtk4::gdk::Key::Escape);
+    window
+        .borrow_mut()
+        .pressed(gtk4::gdk::Key::Escape, gtk4::gdk::ModifierType::empty());
     assert!(window.borrow().stopped.is_some());
     turn_until(&window, "let the second worker be reaped", |_| gone(second));
     assert_eq!(
@@ -343,5 +356,147 @@ fn page_one_s_marks_are_drawn_on_the_graphics_device() {
         );
     }
     assert!(window.borrow().stopped.is_none());
+    let _ = std::fs::remove_file(&path);
+}
+
+/// A document of one page per entry of `lines`, each showing its line in Helvetica — §9.6.2.2's
+/// standard fonts, so nothing is embedded and the text reads back as it was written.
+fn a_text_document(lines: &[&str]) -> Vec<u8> {
+    let count = lines.len();
+    let kids: Vec<String> = (0..count)
+        .map(|page| format!("{} 0 R", page.saturating_add(4)))
+        .collect();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        format!(
+            "<< /Type /Pages /Count {count} /Kids [{}] >>",
+            kids.join(" ")
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+    ];
+    for page in 0..count {
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] \
+             /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",
+            page.saturating_add(count).saturating_add(4)
+        ));
+    }
+    for line in lines {
+        let stream = format!("BT /F1 24 Tf 20 100 Td ({line}) Tj ET");
+        objects.push(format!(
+            "<< /Length {} >>\nstream\n{stream}\nendstream",
+            stream.len().saturating_add(1)
+        ));
+    }
+    let mut out = b"%PDF-2.0\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(
+            format!("{} 0 obj\n{body}\nendobj\n", index.saturating_add(1)).as_bytes(),
+        );
+    }
+    let xref = out.len();
+    let size = objects.len().saturating_add(1);
+    out.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
+    for offset in offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+    );
+    out
+}
+
+/// Ctrl and `key`, as the reader presses it.
+fn with_control(window: &Rc<RefCell<ConfinedWindow>>, key: gtk4::gdk::Key) {
+    window
+        .borrow_mut()
+        .pressed(key, gtk4::gdk::ModifierType::CONTROL_MASK);
+}
+
+/// Whether the last thing the window said is `said`.
+fn said(window: &ConfinedWindow, said: &str) -> bool {
+    window.said.as_deref() == Some(said)
+}
+
+/// **A selection is made, drawn and copied through the confined worker** (ADR 5069): Ctrl+A
+/// selects the page in the worker's viewer, the selection's shapes cross with the next exchange
+/// and are drawn as chrome, and Ctrl+C asks the held answer whether anything is selected — the
+/// same guard as the in-process window's — before the worker hands the text back on
+/// `Event::Copied` and it lands on the clipboard. Before anything is selected, the copy says so
+/// and sends nothing.
+#[gtk4::test]
+fn a_selection_is_drawn_and_copied_from_the_worker_s_answers() {
+    let path = written("copy", &a_text_document(&["Hello confined"]));
+    let window = a_window(&path);
+    turn_until(&window, "showed page one", |window| shown(window, 0));
+    with_control(&window, gtk4::gdk::Key::c);
+    assert!(
+        said(&window.borrow(), "nothing on the page is selected to copy"),
+        "{:?}",
+        window.borrow().said
+    );
+    with_control(&window, gtk4::gdk::Key::a);
+    turn_until(&window, "heard the selection", |window| {
+        window.heard.selected_text() == Some("Hello confined")
+    });
+    assert!(
+        !window.borrow().chrome.borrow().selection().is_empty(),
+        "the selection's shapes are drawn"
+    );
+    with_control(&window, gtk4::gdk::Key::c);
+    turn_until(&window, "copied the selection", |window| {
+        said(window, "copied 14 characters in page content order")
+    });
+    let clipboard = gtk4::prelude::WidgetExt::clipboard(&window.borrow().window);
+    let copied = glib::MainContext::default()
+        .block_on(clipboard.read_text_future())
+        .expect("the clipboard reads back")
+        .map(|text| text.to_string());
+    assert_eq!(copied.as_deref(), Some("Hello confined"));
+    assert_eq!(window.borrow().workers, 1);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// **Find reads the document through the confined worker** (ADR 5069): Ctrl+F opens the bar, the
+/// needle typed into it is asked about with every exchange, Enter starts `viewer-core`'s search,
+/// whose steps the window asks for one after another until it is found on page two — turning the
+/// worker's viewer there — and the places on the page shown cross back and are drawn. Closing the
+/// bar forgets the search.
+#[gtk4::test]
+fn find_reads_the_document_through_the_worker() {
+    use gtk4::prelude::*;
+
+    let path = written(
+        "find",
+        &a_text_document(&["Hello confined", "A needle here"]),
+    );
+    let window = a_window(&path);
+    turn_until(&window, "showed page one", |window| shown(window, 0));
+    with_control(&window, gtk4::gdk::Key::f);
+    let (bar, entry) = window.borrow().find.clone();
+    assert!(bar.is_search_mode(), "Ctrl+F opens the find bar");
+    entry.set_text("needle");
+    turn_until(&window, "took the needle", |window| {
+        window.needle == "needle"
+    });
+    entry.emit_activate();
+    turn_until(&window, "found the needle", |window| {
+        said(window, "found \"needle\" on page 2")
+    });
+    turn_until(
+        &window,
+        "turned to page two and drew the needle's place",
+        |window| {
+            window.at.as_ref().is_some_and(|at| at.0 == 1)
+                && !window.chrome.borrow().matches().is_empty()
+        },
+    );
+    bar.set_search_mode(false);
+    assert!(window.borrow().needle.is_empty() && window.borrow().pages_left == 0);
+    turn_until(&window, "stopped drawing the needle's place", |window| {
+        window.chrome.borrow().matches().is_empty()
+    });
     let _ = std::fs::remove_file(&path);
 }

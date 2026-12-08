@@ -18,6 +18,8 @@ use std::sync::mpsc::{Receiver, Sender};
 use viewer_confined::{Canceller, Confined, ConfinedError, Framed, Reply};
 use viewer_core::{Command, Event, Query, Viewing};
 
+use super::heard::Heard;
+
 /// What one batch of commands came to in the worker.
 #[derive(Debug)]
 pub(crate) struct Exchanged {
@@ -28,6 +30,16 @@ pub(crate) struct Exchanged {
     /// Where the reader is after the batch, as the worker's viewer answers it (ADR 0737), or
     /// `None` before a document is focused.
     pub view: Option<Viewing>,
+    /// The answers the window reads until the next exchange (ADR 5069).
+    pub heard: Heard,
+}
+
+/// What the window sends the courier: the reader's commands, and the find bar's needle the
+/// answers are to be asked about.
+#[derive(Debug, Default)]
+pub(crate) struct Batch {
+    pub commands: Vec<Command>,
+    pub needle: String,
 }
 
 /// What the courier tells the window.
@@ -50,8 +62,8 @@ pub(crate) enum Told {
 /// spawn and the confinement's handshake are off GTK's thread as well.
 pub(crate) fn start(
     canceller: Canceller,
-    opening: Vec<Command>,
-    asks: Receiver<Vec<Command>>,
+    opening: Batch,
+    asks: Receiver<Batch>,
     told: Sender<Told>,
     wake: fn(),
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
@@ -101,8 +113,8 @@ pub(crate) fn start(
 }
 
 /// Sends one batch and asks for the frame and the view it left.
-fn exchange(confined: &mut Confined, batch: &[Command]) -> Result<Exchanged, ConfinedError> {
-    let events = confined.handle_all(batch)?;
+fn exchange(confined: &mut Confined, batch: &Batch) -> Result<Exchanged, ConfinedError> {
+    let events = confined.handle_all(&batch.commands)?;
     // `Reply::None` is the worker's answer with no document focused — before the open, or after a
     // failed one — and it is no frame rather than an error. Any other reply is refused inside
     // `Confined::query` as `ConfinedError::WrongAnswer`, so nothing else reaches these arms.
@@ -114,9 +126,11 @@ fn exchange(confined: &mut Confined, batch: &[Command]) -> Result<Exchanged, Con
         Reply::View(view) => Some(view),
         _ => None,
     };
+    let heard = Heard::ask(confined, &batch.needle)?;
     Ok(Exchanged {
         events,
         frames,
         view,
+        heard,
     })
 }

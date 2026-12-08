@@ -6,7 +6,7 @@ use std::rc::{Rc, Weak};
 
 use gtk4::glib;
 use gtk4::prelude::*;
-use viewer_core::{Answer, Command, PageTarget, Query, Zoom};
+use viewer_core::{Command, PageTarget, Zoom};
 
 use viewer_host::native_window::NativeWindow;
 use viewer_host::panel::Tab;
@@ -25,32 +25,14 @@ impl Host {
     /// every repaint and none of them touches a widget: what comes back is written into the one
     /// piece of state the draw function reads, and the layer is asked to redraw itself.
     pub(super) fn refresh_chrome(&mut self) {
-        let selection = match self.state.viewer.query(Query::Selection) {
-            Answer::Selected(selected) => selected.quads.clone(),
-            _ => Vec::new(),
-        };
-        let focus = match self.state.viewer.query(Query::Focus) {
-            Answer::Focus { quad, .. } => Some(quad),
-            _ => None,
-        };
-        // Every occurrence on the page being shown. Asked on every repaint because it is a query
-        // over a readback that already exists — `Query::Find` is this page and `Command::Find` is
-        // the document, and only the second one costs anything.
-        let matches = if self.state.needle.is_empty() {
-            Vec::new()
-        } else {
-            match self.state.viewer.query(Query::Find(&self.state.needle)) {
-                Answer::Found(occurrences) => occurrences.into_iter().flatten().collect(),
-                _ => Vec::new(),
-            }
-        };
-        // Annex O's highlighted rectangle, if the URI this document was opened from named one.
-        // Answered from a list the fragment filled when the document opened, so it costs a filter
-        // over that list and nothing else.
-        let highlights = match self.state.viewer.query(Query::Highlight) {
-            Answer::Highlighted(quads) => quads,
-            _ => Vec::new(),
-        };
+        // The four questions are `viewer-host`'s, asked of whichever viewer the window has, so this
+        // window and the confined one draw the same shapes from the same answers (ADR 5069).
+        let viewer_host::answering::Marked {
+            selection,
+            matches,
+            highlights,
+            focus,
+        } = viewer_host::answering::marked(&self.state.viewer, &self.state.needle);
         {
             let mut chrome = self.chrome.borrow_mut();
             chrome.selection = selection;
@@ -608,18 +590,7 @@ fn page_area(
     fixed.set_overflow(gtk4::Overflow::Hidden);
     surround(&fixed);
 
-    let chrome = gtk4::DrawingArea::new();
-    // The chrome layer is over the page and over the controls, so it must not take a click that
-    // belongs to either: this is what makes a `GtkEntry` under it still receive the keyboard.
-    chrome.set_can_target(false);
-    chrome.set_hexpand(true);
-    chrome.set_vexpand(true);
-    let state = Rc::clone(chrome_state);
-    chrome.set_draw_func(move |area, cr, _, _| {
-        if let Err(error) = draw_chrome(area, cr, &state.borrow()) {
-            eprintln!("note: cannot draw the chrome: {error}");
-        }
-    });
+    let chrome = chrome_layer(chrome_state);
 
     // §12.5.6.14's windows go in a layer of their own, and **not** in the `GtkFixed` the page and
     // the form controls are in. A `GtkFixed` measures the union of its children, so a popup whose
@@ -713,6 +684,24 @@ fn tool_button(glyph: &str, name: &str) -> gtk4::Button {
     button.set_tooltip_text(Some(name));
     button.update_property(&[gtk4::accessible::Property::Label(name)]);
     button
+}
+
+/// The layer the chrome is drawn in, over the page, drawn from `state` — this window's and the
+/// confined window's alike (ADR 5069).
+pub(crate) fn chrome_layer(state: &Rc<RefCell<Chrome>>) -> gtk4::DrawingArea {
+    let chrome = gtk4::DrawingArea::new();
+    // The chrome layer is over the page and over the controls, so it must not take a click that
+    // belongs to either: this is what makes a `GtkEntry` under it still receive the keyboard.
+    chrome.set_can_target(false);
+    chrome.set_hexpand(true);
+    chrome.set_vexpand(true);
+    let state = Rc::clone(state);
+    chrome.set_draw_func(move |area, cr, _, _| {
+        if let Err(error) = draw_chrome(area, cr, &state.borrow()) {
+            eprintln!("note: cannot draw the chrome: {error}");
+        }
+    });
+    chrome
 }
 
 /// The interactive chrome, in the platform's own colour.

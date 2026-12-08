@@ -21,12 +21,16 @@
 //! [`viewer_confined::Resuming`] deciding how many restarts in a row are worth it — the same
 //! decision `quorra-confined` takes, because it is the same type.
 //!
-//! What the in-process window does beyond drawing — selection, find, form fields, annotations,
-//! the panels, accessibility, printing and links — is **not** served here yet, and each is said by
-//! name on standard error when the worker's viewer asks for it rather than dropped; `doc/todo/15`
-//! lists each with what crosses the wire already and what still needs a message (ADR 5006). That
-//! is why the switch is off by default: a default window that could no longer select text would be
-//! a regression wearing a security fix.
+//! **Selection, copy and find are served** through the seam every window now asks
+//! ([`viewer_host::answering`], ADR 5069): the courier asks the worker the questions a repaint and
+//! a copy need in the same exchange as the frame ([`heard`]), and the decisions — the chrome
+//! layer's shapes, the copy's guard, the search's sentences — are `viewer-host`'s, the same the
+//! in-process window takes. Ctrl+A selects the page, Ctrl+C copies, Ctrl+F opens the find bar.
+//! What the in-process window does beyond that — a drag, form fields, annotations, the panels,
+//! accessibility, printing and links — is **not** served here yet, and each is said by name on
+//! standard error when the worker's viewer asks for it rather than dropped; `doc/todo/15` lists
+//! each in order (ADR 5006). That is why the switch is off by default: a default window that could
+//! no longer select text by dragging would be a regression wearing a security fix.
 //!
 //! # What the boundary costs the launch
 //!
@@ -52,16 +56,18 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use pdf_render::{DisplayList, Raster, TargetSpec};
 use viewer_confined::{Canceller, ConfinedError, Framed, Payload, Reopen, Resume, Resuming};
-use viewer_core::{Command, DocumentId, Event, PageTarget, Rendered, Zoom};
+use viewer_core::{Command, DocumentId, Event, Find, PageTarget, Rendered, Selection, Zoom};
 use viewer_device::renderer::ReadBack;
 use viewer_host::drawing::{DrawRequest, Drawing, Finished, PageLane, SETTLE};
 use viewer_host::trace::{Topic, Trace};
 
 mod courier;
+mod heard;
 #[cfg(test)]
 mod tests;
 
-use courier::{Exchanged, Told};
+use courier::{Batch, Exchanged, Told};
+use heard::Heard;
 
 /// The one document this window holds.
 const DOCUMENT: DocumentId = DocumentId(0);
@@ -197,7 +203,7 @@ struct Slot {
 #[derive(Debug)]
 struct Worker {
     /// Where a batch goes.
-    asks: Sender<Vec<Command>>,
+    asks: Sender<Batch>,
     /// What comes back.
     told: Receiver<Told>,
     /// The kill the document cannot decline, from GTK's thread without waiting.
@@ -257,6 +263,23 @@ pub struct ConfinedWindow {
     at: Option<(usize, Option<String>, usize)>,
     /// What the worker's viewer asked for that this window does not yet serve, each said once.
     unserved: BTreeSet<&'static str>,
+    /// What the worker answered with the last exchange: the viewer this window asks (ADR 5069).
+    heard: Heard,
+    /// The shapes the chrome layer draws over the pages, from [`Self::heard`].
+    chrome: Rc<RefCell<crate::host::Chrome>>,
+    /// The layer they are drawn in.
+    chrome_layer: gtk4::DrawingArea,
+    /// The find bar and its entry.
+    find: (gtk4::SearchBar, gtk4::SearchEntry),
+    /// What the find bar is looking for; the courier asks the page's places of it each exchange.
+    needle: String,
+    /// How many pages the search still has to read; while it is above zero the window asks for
+    /// the next step after each one.
+    pages_left: usize,
+    /// The answers are owed again without a command — the needle changed while nothing was out.
+    reask: bool,
+    /// The last sentence the window said, which a test reads.
+    said: Option<String>,
     /// The poll, while the courier or the drawing thread has work out.
     poll: Option<glib::SourceId>,
     /// The sentence the title carries about a long draw or a stopped one.
@@ -268,6 +291,9 @@ pub struct ConfinedWindow {
     on_the_device: usize,
     /// How many workers this window has started.
     workers: usize,
+    /// How many draws came back by their interrupt rather than with a picture: what the abort
+    /// test reads to know the interrupt, and not the draw's end, took the thread back.
+    interrupted: usize,
     /// This window, weakly, for the callbacks it installs.
     me: Weak<RefCell<Self>>,
 }
@@ -293,12 +319,19 @@ impl ConfinedWindow {
         area.set_focusable(true);
         let fixed = gtk4::Fixed::new();
         fixed.set_can_target(false);
+        let chrome = Rc::new(RefCell::new(crate::host::Chrome::default()));
+        let chrome_layer = crate::host::chrome_layer(&chrome);
         let overlay = gtk4::Overlay::new();
         overlay.set_child(Some(&area));
         overlay.add_overlay(&fixed);
+        overlay.add_overlay(&chrome_layer);
+        let find = crate::host::find_bar();
+        let column = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        column.append(&find.0);
+        column.append(&overlay);
         let window = gtk4::ApplicationWindow::new(app);
         window.set_default_size(800, 1000);
-        window.set_child(Some(&overlay));
+        window.set_child(Some(&column));
         let name = path.file_name().map_or_else(
             || path.to_string_lossy().into_owned(),
             |name| name.to_string_lossy().into_owned(),
@@ -323,11 +356,20 @@ impl ConfinedWindow {
                 viewport: None,
                 at: None,
                 unserved: BTreeSet::new(),
+                heard: Heard::default(),
+                chrome,
+                chrome_layer,
+                find,
+                needle: String::new(),
+                pages_left: 0,
+                reask: false,
+                said: None,
                 poll: None,
                 drawing_said: None,
                 crossed: [0, 0],
                 on_the_device: 0,
                 workers: 0,
+                interrupted: 0,
                 me: me.clone(),
             })
         });
@@ -355,11 +397,11 @@ impl ConfinedWindow {
         });
         let keys = gtk4::EventControllerKey::new();
         let me = Rc::downgrade(this);
-        keys.connect_key_pressed(move |_, key, _, _| {
+        keys.connect_key_pressed(move |_, key, _, modifiers| {
             let Some(this) = me.upgrade() else {
                 return glib::Propagation::Proceed;
             };
-            let taken = this.borrow_mut().pressed(key);
+            let taken = this.borrow_mut().pressed(key, modifiers);
             if taken {
                 glib::Propagation::Stop
             } else {
@@ -383,6 +425,27 @@ impl ConfinedWindow {
             glib::Propagation::Stop
         });
         area.add_controller(wheel);
+        let (bar, entry) = this.borrow().find.clone();
+        let me = Rc::downgrade(this);
+        entry.connect_search_changed(move |entry| {
+            if let Some(this) = me.upgrade() {
+                this.borrow_mut().retype(entry.text().to_string());
+            }
+        });
+        let me = Rc::downgrade(this);
+        entry.connect_activate(move |_| {
+            if let Some(this) = me.upgrade() {
+                this.borrow_mut().find_next(false);
+            }
+        });
+        let me = Rc::downgrade(this);
+        bar.connect_search_mode_enabled_notify(move |bar| {
+            if let Some(this) = me.upgrade()
+                && !bar.is_search_mode()
+            {
+                this.borrow_mut().stop_finding();
+            }
+        });
         let me = Rc::downgrade(this);
         window.connect_close_request(move |_| {
             if let Some(this) = me.upgrade() {
@@ -439,6 +502,10 @@ impl ConfinedWindow {
         let canceller = Canceller::new();
         let (asks, asked) = mpsc::channel();
         let (tell, told) = mpsc::channel();
+        let opening = Batch {
+            commands: opening,
+            needle: self.needle.clone(),
+        };
         if let Err(problem) = courier::start(canceller.clone(), opening, asked, tell, wake) {
             self.stop(format!(
                 "cannot start the confined viewer's thread: {problem}"
@@ -502,10 +569,14 @@ impl ConfinedWindow {
         let Some(worker) = self.worker.as_mut() else {
             return;
         };
-        if worker.busy || self.held.is_empty() {
+        if worker.busy || (self.held.is_empty() && !self.reask) {
             return;
         }
-        let batch = std::mem::take(&mut self.held);
+        self.reask = false;
+        let batch = Batch {
+            commands: std::mem::take(&mut self.held),
+            needle: self.needle.clone(),
+        };
         if worker.asks.send(batch).is_err() {
             // The courier has ended; what it said on the way out is in `told`, and `look` takes it.
             return;
@@ -515,8 +586,21 @@ impl ConfinedWindow {
     }
 
     /// What a key means here; `true` where it was taken.
-    fn pressed(&mut self, key: gtk4::gdk::Key) -> bool {
+    fn pressed(&mut self, key: gtk4::gdk::Key, modifiers: gtk4::gdk::ModifierType) -> bool {
         use gtk4::gdk::Key;
+        if modifiers.contains(gtk4::gdk::ModifierType::CONTROL_MASK) {
+            match key {
+                Key::a => self.dispatch(Command::Select(Selection::All)),
+                Key::c => self.copy(),
+                Key::f => {
+                    self.find.0.set_search_mode(true);
+                    self.find.1.grab_focus();
+                }
+                Key::g => self.find_next(modifiers.contains(gtk4::gdk::ModifierType::SHIFT_MASK)),
+                _ => return false,
+            }
+            return true;
+        }
         let command = match key {
             Key::Right | Key::Page_Down | Key::space => Command::GoTo(PageTarget::Next),
             Key::Left | Key::Page_Up => Command::GoTo(PageTarget::Previous),
@@ -547,6 +631,58 @@ impl ConfinedWindow {
         };
         self.dispatch(command);
         true
+    }
+
+    /// Copies what is selected, where the worker last said anything is (ADR 5069): the same guard
+    /// and the same command as the in-process window's, asked of the answers held here.
+    fn copy(&mut self) {
+        match viewer_host::copying::copy_command(&self.heard) {
+            Ok(command) => self.dispatch(command),
+            Err(said) => self.say(said),
+        }
+    }
+
+    /// The find bar's needle changed: the places on the page are asked about it at once, and a
+    /// search of the document waits for Enter.
+    fn retype(&mut self, needle: String) {
+        if needle == self.needle {
+            return;
+        }
+        self.needle = needle;
+        self.mark();
+        self.reask = true;
+        self.send_held();
+    }
+
+    /// The next occurrence anywhere in the document, or the previous one.
+    fn find_next(&mut self, backward: bool) {
+        if let Some(command) = viewer_host::finding::start(&self.needle, backward) {
+            self.dispatch(command);
+        }
+    }
+
+    /// The find bar closed: the search is forgotten and its places no longer drawn.
+    fn stop_finding(&mut self) {
+        self.needle.clear();
+        self.pages_left = 0;
+        self.dispatch(Command::Find(Find::Stop));
+        self.mark();
+    }
+
+    /// Draws the chrome from what the worker last answered.
+    fn mark(&mut self) {
+        let scale = self.viewport.map_or(1.0, |viewport| f64::from(viewport.2));
+        let marked = viewer_host::answering::marked(&self.heard, &self.needle);
+        self.chrome.borrow_mut().mark(marked, scale);
+        self.chrome_layer.queue_draw();
+    }
+
+    /// One sentence for the reader, on standard error as the window's other notes are — escaped,
+    /// because a needle and a copy's count can carry what the reader typed or the document holds.
+    fn say(&mut self, what: &str) {
+        let said = of_the_worker(what.to_owned());
+        eprintln!("{said}");
+        self.said = Some(said);
     }
 
     /// **The reader's abort** (ADR 0729): the worker is killed and the drawing thread's interrupt
@@ -646,7 +782,10 @@ impl ConfinedWindow {
             events,
             frames,
             view,
+            heard,
         } = exchanged;
+        self.heard = heard;
+        self.mark();
         for event in events {
             self.event(event);
         }
@@ -700,6 +839,36 @@ impl ConfinedWindow {
                         None => format!("document: {note}"),
                     };
                     eprintln!("{}", of_the_worker(line));
+                }
+            }
+            Event::Copied {
+                logical,
+                page_order,
+                ..
+            } => {
+                if let Some(copied) = viewer_host::copied(logical, &page_order) {
+                    self.say(&copied.said());
+                    self.window.clipboard().set_text(&copied.text);
+                }
+            }
+            Event::Searched {
+                found,
+                remaining,
+                wrapped,
+                ..
+            } => {
+                self.pages_left = remaining;
+                let said = viewer_host::finding::searched(
+                    &self.needle,
+                    found.as_ref(),
+                    remaining,
+                    wrapped,
+                );
+                self.say(&said);
+                if remaining > 0 {
+                    // The search reads a page a step, and the next step is asked for once this
+                    // one is answered, as the in-process window asks on idle.
+                    self.dispatch(Command::Find(Find::Continue));
                 }
             }
             // What the window needs nothing from: the count arrives with `PageChanged`, and a
@@ -874,6 +1043,9 @@ impl ConfinedWindow {
     fn take_the_drawn(&mut self) {
         let laned = self.take_the_lane();
         let drawn: Vec<Finished<Draw>> = self.drawing.collect();
+        self.interrupted = self
+            .interrupted
+            .saturating_add(drawn.iter().filter(|done| done.outcome.is_none()).count());
         if let Some(lane) = self.lane.as_mut() {
             for done in drawn.iter().filter(|done| done.outcome.is_some()) {
                 lane.processor_drew(&done.request, done.cost);
@@ -1085,12 +1257,10 @@ fn unserved(event: &Event) -> &'static str {
         | Event::ScriptQuestionWithdrawn { .. }
         | Event::Console { .. } => "a script's question",
         Event::Beep { .. } => "a script's beep",
-        Event::Copied { .. } => "copying text",
         Event::ListOpens { .. } => "a list field's choices",
         Event::Printing { .. } => "printing",
         Event::Archiving { .. } => "an archival conversion",
         Event::AttachmentsChanged { .. } => "the attachments panel",
-        Event::Searched { .. } => "find",
         Event::Opened { .. }
         | Event::OpenFailed { .. }
         | Event::PasswordRequired { .. }
@@ -1099,6 +1269,8 @@ fn unserved(event: &Event) -> &'static str {
         | Event::Dirty { .. }
         | Event::Refused { .. }
         | Event::Warned { .. }
-        | Event::Reported { .. } => "nothing — served",
+        | Event::Reported { .. }
+        | Event::Copied { .. }
+        | Event::Searched { .. } => "nothing — served",
     }
 }

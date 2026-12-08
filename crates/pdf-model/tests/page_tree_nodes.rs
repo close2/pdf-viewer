@@ -396,18 +396,15 @@ fn nodes_that_name_their_own_ancestors_stand_for_no_pages() {
          trailer\n<< /Root 6 0 R /Size 7 >>\n%%EOF\n"
         .to_vec();
     let document = Document::open(bytes).expect("the fixture opens");
-    let started = std::time::Instant::now();
+    // The claim is the count: a cycle walked as a subtree branches until the visit bound and
+    // stands for hundreds of thousands of pages, which the first assertion reads directly. No
+    // clock is asked, because a count does not move with a loaded machine (ADR 5070).
     let pages = pdf_model::Pages::new(&document);
     assert_eq!(pages.len(), 3, "objects 3, 4 and 5, each once");
     let sizes: Vec<_> = (0..pages.len())
         .map(|index| pages.get(index).map(|page| page.media_box[2]))
         .collect();
     assert_eq!(sizes, [Some(100.0), Some(200.0), Some(300.0)]);
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(1),
-        "the walk is linear in the tree: {:?}",
-        started.elapsed()
-    );
 }
 
 /// Whether the pages came from a scan, and how many, for one document.

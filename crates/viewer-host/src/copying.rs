@@ -99,6 +99,38 @@ pub fn copied(logical: Option<String>, page_order: &str) -> Option<Copied> {
     })
 }
 
+impl Copied {
+    /// The sentence every window says of a copy: how many characters, in which order.
+    #[must_use]
+    pub fn said(&self) -> String {
+        format!(
+            "copied {} characters in {}",
+            self.text.chars().count(),
+            self.order
+        )
+    }
+}
+
+/// What a copy asks the viewer to do, or the sentence saying there is nothing to copy.
+///
+/// **A command rather than two questions**: §7.6.4.2's bit 5 restricts taking text out of the
+/// document, and a readback can be neither refused, asked about nor warned of, so the text comes
+/// back on `Event::Copied` after the restriction's level has been applied (ADR 1144). What is
+/// asked first is only whether anything is selected, of whichever viewer the window has — in
+/// process or behind the confined worker's pipe ([`crate::answering`], ADR 5069).
+///
+/// # Errors
+///
+/// The sentence to say where nothing on the page is selected.
+pub fn copy_command(
+    viewer: &dyn crate::answering::Answering,
+) -> Result<viewer_core::Command, &'static str> {
+    match viewer.query(viewer_core::Query::Selection) {
+        viewer_core::Answer::Selected(_) => Ok(viewer_core::Command::Copy),
+        _ => Err("nothing on the page is selected to copy"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ContentOrder, Copied, copied};

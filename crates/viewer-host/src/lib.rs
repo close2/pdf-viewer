@@ -63,6 +63,9 @@
 //!   **And the one clock in it**, which raises nothing: a draw that outlasts [`drawing::WARN`] is
 //!   one a person is told about and offered a key for, which is the owner's "warn the user and
 //!   allow the user to abort, however don't block" and is not the deadline ADR 0657 refused.
+//! - [`answering`] — the viewer a window asks, in process or behind the confined worker's pipe
+//!   (ADR 5069): one trait with [`viewer_core::Viewer::query`]'s signature, and the chrome layer's
+//!   four questions written once against it. [`finding`] is the search's command and sentences.
 //! - [`copying`] — §14.8.2.5's two content orders, and which of them the text a person copies out
 //!   of the program is in. The *clipboard* is a platform surface and there are four of them here;
 //!   which order to hand it, and what to say about the one it did not get, is one decision.
@@ -145,6 +148,7 @@
 #![forbid(unsafe_code)]
 
 pub mod annotating;
+pub mod answering;
 pub mod archiving;
 pub mod arrangement;
 pub mod attaching;
@@ -154,6 +158,7 @@ pub mod cursor;
 pub mod documents;
 pub mod drawing;
 pub mod dropping;
+pub mod finding;
 pub mod fit;
 pub mod form;
 pub mod geometry;

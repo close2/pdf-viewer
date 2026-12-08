@@ -53,7 +53,7 @@ impl Host {
 /// Nothing about it is drawn by this program — which is `doc/ui-boundary.md`'s whole argument,
 /// applied to a find bar: what crosses from the core is the geometry of the matches and the
 /// vocabulary of the search, and the *bar* is the platform's.
-pub(super) fn find_bar() -> (gtk4::SearchBar, gtk4::SearchEntry) {
+pub(crate) fn find_bar() -> (gtk4::SearchBar, gtk4::SearchEntry) {
     let entry = gtk4::SearchEntry::new();
     entry.set_hexpand(true);
     entry.set_placeholder_text(Some("Find in document"));

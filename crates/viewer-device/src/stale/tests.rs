@@ -493,6 +493,8 @@ fn a_frame_that_misses_the_refresh_is_reprojected_however_quick_the_machine() {
     for frame in [80.8_f64, 93.5, 176.2, 182.7, 191.3, 237.7, 272.0, 437.9] {
         let mut stale = Stale::default();
         let cost = Duration::from_secs_f64(frame / 1e3);
+        // No clock is read: the case's premise, about constants, which no machine can move
+        // (ADR 5070).
         assert!(
             cost < Duration::from_millis(510),
             "the point of the case is that it never reaches the bar that used to be there"

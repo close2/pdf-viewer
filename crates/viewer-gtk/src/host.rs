@@ -111,10 +111,11 @@ pub(crate) use test_application::registered as test_application_registered;
 pub(crate) fn require_the_view_worker() {
     worker_programs::require(&worker_programs::VIEW);
 }
-use window::build_window;
 /// The scale a page is drawn at and the extent it is shown at, which the confined window reads as
 /// this one does (ADR 2250).
-pub(crate) use window::{logical, surface_scale};
+pub(crate) use find::find_bar;
+use window::build_window;
+pub(crate) use window::{chrome_layer, logical, surface_scale};
 
 /// Queues `call` on GTK's main context from another thread — a decoding, playing or drawing
 /// thread's wake — so that it runs on the thread that turns the context, where the windows its
@@ -243,7 +244,7 @@ impl Opening {
 /// written only by [`Host::refresh`] and read only by the draw function, and keeping it separate
 /// is what makes that provable rather than argued.
 #[derive(Debug, Default)]
-struct Chrome {
+pub(crate) struct Chrome {
     /// §12.5.6.10's target: what is selected, in device pixels of the viewport.
     selection: Vec<[f32; 8]>,
     /// Every occurrence of the find bar's string on this page, in the same pixels.
@@ -273,6 +274,30 @@ struct Chrome {
     measuring: Vec<[f32; 2]>,
     /// Device pixels per logical pixel, because GTK draws in logical ones.
     scale: f64,
+}
+
+impl Chrome {
+    /// The shapes the confined window was last answered with, at `scale` (ADR 5069); it measures
+    /// nothing, so the rubber band stays empty.
+    pub(crate) fn mark(&mut self, marked: viewer_host::answering::Marked, scale: f64) {
+        self.selection = marked.selection;
+        self.matches = marked.matches;
+        self.highlights = marked.highlights;
+        self.focus = marked.focus;
+        self.scale = scale;
+    }
+
+    /// The selection's shapes, as drawn.
+    #[cfg(test)]
+    pub(crate) fn selection(&self) -> &[[f32; 8]] {
+        &self.selection
+    }
+
+    /// The find bar's places, as drawn.
+    #[cfg(test)]
+    pub(crate) fn matches(&self) -> &[[f32; 8]] {
+        &self.matches
+    }
 }
 
 /// What one of [`Tab`](viewer_host::panel::Tab)'s panels turned out to hold.

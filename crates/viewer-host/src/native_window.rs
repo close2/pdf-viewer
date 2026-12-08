@@ -34,9 +34,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use pdf_model::view::WidgetAppearances;
-use viewer_core::{
-    Answer, Command, DocumentId, Event, Find, FindDirection, Purpose, Query, Viewer,
-};
+use viewer_core::{Answer, Command, DocumentId, Event, Purpose, Query, Viewer};
 
 use crate::trace::{Topic, Trace};
 
@@ -1380,11 +1378,7 @@ pub trait NativeWindow {
     /// What a copy produced, on the clipboard, and how much of it in which order.
     fn copied(&mut self, logical: Option<String>, page_order: &str) {
         if let Some(copied) = crate::copied(logical, page_order) {
-            self.say(&format!(
-                "copied {} characters in {}",
-                copied.text.chars().count(),
-                copied.order
-            ));
+            self.say(&copied.said());
             self.to_clipboard(copied.text);
         }
     }
@@ -2558,40 +2552,16 @@ pub trait NativeWindow {
     /// A step of the search reported. Says what it found, and how much is left to read.
     fn searched(&mut self, found: Option<viewer_core::Found>, remaining: usize, wrapped: bool) {
         self.state_mut().pages_left = remaining;
-        match found {
-            Some(found) => self.say(&format!(
-                "found {:?} on page {}{}",
-                self.state().needle,
-                found.page.saturating_add(1),
-                if wrapped { " (wrapped)" } else { "" }
-            )),
-            None if remaining == 0 => {
-                self.say(&format!(
-                    "{:?} is not in this document",
-                    self.state().needle
-                ));
-            }
-            None => self.say(&format!(
-                "searching for {:?}: {remaining} page(s) left",
-                self.state().needle
-            )),
-        }
+        let said =
+            crate::finding::searched(&self.state().needle, found.as_ref(), remaining, wrapped);
+        self.say(&said);
     }
 
     /// The next occurrence anywhere in the document, or the previous one.
     fn find(&mut self, backward: bool) {
-        if self.state().needle.is_empty() {
-            return;
+        if let Some(command) = crate::finding::start(&self.state().needle, backward) {
+            self.dispatch(command);
         }
-        let needle = self.state().needle.clone();
-        self.dispatch(Command::Find(Find::Start {
-            needle,
-            direction: if backward {
-                FindDirection::Backward
-            } else {
-                FindDirection::Forward
-            },
-        }));
     }
 
     /// Asks for what is selected on the page to be copied, which `Event::Copied` answers with the
@@ -2601,18 +2571,10 @@ pub trait NativeWindow {
     /// [`crate::copied`]: the same question in all three windowed hosts, and the third copy of it
     /// is where two of them would stop agreeing.
     fn copy_selection(&mut self) {
-        // **A command rather than two questions**: §7.6.4.2's bit 5 restricts taking text out of
-        // the document, and a readback can be neither refused, asked about nor warned of. The two
-        // answers arrive together on `Event::Copied` and the choice between them is unchanged
-        // (ADR 1144).
-        if !matches!(
-            self.state().viewer.query(Query::Selection),
-            Answer::Selected(_)
-        ) {
-            self.say("nothing on the page is selected to copy");
-            return;
+        match crate::copying::copy_command(&self.state().viewer) {
+            Ok(command) => self.dispatch(command),
+            Err(said) => self.say(said),
         }
-        self.dispatch(Command::Copy);
     }
 
     /// One more point of §12.9's measurement, and what the path comes to now.

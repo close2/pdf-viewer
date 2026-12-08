@@ -117,15 +117,22 @@ and a worker killed mid-page is replaced at the reader's view by `Resuming`. The
 offered to the graphics device's read-back lane before the drawing thread, as the default window's
 pages are (ADR 5023: `PageLane` and `ReadBack` generic over `DrawRequest`). Its tests drive it through
 GTK under `Xvfb`, the breach with `SIGKILL` and the device on the adapter the environment selects.
-**It is off by default** because what the window
-does beyond drawing is not on it yet; each stays in process, by name, in this order (ADR 5006 has the
-messages each already has on the wire):
+**The window asks a viewer that may be behind the pipe** (ADR 5069):
+`viewer_host::answering::Answering` has `Viewer::query`'s signature, the in-process viewer answers it itself and the confined window
+answers it from `Heard`, the answers its courier asks for in the same exchange as the frame. The
+chrome layer's questions, the copy's guard and the search's sentences are written once against it
+in `viewer-host`, and on it the confined window selects all (Ctrl+A), draws the selection, copies
+(Ctrl+C) and finds (Ctrl+F). **It is off by default** because the rest of what the window does is
+not on it yet; each stays in process, by name, in this order (ADR 5006 has the messages each
+already has on the wire):
 
-1. **A viewer behind a pipe in `viewer-host`**: `NativeWindow` reads `WindowState::viewer` directly
-   and is shared by the GTK, Qt and C windows, so every row below moves once, there, not per host.
+1. **The pointer**: a press, a drag and a hover sent as `Command::Pointer`/`Pressed`/`Dragged`, and
+   the positional questions (`LinkAt`, `TextAt`, `FieldAt`), which cannot be held ahead of time and
+   need an asked-and-answered round trip on the courier. A selection by drag, links and fields all
+   start here.
 2. §7.6.4.1's prompt (the window stops by name on an encrypted document today), Annex O's fragment
    and a second document (each said on standard error).
-3. Selection and copy, find, form fields, annotations and popups.
+3. Form fields, annotations and popups.
 4. The panels, accessibility (`Reply::Accessibility` into `viewer_accessibility::Bridge`), printing
    and links.
 5. Media, scripts, the archival conversion and saving, which `quorra-confined` serves and this

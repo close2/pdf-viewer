@@ -272,8 +272,11 @@ fn a_script_that_never_ends_is_stopped_and_the_realm_goes_on() {
             "{script} reports itself over: {}",
             ran.steps
         );
+        // The claim is the count above: the realm stopped the script at its step budget. The
+        // clock is a hang guard only — a step count does not shrink with a loaded processor, and
+        // eight tests to one processor stretch the million steps by the same factor (ADR 5070).
         assert!(
-            began.elapsed() < Duration::from_secs(5),
+            began.elapsed() < Duration::from_secs(30),
             "{script} took {:?}",
             began.elapsed()
         );
@@ -309,6 +312,9 @@ fn a_script_that_spends_no_limit_but_time_is_stopped_by_the_clock() {
     );
     let stopped = ran.outcome.expect_err("the clock stops it");
     assert!(stopped.contains("wall-time budget of 100 ms"), "{stopped}");
+    // Here time is the claim (ADR 5022's class): the budget is a wall clock, so the stop is due
+    // a hundred milliseconds after the start however the processor is shared, and two seconds is
+    // twenty times that — where the loop left to itself runs 8.1e9 iterations (ADR 5070).
     assert!(
         began.elapsed() < Duration::from_secs(2),
         "{:?}",
