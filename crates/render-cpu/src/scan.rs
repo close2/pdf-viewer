@@ -923,15 +923,23 @@ fn intersected(
     let Some(reach) = reached_pixels(path, at, pixmap.width(), pixmap.height()) else {
         return false;
     };
-    let Some(rect) = reach.rect() else {
+    if reach.rect().is_none() {
         return false;
-    };
+    }
+    // The pixels the mark can reach, as bands of rows each held to the path's own columns there:
+    // what is cleared, composed and drawn below is these, never the whole box (ADR 5229).
+    let banded = banded(path, at, reach);
+    let bands = banded.as_deref().unwrap_or(std::slice::from_ref(&reach));
     // Where the clip is already a set of pixels the product *is* the intersection, so the ordinary
     // draw carries the clause out and the cheaper path is also the correct one — unless §11.6.2 or
     // §10.7.4 is what wants the buffer, in which case no property of the clip can answer for it.
     if !portions
         && !exactly
-        && admitted.is_some_and(|admitted| is_a_set(admitted, value, reach, pixmap.width()))
+        && admitted.is_some_and(|admitted| {
+            bands
+                .iter()
+                .all(|&band| is_a_set(admitted, value, band, pixmap.width()))
+        })
     {
         return false;
     }
@@ -960,12 +968,14 @@ fn intersected(
     };
     let stride = pixmap.width() as usize;
     // Only what this mark can reach is cleared and composed. The rest of the buffer holds the
-    // last mark's coverage and is never read: `reach` contains the path's own device bounds, so
-    // the mark is zero outside it, and the rectangle drawn through it below is `reach` itself.
-    for row in reach.rows() {
-        let (from, until) = reach.span(row, stride);
-        if let Some(row) = coverage.data_mut().get_mut(from..until) {
-            row.fill(0);
+    // last mark's coverage and is never read: the bands contain every pixel the path can reach,
+    // so the mark is zero outside them, and the rectangles drawn through it below are the bands.
+    for band in bands {
+        for row in band.rows() {
+            let (from, until) = band.span(row, stride);
+            if let Some(row) = coverage.data_mut().get_mut(from..until) {
+                row.fill(0);
+            }
         }
     }
     mask_fill(
@@ -976,12 +986,14 @@ fn intersected(
         paint.anti_alias,
         (place, exact),
     );
-    compose(
-        coverage,
-        (admitted.map(tiny_skia::Mask::data), value),
-        reach,
-        stride,
-    );
+    for &band in bands {
+        compose(
+            coverage,
+            (admitted.map(tiny_skia::Mask::data), value),
+            band,
+            stride,
+        );
+    }
     // The composed coverage is now the mask, so what is drawn through it is a run of whole
     // pixels — §10.7.4's own construction for a mark it cannot measure, and the shape whose
     // coverage cannot enter the product a second time. The paint carries the transform the
@@ -992,12 +1004,14 @@ fn intersected(
     let mut paint = paint.clone();
     paint.shader.transform(place.paint);
     paint.anti_alias = false;
-    pixmap.fill_rect(
-        rect,
-        &paint,
-        tiny_skia::Transform::identity(),
-        Some(coverage),
-    );
+    for rect in bands.iter().filter_map(|band| band.rect()) {
+        pixmap.fill_rect(
+            rect,
+            &paint,
+            tiny_skia::Transform::identity(),
+            Some(coverage),
+        );
+    }
     true
 }
 
@@ -1112,6 +1126,192 @@ fn reached_pixels(
         right,
         bottom,
     })
+}
+
+/// Rows in one band of [`banded`]: a mark no taller than this is drawn over its whole reach.
+const BAND_ROWS: u32 = 16;
+
+/// `reach` cut into bands of [`BAND_ROWS`] rows, each held to the columns `path` drawn under `at`
+/// can reach in those rows; `None` where the mark is one band tall or its geometry is not finite,
+/// and the caller draws over `reach` whole.
+///
+/// # Why
+///
+/// A mark drawn through a coverage buffer cost its bounding box three times over — the buffer
+/// cleared, the clip composed, the rectangle drawn — and a thin diagonal's box grows as the square
+/// of its length while the pixels it covers grow as the length. `GHOSTSCRIPT-695040-0.zip-99`
+/// strokes 25 610 lines across its whole page and drew for more than fifteen minutes at 1:1 that
+/// way (ADR 5229). A band is a rectangle like the reach, so each is cleared, composed and drawn
+/// exactly as the reach was; what the band leaves out holds no coverage, so no level changes.
+///
+/// # Why a band contains every pixel the mark reaches
+///
+/// A point inside a closed boundary has the boundary on its left and its right on the same
+/// horizontal line, so a row's covered pixels lie between the boundary's own extremes in it. The
+/// extremes are taken from the lines [`hull_lines`] states, which contain every curve's convex
+/// hull, over the band's rows grown by one on each side, and the columns are grown by one — the
+/// margin [`reached_pixels`] gives the reach for the same reason: the coverage comes from a
+/// converter and the extent from control points, and a mark must not lose ink to a rectangle.
+fn banded(path: &tiny_skia::Path, at: tiny_skia::Transform, reach: Reach) -> Option<Vec<Reach>> {
+    let rows = reach.bottom.saturating_sub(reach.top);
+    if rows <= BAND_ROWS {
+        return None;
+    }
+    let mut extents = vec![(f32::INFINITY, f32::NEG_INFINITY); rows.div_ceil(BAND_ROWS) as usize];
+    let first_row = f32_of(reach.top as usize);
+    let mut finite = true;
+    hull_lines(path, at, |from, to| {
+        finite &= take_extent(&mut extents, first_row, from, to);
+    });
+    if !finite {
+        return None;
+    }
+    let mut bands = Vec::with_capacity(extents.len());
+    let mut top = reach.top;
+    for (low, high) in extents {
+        let bottom = top.saturating_add(BAND_ROWS).min(reach.bottom);
+        if low <= high {
+            let left = clamped(low - 1.0, reach.right).max(reach.left);
+            let right = clamped(high + 1.0, reach.right);
+            if left < right {
+                bands.push(Reach {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                });
+            }
+        }
+        top = bottom;
+    }
+    Some(bands)
+}
+
+/// Widens the extent of every band whose rows, grown by one on each side, the line from `from`
+/// to `to` crosses, by the columns it crosses them at; `false` for a line that is not finite.
+fn take_extent(
+    extents: &mut [(f32, f32)],
+    first_row: f32,
+    from: tiny_skia::Point,
+    to: tiny_skia::Point,
+) -> bool {
+    if !(from.x.is_finite() && from.y.is_finite() && to.x.is_finite() && to.y.is_finite()) {
+        return false;
+    }
+    let band = f32_of(BAND_ROWS as usize);
+    let (upper, lower) = if from.y <= to.y {
+        (from, to)
+    } else {
+        (to, from)
+    };
+    let first = ((upper.y - first_row - 1.0) / band).floor() - 1.0;
+    let last = ((lower.y - first_row + 1.0) / band).floor();
+    let count = extents.len();
+    let rise = lower.y - upper.y;
+    for (offset, extent) in extents
+        .iter_mut()
+        .enumerate()
+        .take(band_index(last, count).saturating_add(1))
+        .skip(band_index(first, count))
+    {
+        let top = first_row + f32_of(offset) * band - 1.0;
+        let bottom = top + band + 2.0;
+        let (above, below) = (upper.y.max(top), lower.y.min(bottom));
+        if above > below {
+            continue;
+        }
+        let (a, b) = if rise > 0.0 {
+            let at = |y: f32| {
+                let share = ((y - upper.y) / rise).clamp(0.0, 1.0);
+                upper.x + (lower.x - upper.x) * share
+            };
+            (at(above), at(below))
+        } else {
+            (upper.x, lower.x)
+        };
+        extent.0 = extent.0.min(a.min(b));
+        extent.1 = extent.1.max(a.max(b));
+    }
+    true
+}
+
+/// A band's index from its floored quotient, held inside `0..=count`.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the value is whole and is clamped into 0..=count as a float before the cast, and a \
+              band count is a raster's rows over sixteen, far inside f32's exact range"
+)]
+fn band_index(value: f32, count: usize) -> usize {
+    if value.is_nan() || value <= 0.0 {
+        return 0;
+    }
+    value.min(f32_of(count)) as usize
+}
+
+/// Hands `line` straight lines whose union contains `path` drawn under `at`: its own lines, every
+/// subpath closed as a fill closes it, and for each curve the lines between every pair of its
+/// control points — the edges of every polygon its convex hull can be, so the hull's extent in
+/// any band of rows is theirs.
+fn hull_lines(
+    path: &tiny_skia::Path,
+    at: tiny_skia::Transform,
+    mut line: impl FnMut(tiny_skia::Point, tiny_skia::Point),
+) {
+    let mapped = |point: tiny_skia::Point| {
+        let mut point = point;
+        at.map_point(&mut point);
+        point
+    };
+    let mut start = tiny_skia::Point::zero();
+    let mut current = start;
+    let mut open = false;
+    for segment in path.segments() {
+        match segment {
+            tiny_skia::PathSegment::MoveTo(point) => {
+                if open {
+                    line(current, start);
+                }
+                open = true;
+                start = mapped(point);
+                current = start;
+            }
+            tiny_skia::PathSegment::LineTo(point) => {
+                let point = mapped(point);
+                line(current, point);
+                current = point;
+            }
+            tiny_skia::PathSegment::QuadTo(control, point) => {
+                let (control, point) = (mapped(control), mapped(point));
+                for (a, b) in [(current, control), (control, point), (current, point)] {
+                    line(a, b);
+                }
+                current = point;
+            }
+            tiny_skia::PathSegment::CubicTo(first, second, point) => {
+                let (first, second, point) = (mapped(first), mapped(second), mapped(point));
+                for (a, b) in [
+                    (current, first),
+                    (current, second),
+                    (current, point),
+                    (first, second),
+                    (first, point),
+                    (second, point),
+                ] {
+                    line(a, b);
+                }
+                current = point;
+            }
+            tiny_skia::PathSegment::Close => {
+                line(current, start);
+                current = start;
+                open = false;
+            }
+        }
+    }
+    if open {
+        line(current, start);
+    }
 }
 
 /// `value` as a whole number of pixels inside `0..=limit`.
@@ -1863,7 +2063,93 @@ pub(crate) fn mask_intersect(
 
 #[cfg(test)]
 mod tests {
-    use super::{Exact, SUPERSAMPLED_LIMIT, expressible, mask_rectangle, owed_a_floor};
+    use super::{
+        Exact, Reach, SUPERSAMPLED_LIMIT, banded, expressible, mask_rectangle, owed_a_floor,
+        reached_pixels,
+    };
+
+    /// Every pixel `path` marks under `at`, as `tiny-skia`'s anti-aliased converter marks it, lies
+    /// in one of `bands`, and no two bands share a row.
+    fn bands_hold_every_marked_pixel(
+        path: &tiny_skia::Path,
+        at: tiny_skia::Transform,
+        (width, height): (u32, u32),
+        bands: &[Reach],
+    ) {
+        let mut mask = tiny_skia::Mask::new(width, height).expect("a mask");
+        mask.fill_path(path, tiny_skia::FillRule::Winding, true, at);
+        let rows = mask.data().chunks_exact(width as usize).zip(0_u32..);
+        for (x, y) in rows.flat_map(|(row, y)| {
+            row.iter()
+                .zip(0_u32..)
+                .filter(|&(&level, _)| level != 0)
+                .map(move |(_, x)| (x, y))
+        }) {
+            assert!(
+                bands.iter().any(|band| (band.left..band.right).contains(&x)
+                    && (band.top..band.bottom).contains(&y)),
+                "pixel ({x}, {y}) is marked outside every band"
+            );
+        }
+        for pair in bands.windows(2) {
+            if let [above, below] = pair {
+                assert!(above.bottom <= below.top, "bands overlap");
+            }
+        }
+    }
+
+    /// A line one and a half pixels wide across a 2000-pixel square is drawn over bands whose area
+    /// is a few per cent of its box (ADR 5229) — the box is what a coverage-buffer mark cost
+    /// before — and the bands hold every pixel the library's own converter marks for it.
+    #[test]
+    fn a_thin_diagonal_is_drawn_over_bands_and_not_its_box() {
+        let mut builder = tiny_skia::PathBuilder::new();
+        builder.move_to(10.0, 10.0);
+        builder.line_to(11.5, 10.0);
+        builder.line_to(1990.0, 1988.5);
+        builder.line_to(1990.0, 1990.0);
+        builder.line_to(1988.5, 1990.0);
+        builder.line_to(10.0, 11.5);
+        builder.close();
+        let path = builder.finish().expect("a thin diagonal");
+        let at = tiny_skia::Transform::identity();
+        let reach = reached_pixels(&path, at, 2000, 2000).expect("on the surface");
+        let bands = banded(&path, at, reach).expect("taller than a band");
+        let area = |band: &Reach| {
+            u64::from(band.right.saturating_sub(band.left))
+                .saturating_mul(u64::from(band.bottom.saturating_sub(band.top)))
+        };
+        let drawn: u64 = bands.iter().map(area).sum();
+        assert!(
+            drawn.saturating_mul(25) <= area(&reach),
+            "{drawn} pixels drawn of a box of {}",
+            area(&reach)
+        );
+        bands_hold_every_marked_pixel(&path, at, (2000, 2000), &bands);
+    }
+
+    /// A curve's bands come from its control points' hull, so they hold the curve wherever it
+    /// bulges past the line between its ends: a quarter circle stroked as an outline, under a
+    /// rotation and a scale, and a quadratic arch.
+    #[test]
+    fn a_curves_bands_hold_every_pixel_it_marks() {
+        let mut builder = tiny_skia::PathBuilder::new();
+        builder.move_to(400.0, 20.0);
+        builder.cubic_to(400.0, 230.0, 230.0, 400.0, 20.0, 400.0);
+        builder.line_to(20.0, 397.0);
+        builder.cubic_to(228.0, 397.0, 397.0, 228.0, 397.0, 20.0);
+        builder.close();
+        builder.move_to(40.0, 380.0);
+        builder.quad_to(200.0, -100.0, 360.0, 380.0);
+        builder.line_to(358.0, 380.0);
+        builder.quad_to(200.0, -96.0, 42.0, 380.0);
+        builder.close();
+        let path = builder.finish().expect("two curved outlines");
+        let at = tiny_skia::Transform::from_row(0.9, 0.3, -0.3, 0.9, 150.0, 10.0);
+        let reach = reached_pixels(&path, at, 600, 600).expect("on the surface");
+        let bands = banded(&path, at, reach).expect("taller than a band");
+        bands_hold_every_marked_pixel(&path, at, (600, 600), &bands);
+    }
 
     /// §10.7.4's floor is asked of the shape (ADR 1374): a rectangle no pixel of which reaches a
     /// level is lifted to one where it lies, and a rectangle that shows elsewhere keeps its

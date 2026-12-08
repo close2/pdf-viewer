@@ -295,7 +295,8 @@ pub(crate) fn fill(
     fill_rule: FillRule,
     at: Transform,
 ) -> bool {
-    let suspect = overlapping || suspected_beyond(&mut buffers.cells, path, at, region);
+    let suspect = overlapping
+        || suspected_beyond((&mut buffers.cells, &mut buffers.windows), path, at, region);
     for run in region.runs() {
         if !fill_run(
             buffers,
@@ -332,7 +333,12 @@ pub(crate) fn fill_union(
     path: &Path,
     at: Transform,
 ) -> Result<(), UnionDecline> {
-    let Buffers { cells, union, .. } = buffers;
+    let Buffers {
+        cells,
+        windows,
+        union,
+        ..
+    } = buffers;
     union.start();
     trace(union, path, at);
     let settled = union.settle();
@@ -357,14 +363,14 @@ pub(crate) fn fill_union(
     let several = region.runs().nth(1).is_some();
     if several {
         for run in region.runs() {
-            let accumulator = boundary_accumulated(cells, &union.boundary, run)
+            let accumulator = boundary_accumulated((cells, windows), &union.boundary, run)
                 .ok_or(UnionCondition::PastTheBudget)
                 .map_err(declined)?;
             closed(&accumulator).map_err(declined)?;
         }
     }
     for run in region.runs() {
-        let accumulator = boundary_accumulated(cells, &union.boundary, run)
+        let accumulator = boundary_accumulated((cells, windows), &union.boundary, run)
             .ok_or(UnionCondition::PastTheBudget)
             .map_err(declined)?;
         if !several {
@@ -424,21 +430,22 @@ impl std::fmt::Display for UnionDecline {
 
 /// `boundary` accumulated over `run`, in `cells`; `None` where the run states no accumulator.
 fn boundary_accumulated<'a>(
-    cells: &'a mut Vec<f32>,
+    (cells, windows): (&'a mut Vec<f32>, &'a mut Vec<Window>),
     boundary: &[[Point; 2]],
     run: Region,
 ) -> Option<Accumulator<'a>> {
     let (Some(count), Some(columns)) = (run.cells(), (run.width as usize).checked_add(1)) else {
         return None;
     };
-    cells.clear();
-    cells.resize(count, 0.0);
+    let rows = run.height as usize;
+    let (values, windows) = prepared(cells, windows, (count, rows));
     let mut accumulator = Accumulator {
-        values: cells,
+        values,
         columns,
-        rows: run.height as usize,
+        rows,
         origin: (f32_of(run.left), f32_of(run.top)),
         limit: f32_of(run.width),
+        windows,
     };
     for &[from, to] in boundary {
         accumulator.accumulate(from, to);
@@ -468,7 +475,12 @@ const CLOSED: f32 = 1.0 / 510.0;
 /// ([`whole_span_fits`]) keeps the suspicion of its own runs, as ADR 1819 §5 leaves it, and
 /// `render_cpu::drawn_row_by_row` keeps such a fill's rows forbidden for that reason. A mark the
 /// surface does not clamp costs one comparison.
-fn suspected_beyond(cells: &mut Vec<f32>, path: &Path, at: Transform, region: Region) -> bool {
+fn suspected_beyond(
+    (cells, windows): (&mut Vec<f32>, &mut Vec<Window>),
+    path: &Path,
+    at: Transform,
+    region: Region,
+) -> bool {
     let Some(bounds) = path.bounds().transform(at) else {
         return false;
     };
@@ -493,21 +505,17 @@ fn suspected_beyond(cells: &mut Vec<f32>, path: &Path, at: Transform, region: Re
         .filter(|(from, until)| until > from)
         .any(|(from, until)| {
             let rows = floored(until - from);
-            cells.clear();
-            cells.resize(columns.saturating_mul(rows), 0.0);
+            let (values, windows) = prepared(cells, windows, (columns.saturating_mul(rows), rows));
             let mut accumulator = Accumulator {
-                values: cells,
+                values,
                 columns,
                 rows,
                 origin: (f32_of(region.left), from),
                 limit: f32_of(region.width),
+                windows,
             };
             trace(&mut accumulator, path, at);
-            (0..rows).any(|row| {
-                accumulator
-                    .row_cells(row)
-                    .is_some_and(|cells| overlaps(cells))
-            })
+            (0..rows).any(|row| accumulator.window_cells(row).is_some_and(overlaps))
         })
 }
 
@@ -552,18 +560,24 @@ fn fill_run(
     let Some(count) = region.cells() else {
         return false;
     };
-    let Buffers { cells, set, .. } = buffers;
-    cells.clear();
-    cells.resize(count, 0.0);
+    let Buffers {
+        cells,
+        windows,
+        set,
+        ..
+    } = buffers;
     let Some(columns) = (region.width as usize).checked_add(1) else {
         return false;
     };
+    let rows = region.height as usize;
+    let (values, windows) = prepared(cells, windows, (count, rows));
     let mut accumulator = Accumulator {
-        values: cells,
+        values,
         columns,
-        rows: region.height as usize,
+        rows,
         origin: (f32_of(region.left), f32_of(region.top)),
         limit: f32_of(region.width),
+        windows,
     };
     trace(&mut accumulator, path, at);
     if !accumulator.measure_overlapping_rows((path, overlapping), at, fill_rule, set) {
@@ -580,8 +594,10 @@ fn fill_run(
 /// walks a suspect mark with.
 #[derive(Debug, Default)]
 pub(crate) struct Buffers {
-    /// The accumulator's cells.
+    /// The accumulator's cells, every one zero between marks ([`Window`]).
     cells: Vec<f32>,
+    /// The accumulator's [`Window`]s, one per row.
+    windows: Vec<Window>,
     /// The second measurement's buffers.
     set: SetBuffers,
     /// What [`fill_union`] finds a mark's boundary with.
@@ -822,6 +838,90 @@ struct Accumulator<'a> {
     origin: (f32, f32),
     /// The region's width, which is the last `x` a deposit may land on.
     limit: f32,
+    /// The columns each row's deposits landed on, which is every cell of it that is not zero.
+    windows: &'a mut [Window],
+}
+
+/// The columns of one accumulator row that hold a deposit, first and last inclusive — the only
+/// cells of the row that are not zero.
+///
+/// # Why a mark costs its touched cells and not its bounding box
+///
+/// The accumulator is laid out over the mark's bounding box, and every row's prefix sum is zero
+/// before its first deposit and the row's own total after its last. Reading, checking and
+/// clearing a whole row therefore did work in proportion to the box, and a thin diagonal — a
+/// stroked line from one corner of a page to the other — has a box that grows as the square of
+/// its length while its touched cells grow as the length. `GHOSTSCRIPT-695040-0.zip-99`'s 25 610
+/// page-crossing lines cost more than fifteen minutes at 1:1 that way. Every reader here takes
+/// the window and states the columns past it from the row's total, which is the value the
+/// columns past it held, so no level changes (ADR 5229).
+#[derive(Clone, Copy, Debug)]
+struct Window {
+    /// The first column holding a deposit, or `usize::MAX` for a row with none.
+    first: usize,
+    /// The last column holding a deposit.
+    last: usize,
+}
+
+impl Window {
+    /// A row no deposit has reached.
+    const EMPTY: Self = Self {
+        first: usize::MAX,
+        last: 0,
+    };
+
+    /// Takes in `first..=last`.
+    fn widen(&mut self, first: usize, last: usize) {
+        self.first = self.first.min(first);
+        self.last = self.last.max(last);
+    }
+
+    /// The window as a range of a row's columns, `None` for a row with no deposit.
+    fn columns(self) -> Option<std::ops::RangeInclusive<usize>> {
+        (self.first <= self.last).then_some(self.first..=self.last)
+    }
+}
+
+/// Returns every cell a deposit reached to zero, which is the state [`Buffers`] keeps its cells in
+/// between marks: the next mark then needs no clearing of a box it may not touch (ADR 5229).
+impl Drop for Accumulator<'_> {
+    fn drop(&mut self) {
+        for (row, window) in self.windows.iter().enumerate() {
+            let Some(columns) = window.columns() else {
+                continue;
+            };
+            let Some(start) = row.checked_mul(self.columns) else {
+                continue;
+            };
+            let (first, last) = (
+                start.saturating_add(*columns.start()),
+                start.saturating_add(*columns.end()),
+            );
+            if let Some(cells) = self.values.get_mut(first..=last) {
+                cells.fill(0.0);
+            }
+        }
+    }
+}
+
+/// `count` cells of the kept accumulator, every one zero, and `rows` empty windows.
+///
+/// The cells are zero because every [`Accumulator`] puts back what it deposited when it is
+/// dropped, and growing the buffer adds zeros; so only the growth is written here, never the box.
+fn prepared<'a>(
+    cells: &'a mut Vec<f32>,
+    windows: &'a mut Vec<Window>,
+    (count, rows): (usize, usize),
+) -> (&'a mut [f32], &'a mut [Window]) {
+    if cells.len() < count {
+        cells.resize(count, 0.0);
+    }
+    windows.clear();
+    windows.resize(rows, Window::EMPTY);
+    (
+        cells.get_mut(..count).unwrap_or_default(),
+        windows.as_mut_slice(),
+    )
 }
 
 impl Accumulator<'_> {
@@ -831,10 +931,10 @@ impl Accumulator<'_> {
     /// missing, whose winding would run on to the region's edge as a streak; [`fill_union`] asks
     /// it before anything is written (ADRs 2252, 2268).
     fn every_row_closes(&self) -> bool {
-        self.values
-            .chunks_exact(self.columns)
-            .take(self.rows)
-            .all(|row| row.iter().sum::<f32>().abs() <= CLOSED)
+        (0..self.rows).all(|row| {
+            self.window_cells(row)
+                .is_none_or(|cells| cells.iter().sum::<f32>().abs() <= CLOSED)
+        })
     }
 
     /// Accumulates one device-space edge, row by row.
@@ -951,13 +1051,27 @@ impl Accumulator<'_> {
 
     /// Adds `value` to one cell, ignoring a cell the region does not hold.
     fn add(&mut self, row: usize, column: usize, value: f32) {
+        if column >= self.columns {
+            return;
+        }
         if let Some(cell) = row
             .checked_mul(self.columns)
             .and_then(|start| start.checked_add(column))
             .and_then(|index| self.values.get_mut(index))
+            && let Some(window) = self.windows.get_mut(row)
         {
             *cell += value;
+            window.widen(column, column);
         }
+    }
+
+    /// One row's cells inside its [`Window`] — every cell of the row that is not zero — or
+    /// `None` for a row no deposit reached.
+    fn window_cells(&self, row: usize) -> Option<&[f32]> {
+        let columns = self.windows.get(row)?.columns()?;
+        let start = row.checked_mul(self.columns)?;
+        self.values
+            .get(start.checked_add(*columns.start())?..=start.checked_add(*columns.end())?)
     }
 
     /// One row's cells, as the slice [`read_off`] and [`overlaps`] read.
@@ -1013,8 +1127,8 @@ impl Accumulator<'_> {
         rule: FillRule,
         set: &mut SetBuffers,
     ) -> bool {
-        let suspect = overlapping
-            || (0..self.rows).any(|row| self.row_cells(row).is_some_and(|cells| overlaps(cells)));
+        let suspect =
+            overlapping || (0..self.rows).any(|row| self.window_cells(row).is_some_and(overlaps));
         if !suspect {
             return true;
         }
@@ -1181,6 +1295,11 @@ impl Accumulator<'_> {
                 .sum::<f32>();
         if let Some(span) = cells.get_mut(first..=last.saturating_add(1)) {
             span.fill(0.0);
+        }
+        // The cells written below without a deposit are the window's too: [`Window`]'s readers
+        // and the scrub on drop both stop at its last column.
+        if let Some(window) = self.windows.get_mut(row) {
+            window.widen(first, last.saturating_add(1));
         }
         let origin_x = self.origin.0;
         for &(height, a, b) in &scratch.boundary {
@@ -2267,10 +2386,24 @@ fn read_off(
     let width = region.width as usize;
     let (left, top) = region.on_surface();
     for row in 0..accumulator.rows {
+        // Before the window every running sum is zero and nothing is written; past it the sum is
+        // the row's total, which a closed boundary brings back to zero (ADR 5229).
+        let Some(columns) = accumulator
+            .windows
+            .get(row)
+            .and_then(|window| window.columns())
+        else {
+            continue;
+        };
+        let first = *columns.start();
+        if first >= width {
+            continue;
+        }
+        let last = (*columns.end()).min(width.saturating_sub(1));
         let Some(cells) = row
             .checked_mul(accumulator.columns)
-            .and_then(|from| Some((from, from.checked_add(width)?)))
-            .and_then(|(from, until)| accumulator.values.get(from..until))
+            .and_then(|from| Some((from.checked_add(first)?, from.checked_add(last)?)))
+            .and_then(|(from, until)| accumulator.values.get(from..=until))
         else {
             continue;
         };
@@ -2284,19 +2417,34 @@ fn read_off(
         let Some(scanline) = target.get_mut(start..start.saturating_add(width)) else {
             continue;
         };
+        let (inside, past) = scanline.split_at_mut(last.saturating_add(1).min(scanline.len()));
         let mut running = 0.0_f32;
-        for (cell, byte) in cells.iter().zip(scanline) {
+        for (cell, byte) in cells.iter().zip(inside.iter_mut().skip(first)) {
             running += *cell;
-            let covered = match fill_rule {
-                FillRule::Winding => running.abs().min(1.0),
-                FillRule::EvenOdd => {
-                    let folded = running.rem_euclid(2.0);
-                    if folded > 1.0 { 2.0 - folded } else { folded }
-                }
-            };
+            let covered = coverage_of(running, fill_rule);
             if covered > 0.0 {
                 *byte = (*byte).max(level_of(covered));
             }
+        }
+        let covered = coverage_of(running, fill_rule);
+        if covered > 0.0 {
+            let level = level_of(covered);
+            for byte in past {
+                *byte = (*byte).max(level);
+            }
+        }
+    }
+}
+
+/// The coverage a running winding integral states under `fill_rule` — §8.5.3.3.1's non-zero
+/// winding number rule as its magnitude, held to one, and §8.5.3.3.2's even-odd rule as its
+/// distance from the nearest even number.
+fn coverage_of(running: f32, fill_rule: FillRule) -> f32 {
+    match fill_rule {
+        FillRule::Winding => running.abs().min(1.0),
+        FillRule::EvenOdd => {
+            let folded = running.rem_euclid(2.0);
+            if folded > 1.0 { 2.0 - folded } else { folded }
         }
     }
 }
@@ -2794,6 +2942,86 @@ mod tests {
         );
     }
 
+    /// A line one and a half pixels wide from one corner of a 1000-pixel square to the other: its
+    /// box is a million cells and the cells it touches are a few per row, and the measurement
+    /// costs the second (ADR 5229). The windows are what every reader of the accumulator walks,
+    /// so their total is the work; the bound is eight cells a row, against the box's thousand.
+    /// The cells are all zero again afterwards, which is what lets the next mark skip clearing.
+    #[test]
+    fn a_thin_diagonal_costs_its_touched_cells_and_not_its_box() {
+        let mut builder = tiny_skia::PathBuilder::new();
+        builder.move_to(1.0, 1.0);
+        builder.line_to(2.5, 1.0);
+        builder.line_to(999.0, 997.5);
+        builder.line_to(999.0, 999.0);
+        builder.line_to(997.5, 999.0);
+        builder.line_to(1.0, 2.5);
+        builder.close();
+        let path = builder.finish().expect("a thin diagonal");
+        let (width, height) = (1000_u32, 1000_u32);
+        let mut target = vec![0_u8; (width * height) as usize];
+        let mut buffers = super::Buffers::default();
+        let at = tiny_skia::Transform::identity();
+        let region = region(&path, at, (width, height), (0, 0)).expect("on the surface");
+        assert!(fill(
+            &mut buffers,
+            &mut target,
+            (width, region),
+            (&path, false),
+            tiny_skia::FillRule::Winding,
+            at,
+        ));
+        let touched: usize = buffers
+            .windows
+            .iter()
+            .filter_map(|window| window.columns())
+            .map(Iterator::count)
+            .sum();
+        assert!(
+            touched <= 8 * region.height as usize,
+            "{touched} cells for {} rows",
+            region.height
+        );
+        assert!(buffers.cells.iter().all(|&cell| cell == 0.0));
+        // The middle of the line is covered and a pixel far from it is not.
+        assert_eq!(target[500 * width as usize + 500], 255);
+        assert_eq!(target[100 * width as usize + 900], 0);
+    }
+
+    /// A mark measured after another reads none of the first's deposits, although the buffer is
+    /// no longer cleared over the second's box (ADR 5229): its levels are the ones a fresh buffer
+    /// states.
+    #[test]
+    fn a_mark_after_another_reads_none_of_its_deposits() {
+        let first = rectangle((3.25, 2.5, 30.75, 28.5));
+        let mut builder = tiny_skia::PathBuilder::new();
+        builder.move_to(2.0, 30.0);
+        builder.line_to(30.0, 2.0);
+        builder.line_to(31.5, 3.5);
+        builder.line_to(3.5, 31.5);
+        builder.close();
+        let second = builder.finish().expect("a diagonal");
+        let extent = (32_u32, 32_u32);
+        let at = tiny_skia::Transform::identity();
+        let mut buffers = super::Buffers::default();
+        for path in [&first, &second] {
+            let mut target = vec![0_u8; 32 * 32];
+            let region = region(path, at, extent, (0, 0)).expect("on the surface");
+            assert!(fill(
+                &mut buffers,
+                &mut target,
+                (extent.0, region),
+                (path, false),
+                tiny_skia::FillRule::EvenOdd,
+                at,
+            ));
+            assert_eq!(
+                target,
+                levels_of(path, tiny_skia::FillRule::EvenOdd, extent, false)
+            );
+        }
+    }
+
     /// The smallest mark that dropped a stretch of its boundary (ADR 2268): three of the pieces of
     /// a folding stroke on `pr12564.pdf`'s first page at 1x, their device coordinates taken from
     /// the drawing as bits, every vertex the walk could do without taken out. The second and third
@@ -2854,9 +3082,9 @@ mod tests {
             height: 13,
             corner: (0, 0),
         };
-        let mut cells = Vec::new();
+        let (mut cells, mut windows) = (Vec::new(), Vec::new());
         assert!(
-            boundary_accumulated(&mut cells, &union.boundary, around)
+            boundary_accumulated((&mut cells, &mut windows), &union.boundary, around)
                 .expect("an accumulator")
                 .every_row_closes()
         );
@@ -2901,14 +3129,14 @@ mod tests {
             height: 8,
             corner: (0, 0),
         };
-        let mut cells = Vec::new();
+        let (mut cells, mut windows) = (Vec::new(), Vec::new());
         assert!(
-            boundary_accumulated(&mut cells, &edges, whole)
+            boundary_accumulated((&mut cells, &mut windows), &edges, whole)
                 .expect("an accumulator")
                 .every_row_closes()
         );
         assert!(
-            !boundary_accumulated(&mut cells, &edges[..3], whole)
+            !boundary_accumulated((&mut cells, &mut windows), &edges[..3], whole)
                 .expect("an accumulator")
                 .every_row_closes()
         );
