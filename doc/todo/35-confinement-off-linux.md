@@ -48,7 +48,8 @@ always that the file system and the network are open. CI's `print-windows` job t
 
 ## The printer's worker: what is left, in order
 
-1. **Read CI's "Confine the print worker and print through it" step** on `windows-latest`: the
+1. **Read CI's "Confine the print worker and print through it" step** on `windows-latest`, which
+   runs whatever the fixtures step found (ADR 5086): the
    probe's three verdicts, and whether the runtime win32k policy holds in a process that loaded
    `user32.dll`. If it does not, the worker becomes a program of its own that does not import it.
 2. **Make `--confined` the default** once that step passes (ADR 5081), keeping `--unconfined` only

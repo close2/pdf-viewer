@@ -2,13 +2,20 @@
 //! Print to PDF" made of `quorra-print`'s job, both read by this tree, compared.
 //!
 //! ```text
-//! cargo run -p print-windows --example printed_check -- [--raster] <original.pdf> <printed.pdf> [COPIES [TEXT]]
+//! cargo run -p print-windows --example printed_check -- [--raster | --strips DPI] <original.pdf> <printed.pdf> [COPIES [TEXT]]
 //! ```
 //!
 //! `--raster` reads a job sent as the oracle's raster (`--raster`, and `--raster --route gdi`,
 //! ADR 5054): its pages are images and hold no text, so the text and the field values are not
 //! read and an image is expected; the page count, the size and the similarity are held as for any
 //! job.
+//!
+//! `--strips DPI` is `--raster` for a job sent through GDI at `DPI`, the job's report's
+//! `resolution:` line: its page is [`STRIP_ROWS`]-row strips placed edge to edge, and both pages
+//! are compared at [`strip_grain`]'s resolution, the coarsest at or above 72 dpi at which every
+//! strip is a whole number of pixels (ADR 5085). At 72 dpi a strip's edge falls inside a pixel,
+//! and there this tree's image edge at its coverage — ISO 32000-2 §10.7.4's departure (1) — leaves
+//! each boundary pixel partly uncovered by both strips: a seam the reading made, not the print.
 //!
 //! `COPIES` is the count the job printed, which its report's `copies:` line states — 1 where the
 //! queue's default stood, as it does for a silent job whatever the document's Table 147
@@ -39,6 +46,7 @@ use pdf_render::Rasterizer as _;
 // The bands a printed page is held to, which a printed n-up sheet's cells are held to as well
 // (ADR 4950).
 use print_job::check::sheet::{INK_KEPT, INK_LEVELS, SIMILAR};
+use print_job::gdi::STRIP_ROWS;
 use render_cpu::CpuRasterizer;
 use viewer_core::{
     Answer, Command, DocumentId, Event, PrintPage, Printing, Query, Rendered, Sheet, Viewer,
@@ -101,11 +109,8 @@ fn read(path: &str) -> Read {
 
 fn main() {
     let mut arguments: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "usage: printed_check [--raster] <original.pdf> <printed.pdf> [COPIES [TEXT]]";
-    let raster = arguments.first().is_some_and(|first| first == "--raster");
-    if raster {
-        arguments.remove(0);
-    }
+    let usage = USAGE;
+    let (raster, strips) = how_sent(&mut arguments);
     let (original, printed, rest) = match arguments.as_slice() {
         [original, printed, rest @ ..] if rest.len() <= 2 => (original, printed, rest),
         _ => panic!("{usage}"),
@@ -169,6 +174,7 @@ fn main() {
     }
     match (original.page.target, printed.page.target) {
         (Some(target), Some(right)) if want == got => {
+            let (target, right) = read_at(strips, target, right);
             let left = CpuRasterizer::new()
                 .rasterize(&original.page.list, target)
                 .expect("the original draws");
@@ -197,6 +203,110 @@ fn main() {
         std::process::exit(1);
     }
     println!("check 3's Windows half holds");
+}
+
+/// The command line's shape.
+const USAGE: &str =
+    "usage: printed_check [--raster | --strips DPI] <original.pdf> <printed.pdf> [COPIES [TEXT]]";
+
+/// Whether the job was sent as the oracle's raster, and the resolution of its GDI strips where it
+/// was sent as those, each option taken off the front of `arguments`.
+fn how_sent(arguments: &mut Vec<String>) -> (bool, Option<u32>) {
+    match arguments.first().map(String::as_str) {
+        Some("--raster") => {
+            arguments.remove(0);
+            (true, None)
+        }
+        Some("--strips") => {
+            arguments.remove(0);
+            let dpi = (!arguments.is_empty())
+                .then(|| arguments.remove(0))
+                .and_then(|dpi| dpi.parse::<u32>().ok())
+                .filter(|dpi| *dpi > 0)
+                .expect("--strips takes the job's resolution in whole dots an inch");
+            (true, Some(dpi))
+        }
+        _ => (false, None),
+    }
+}
+
+/// The original's and the printed page's targets as compared: at 72 dpi, or at [`strip_grain`]'s
+/// resolution for a job of GDI strips at `strips` dpi.
+fn read_at(
+    strips: Option<u32>,
+    original: pdf_render::TargetSpec,
+    printed: pdf_render::TargetSpec,
+) -> (pdf_render::TargetSpec, pdf_render::TargetSpec) {
+    let Some(dpi) = strips else {
+        return (original, printed);
+    };
+    let grain = strip_grain(dpi);
+    println!(
+        "read at {:.3} dpi, where each strip of {STRIP_ROWS} rows at {dpi} dpi is a whole number of pixels",
+        grain.dpi()
+    );
+    (grain.target(original), grain.target(printed))
+}
+
+/// The resolution at which a strip of [`STRIP_ROWS`] rows at `dpi` is a whole number of pixels,
+/// the smallest such at or above 72 dpi, as the fraction `dots / 72` of 72 dpi's pixels: `n`
+/// pixels a strip at `dpi * n / STRIP_ROWS` dpi, with `n` the least whole number not below
+/// `72 * STRIP_ROWS / dpi`. The strips start at the sheet's top row, so every boundary between two
+/// then falls on a pixel boundary (ADR 5085); at 600 dpi it is 8 pixels a strip at 75 dpi.
+struct Grain {
+    /// The numerator over [`Self::per`].
+    dots: u64,
+    /// The denominator: 72 times [`STRIP_ROWS`].
+    per: u64,
+}
+
+fn strip_grain(dpi: u32) -> Grain {
+    let rows = u64::from(STRIP_ROWS);
+    // A resolution under 2^32 times at most 72 * 64 pixels, far inside u64.
+    let per = rows.saturating_mul(72);
+    let pixels = per.div_ceil(u64::from(dpi)).max(1);
+    Grain {
+        dots: u64::from(dpi).saturating_mul(pixels),
+        per,
+    }
+}
+
+impl Grain {
+    /// The resolution in dots an inch, for the report.
+    fn dpi(&self) -> f64 {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a resolution times a strip's rows, far below 2^52"
+        )]
+        let dpi = 72.0 * self.dots as f64 / self.per as f64;
+        dpi
+    }
+
+    /// `target` drawn at this grain: the page's transform followed by the scale, and the
+    /// raster's size the page's at that scale in whole pixels, rounded up so that no row is cut.
+    fn target(&self, target: pdf_render::TargetSpec) -> pdf_render::TargetSpec {
+        let grow = |pixels: u32| -> u32 {
+            u32::try_from(
+                u64::from(pixels)
+                    .saturating_mul(self.dots)
+                    .div_ceil(self.per),
+            )
+            .expect("a page at 72 dpi times a scale of a few fits u32")
+        };
+        #[expect(
+            clippy::cast_precision_loss,
+            clippy::cast_possible_truncation,
+            reason = "a scale between 1 and a few, which f32 holds to far finer than a pixel"
+        )]
+        let scale = (self.dots as f64 / self.per as f64) as f32;
+        pdf_render::TargetSpec {
+            width: grow(target.width),
+            height: grow(target.height),
+            transform: target
+                .transform
+                .then(pdf_render::Transform::scale(scale, scale)),
+        }
+    }
 }
 
 /// A failure where `printed` inks under [`INK_KEPT`] of the pixels `original` inks.

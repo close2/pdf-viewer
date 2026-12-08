@@ -715,13 +715,17 @@ jobs:
       # (`--raster --route gdi`) through the confined decoder (A1129), which it finds one
       # directory above `examples/`. Without it the strips are refused and the page reads blank.
       - name: Build quorra-print and the check
+        id: build
         run: cargo build --release -p pdf-sandbox --bin pdf-sandbox-worker -p print-windows --bin quorra-print --example print_fixtures --example printed_check --example printed_sheet --example glyph_run_probe --example tiled_run_probe --example printed_colour --example printed_rules
 
       # The library a C program links: `viewer_ffi.dll` and its import library.
       - name: Build the C ABI's library
+        id: build-c
+        if: ${{ !cancelled() }}
         run: cargo build --release -p viewer-ffi
 
       - name: Print the fixtures to PDF and read them back
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -731,6 +735,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'the fixtures were not written' }
           $driver = Get-PrinterDriver | Where-Object { $_.Name -like 'Microsoft Print To PDF' }
           if (-not $driver) { throw 'the runner has no Microsoft Print To PDF driver' }
+          # Each check below records its failure here and the step goes on, so that one run reports
+          # every check in it; the step then fails naming each (ADRs 4725 and 5086). A failure that
+          # leaves a later command of the same document nothing to read skips that document's rest.
+          $failed = @()
+          function Fail([string] $why) { $script:failed += $why; Write-Output "FAILED: $why" }
           # Every document is printed and checked, and the step fails at the end naming each that
           # failed, so one run answers for all sixteen (ADR 4725). `stated-constructions` is the
           # line of width 0 (ADR 4893), mixed mitres (ADR 4894) and a non-isolated group (ADR 4895),
@@ -755,7 +764,6 @@ jobs:
           # glyph's stroke is its path beside the same trace run (ADR 5061), and its printed text
           # must hold the line.
           $lines = @{ 'pattern-text' = 'Under its own profile'; 'tiling-text' = 'Under a tiled brush'; 'stroked-text' = 'Drawn only as outlines' }
-          $failed = @()
           foreach ($name in @('filled-form', 'vector-page', 'type3-text', 'triangle-mesh', 'patch-mesh', 'gouraud-triangle', 'iccbased-colour', 'devicecmyk-intent', 'defaultcmyk-colour', 'type3-iccbased', 'pattern-text', 'tiling-text', 'tiling-fill', 'stroked-text', 'rendering-rules', 'soft-masks', 'stated-constructions')) {
             $out = Join-Path $work "$name.printed.pdf"
             $printer = "Quorra print check $name"
@@ -778,12 +786,12 @@ jobs:
             # The package itself, beside the PDF the driver makes of it, for the artifact below.
             & "$bin/quorra-print.exe" --paper Letter @native --dry-run (Join-Path $work "$name.xps") (Join-Path $work "$name.pdf") | Out-Null
             & "$bin/quorra-print.exe" --printer $printer --paper Letter @native (Join-Path $work "$name.pdf")
-            if ($LASTEXITCODE -ne 0) { throw "quorra-print exited $LASTEXITCODE for $name" }
+            if ($LASTEXITCODE -ne 0) { Fail "quorra-print exited $LASTEXITCODE for $name"; continue }
             $waited = 0
             while (-not ((Test-Path $out) -and (Get-Item $out).Length -gt 0) -and $waited -lt 120) {
               Start-Sleep -Seconds 2; $waited += 2
             }
-            if (-not (Test-Path $out)) { throw "no PDF was printed for $name in $waited s" }
+            if (-not (Test-Path $out)) { Fail "no PDF was printed for $name in $waited s"; continue }
             # The driver may still be writing; a size that holds for two seconds is a finished file.
             do { $size = (Get-Item $out).Length; Start-Sleep -Seconds 2 } while ($size -ne (Get-Item $out).Length)
             $line = @()
@@ -800,14 +808,13 @@ jobs:
               if ($LASTEXITCODE -ne 0) { $failed += "$name (its marks)"; Write-Output "the marks the standard paints did not print for $name" }
             }
           }
-          if ($failed.Count -gt 0) { throw "check 3's Windows half failed for $($failed -join ', ')" }
           & "$bin/quorra-print.exe" --printer 'Quorra print check vector-page' (Join-Path $work 'unprintable-stamp.pdf')
-          if ($LASTEXITCODE -ne 5) { throw "a silent job with a loss exited $LASTEXITCODE, not 5" }
+          if ($LASTEXITCODE -ne 5) { Fail "a silent job with a loss exited $LASTEXITCODE, not 5" }
           # The Multiply overlap is a region only the oracle draws, which `--no-fallback` refuses
           # with status 5 before anything is spooled, naming the region (ADR 4710).
           $said = (& "$bin/quorra-print.exe" --printer 'Quorra print check vector-page' --no-fallback (Join-Path $work 'multiplied.pdf')) -join "`n"
-          if ($LASTEXITCODE -ne 5) { throw "--no-fallback over a fallback region exited $LASTEXITCODE, not 5" }
-          if ($said -notmatch 'refused: fallback:') { throw "--no-fallback did not name the region: $said" }
+          if ($LASTEXITCODE -ne 5) { Fail "--no-fallback over a fallback region exited $LASTEXITCODE, not 5" }
+          if ($said -notmatch 'refused: fallback:') { Fail "--no-fallback did not name the region: $said" }
           # Placement and paper (ADRs 4869 and 4870). `--paper=auto` puts the Letter form on paper
           # of its own size, asked for in its page's own PrintTicket under JobInputBin AutoSelect,
           # so the printed page is the original's and `printed_check` reads it whole. `--n-up 2`
@@ -824,20 +831,20 @@ jobs:
             $document = if ($run.name -eq 'two-up') { 'two-sizes.pdf' } else { 'filled-form.pdf' }
             & "$bin/quorra-print.exe" @options --dry-run (Join-Path $work "$($run.name).xps") (Join-Path $work $document) | Out-Null
             & "$bin/quorra-print.exe" --printer $printer @options (Join-Path $work $document)
-            if ($LASTEXITCODE -ne 0) { throw "quorra-print exited $LASTEXITCODE for $($run.name)" }
+            if ($LASTEXITCODE -ne 0) { Fail "quorra-print exited $LASTEXITCODE for $($run.name)"; continue }
             $waited = 0
             while (-not ((Test-Path $out) -and (Get-Item $out).Length -gt 0) -and $waited -lt 120) {
               Start-Sleep -Seconds 2; $waited += 2
             }
-            if (-not (Test-Path $out)) { throw "no PDF was printed for $($run.name) in $waited s" }
+            if (-not (Test-Path $out)) { Fail "no PDF was printed for $($run.name) in $waited s"; continue }
             do { $size = (Get-Item $out).Length; Start-Sleep -Seconds 2 } while ($size -ne (Get-Item $out).Length)
             if ($run.name -eq 'paper-auto') {
               & "$bin/examples/printed_check.exe" (Join-Path $work 'filled-form.pdf') $out
-              if ($LASTEXITCODE -ne 0) { throw "--paper=auto did not print the form as it is" }
+              if ($LASTEXITCODE -ne 0) { Fail "--paper=auto did not print the form as it is" }
             }
             if ($run.name -eq 'two-up') {
               & "$bin/examples/printed_sheet.exe" (Join-Path $work 'two-sizes.pdf') $out Letter 2 fit
-              if ($LASTEXITCODE -ne 0) { throw "--n-up 2 did not put each page in its cell at its scale" }
+              if ($LASTEXITCODE -ne 0) { Fail "--n-up 2 did not put each page in its cell at its scale" }
             }
           }
           # A tray of the queue's own (ADR 4949) is read from its PrintCapabilities, even for a dry
@@ -846,8 +853,8 @@ jobs:
           $said = (& "$bin/quorra-print.exe" --printer 'Quorra print check two-up' --tray 'No such tray' --dry-run (Join-Path $work 'tray.xps') (Join-Path $work 'filled-form.pdf')) -join "`n"
           $trayStatus = $LASTEXITCODE
           Write-Output $said
-          if ($trayStatus -ne 2) { throw "--tray with a name the queue does not offer exited $trayStatus, not 2" }
-          if ($said -notmatch 'offers no tray named "No such tray"') { throw "the refusal did not name the trays offered: $said" }
+          if ($trayStatus -ne 2) { Fail "--tray with a name the queue does not offer exited $trayStatus, not 2" }
+          if ($said -notmatch 'offers no tray named "No such tray"') { Fail "the refusal did not name the trays offered: $said" }
           # `--raster --route gdi` (ADR 5054): each page the oracle's raster in strips through GDI's
           # `StretchDIBits`, PNG where the driver answers `CHECKPNGFORMAT`; the report's route line
           # says which this runner's "Microsoft Print To PDF" took, and whether its driver takes XPS
@@ -860,18 +867,23 @@ jobs:
             $said = (& "$bin/quorra-print.exe" --printer $printer --paper Letter --raster --route gdi (Join-Path $work "$name.pdf")) -join "`n"
             $gdiStatus = $LASTEXITCODE
             Write-Output $said
-            if ($gdiStatus -ne 0) { throw "--raster --route gdi exited $gdiStatus for $name" }
+            if ($gdiStatus -ne 0) { Fail "--raster --route gdi exited $gdiStatus for $name"; continue }
+            # The job's resolution, from its report: `printed_check --strips` reads both pages where
+            # each strip the job sent is whole pixels (ADR 5085).
+            if ($said -notmatch 'resolution: (\d+) dpi') { Fail "the GDI job's report states no resolution for $name"; continue }
+            $dpi = $Matches[1]
             $waited = 0
             while (-not (Test-Path $out) -and $waited -lt 60) { Start-Sleep -Seconds 2; $waited += 2 }
-            if (-not (Test-Path $out)) { throw "no PDF was printed through GDI for $name in $waited s" }
+            if (-not (Test-Path $out)) { Fail "no PDF was printed through GDI for $name in $waited s"; continue }
             do { $size = (Get-Item $out).Length; Start-Sleep -Seconds 2 } while ($size -ne (Get-Item $out).Length)
-            & "$bin/examples/printed_check.exe" --raster (Join-Path $work "$name.pdf") $out
-            if ($LASTEXITCODE -ne 0) { throw "check 3's Windows half failed for $name through GDI" }
+            & "$bin/examples/printed_check.exe" --strips $dpi (Join-Path $work "$name.pdf") $out
+            if ($LASTEXITCODE -ne 0) { Fail "check 3's Windows half failed for $name through GDI" }
           }
           # A later phase's option says so rather than doing something else (ADR 4527). `--choose`
           # is built now and would open the system's dialog on this runner, so `--route=ipp` stands in.
           & "$bin/quorra-print.exe" --route=ipp (Join-Path $work 'filled-form.pdf')
-          if ($LASTEXITCODE -ne 9) { throw "--route=ipp exited $LASTEXITCODE, not 9" }
+          if ($LASTEXITCODE -ne 9) { Fail "--route=ipp exited $LASTEXITCODE, not 9" }
+          if ($failed.Count -gt 0) { throw "this step's checks failed: $($failed -join '; ')" }
           # The runner ends a PowerShell step with the last native command's status, and the last one
           # here is meant to fail; every expectation above has been met, so the step has passed.
           exit 0
@@ -883,7 +895,10 @@ jobs:
       # run's package is the in-process one's byte for byte, its report names the job object, and
       # its printed PDF holds check 3's similarity. The probe's verdict is read last, so the print
       # runs whatever it found.
+      # Each check step after the builds runs whatever an earlier check step said, and still fails
+      # the job by itself: a failure in one says nothing about the others (ADR 5086).
       - name: Confine the print worker and print through it
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -891,18 +906,23 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'the probe was not built' }
           $bin = 'target/release'
           $work = Join-Path $env:RUNNER_TEMP 'print-check'
+          # Each check records its failure and the step goes on to the next, failing at the end
+          # naming each (ADR 5086); the print is read whatever the dry runs said.
+          $failed = @()
+          function Fail([string] $why) { $script:failed += $why; Write-Output "FAILED: $why" }
           & "$bin/examples/confinement_probe.exe"
           $probeStatus = $LASTEXITCODE
           $document = Join-Path $work 'vector-page.pdf'
           $here = Join-Path $work 'confined-here.xps'
           $there = Join-Path $work 'confined-there.xps'
           & "$bin/quorra-print.exe" --paper Letter --dry-run $here $document | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "the in-process dry run exited $LASTEXITCODE" }
+          $hereStatus = $LASTEXITCODE
+          if ($hereStatus -ne 0) { Fail "the in-process dry run exited $hereStatus" }
           $said = (& "$bin/quorra-print.exe" --confined --paper Letter --dry-run $there $document) -join "`n"
           $dryStatus = $LASTEXITCODE
           Write-Output $said
-          if ($dryStatus -ne 0) { throw "the confined dry run exited $dryStatus" }
-          if ((Get-FileHash $here).Hash -ne (Get-FileHash $there).Hash) { throw "the worker's package is not the process's" }
+          if ($dryStatus -ne 0) { Fail "the confined dry run exited $dryStatus" }
+          elseif ($hereStatus -eq 0 -and (Get-FileHash $here).Hash -ne (Get-FileHash $there).Hash) { Fail "the worker's package is not the process's" }
           $driver = Get-PrinterDriver | Where-Object { $_.Name -like 'Microsoft Print To PDF' }
           $out = Join-Path $work 'vector-page.confined.printed.pdf'
           $printer = 'Quorra print check confined'
@@ -911,15 +931,20 @@ jobs:
           $said = (& "$bin/quorra-print.exe" --confined --printer $printer --paper Letter $document) -join "`n"
           $printStatus = $LASTEXITCODE
           Write-Output $said
-          if ($printStatus -ne 0) { throw "the confined print exited $printStatus" }
-          if ($said -notmatch 'a job object holds its committed memory') { throw 'the report does not name the job object' }
-          $waited = 0
-          while (-not (Test-Path $out) -and $waited -lt 60) { Start-Sleep -Seconds 2; $waited += 2 }
-          if (-not (Test-Path $out)) { throw "no PDF was printed through the confined worker in $waited s" }
-          do { $size = (Get-Item $out).Length; Start-Sleep -Seconds 2 } while ($size -ne (Get-Item $out).Length)
-          & "$bin/examples/printed_check.exe" $document $out
-          if ($LASTEXITCODE -ne 0) { throw "check 3's Windows half failed for the confined job" }
-          if ($probeStatus -ne 0) { throw "a layer did not hold: confinement_probe exited $probeStatus" }
+          if ($said -notmatch 'a job object holds its committed memory') { Fail 'the report does not name the job object' }
+          if ($printStatus -ne 0) { Fail "the confined print exited $printStatus" }
+          else {
+            $waited = 0
+            while (-not (Test-Path $out) -and $waited -lt 60) { Start-Sleep -Seconds 2; $waited += 2 }
+            if (-not (Test-Path $out)) { Fail "no PDF was printed through the confined worker in $waited s" }
+            else {
+              do { $size = (Get-Item $out).Length; Start-Sleep -Seconds 2 } while ($size -ne (Get-Item $out).Length)
+              & "$bin/examples/printed_check.exe" $document $out
+              if ($LASTEXITCODE -ne 0) { Fail "check 3's Windows half failed for the confined job" }
+            }
+          }
+          if ($probeStatus -ne 0) { Fail "a layer did not hold: confinement_probe exited $probeStatus" }
+          if ($failed.Count -gt 0) { throw "this step's checks failed: $($failed -join '; ')" }
 
       # ADR 4745's probe: the ICCBased page printed with its line's glyph run in `ContextColor`, the
       # markup ADR 4725 keeps back, through an example the release binary does not carry. It
@@ -1000,6 +1025,7 @@ jobs:
       # for the job, and `printed_check` reads that print back. No copy count is set, so the
       # fixture's `/NumCopies 2` is said and one copy printed (ADR 4546).
       - name: Print a job from C and read it back
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.build-c.outcome == 'success' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
