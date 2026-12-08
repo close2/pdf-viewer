@@ -479,22 +479,24 @@ pub(crate) fn repaired_loca_extent(data: &[u8]) -> Option<Vec<u8>> {
     Some(repaired)
 }
 
-/// Applies the three sfnt repairs to a font program, returning the bytes to load.
+/// Applies the four sfnt repairs to a font program, returning the bytes to load.
 ///
 /// They are `repaired_loca_extent` — a `loca` record shorter than the table it names —
-/// `repaired_loca_format` — a byte-swapped `indexToLocFormat` — and `repaired_loca_order`
-/// — a `loca` whose offsets do not ascend — and they compose in that order because each reads
-/// what the one before it corrects: the format repair measures the record's length, and the
+/// `repaired_loca_format` — a byte-swapped `indexToLocFormat` — `repaired_loca_order`
+/// — a `loca` whose offsets do not ascend — and `repaired_cmap_order` — a format 4 `cmap`
+/// subtable whose segments are out of order. The first three compose in that order because each
+/// reads what the one before it corrects: the format repair measures the record's length, and the
 /// order repair refuses a record too short to hold its entries. The format is asked once before
 /// the extent as well, because the extent repair reads the stated width: a `head` naming the
-/// wrong one of 0 and 1 over a whole `loca` is a format to correct, not a record to lengthen. Returns the input unchanged where none applies,
-/// which is every well-formed font.
+/// wrong one of 0 and 1 over a whole `loca` is a format to correct, not a record to lengthen.
+/// The `cmap` repair reads no table the others write. Returns the input unchanged where none
+/// applies, which is every well-formed font.
 ///
 /// # Why this is public when `LoadedFont::load` is the only caller in the tree
 ///
 /// **A font program is untrusted input and this is a parser over it**, which `CLAUDE.md`
-/// principle 3 says gets fuzzed from its first commit. All three repairs walk a table
-/// directory, a `loca` and a `glyf` taken from bytes a document supplied, and all three
+/// principle 3 says gets fuzzed from its first commit. All four repairs walk a table
+/// directory and a table taken from bytes a document supplied, and all four
 /// *rewrite* an sfnt — so the door they need is one a fuzz target can knock on, and
 /// `fuzz/fuzz_targets/sfnt.rs` is what knocks. The alternative, fuzzing through
 /// `LoadedFont::load`, would need a whole `Document` around every input and would spend nearly
@@ -539,6 +541,13 @@ pub(crate) fn repaired_font_program_noting(
             Cow::Owned(ordered)
         }
         None => formatted,
+    };
+    let repaired = match repaired_cmap_order(&repaired) {
+        Some(ordered) => {
+            made.push(&repair::SFNT_CMAP_ORDER);
+            Cow::Owned(ordered)
+        }
+        None => repaired,
     };
     (repaired, made)
 }
@@ -693,6 +702,186 @@ pub(crate) fn repaired_loca_order(data: &[u8]) -> Option<Vec<u8>> {
     let slot = repaired.get_mut(head.checked_add(50)?..head.checked_add(52)?)?;
     slot.copy_from_slice(&1u16.to_be_bytes());
     Some(repaired)
+}
+
+/// Puts the segments of every format 4 `cmap` subtable whose segments are out of order into
+/// order, returning the corrected bytes.
+///
+/// # Why a reader that searches finds nothing
+///
+/// ISO 32000-2 §9.9 Table 124 sends a `/FontFile2` to the TrueType Reference Manual, and that
+/// manual's format 4 subtable lists its segments sorted by increasing `endCode`, so that a code
+/// is found by searching them. `read-fonts` searches them. `androidpdfviewer-12-0.pdf` embeds
+/// eleven `TrueType` subsets written by one producer, every format 4 subtable in them is out of
+/// that order, and its `TrebuchetMS,BoldItalic` lists
+///
+/// ```text
+/// 0001-0040  0041-0049  004A-0060  0061-0069  006A-00FF  0000-0000  FFFF-FFFF
+/// ```
+///
+/// with the `0000` segment after the `00FF` one. A search for `l` (0x6C) steps past `0069`, lands
+/// on `0000`, steps past it and ends at `FFFF`: every code from `j` up reaches **no glyph**, and
+/// the page drew `How to Rea Make a Living` where the file says `Really`, with nothing reported —
+/// a font that maps some codes is a font that loaded.
+///
+/// # Why it is a derivation and not a guess
+///
+/// **A segment is self-describing**: its `startCode`, `endCode`, `idDelta` and `idRangeOffset`
+/// say which codes it covers and which glyph each reaches, whatever its place in the list — the
+/// order is the search's, and it states no mapping. So where the segments do not overlap, every
+/// code the subtable covers is covered by exactly one of them in any order, and putting them in
+/// order changes no statement the font makes; the same shape as [`repaired_loca_order`], one
+/// table over. Moving a segment moves the `idRangeOffset` word its offset is measured from, so a
+/// segment that moves by `n` places has its non-zero offset changed by `2n` and reaches the same
+/// `glyphIdArray` entry it reached before.
+///
+/// Returns `None` where every format 4 subtable is already in order — which is every well-formed
+/// font, at one pass over each `endCode` array — and where a segment states a `startCode` above
+/// its `endCode`, where two segments overlap, or where an array runs out of its subtable: there
+/// the order *is* a choice between two statements, and `skrifa`'s own answer stands.
+pub(crate) fn repaired_cmap_order(data: &[u8]) -> Option<Vec<u8>> {
+    let tables = sfnt_tables(data)?;
+    let (cmap_at, cmap_length) = *tables.get(b"cmap".as_slice())?;
+    let mut cmap = data
+        .get(cmap_at..cmap_at.checked_add(cmap_length)?)?
+        .to_vec();
+    let records = usize::from(be16(&cmap, 2)?);
+    let mut subtables: Vec<usize> = Vec::with_capacity(records);
+    for index in 0..records {
+        let record = 4usize.checked_add(index.checked_mul(8)?)?;
+        // not a repair: a width conversion that declines where the value does not fit; nothing
+        // is substituted.
+        let at = usize::try_from(be32(&cmap, record.checked_add(4)?)?).ok()?;
+        // Two records may name one subtable, and it is ordered once.
+        if !subtables.contains(&at) {
+            subtables.push(at);
+        }
+    }
+    let mut changed = false;
+    for at in subtables {
+        if be16(&cmap, at) != Some(4) {
+            continue;
+        }
+        let ordered = match ordered_segments(&cmap, at) {
+            SegmentOrder::Stated => continue,
+            SegmentOrder::Ambiguous => return None,
+            SegmentOrder::Reordered(ordered) => ordered,
+        };
+        cmap.get_mut(at..at.checked_add(ordered.len())?)?
+            .copy_from_slice(&ordered);
+        changed = true;
+    }
+    if !changed {
+        return None;
+    }
+    rewritten_sfnt(data, &tables, &[(b"cmap", cmap)])
+}
+
+/// The arrays of the format 4 subtable at `at` in `cmap`, rewritten with its segments in order.
+///
+/// What [`ordered_segments`] found a format 4 subtable's segment order to be.
+enum SegmentOrder {
+    /// In order, or unreadable: the subtable is read as it stands.
+    Stated,
+    /// Out of order where putting it in order would choose between two statements (see
+    /// [`repaired_cmap_order`]).
+    Ambiguous,
+    /// Out of order and put in order: the subtable from its first byte to the end of its
+    /// `idRangeOffset` array, the same length as the bytes it replaces.
+    Reordered(Vec<u8>),
+}
+
+/// The arrays of the format 4 subtable at `at` in `cmap`, with its segments in order where they
+/// were not.
+fn ordered_segments(cmap: &[u8], at: usize) -> SegmentOrder {
+    // not a repair: a subtable whose arrays cannot be read is left as the font states it, and
+    // `skrifa`'s own reading of it stands; nothing is substituted.
+    ordered_segments_read(cmap, at).unwrap_or(SegmentOrder::Stated)
+}
+
+/// [`ordered_segments`], `None` where the subtable's bytes cannot be read.
+fn ordered_segments_read(cmap: &[u8], at: usize) -> Option<SegmentOrder> {
+    /// One segment of a format 4 subtable, as its four arrays state it.
+    struct Segment {
+        end: u16,
+        start: u16,
+        delta: u16,
+        range_offset: u16,
+    }
+
+    let length = usize::from(be16(cmap, at.checked_add(2)?)?);
+    let doubled = usize::from(be16(cmap, at.checked_add(6)?)?);
+    let count = doubled / 2;
+    let ends = at.checked_add(14)?;
+    // `reservedPad` sits between `endCode` and `startCode`.
+    let starts = ends.checked_add(doubled)?.checked_add(2)?;
+    let deltas = starts.checked_add(doubled)?;
+    let range_offsets = deltas.checked_add(doubled)?;
+    let arrays_end = range_offsets.checked_add(doubled)?;
+    let read = |array: usize, index: usize| be16(cmap, array.checked_add(index.checked_mul(2)?)?);
+    let stated: Vec<u16> = (0..count)
+        .map(|index| read(ends, index))
+        .collect::<Option<_>>()?;
+    if stated.windows(2).all(|pair| pair[0] < pair[1]) {
+        return Some(SegmentOrder::Stated);
+    }
+    if arrays_end > at.checked_add(length)? || arrays_end > cmap.len() {
+        return Some(SegmentOrder::Ambiguous);
+    }
+    let mut segments: Vec<(usize, Segment)> = Vec::with_capacity(count);
+    for (index, end) in stated.into_iter().enumerate() {
+        segments.push((
+            index,
+            Segment {
+                end,
+                start: read(starts, index)?,
+                delta: read(deltas, index)?,
+                range_offset: read(range_offsets, index)?,
+            },
+        ));
+    }
+    segments.sort_by_key(|(_, segment)| segment.end);
+    let disjoint = segments.iter().all(|(_, s)| s.start <= s.end)
+        && segments
+            .windows(2)
+            .all(|pair| pair[0].1.end < pair[1].1.start);
+    if !disjoint {
+        return Some(SegmentOrder::Ambiguous);
+    }
+
+    let mut out = cmap.get(at..arrays_end)?.to_vec();
+    let mut write = |array: usize, index: usize, value: u16| -> Option<()> {
+        let place = array.checked_sub(at)?.checked_add(index.checked_mul(2)?)?;
+        out.get_mut(place..place.checked_add(2)?)?
+            .copy_from_slice(&value.to_be_bytes());
+        Some(())
+    };
+    for (place, (was, segment)) in segments.iter().enumerate() {
+        // An `idRangeOffset` is measured from its own word, so the segment that moves from `was`
+        // to `place` keeps reaching the same `glyphIdArray` entry only if its offset grows by the
+        // two bytes a place it moved forward. Zero means "no array" and is kept as it stands; an
+        // offset that would become zero, negative or too wide is no statement this can carry, and
+        // declines the subtable.
+        let range_offset = if segment.range_offset == 0 {
+            0
+        } else {
+            // not a repair: index arithmetic in a width that holds it, declining on overflow;
+            // nothing is substituted.
+            let moved = i64::try_from(*was)
+                .ok()?
+                .checked_sub(i64::try_from(place).ok()?)?;
+            let shifted = i64::from(segment.range_offset).checked_add(moved.checked_mul(2)?)?;
+            match u16::try_from(shifted) {
+                Ok(0) | Err(_) => return Some(SegmentOrder::Ambiguous),
+                Ok(value) => value,
+            }
+        };
+        write(ends, place, segment.end)?;
+        write(starts, place, segment.start)?;
+        write(deltas, place, segment.delta)?;
+        write(range_offsets, place, range_offset)?;
+    }
+    Some(SegmentOrder::Reordered(out))
 }
 
 /// The length of one `glyf` entry, read from the entry itself.

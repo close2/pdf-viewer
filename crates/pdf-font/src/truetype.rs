@@ -549,8 +549,8 @@ pub(crate) mod truetype_encoding_tests {
     };
     use crate::fixture::font_dictionary;
     use crate::sfnt::{
-        be32, glyph_length, repaired_loca_extent, repaired_loca_format, repaired_loca_order,
-        sfnt_tables,
+        be32, glyph_length, repaired_cmap_order, repaired_loca_extent, repaired_loca_format,
+        repaired_loca_order, sfnt_tables,
     };
     use skrifa::{FontRef, MetadataProvider};
 
@@ -693,6 +693,129 @@ pub(crate) mod truetype_encoding_tests {
             let at = glyf_at + index * 10 + 3;
             assert_eq!(repaired[at], mark, "glyph {index} keeps its own bytes");
         }
+    }
+
+    /// One segment of a format 4 subtable: its codes, its `idDelta`, and the `glyphIdArray`
+    /// entries it indexes, or none where it maps by the delta alone.
+    type Segment<'a> = (u16, u16, i16, Option<&'a [u16]>);
+
+    /// A `cmap` holding one (3, 1) format 4 subtable whose segments are in the order given.
+    ///
+    /// Written as the TrueType Reference Manual lays the format out — four parallel arrays and a
+    /// `reservedPad`, then `glyphIdArray` — with each non-zero `idRangeOffset` measured from its
+    /// own word, so a fixture whose segments are out of order states exactly the mapping the
+    /// same segments state in order.
+    fn format_4(segments: &[Segment<'_>]) -> Vec<u8> {
+        let count = segments.len();
+        let mut array: Vec<u16> = Vec::new();
+        let mut offsets = Vec::new();
+        for (index, (_, _, _, glyphs)) in segments.iter().enumerate() {
+            offsets.push(glyphs.map_or(0, |_| {
+                // From this segment's `idRangeOffset` word to the end of the array, then into
+                // `glyphIdArray`.
+                let words = count.saturating_sub(index).saturating_add(array.len());
+                u16::try_from(words.saturating_mul(2)).expect("small")
+            }));
+            if let Some(glyphs) = glyphs {
+                array.extend_from_slice(glyphs);
+            }
+        }
+        let doubled = u16::try_from(count.saturating_mul(2)).expect("few segments");
+        let length = 16_usize
+            .saturating_add(count.saturating_mul(8))
+            .saturating_add(array.len().saturating_mul(2));
+        let length = u16::try_from(length).expect("small");
+        let mut subtable = Vec::new();
+        for word in [4, length, 0, doubled, 0, 0, 0] {
+            subtable.extend_from_slice(&word.to_be_bytes());
+        }
+        let words = |pick: fn(&Segment<'_>) -> u16| -> Vec<u8> {
+            segments
+                .iter()
+                .flat_map(|s| pick(s).to_be_bytes())
+                .collect()
+        };
+        subtable.extend(words(|s| s.1));
+        subtable.extend_from_slice(&0_u16.to_be_bytes());
+        subtable.extend(words(|s| s.0));
+        subtable.extend(words(|s| s.2.cast_unsigned()));
+        for offset in offsets {
+            subtable.extend_from_slice(&offset.to_be_bytes());
+        }
+        for glyph in array {
+            subtable.extend_from_slice(&glyph.to_be_bytes());
+        }
+
+        let mut table = Vec::new();
+        for word in [0_u16, 1, 3, 1] {
+            table.extend_from_slice(&word.to_be_bytes());
+        }
+        table.extend_from_slice(&12_u32.to_be_bytes());
+        table.extend_from_slice(&subtable);
+        table
+    }
+
+    /// A format 4 subtable whose segments are out of order is read with them in order.
+    ///
+    /// `androidpdfviewer-12-0.pdf`'s shape: a `0000` segment written after the one ending at
+    /// `00FF`. The expected glyphs are what each segment states — `A` (0x41) by its delta to
+    /// 0x41 − 59 = 6, `l` (0x6C) through `glyphIdArray`'s third entry, 35, and code 0 by its
+    /// delta to 0 — and before the repair the search misses `l`, which is the defect asserted
+    /// rather than assumed.
+    #[test]
+    fn a_cmap_whose_segments_are_out_of_order_is_read_in_order() {
+        let tail: [u16; 4] = [33, 34, 35, 36];
+        let data = sfnt(&[(
+            *b"cmap",
+            format_4(&[
+                (0x41, 0x49, -59, None),
+                (0x6A, 0x6D, 0, Some(&tail)),
+                (0x00, 0x00, 0, None),
+                (0xFFFF, 0xFFFF, 1, None),
+            ]),
+        )]);
+        let unicode = |bytes: &[u8], code: u32| {
+            let font = FontRef::new(bytes).expect("readable");
+            Subtables::read(&font)
+                .unicode
+                .and_then(|subtable| subtable.map_codepoint(code))
+                .map(skrifa::GlyphId::to_u32)
+        };
+        assert_eq!(
+            unicode(&data, 0x6C),
+            None,
+            "the search misses it as written"
+        );
+
+        let repaired = repaired_cmap_order(&data).expect("the segments are out of order");
+        assert_eq!(unicode(&repaired, 0x41), Some(6));
+        assert_eq!(unicode(&repaired, 0x6C), Some(35));
+        assert_eq!(unicode(&repaired, 0x6A), Some(33));
+        assert_eq!(unicode(&repaired, 0x00), Some(0));
+        assert_eq!(unicode(&repaired, 0x6E), None, "no segment states 0x6E");
+        assert_eq!(repaired_cmap_order(&repaired), None, "once is enough");
+        let made: Vec<&str> = crate::sfnt::repaired_font_program_noting(&data)
+            .1
+            .iter()
+            .map(|class| class.name)
+            .collect();
+        assert_eq!(made, [crate::repair::SFNT_CMAP_ORDER.name]);
+    }
+
+    /// Segments that overlap are two statements about one code, and their order is the only
+    /// thing that would choose between them — so they are left as written.
+    #[test]
+    fn a_cmap_whose_segments_overlap_is_left_as_written() {
+        let data = sfnt(&[(
+            *b"cmap",
+            format_4(&[
+                (0x41, 0x6D, 0, None),
+                (0x00, 0x00, 0, None),
+                (0x60, 0x70, 5, None),
+                (0xFFFF, 0xFFFF, 1, None),
+            ]),
+        )]);
+        assert_eq!(repaired_cmap_order(&data), None);
     }
 
     /// An empty glyph stays empty, even where the table around it is scrambled.

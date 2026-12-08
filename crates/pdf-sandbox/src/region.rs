@@ -38,14 +38,50 @@ use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
 
 use inherited_descriptors::shared_mapping::Reader;
 
-use rayon::iter::{IndexedParallelIterator as _, ParallelIterator as _};
-use rayon::slice::ParallelSliceMut as _;
 use rustix::fs::{MemfdFlags, SealFlags};
 
 use crate::SandboxError;
 
-/// The bytes one task of the parent's copy out of a region takes.
+/// The fewest bytes one thread of the parent's copy out of a region takes.
 const COPY_SLICE: usize = 1 << 20;
+
+/// Copies `destination.len()` bytes from the start of `view` into `destination`, or answers `false`
+/// where the mapping is shorter.
+///
+/// Spread over as many threads as rayon's pool has, in parts of at least [`COPY_SLICE`], because one
+/// thread is one core's memory bandwidth on an 80-megabyte raster (ADR 4502 measured the spread
+/// copy 8 ms faster on one).
+///
+/// **On scoped threads of its own, never on rayon's pool** (ADR 5110). This runs while the caller
+/// holds one of the sandbox's workers, and a thread blocked in a rayon join runs whatever job it
+/// steals — on a page of images that is another image's decode, which waits in `Sandbox::take` for
+/// a worker. With every worker held by a frame suspended beneath such a steal, none is ever handed
+/// back, and the page never finishes: a survey of `batch4`'s 7131 documents hung there with all four
+/// of rayon's threads parked in `Sandbox::take`. A scoped thread belongs to no pool and steals
+/// nothing.
+fn copied_out(view: &Reader, destination: &mut [u8]) -> bool {
+    let threads = rayon::current_num_threads().max(1);
+    let part = destination
+        .len()
+        .div_ceil(threads)
+        .max(COPY_SLICE)
+        .next_multiple_of(COPY_SLICE);
+    std::thread::scope(|scope| {
+        let mut parts = destination.chunks_mut(part).enumerate();
+        // The first part is copied on this thread, which would otherwise only wait.
+        let first = parts.next();
+        let spawned: Vec<_> = parts
+            .map(|(index, into)| {
+                scope.spawn(move || view.copy_out(index.saturating_mul(part), into))
+            })
+            .collect();
+        let here = first.is_none_or(|(_, into)| view.copy_out(0, into));
+        // A thread that panicked copied nothing it can vouch for.
+        spawned
+            .into_iter()
+            .fold(here, |all, thread| thread.join().unwrap_or(false) && all)
+    })
+}
 
 /// The largest region kept between requests, in bytes; a larger answer gets a region of its own,
 /// dropped once it is read.
@@ -196,13 +232,7 @@ impl Region {
             }
         };
         let view = self.view.insert(view);
-        // A mebibyte a task across the pool, as the worker wrote it (`protocol::encode_response_into`),
-        // so the copy is spread over the threads rather than taken on one (ADR 4502).
-        let copied = destination
-            .par_chunks_mut(COPY_SLICE)
-            .enumerate()
-            .all(|(index, into)| view.copy_out(index.saturating_mul(COPY_SLICE), into));
-        if !copied {
+        if !copied_out(view, &mut destination) {
             return Err(malformed(format!(
                 "{bulk} bytes could not be read from a mapping of {}",
                 view.len()
@@ -214,10 +244,78 @@ impl Region {
 
 #[cfg(test)]
 mod tests {
-    use super::{KEPT, Region, faulted};
+    use super::{COPY_SLICE, KEPT, Region, copied_out, faulted};
     use crate::SandboxError;
-    use inherited_descriptors::shared_mapping::Writer;
-    use std::os::fd::AsRawFd as _;
+    use inherited_descriptors::shared_mapping::{Reader, Writer};
+    use std::cell::Cell;
+    use std::os::fd::{AsFd as _, AsRawFd as _};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    /// The copy out of a region runs no job of rayon's pool on the thread that holds the worker
+    /// (ADR 5110).
+    ///
+    /// The deadlock needs a thread that holds one of the sandbox's workers to run, inside its
+    /// copy, a job that asks for another; this asserts that the first half cannot happen. A thread
+    /// outside a two-thread pool keeps the pool's queue fed with jobs that each note whether the
+    /// thread running them is inside a copy, as a page's other images arrive while one is copied.
+    /// A copy spread on the pool splits in two, the other thread takes one half, and the copying
+    /// thread, finished with its own, runs a queued job while it waits — a rayon join's whole
+    /// design. Repeated, so that the copying thread finishing first, about one copy in two, is all
+    /// but certain to happen.
+    #[test]
+    fn the_copy_out_of_a_region_runs_no_job_of_the_pool() {
+        thread_local! {
+            static COPYING: Cell<bool> = const { Cell::new(false) };
+        }
+        let length = COPY_SLICE.saturating_mul(2);
+        let region = Region::create(length).expect("a region");
+        let mut writer = Writer::map(region.descriptor().as_raw_fd(), length).expect("a mapping");
+        writer.region_mut(0, length).expect("inside").fill(7);
+        drop(writer);
+        let view = Reader::map_populated(region.object.as_fd(), length).expect("a view");
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .expect("a pool");
+        let ran_inside = Arc::new(AtomicBool::new(false));
+        let pending = Arc::new(AtomicUsize::new(0));
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    if pending.load(Ordering::Relaxed) >= 64 {
+                        std::thread::yield_now();
+                        continue;
+                    }
+                    pending.fetch_add(1, Ordering::Relaxed);
+                    let ran_inside = Arc::clone(&ran_inside);
+                    let pending = Arc::clone(&pending);
+                    pool.spawn(move || {
+                        if COPYING.with(Cell::get) {
+                            ran_inside.store(true, Ordering::Relaxed);
+                        }
+                        pending.fetch_sub(1, Ordering::Relaxed);
+                    });
+                }
+            });
+            pool.install(|| {
+                for _ in 0..256 {
+                    let mut destination = vec![0u8; length];
+                    COPYING.with(|copying| copying.set(true));
+                    let copied = copied_out(&view, &mut destination);
+                    COPYING.with(|copying| copying.set(false));
+                    assert!(copied && destination.iter().all(|byte| *byte == 7));
+                }
+            });
+            done.store(true, Ordering::Relaxed);
+        });
+        assert!(
+            !ran_inside.load(Ordering::Relaxed),
+            "a job of the pool ran inside a copy, which is where a decode waits for the worker \
+             its own thread holds"
+        );
+    }
 
     /// What a worker writes reaches the parent, and only as many bytes as it says it wrote.
     #[test]
