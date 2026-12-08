@@ -1,22 +1,22 @@
-//! `--confined` (RFC 0017 section 4.4's phase 4, ADR 5077): each document read in a worker, which
-//! is this same program started with [`WORKER_ARGUMENT`] — the broker's half and the worker's half
-//! of one job, so the job the worker runs is [`crate::run`], the one this program runs in-process.
+//! `--confined` (RFC 0017 section 4.4's phase 4, ADR 5077): each document read in a worker,
+//! `quorra-print-worker` beside this program ([`WORKER_PROGRAM`], ADR 5157) — the broker's half
+//! and the worker's half of one job, so the job the worker runs is [`crate::run::run`], the one
+//! this program runs in-process.
 //!
-//! The broker reads the file and the password, starts the worker in a job object, and answers its
-//! calls into Windows' print system with its own; the worker refuses itself win32k, reads the
-//! document from its standard input, and reports on its standard output. The dry run's file is
-//! written by the broker, from the package the worker sent: the worker opens no file.
+//! The broker reads the file and the password, starts the worker suspended with win32k refused,
+//! holds it in a job object before it runs, and answers its calls into Windows' print system with
+//! its own; the worker reads the document from its standard input and reports on its standard
+//! output. The dry run's file is written by the broker, from the package the worker sent: the
+//! worker opens no file.
 
 use std::process::Command;
 
 use print_windows::confined::{
-    Brokered, Confined, DOCUMENT_LIMIT, Finished, MEMORY_CEILING, Start, WORKER_ARGUMENT, Win32k,
-    finish,
+    APP_CONTAINER, Confined, DOCUMENT_LIMIT, MEMORY_CEILING, Start, WORKER_PROGRAM, Win32kAtStart,
 };
 use print_windows::job::Status;
 
-use crate::Ran;
-use crate::options;
+use crate::run::Ran;
 
 /// The confinement line where no worker was started to be confined.
 const NOT_STARTED: &str = "no worker was started, so nothing confines the document's reading";
@@ -41,18 +41,25 @@ pub(crate) fn run(
             ),
         ));
     }
-    let program = std::env::current_exe().map_err(|error| {
-        (
-            NOT_STARTED.to_owned(),
-            format!("this program's own path is not known: {error}"),
-        )
-    })?;
-    let worker = Confined::start(Command::new(program).arg(WORKER_ARGUMENT), MEMORY_CEILING)
-        .map_err(|error| (NOT_STARTED.to_owned(), error.to_string()))?;
+    let program = std::env::current_exe()
+        .map_err(|error| {
+            (
+                NOT_STARTED.to_owned(),
+                format!("this program's own path is not known: {error}"),
+            )
+        })?
+        .with_file_name(format!("{WORKER_PROGRAM}{}", std::env::consts::EXE_SUFFIX));
+    let worker = Confined::start(
+        &mut Command::new(program),
+        MEMORY_CEILING,
+        Win32kAtStart::Refused,
+        Some(APP_CONTAINER),
+    )
+    .map_err(|error| (NOT_STARTED.to_owned(), error.to_string()))?;
     let confinement = worker.installed().sentence();
     let start = Start {
         path: path.to_owned(),
-        name: crate::job_name(path),
+        name: crate::run::job_name(path),
         // The command line as given, but for the switch that made this process the broker: the
         // worker reads its options with the same parser, and opens none of the files it names.
         arguments: std::env::args()
@@ -80,57 +87,4 @@ pub(crate) fn run(
         report: finished.report,
         package: finished.package,
     })
-}
-
-/// The worker's half, and its process's exit status: win32k refused, the job read from the
-/// broker, run, and reported.
-pub(crate) fn worker() -> i32 {
-    // Before a byte of the document is read (ADR 5079).
-    let win32k = Win32k::lock_down();
-    let (system, start, document) = match Brokered::greet(
-        Box::new(std::io::stdin()),
-        Box::new(std::io::stdout()),
-        &win32k,
-    ) {
-        Ok(greeted) => greeted,
-        Err(error) => {
-            eprintln!("quorra-print worker: the job did not arrive: {error}");
-            return Status::Usage.code();
-        }
-    };
-    let finished = match options::parse(&start.arguments) {
-        Ok(options) => {
-            let password = start.password.map(viewer_core::Secret::from);
-            let ran = crate::run(
-                &start.path,
-                document,
-                &options,
-                password.as_ref(),
-                &start.confinement,
-                Box::new(system),
-            );
-            Finished {
-                lines: ran.lines,
-                status: ran.status.code(),
-                report: ran.report,
-                package: ran.package,
-            }
-        }
-        // The broker parsed the same command line before it started the worker.
-        Err(refusal) => Finished {
-            lines: vec![format!(
-                "the broker's command line does not read: {refusal:?}"
-            )],
-            status: Status::Usage.code(),
-            report: serde_json::Value::Null,
-            package: None,
-        },
-    };
-    match finish(&mut std::io::stdout(), &finished) {
-        Ok(()) => Status::Printed.code(),
-        Err(error) => {
-            eprintln!("quorra-print worker: the report was not sent: {error}");
-            Status::Unsent.code()
-        }
-    }
 }

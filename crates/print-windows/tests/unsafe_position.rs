@@ -94,7 +94,7 @@ fn every_unsafe_token_is_in_the_abi_and_is_one_of_four_forms() {
             } else if trimmed == "#![allow(unsafe_op_in_unsafe_fn)]" {
                 lift = lift.saturating_add(1);
             } else if trimmed.starts_with("type ")
-                && trimmed.ends_with("= unsafe extern \"system\" fn(")
+                && trimmed.contains("= unsafe extern \"system\" fn(")
             {
                 pointer_types = pointer_types.saturating_add(1);
             } else if trimmed.starts_with("unsafe fn ")
@@ -129,8 +129,8 @@ fn every_unsafe_token_is_in_the_abi_and_is_one_of_four_forms() {
     );
     assert_eq!(lift, 1, "the module lifts unsafe_op_in_unsafe_fn once");
     assert_eq!(
-        pointer_types, 1,
-        "`ask.rs` types the one function it looks up"
+        pointer_types, 3,
+        "`ask.rs` types the one function it looks up, `confine.rs` the two of the device probe"
     );
     // `mod.rs` 20: `EnumPrinters`, `GetDefaultPrinter`, the queue's reads (the queue, its
     // `DEVMODE`, its names, its resolutions, its driver), the `DEVMODE` mirror's three, the driver's
@@ -141,19 +141,22 @@ fn every_unsafe_token_is_in_the_abi_and_is_one_of_four_forms() {
     // `ask.rs` 3: the lookup, `TaskDialog` and, for a process with no manifest, `MessageBoxW`. `status.rs` 5: the
     // record, connecting, disconnecting, following and `GetJob`. `gdi.rs` 8 (ADR 5054): the device
     // context, the PNG check and its escapes, the job, its `DEVMODE`, the document, a sheet and a
-    // strip. `confine.rs` 4 (ADRs 5078 and 5079): the job object made and the worker put in it,
-    // its peak read, its handle closed, and win32k refused and read back.
+    // strip. `confine.rs` 11 (ADRs 5078, 5079, 5157 and 5159): the worker created, its container's SID,
+    // its attributes, its pipes, its resumption, the job object made and the worker put in it, its
+    // peak read, its exit read, the policy and the token read back, and the device context the
+    // probe asks for.
     assert_eq!(
-        signatures, 50,
+        signatures, 57,
         "one unsafe fn per Windows call group and helper"
     );
     // `printers`, `default_printer`, `queue_defaults`, `print_capabilities`, `spool`,
-    // `dialog::choose`, `ask::ask`, `gdi::spool`, `gdi::takes_png`, `confine::hold`,
-    // `confine::peak` and `confine::disallow_win32k`: the crate's twelve ways in; the status
-    // sink's `PackageStatusUpdated`, which Windows calls; and the job object's `Drop`.
+    // `dialog::choose`, `ask::ask`, `gdi::spool`, `gdi::takes_png`, `confine::start`,
+    // `confine::peak`, `confine::exit`, `confine::win32k_refused`,
+    // `confine::in_app_container` and `confine::opens_device_context`: the crate's fifteen ways
+    // in; and the status sink's `PackageStatusUpdated`, which Windows calls.
     assert_eq!(
-        blocks, 14,
-        "one block in each of the twelve safe functions, the sink's method and the job's drop"
+        blocks, 16,
+        "one block in each of the fifteen safe functions and the sink's method"
     );
 }
 
@@ -186,7 +189,11 @@ fn the_library_denies_the_permission_and_lifts_it_once_on_the_abi() {
 
 #[test]
 fn the_job_and_the_executable_that_read_the_document_forbid_the_permission() {
-    for file in ["bin/quorra-print/main.rs", "job/mod.rs"] {
+    for file in [
+        "bin/quorra-print/main.rs",
+        "bin/quorra-print/worker.rs",
+        "job/mod.rs",
+    ] {
         assert!(
             source(file)
                 .lines()

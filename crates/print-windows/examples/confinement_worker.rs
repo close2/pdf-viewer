@@ -1,0 +1,117 @@
+//! The worker half of `confinement_probe` (ADR 5157): started by the probe with the probe's name as
+//! its one argument, it reads back the policy it was created with, tries what the probe names, and
+//! reports. It names no function of the crate that reaches `user32.dll` or `gdi32.dll`, so that it
+//! starts with win32k refused; its device probe looks `CreateDCW` up at run time.
+#![expect(
+    clippy::print_stderr,
+    reason = "a worker's usage goes to its standard error"
+)]
+
+use print_windows::confined::{Brokered, Container, Finished, Win32k, finish};
+
+/// The queue every Windows install carries.
+const QUEUE: &str = "Microsoft Print to PDF";
+
+fn main() {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let Some((probe, target)) = arguments.split_first() else {
+        eprintln!("confinement_worker: started by confinement_probe with a probe's name");
+        std::process::exit(2);
+    };
+    std::process::exit(worker(probe, target.first().map(String::as_str)));
+}
+
+/// A worker: the policy its broker created it with read back, the probe tried, its outcome
+/// reported.
+fn worker(probe: &str, target: Option<&str>) -> i32 {
+    let win32k = Win32k::as_started();
+    let container = Container::as_started();
+    let Ok((_broker, _start, _document)) = Brokered::greet(
+        Box::new(std::io::stdin()),
+        Box::new(std::io::stdout()),
+        &win32k,
+        &container,
+    ) else {
+        return 2;
+    };
+    let mut lines = vec![
+        format!("win32k: {win32k:?}"),
+        format!("container: {container:?}"),
+    ];
+    match probe {
+        "memory" => {
+            let large = Vec::<u8>::new().try_reserve_exact(512 << 20);
+            lines.push(format!("512 MiB: {large:?}"));
+            let mut small = Vec::<u8>::new();
+            let given = small.try_reserve_exact(16 << 20).is_ok();
+            if given {
+                small.resize(16 << 20, 1);
+            }
+            lines.push(format!("16 MiB: given {given}"));
+            if large.is_err() && given && small.iter().all(|&byte| byte == 1) {
+                lines.push("512 MiB refused; 16 MiB given".to_owned());
+            }
+        }
+        "device" | "device-control" => {
+            let answer =
+                print_windows::opens_device_context(QUEUE).map_err(|error| error.to_string());
+            lines.push(format!("CreateDCW on {QUEUE}: {answer:?}"));
+            lines.push(
+                if answer.is_ok() {
+                    "device context given"
+                } else {
+                    "device context refused"
+                }
+                .to_owned(),
+            );
+        }
+        "file" | "file-control" => {
+            // The file the broker made and named: readable by this user, and by nothing in an
+            // AppContainer it was not granted to.
+            let answer = std::fs::read(target.unwrap_or_default()).map(|bytes| bytes.len());
+            lines.push(format!("read {target:?}: {answer:?}"));
+            lines.push(
+                if answer.is_ok() {
+                    "file given"
+                } else {
+                    "file refused"
+                }
+                .to_owned(),
+            );
+        }
+        "socket" | "socket-control" => {
+            // The broker's listener on the loopback address, which an AppContainer with no
+            // capability may not reach.
+            let answer = target
+                .and_then(|target| target.parse::<std::net::SocketAddr>().ok())
+                .ok_or_else(|| std::io::Error::other("no address was given"))
+                .and_then(|address| {
+                    std::net::TcpStream::connect_timeout(
+                        &address,
+                        std::time::Duration::from_secs(5),
+                    )
+                })
+                .map(|_| ());
+            lines.push(format!("connect {target:?}: {answer:?}"));
+            lines.push(
+                if answer.is_ok() {
+                    "socket given"
+                } else {
+                    "socket refused"
+                }
+                .to_owned(),
+            );
+        }
+        other => lines.push(format!("no probe is named {other:?}")),
+    }
+    let finished = Finished {
+        lines,
+        status: 0,
+        report: serde_json::Value::Null,
+        package: None,
+    };
+    match finish(&mut std::io::stdout(), &finished) {
+        Ok(()) => 0,
+        Err(_) => 2,
+    }
+}

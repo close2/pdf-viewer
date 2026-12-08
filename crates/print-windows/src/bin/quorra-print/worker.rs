@@ -1,0 +1,86 @@
+//! `quorra-print-worker`: the confined half of `quorra-print --confined` (RFC 0017 section 4.4's
+//! phase 4, ADRs 5077 and 5157). Its broker starts it suspended with win32k's system calls refused
+//! from its creation and holds it in a job object before it runs; it reads the policy back, greets
+//! the broker, reads the job and the document from its standard input, runs the job
+//! [`run::run`] runs in-process with every Windows call put to the broker, and reports on its
+//! standard output.
+//!
+//! **It is a program of its own** because a process created with win32k refused cannot load
+//! `user32.dll`, which `quorra-print` imports for its dialog and its question: this one names no
+//! function of the library that reaches `user32.dll` or `gdi32.dll`, so neither is among its
+//! imports, and CI reads its import table to say so.
+#![forbid(unsafe_code)]
+#![expect(
+    clippy::print_stderr,
+    reason = "a worker's last words go to its standard error, which its broker reads"
+)]
+
+#[expect(
+    dead_code,
+    reason = "the worker reads the options its broker parsed; the program's own uses of them — \
+              its usage text, its files — are not the worker's"
+)]
+mod options;
+mod run;
+
+use print_windows::confined::{Brokered, Container, Finished, Win32k, finish};
+use print_windows::job::Status;
+
+fn main() {
+    std::process::exit(worker());
+}
+
+/// The worker's half, and its process's exit status: win32k refused, the job read from the
+/// broker, run, and reported.
+fn worker() -> i32 {
+    // Before a byte of the document is read (ADRs 5079 and 5157).
+    let win32k = Win32k::as_started();
+    let container = Container::as_started();
+    let (system, start, document) = match Brokered::greet(
+        Box::new(std::io::stdin()),
+        Box::new(std::io::stdout()),
+        &win32k,
+        &container,
+    ) {
+        Ok(greeted) => greeted,
+        Err(error) => {
+            eprintln!("quorra-print worker: the job did not arrive: {error}");
+            return Status::Usage.code();
+        }
+    };
+    let finished = match options::parse(&start.arguments) {
+        Ok(options) => {
+            let password = start.password.map(viewer_core::Secret::from);
+            let ran = run::run(
+                &start.path,
+                document,
+                &options,
+                password.as_ref(),
+                &start.confinement,
+                Box::new(system),
+            );
+            Finished {
+                lines: ran.lines,
+                status: ran.status.code(),
+                report: ran.report,
+                package: ran.package,
+            }
+        }
+        // The broker parsed the same command line before it started the worker.
+        Err(refusal) => Finished {
+            lines: vec![format!(
+                "the broker's command line does not read: {refusal:?}"
+            )],
+            status: Status::Usage.code(),
+            report: serde_json::Value::Null,
+            package: None,
+        },
+    };
+    match finish(&mut std::io::stdout(), &finished) {
+        Ok(()) => Status::Printed.code(),
+        Err(error) => {
+            eprintln!("quorra-print worker: the report was not sent: {error}");
+            Status::Unsent.code()
+        }
+    }
+}

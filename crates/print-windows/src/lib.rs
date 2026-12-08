@@ -403,6 +403,26 @@ pub fn takes_png(printer: &str, sample: &[u8]) -> Result<bool, Error> {
     }
 }
 
+/// Whether this process may open a device context on `printer`: `CreateDCW`, looked up in
+/// `gdi32.dll` at run time rather than imported, so that a confined worker asking it needs no
+/// `gdi32.dll` to start — the confinement probe's question (ADR 5157), which under win32k's refusal
+/// is answered with the refusal, named.
+///
+/// # Errors
+///
+/// [`Error::NotWindows`] off Windows; [`Error::Call`] naming the load or the call refused.
+pub fn opens_device_context(printer: &str) -> Result<(), Error> {
+    #[cfg(windows)]
+    {
+        abi::confine::opens_device_context(printer)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = printer;
+        Err(Error::NotWindows)
+    }
+}
+
 /// Opens the system's print dialog seeded with `request`, owned by a window that is never shown,
 /// and returns the reader's answer (RFC 0017 section 4.3, ADR 4541).
 ///

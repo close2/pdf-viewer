@@ -888,13 +888,15 @@ jobs:
           # here is meant to fail; every expectation above has been met, so the step has passed.
           exit 0
 
-      # Phase 4's confined worker (RFC 0017 section 4.4, ADRs 5077 to 5079): each layer that holds it
-      # is tried by a worker that does what the layer refuses — memory past the job object's
-      # ceiling, a GDI device context under win32k refused, and the same device context without
-      # the policy as the control — and then a job is read in the worker and printed: its dry
-      # run's package is the in-process one's byte for byte, its report names the job object, and
-      # its printed PDF holds check 3's similarity. The probe's verdict is read last, so the print
-      # runs whatever it found.
+      # Phase 4's confined worker (RFC 0017 section 4.4, ADRs 5077 to 5079 and 5157): the worker
+      # programs are created with win32k refused, which a program importing `user32.dll` or
+      # `gdi32.dll` cannot start under, so their import tables are read first and either name is a
+      # failure. Each layer that holds the worker is then tried by a worker that does what the layer
+      # refuses — memory past the job object's ceiling, a GDI device context under win32k refused,
+      # and the same device context without the policy as the control — and then a job is read in
+      # the worker and printed: its dry run's package is the in-process one's byte for byte, its
+      # report names the job object and win32k refused, and its printed PDF holds check 3's
+      # similarity. The probe's verdict is read last, so the print runs whatever it found.
       # Each check step after the builds runs whatever an earlier check step said, and still fails
       # the job by itself: a failure in one says nothing about the others (ADR 5086).
       - name: Confine the print worker and print through it
@@ -902,14 +904,29 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo build --release -p print-windows --example confinement_probe
-          if ($LASTEXITCODE -ne 0) { throw 'the probe was not built' }
+          cargo build --release -p print-windows --bin quorra-print-worker --example confinement_probe --example confinement_worker
+          if ($LASTEXITCODE -ne 0) { throw 'the worker and the probe were not built' }
           $bin = 'target/release'
           $work = Join-Path $env:RUNNER_TEMP 'print-check'
           # Each check records its failure and the step goes on to the next, failing at the end
           # naming each (ADR 5086); the print is read whatever the dry runs said.
           $failed = @()
           function Fail([string] $why) { $script:failed += $why; Write-Output "FAILED: $why" }
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          foreach ($worker in @("$bin/quorra-print-worker.exe", "$bin/examples/confinement_worker.exe")) {
+            $imports = (& $dumpbin.FullName /imports $worker) -join "`n"
+            $dlls = [regex]::Matches($imports, '(?im)^\s+(\S+\.(?:dll|drv))\s*$') | ForEach-Object { $_.Groups[1].Value }
+            Write-Output "imports of ${worker}: $($dlls -join ', ')"
+            if ($dlls | Where-Object { $_ -match '^(user32|gdi32)\.dll$' }) { Fail "$worker imports user32.dll or gdi32.dll" }
+          }
+          # An AppContainer reads only what ALL APPLICATION PACKAGES (S-1-15-2-1) may read, which
+          # an install under Program Files already grants and this checkout does not (ADR 5159): the
+          # build directory is granted read and execute, and each directory above it traverse.
+          $full = (Resolve-Path $bin).Path
+          icacls $full /grant '*S-1-15-2-1:(OI)(CI)(RX)' /T /Q | Out-Null
+          $parent = Split-Path $full -Parent
+          while ($parent) { icacls $parent /grant '*S-1-15-2-1:(RX)' /Q | Out-Null; $parent = Split-Path $parent -Parent }
           & "$bin/examples/confinement_probe.exe"
           $probeStatus = $LASTEXITCODE
           $document = Join-Path $work 'vector-page.pdf'
@@ -932,6 +949,8 @@ jobs:
           $printStatus = $LASTEXITCODE
           Write-Output $said
           if ($said -notmatch 'a job object holds its committed memory') { Fail 'the report does not name the job object' }
+          if ($said -notmatch "win32k's system calls are refused to it") { Fail 'the report does not say win32k is refused' }
+          if ($said -notmatch 'an AppContainer with no capability closes its file system and network') { Fail 'the report does not name the AppContainer' }
           if ($printStatus -ne 0) { Fail "the confined print exited $printStatus" }
           else {
             $waited = 0

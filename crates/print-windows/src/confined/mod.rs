@@ -1,12 +1,13 @@
 //! The confined print worker (RFC 0017 section 4.4, phase 4): the document read, interpreted and
 //! written as a package or a band stream in a process of its own, which its broker holds in a job
-//! object and which refuses itself win32k, while every call into Windows' print system is the
-//! broker's (ADRs 5077 to 5081).
+//! object and which is refused win32k from its creation, while every call into Windows' print system
+//! is the broker's (ADRs 5077 to 5081, 5157).
 //!
 //! ```text
 //!   broker (quorra-print --confined)                  worker (quorra-print, confined)
 //!   ────────────────────────────────                  ───────────────────────────────
-//!   Confined::start ─ spawn, job object ────────────► lock_down: win32k refused
+//!   Confined::start ─ created suspended, win32k
+//!                     refused, job object, resumed ──► as_started: the policy read back
 //!                    ◄──────────────────────────────── hello { win32k }
 //!   serve: start { name, arguments } + document ─────► the job, as PrintJob runs it
 //!          call answered by ThisProcess   ◄──────────► Brokered: printers, spool, ask, …
@@ -21,13 +22,13 @@
 //!
 //! **What is installed is said, layer by layer** ([`Installed`]): the job object's ceiling where the
 //! broker holds the worker in one, win32k where the worker's read-back says it is refused, and the
-//! file system and the network, which no layer built here closes yet — no `AppContainer`, no
-//! restricted token — named as open on every run until one does (`doc/todo/35`).
+//! file system and the network where the worker's token says it is in an `AppContainer` with no
+//! capability (ADR 5159), each named as open where it is not.
 
 pub mod wire;
 
-use std::io::{Read, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::io::{PipeReader, PipeWriter, Read, Write};
+use std::process::Command;
 
 use print_job::capabilities::InputBin;
 use serde_json::{Value, json};
@@ -36,9 +37,23 @@ use crate::system::{BandJob, PrintSystem};
 use crate::{Error, Job, JobTicket, QueueDefaults, Spooled, dialog};
 use wire::{Frame, WireError};
 
-/// The argument the broker starts the worker with, first and alone: `quorra-print` with it is the
-/// worker, reading its job from standard input rather than its command line.
-pub const WORKER_ARGUMENT: &str = "--confined-worker";
+/// The worker's program, beside `quorra-print` (ADR 5157): the job's half that reads the document,
+/// built without `user32.dll` or `gdi32.dll` among its imports, so that it starts with win32k
+/// refused from its creation. It reads its job from standard input rather than its command line.
+pub const WORKER_PROGRAM: &str = "quorra-print-worker";
+
+/// The `AppContainer` the broker starts a worker in, with no capability (ADR 5159): its profile's
+/// name, made once and kept.
+pub const APP_CONTAINER: &str = "quorra-print-worker";
+
+/// Whether the broker refuses win32k to the worker it starts, from the worker's creation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Win32kAtStart {
+    /// `PROCESS_CREATION_MITIGATION_POLICY_WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON` (ADR 5157).
+    Refused,
+    /// Not asked for: a probe's control, which shows what the policy takes away.
+    Open,
+}
 
 /// The job object's ceiling on each worker process's committed memory (ADR 5078): the confined
 /// interpreter's four gibibytes (`pdf_sandbox::INTERPRETER_ADDRESS_SPACE_LIMIT`, the ceiling the
@@ -62,20 +77,20 @@ const CALL_LIMIT: u64 = 1 << 20;
 pub enum Win32k {
     /// `DisallowWin32kSystemCalls` is set and reads back set.
     Refused,
-    /// The worker asked for the policy and it is not in force, with the system's reason.
+    /// The policy does not read back set, with the system's reason.
     NotRefused(String),
     /// This build is not for Windows, where the policy is not a thing to ask for.
     NotWindows,
 }
 
 impl Win32k {
-    /// The worker's own process refuses itself win32k (ADR 5079), before it reads a byte of the
-    /// document: what the system answered.
+    /// The policy the worker's process was created with, read back from inside it (ADRs 5079 and
+    /// 5157) before it reads a byte of the document: what the system answered.
     #[must_use]
-    pub fn lock_down() -> Self {
+    pub fn as_started() -> Self {
         #[cfg(windows)]
         {
-            match crate::abi::confine::disallow_win32k() {
+            match crate::abi::confine::win32k_refused() {
                 Ok(()) => Self::Refused,
                 Err(error) => Self::NotRefused(error.to_string()),
             }
@@ -104,6 +119,53 @@ impl Win32k {
     }
 }
 
+/// Whether the worker runs in an `AppContainer`, as it read its own token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Container {
+    /// `TokenIsAppContainer` reads true: no file, registry key or network it was not given.
+    Inside,
+    /// It does not, with the reason.
+    Outside(String),
+    /// This build is not for Windows.
+    NotWindows,
+}
+
+impl Container {
+    /// The worker's token read for `TokenIsAppContainer` (ADR 5159), beside [`Win32k::as_started`].
+    #[must_use]
+    pub fn as_started() -> Self {
+        #[cfg(windows)]
+        {
+            match crate::abi::confine::in_app_container() {
+                Ok(true) => Self::Inside,
+                Ok(false) => Self::Outside("its token is not an AppContainer's".to_owned()),
+                Err(error) => Self::Outside(error.to_string()),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            Self::NotWindows
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        match self {
+            Self::Inside => json!({ "inside": true }),
+            Self::Outside(why) => json!({ "inside": false, "why": why }),
+            Self::NotWindows => json!({ "inside": false, "why": null }),
+        }
+    }
+
+    fn from_json(value: &Value) -> Result<Self, WireError> {
+        match (&value["inside"], &value["why"]) {
+            (Value::Bool(true), _) => Ok(Self::Inside),
+            (Value::Bool(false), Value::String(why)) => Ok(Self::Outside(why.clone())),
+            (Value::Bool(false), Value::Null) => Ok(Self::NotWindows),
+            _ => Err(wire::shape("the AppContainer's state")),
+        }
+    }
+}
+
 /// What confines one worker, each layer as it was found rather than as it was asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installed {
@@ -111,6 +173,8 @@ pub struct Installed {
     pub job_object: Option<u64>,
     /// Whether win32k is refused to it.
     pub win32k: Win32k,
+    /// Whether it runs in an `AppContainer`.
+    pub container: Container,
 }
 
 impl Installed {
@@ -132,11 +196,18 @@ impl Installed {
             Win32k::NotRefused(why) => open.push(format!("win32k is not refused to it ({why})")),
             Win32k::NotWindows => open.push("win32k is not refused to it".to_owned()),
         }
-        open.push(
-            "its file system and network are not closed (no AppContainer and no restricted \
-             token, RFC 0017 section 4.4)"
-                .to_owned(),
-        );
+        match &self.container {
+            Container::Inside => held.push(
+                "an AppContainer with no capability closes its file system and network to it"
+                    .to_owned(),
+            ),
+            Container::Outside(why) => open.push(format!(
+                "its file system and network are not closed (it is in no AppContainer: {why})"
+            )),
+            Container::NotWindows => open.push(
+                "its file system and network are not closed (RFC 0017 section 4.4)".to_owned(),
+            ),
+        }
         let platform = if cfg!(windows) {
             ""
         } else {
@@ -215,61 +286,120 @@ pub struct Finished {
     pub package: Option<Vec<u8>>,
 }
 
+/// The worker's process: on Windows the handle `CreateProcessW` gave, elsewhere `std`'s child.
+#[cfg(windows)]
+type Process = std::os::windows::io::OwnedHandle;
+#[cfg(not(windows))]
+type Process = std::process::Child;
+
+/// The worker's exit as the system states it, waited for; with `end`, it is ended first.
+fn exit_of(process: &mut Process, end: bool) -> std::io::Result<String> {
+    #[cfg(windows)]
+    {
+        crate::abi::confine::exit(process, end)
+            .map(|code| format!("exit code {code:#x}"))
+            .map_err(std::io::Error::other)
+    }
+    #[cfg(not(windows))]
+    {
+        if end {
+            drop(process.kill());
+        }
+        process.wait().map(|status| {
+            status
+                .code()
+                .map_or_else(|| status.to_string(), |code| format!("exit code {code:#x}"))
+        })
+    }
+}
+
 /// A worker process, held — on Windows — in a job object of its own.
 #[derive(Debug)]
 pub struct Confined {
-    child: Child,
-    input: ChildStdin,
-    output: ChildStdout,
+    process: Process,
+    input: PipeWriter,
+    output: PipeReader,
     /// The last of what the worker wrote to its standard error.
     said: Option<std::thread::JoinHandle<String>>,
     #[cfg(windows)]
     job: crate::abi::confine::Job,
     ceiling: Option<u64>,
     win32k: Win32k,
+    container: Container,
 }
 
 impl Confined {
-    /// Starts `command` as a worker with its standard streams piped, puts it in a job object whose
-    /// ceiling is `ceiling` bytes on Windows, and reads its hello. Nothing is written to the worker
-    /// before the job object holds it.
+    /// Starts `command`'s program with its arguments as a worker, its standard streams piped,
+    /// held on Windows in a job object whose ceiling is `ceiling` bytes before its first
+    /// instruction runs, with win32k refused from its creation where `win32k` asks (ADR 5157),
+    /// and in the `AppContainer` named `container`, with no capability, where one is named (ADR
+    /// 5159); then reads its hello. On Windows only the program and the arguments are read from
+    /// `command`: the worker has this process's environment and directory.
     ///
     /// # Errors
     ///
     /// [`ConfinedError::Start`] where the process did not start; [`ConfinedError::Held`] where it
     /// was not put in a job object, and it is then ended; [`ConfinedError::Wire`] or
     /// [`ConfinedError::Ended`] where its hello did not come.
-    pub fn start(command: &mut Command, ceiling: u64) -> Result<Self, ConfinedError> {
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(ConfinedError::Start)?;
+    pub fn start(
+        command: &mut Command,
+        ceiling: u64,
+        win32k: Win32kAtStart,
+        container: Option<&str>,
+    ) -> Result<Self, ConfinedError> {
         #[cfg(windows)]
-        let job = match crate::abi::confine::hold(&child, ceiling) {
-            Ok(job) => job,
-            Err(error) => {
-                // The worker has read nothing; it is ended rather than left unheld.
-                drop(child.kill());
-                drop(child.wait());
-                return Err(ConfinedError::Held(error));
-            }
+        let (process, job, input, output, errors) = {
+            use crate::abi::confine::{NotStarted, Started};
+            let arguments: Vec<&std::ffi::OsStr> = command.get_args().collect();
+            let Started {
+                process,
+                job,
+                input,
+                output,
+                errors,
+            } = crate::abi::confine::start(
+                command.get_program(),
+                &arguments,
+                ceiling,
+                win32k == Win32kAtStart::Refused,
+                container,
+            )
+            .map_err(|error| match error {
+                NotStarted::Created(error) => ConfinedError::Start(std::io::Error::other(error)),
+                NotStarted::Held(error) => ConfinedError::Held(error),
+            })?;
+            (process, job, input, output, errors)
         };
         #[cfg(not(windows))]
-        let _ = ceiling;
-        let (Some(input), Some(output), Some(errors)) =
-            (child.stdin.take(), child.stdout.take(), child.stderr.take())
-        else {
-            drop(child.kill());
-            drop(child.wait());
-            return Err(ConfinedError::Start(std::io::Error::other(
-                "a standard stream was not piped",
-            )));
+        let (process, input, output, errors) = {
+            use std::os::fd::OwnedFd;
+            use std::process::Stdio;
+            let _ = (ceiling, win32k, container);
+            let mut child = command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(ConfinedError::Start)?;
+            let (Some(input), Some(output), Some(errors)) =
+                (child.stdin.take(), child.stdout.take(), child.stderr.take())
+            else {
+                drop(child.kill());
+                drop(child.wait());
+                return Err(ConfinedError::Start(std::io::Error::other(
+                    "a standard stream was not piped",
+                )));
+            };
+            (
+                child,
+                PipeWriter::from(OwnedFd::from(input)),
+                PipeReader::from(OwnedFd::from(output)),
+                PipeReader::from(OwnedFd::from(errors)),
+            )
         };
         let said = Some(std::thread::spawn(move || last_line(errors)));
         let mut confined = Self {
-            child,
+            process,
             input,
             output,
             said,
@@ -277,9 +407,11 @@ impl Confined {
             job,
             ceiling: cfg!(windows).then_some(ceiling),
             win32k: Win32k::NotWindows,
+            container: Container::NotWindows,
         };
         let hello = confined.next(CALL_LIMIT)?;
         confined.win32k = Win32k::from_json(&hello.header["hello"])?;
+        confined.container = Container::from_json(&hello.header["container"])?;
         Ok(confined)
     }
 
@@ -289,11 +421,12 @@ impl Confined {
         Installed {
             job_object: self.ceiling,
             win32k: self.win32k.clone(),
+            container: self.container.clone(),
         }
     }
 
     /// The worker's standard input and output, for a caller that speaks to it itself (a probe).
-    pub fn pipes(&mut self) -> (&mut ChildStdin, &mut ChildStdout) {
+    pub fn pipes(&mut self) -> (&mut PipeWriter, &mut PipeReader) {
         (&mut self.input, &mut self.output)
     }
 
@@ -331,7 +464,7 @@ impl Confined {
                     report: done["report"].clone(),
                     package: (done["package"] == Value::Bool(true)).then_some(frame.payload),
                 };
-                drop(self.child.wait());
+                drop(exit_of(&mut self.process, false));
                 return Ok(finished);
             }
             let (answer, payload) = answer(&frame, system)?;
@@ -348,7 +481,7 @@ impl Confined {
             Ok(None) => Err(self.ended("its output ended")),
             Err(WireError::Pipe(error)) => Err(self.ended(&error.to_string())),
             Err(error) => {
-                drop(self.child.kill());
+                drop(exit_of(&mut self.process, true));
                 Err(error.into())
             }
         }
@@ -356,10 +489,8 @@ impl Confined {
 
     /// The worker's death, said: its exit, its last line, and the job object's peak and ceiling.
     fn ended(&mut self, how: &str) -> ConfinedError {
-        let ended = match self.child.wait() {
-            Ok(status) => status
-                .code()
-                .map_or_else(|| status.to_string(), |code| format!("exit code {code:#x}")),
+        let ended = match exit_of(&mut self.process, false) {
+            Ok(ended) => ended,
             Err(error) => format!("{how}; its exit was not read: {error}"),
         };
         // The thread ends with the worker's standard error, which the worker's end closed.
@@ -557,7 +688,7 @@ impl std::fmt::Debug for Brokered {
 }
 
 impl Brokered {
-    /// The worker's end of the pipes, after [`Win32k::lock_down`]: its hello sent, then the job's
+    /// The worker's end of the pipes, after [`Win32k::as_started`]: its hello sent, then the job's
     /// start read — the document is the start's payload.
     ///
     /// # Errors
@@ -567,8 +698,13 @@ impl Brokered {
         mut input: Box<dyn Read + Send>,
         mut output: Box<dyn Write + Send>,
         win32k: &Win32k,
+        container: &Container,
     ) -> Result<(Self, Start, Vec<u8>), WireError> {
-        wire::write(&mut output, &json!({ "hello": win32k.to_json() }), &[])?;
+        wire::write(
+            &mut output,
+            &json!({ "hello": win32k.to_json(), "container": container.to_json() }),
+            &[],
+        )?;
         let frame = wire::read(&mut input, DOCUMENT_LIMIT)?
             .ok_or_else(|| wire::shape("the job's start"))?;
         let start = &frame.header["start"];

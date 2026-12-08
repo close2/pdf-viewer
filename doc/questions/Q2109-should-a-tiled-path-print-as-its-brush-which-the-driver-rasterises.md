@@ -22,3 +22,27 @@ constructs over a raster, which the brush is; the raster is the consumer's choic
 
 Recommended: 1. A printer rasterises either way, and the tiles are what a PDF printer keeps as
 drawn; the package's size is what the brush buys, and no page has yet been too large as tiles.
+
+## Evidence added by session 2619 (ADR 5158)
+
+Option 2's condition is now built: `printed_check` reads a printed page that holds an image the
+job did not send as a raster at that image's resolution and reduces both pages by the oracle's
+area average (ADR 0025's departure from §10.7.4) to 75 dpi. On run 48109912868's kept brush
+prints, read on Linux:
+
+| brush print | check 3 at 72 dpi (CI) | reduced from 600 dpi |
+|---|---|---|
+| `tiling-ring-16` | 0.9959 | 0.9990 |
+| `tiling-ring-16.33` | 0.8777 | 0.9903 |
+| `tiling-fill` | 0.8646 | 0.9918 |
+
+The step at 16.33 was the one that read low, and not because the driver rounds it: the 72-dpi
+reading laid the original's lattice out at 72 dpi, where Table 74's constant spacing
+(`snap_lattice`) takes 16.33 to 16 pixels, against a print laid out at 600 dpi. Drawn at the
+print's own resolution, both lattices are snapped on one grid. Every other kept print of runs
+47949478885, 48073884458 and 48109912868 still passes, the ones holding an image at 0.997 to
+0.9998. `SIMILAR` stays 0.9.
+
+So check 3 would hold the brush by default. What remains of the choice is the question above —
+vectors in a PDF printer's output against the smaller package — which stays the owner's; the
+default is not changed.

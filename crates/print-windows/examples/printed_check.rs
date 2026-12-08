@@ -17,6 +17,11 @@
 //! and there this tree's image edge at its coverage — ISO 32000-2 §10.7.4's departure (1) — leaves
 //! each boundary pixel partly uncovered by both strips: a seam the reading made, not the print.
 //!
+//! A printed page that holds an image where the job sent vectors — the driver's raster of a region
+//! it drew itself, a path's tiled brush among them (ADR 5093) — is read at that image's resolution
+//! and reduced by the oracle's area average ([`read_reduced`], ADR 5158): drawn at 72 dpi, the
+//! image's samples would be read by a page laid out on another grid than the one the job was.
+//!
 //! `COPIES` is the count the job printed, which its report's `copies:` line states — 1 where the
 //! queue's default stood, as it does for a silent job whatever the document's Table 147
 //! `/NumCopies` asks (ADR 4546). Each copy is the original's pages again, so the printed PDF holds
@@ -31,7 +36,7 @@
 //! Prints each figure, and exits 1 naming each failure: a page count other than the copies of the
 //! original's, a page size more than a point from the original's, a text field value the original
 //! printed and the printed page's text lacks, a `TEXT` it lacks, an image on the printed page where the package held none, structural
-//! similarity at 72 dpi below [`SIMILAR`], or a marked fill (an `ICCBased` colour, or a `DeviceCMYK`
+//! similarity below [`SIMILAR`], or a marked fill (an `ICCBased` colour, or a `DeviceCMYK`
 //! one under its output intent's profile) whose centre printed more than [`COLOUR_BOUND`] levels
 //! from the original's.
 #![expect(
@@ -174,13 +179,8 @@ fn main() {
     }
     match (original.page.target, printed.page.target) {
         (Some(target), Some(right)) if want == got => {
-            let (target, right) = read_at(strips, target, right);
-            let left = CpuRasterizer::new()
-                .rasterize(&original.page.list, target)
-                .expect("the original draws");
-            let right = CpuRasterizer::new()
-                .rasterize(&printed.page.list, right)
-                .expect("the printed page draws");
+            let (target, left, right) =
+                drawn(raster, strips, &original.page, &printed.page, target, right);
             let compared = raster_compare::compare(&left, &right).expect("same size");
             println!("{compared:?}");
             if compared.structural_similarity < SIMILAR {
@@ -230,6 +230,37 @@ fn how_sent(arguments: &mut Vec<String>) -> (bool, Option<u32>) {
     }
 }
 
+/// The original and the printed page drawn for the comparison, and the target they stand at:
+/// reduced from the printed image's resolution where the printed page holds one the job did not
+/// send as a raster ([`read_reduced`]), else at [`read_at`]'s targets.
+fn drawn(
+    raster: bool,
+    strips: Option<u32>,
+    original: &PrintPage,
+    printed: &PrintPage,
+    target: pdf_render::TargetSpec,
+    right: pdf_render::TargetSpec,
+) -> (
+    pdf_render::TargetSpec,
+    pdf_render::Raster,
+    pdf_render::Raster,
+) {
+    let images = (!raster && strips.is_none())
+        .then(|| image_dpi(&printed.list))
+        .flatten();
+    if let Some(dpi) = images {
+        return read_reduced(dpi, &original.list, &printed.list, target);
+    }
+    let (target, right) = read_at(strips, target, right);
+    let left = CpuRasterizer::new()
+        .rasterize(&original.list, target)
+        .expect("the original draws");
+    let right = CpuRasterizer::new()
+        .rasterize(&printed.list, right)
+        .expect("the printed page draws");
+    (target, left, right)
+}
+
 /// The original's and the printed page's targets as compared: at 72 dpi, or at [`strip_grain`]'s
 /// resolution for a job of GDI strips at `strips` dpi.
 fn read_at(
@@ -246,6 +277,117 @@ fn read_at(
         grain.dpi()
     );
     (grain.target(original), grain.target(printed))
+}
+
+/// The resolution of the finest image the printed page holds, in whole dots an inch, where it is
+/// at least twice 72 dpi: the driver's raster of a region it drew itself — a path's tiled brush
+/// among them (ADR 5093) — whose samples sit on the job's device grid. Its samples across the
+/// width of its placement, in points, times 72.
+fn image_dpi(list: &pdf_render::DisplayList) -> Option<u32> {
+    let finest = list
+        .commands()
+        .iter()
+        .filter_map(|command| match command {
+            pdf_render::Command::Image {
+                image: pdf_render::ImageSource::Decoded(image),
+                transform,
+                ..
+            } => {
+                let across = transform.a.hypot(transform.b);
+                (across > 0.0).then(|| f64::from(image.width) * 72.0 / f64::from(across))
+            }
+            _ => None,
+        })
+        .fold(0.0_f64, f64::max);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a positive resolution of a page's image, rounded, far inside u32"
+    )]
+    let dpi = finest.round() as u32;
+    (dpi >= 144).then_some(dpi)
+}
+
+/// Both pages read the way the oracle draws an image it reduces (ADR 5158): drawn at `dpi`, the
+/// printed image's own resolution, so that each is laid out on the grid the job was — Table 74's
+/// constant spacing among it, which `pdf_render::snap_lattice` takes at the device scale — and
+/// then each block of `dpi / 72` pixels square replaced by its mean, ADR 0025's area average
+/// (`pdf_render::Image::area_averaged`, the departure from ISO 32000-2 §10.7.4's point sampling
+/// that the oracle takes). Answers the target the reduced rasters stand at, and the two rasters.
+fn read_reduced(
+    dpi: u32,
+    original: &pdf_render::DisplayList,
+    printed: &pdf_render::DisplayList,
+    target: pdf_render::TargetSpec,
+) -> (
+    pdf_render::TargetSpec,
+    pdf_render::Raster,
+    pdf_render::Raster,
+) {
+    let factor = dpi / 72;
+    let fine = Grain {
+        dots: u64::from(dpi),
+        per: 72,
+    };
+    let coarse = Grain {
+        dots: u64::from(dpi),
+        per: 72 * u64::from(factor),
+    };
+    println!(
+        "the printed page holds an image at {dpi} dpi: both pages drawn at {dpi} dpi and \
+         area-averaged in blocks of {factor} to {:.3} dpi",
+        coarse.dpi()
+    );
+    let draw = |list: &pdf_render::DisplayList| {
+        let raster = CpuRasterizer::new()
+            .rasterize(list, fine.target(target))
+            .expect("the page draws");
+        averaged(&raster, factor)
+    };
+    (coarse.target(target), draw(original), draw(printed))
+}
+
+/// `raster` with each `factor`-square block of pixels replaced by its mean, channel by channel; a
+/// block the raster's right or bottom edge cuts is the mean of the pixels it holds.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "pixel indices and sums of one page at a few hundred dpi, far inside u32 and u64"
+)]
+fn averaged(raster: &pdf_render::Raster, factor: u32) -> pdf_render::Raster {
+    let width = raster.width.div_ceil(factor);
+    let height = raster.height.div_ceil(factor);
+    let stride = usize::try_from(raster.width).expect("a raster's width fits usize");
+    let mut data = Vec::with_capacity(
+        usize::try_from(u64::from(width) * u64::from(height) * 4).expect("a page fits memory"),
+    );
+    for row in 0..height {
+        let rows = row * factor..((row + 1) * factor).min(raster.height);
+        for column in 0..width {
+            let columns = column * factor..((column + 1) * factor).min(raster.width);
+            let mut sums = [0_u64; 4];
+            let mut count = 0_u64;
+            for y in rows.clone() {
+                for x in columns.clone() {
+                    let at = (usize::try_from(y).expect("a row fits usize") * stride
+                        + usize::try_from(x).expect("a column fits usize"))
+                        * 4;
+                    for (sum, &sample) in sums.iter_mut().zip(&raster.data[at..at + 4]) {
+                        *sum += u64::from(sample);
+                    }
+                    count += 1;
+                }
+            }
+            data.extend(sums.map(|sum| {
+                u8::try_from((sum + count / 2) / count).expect("a mean of bytes is a byte")
+            }));
+        }
+    }
+    pdf_render::Raster {
+        width,
+        height,
+        format: raster.format,
+        data,
+    }
 }
 
 /// The resolution at which a strip of [`STRIP_ROWS`] rows at `dpi` is a whole number of pixels,

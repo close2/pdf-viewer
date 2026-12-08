@@ -159,8 +159,15 @@ fn a_worker_that_ends_without_its_report_is_said_with_its_exit_and_its_last_word
         command.args(["-c", "echo 'out of its depth' >&2; exit 3"]);
         command
     };
-    let ended = Confined::start(&mut command, print_windows::confined::MEMORY_CEILING)
-        .expect_err("a worker that ends unheard does not greet");
+    // Without the policy: `cmd.exe` imports `user32.dll`, which a process created with win32k
+    // refused cannot load, and this test is about a worker's death, not about its start.
+    let ended = Confined::start(
+        &mut command,
+        print_windows::confined::MEMORY_CEILING,
+        print_windows::confined::Win32kAtStart::Open,
+        None,
+    )
+    .expect_err("a worker that ends unheard does not greet");
     let ConfinedError::Ended { ended, said, .. } = &ended else {
         panic!("not an end: {ended}");
     };

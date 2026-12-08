@@ -1,5 +1,31 @@
-//! The confined worker's two Windows mechanisms (RFC 0017 section 4.4): the job object its broker
-//! holds it in (ADR 5078), and the refusal of win32k's system calls it enters itself (ADR 5079).
+//! The confined worker's Windows mechanisms (RFC 0017 section 4.4): its process created suspended
+//! with win32k's system calls refused from its first instruction (ADR 5157), the job object its
+//! broker holds it in before it runs (ADR 5078), and the policy read back from inside (ADR 5079).
+//!
+//! **The process** is created by `CreateProcessW` with an extended startup record
+//! (`EXTENDED_STARTUPINFO_PRESENT`) whose attribute list carries two attributes
+//! (<https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute>):
+//! `PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY` with
+//! `PROCESS_CREATION_MITIGATION_POLICY_WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON`, which that page
+//! describes as "The Win32k system call disable policy", and `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`
+//! naming the three pipe ends the worker is given, so it inherits those and no other handle this
+//! process holds. It is created `CREATE_SUSPENDED`, assigned to its job object, and only then
+//! resumed: no instruction of it runs outside the job or with win32k open.
+//!
+//! **The `AppContainer`** (<https://learn.microsoft.com/windows/win32/secauthz/appcontainer-isolation>,
+//! ADR 5159) is the third attribute where the broker asks for one,
+//! `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` naming the container's SID and no capability. That
+//! page states what an `AppContainer` process is given without one: "Access to files, registry, and
+//! other resources is restricted", and network access "can be granted by capabilities", so with
+//! none it has neither; "Inter-process communication with other processes is restricted" too,
+//! except through the handles it was given — here its three pipes. The container's profile is
+//! made once, by `CreateAppContainerProfile` with no capabilities, and found by
+//! `DeriveAppContainerSidFromAppContainerName` where it already exists; it is left in place, so a
+//! later worker starts in the same one. The worker reads `TokenIsAppContainer` back from its own
+//! token, as it reads the system-call policy. The policy set on a
+//! running process instead (`SetProcessMitigationPolicy`) was refused on CI with
+//! `ERROR_WRITE_PROTECT` once `user32.dll` was loaded, which is why the worker is a program of its
+//! own that imports neither `user32.dll` nor `gdi32.dll` (ADR 5157).
 //!
 //! **The job object** (<https://learn.microsoft.com/windows/win32/procthread/job-objects>) is
 //! created by the broker, given `JOBOBJECT_EXTENDED_LIMIT_INFORMATION`'s `ProcessMemoryLimit`
@@ -19,78 +45,387 @@
 //!
 //! **The system-call policy** is `PROCESS_MITIGATION_SYSTEM_CALL_DISABLE_POLICY`'s
 //! `DisallowWin32kSystemCalls` (<https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-process_mitigation_system_call_disable_policy>):
-//! "When set to 1, the process is not permitted to perform GUI system calls." The worker sets it on
-//! itself with `SetProcessMitigationPolicy`'s `ProcessSystemCallDisablePolicy`, which that function's
-//! documentation describes as one that "\[d]isables the ability to use NTUser/GDI functions at the
-//! lowest layer", and reads it back with `GetProcessMitigationPolicy`, so a policy the system
-//! accepted and did not apply is reported as not installed rather than assumed.
+//! "When set to 1, the process is not permitted to perform GUI system calls." It is given at
+//! creation, as above, and the worker reads it back with `GetProcessMitigationPolicy`'s
+//! `ProcessSystemCallDisablePolicy`, so a policy asked for and not applied is reported as not
+//! installed rather than assumed (ADR 5079).
 
-use std::os::windows::io::AsRawHandle as _;
+use std::ffi::{OsStr, c_void};
+use std::io::{PipeReader, PipeWriter};
+use std::os::windows::ffi::OsStrExt as _;
+use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{
+    FreeLibrary, HANDLE, HANDLE_FLAG_INHERIT, HMODULE, SetHandleInformation, WAIT_OBJECT_0,
+};
+use windows::Win32::Security::Isolation::{
+    CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
+};
+use windows::Win32::Security::{
+    FreeSid, GetTokenInformation, PSID, SECURITY_CAPABILITIES, TOKEN_QUERY, TokenIsAppContainer,
+};
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     QueryInformationJobObject, SetInformationJobObject,
 };
-use windows::Win32::System::SystemServices::{
-    PROCESS_MITIGATION_SYSTEM_CALL_DISABLE_POLICY, PROCESS_MITIGATION_SYSTEM_CALL_DISABLE_POLICY_0,
+use windows::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
+use windows::Win32::System::SystemServices::PROCESS_MITIGATION_SYSTEM_CALL_DISABLE_POLICY;
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetProcessMitigationPolicy, ProcessSystemCallDisablePolicy,
-    SetProcessMitigationPolicy,
+    CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
+    GetCurrentProcess, GetExitCodeProcess, GetProcessMitigationPolicy, INFINITE,
+    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcessToken,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
+    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION,
+    ProcessSystemCallDisablePolicy, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, PWSTR, s, w};
 
-use super::{failed, refused};
+use super::{failed, last_error, refused};
 use crate::Error;
 
 /// `DisallowWin32kSystemCalls`, the policy's first bit.
 const DISALLOW_WIN32K: u32 = 1;
 
+/// `PROCESS_CREATION_MITIGATION_POLICY_WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON`, `winbase.h`'s
+/// `(0x00000001ui64 << 28)`, which the `windows` crate does not carry.
+const WIN32K_ALWAYS_ON: u64 = 1 << 28;
+
+/// `HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)`, which `CreateAppContainerProfile` answers for a
+/// container that exists.
+const ALREADY_EXISTS: u32 = 0x8007_00B7;
+
 /// A job object this process created and holds; the last handle closed ends every process in it.
-pub(crate) struct Job(HANDLE);
+#[derive(Debug)]
+pub(crate) struct Job(OwnedHandle);
 
-impl std::fmt::Debug for Job {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Job")
-    }
+/// A worker this process created, suspended until it was held, and the pipes it was given.
+#[derive(Debug)]
+pub(crate) struct Started {
+    /// The worker's process.
+    pub(crate) process: OwnedHandle,
+    /// The job object that holds it.
+    pub(crate) job: Job,
+    /// Its standard input.
+    pub(crate) input: PipeWriter,
+    /// Its standard output.
+    pub(crate) output: PipeReader,
+    /// Its standard error.
+    pub(crate) errors: PipeReader,
 }
 
-impl Drop for Job {
-    fn drop(&mut self) {
-        // SAFETY: the handle is the one `CreateJobObjectW` returned to `held`, owned by this value
-        // alone and closed only here.
-        unsafe { close(self.0) }
-    }
+/// Why a worker is not running.
+#[derive(Debug)]
+pub(crate) enum NotStarted {
+    /// Its process was not created.
+    Created(Error),
+    /// It was created and not held in a job object, and it was ended before its first instruction.
+    Held(Error),
 }
 
-/// [`held`]'s safe face: `process` assigned to a new job object that holds each of its processes'
-/// committed memory to `ceiling` bytes.
-pub(crate) fn hold(process: &std::process::Child, ceiling: u64) -> Result<Job, Error> {
-    // SAFETY: `process`'s handle is valid while the borrowed `Child` lives, which outlasts the
-    // call; `held` passes `SetInformationJobObject` a whole limit record by its own size.
-    unsafe { held(HANDLE(process.as_raw_handle()), ceiling) }
+/// [`created`]'s safe face: `program` started with `arguments`, its standard streams piped, held
+/// in a job object whose ceiling is `ceiling` bytes before it runs, win32k refused to it from
+/// creation where `refuse_win32k` asks, and in the `AppContainer` named `container`, with no
+/// capability, where one is named.
+pub(crate) fn start(
+    program: &OsStr,
+    arguments: &[&OsStr],
+    ceiling: u64,
+    refuse_win32k: bool,
+    container: Option<&str>,
+) -> Result<Started, NotStarted> {
+    let line = command_line(program, arguments);
+    let name: Vec<u16> = program.encode_wide().chain([0]).collect();
+    let container: Option<Vec<u16>> =
+        container.map(|container| container.encode_utf16().chain([0]).collect());
+    // SAFETY: `name`, `line` and the container's name are NUL-terminated buffers that outlive the
+    // call, `line` writable as `CreateProcessW` requires; `created` closes or owns every handle it
+    // is given or makes, and frees the container's SID.
+    unsafe { created(&name, line, ceiling, refuse_win32k, container.as_deref()) }
 }
 
 /// [`peak_memory`]'s safe face: the most memory any process in the job has committed.
 pub(crate) fn peak(job: &Job) -> Result<u64, Error> {
     // SAFETY: the job's handle is open while `job` lives; the record is written by its own size.
-    unsafe { peak_memory(job.0) }
+    unsafe { peak_memory(HANDLE(job.0.as_raw_handle())) }
 }
 
-/// [`system_calls_disabled`]'s safe face: win32k's system calls refused to this process from now on.
-pub(crate) fn disallow_win32k() -> Result<(), Error> {
-    // SAFETY: the policy record is a local of the size passed with it, for both the set and the
-    // read back; the current process's pseudo-handle needs no closing.
-    unsafe { system_calls_disabled() }
+/// [`exit_of`]'s safe face: the worker's exit code, after it has ended; with `end`, it is
+/// terminated first.
+pub(crate) fn exit(process: &OwnedHandle, end: bool) -> Result<u32, Error> {
+    // SAFETY: the process handle is open while the borrow lives.
+    unsafe { exit_of(HANDLE(process.as_raw_handle()), end) }
+}
+
+/// [`system_calls_refused`]'s safe face: whether win32k's system calls are refused to this process.
+pub(crate) fn win32k_refused() -> Result<(), Error> {
+    // SAFETY: the policy record is a local of the size passed with it; the current process's
+    // pseudo-handle needs no closing.
+    unsafe { system_calls_refused() }
+}
+
+/// [`token_in_container`]'s safe face: whether this process's token is an `AppContainer`'s.
+pub(crate) fn in_app_container() -> Result<bool, Error> {
+    // SAFETY: the token's handle is owned and closed by the call; the answer is a local of the
+    // size passed with it.
+    unsafe { token_in_container() }
+}
+
+/// [`device_context`]'s safe face: whether this process may open a device context on `printer`.
+pub(crate) fn opens_device_context(printer: &str) -> Result<(), Error> {
+    let name: Vec<u16> = printer.encode_utf16().chain([0]).collect();
+    // SAFETY: `name` is NUL-terminated and outlives the call; the function looked up is called
+    // with the signature `wingdi.h` gives it.
+    unsafe { device_context(&name) }
+}
+
+/// The command line `CreateProcessW` is given, NUL-terminated: each word quoted the way
+/// `CommandLineToArgvW` reads it back
+/// (<https://learn.microsoft.com/cpp/c-language/parsing-c-command-line-arguments>) — a word with a
+/// space, a tab or a quotation mark, or none at all, in quotation marks, each run of backslashes
+/// before a quotation mark doubled and the mark escaped.
+fn command_line(program: &OsStr, arguments: &[&OsStr]) -> Vec<u16> {
+    const QUOTE: u16 = 0x22;
+    const BACKSLASH: u16 = 0x5C;
+    const SPACE: u16 = 0x20;
+    const TAB: u16 = 0x09;
+    let mut line = Vec::new();
+    for word in std::iter::once(program).chain(arguments.iter().copied()) {
+        if !line.is_empty() {
+            line.push(SPACE);
+        }
+        let units: Vec<u16> = word.encode_wide().collect();
+        let plain = !units.is_empty()
+            && !units
+                .iter()
+                .any(|&unit| matches!(unit, QUOTE | SPACE | TAB));
+        if plain {
+            line.extend_from_slice(&units);
+            continue;
+        }
+        line.push(QUOTE);
+        let mut backslashes = 0_usize;
+        for &unit in &units {
+            if unit == BACKSLASH {
+                backslashes = backslashes.saturating_add(1);
+                continue;
+            }
+            let doubled = if unit == QUOTE {
+                backslashes.saturating_mul(2).saturating_add(1)
+            } else {
+                backslashes
+            };
+            line.extend(std::iter::repeat_n(BACKSLASH, doubled));
+            backslashes = 0;
+            line.push(unit);
+        }
+        line.extend(std::iter::repeat_n(
+            BACKSLASH,
+            backslashes.saturating_mul(2),
+        ));
+        line.push(QUOTE);
+    }
+    line.push(0);
+    line
+}
+
+/// Three pipes, the worker's ends made inheritable, the attribute list built, the process created
+/// suspended, held, and resumed.
+unsafe fn created(
+    name: &[u16],
+    mut line: Vec<u16>,
+    ceiling: u64,
+    refuse_win32k: bool,
+    container: Option<&[u16]>,
+) -> Result<Started, NotStarted> {
+    let sid = match container {
+        Some(container) => Some(container_sid(container).map_err(NotStarted::Created)?),
+        None => None,
+    };
+    let started = attributed(name, &mut line, ceiling, refuse_win32k, sid);
+    if let Some(sid) = sid {
+        FreeSid(sid);
+    }
+    started
+}
+
+/// The container's SID: its profile made with no capability, or found where it exists.
+unsafe fn container_sid(container: &[u16]) -> Result<PSID, Error> {
+    let name = PCWSTR(container.as_ptr());
+    match CreateAppContainerProfile(name, name, name, None) {
+        Ok(sid) => Ok(sid),
+        Err(error) if error.code().0.cast_unsigned() == ALREADY_EXISTS => {
+            DeriveAppContainerSidFromAppContainerName(name)
+                .map_err(failed("DeriveAppContainerSidFromAppContainerName"))
+        }
+        Err(error) => Err(failed("CreateAppContainerProfile")(error)),
+    }
+}
+
+/// [`created`] once the container's SID, where there is one, is in hand.
+unsafe fn attributed(
+    name: &[u16],
+    line: &mut [u16],
+    ceiling: u64,
+    refuse_win32k: bool,
+    sid: Option<PSID>,
+) -> Result<Started, NotStarted> {
+    let (input, output, errors, given) = piped()?;
+    let handles = given
+        .each_ref()
+        .map(|handle| HANDLE(handle.as_raw_handle()));
+    let policy: u64 = if refuse_win32k { WIN32K_ALWAYS_ON } else { 0 };
+    let capabilities = SECURITY_CAPABILITIES {
+        AppContainerSid: sid.unwrap_or_default(),
+        ..SECURITY_CAPABILITIES::default()
+    };
+    let count = u32::from(refuse_win32k)
+        .saturating_add(u32::from(sid.is_some()))
+        .saturating_add(1);
+    let mut size = 0_usize;
+    // The first call answers the size and fails with ERROR_INSUFFICIENT_BUFFER, as documented.
+    drop(InitializeProcThreadAttributeList(
+        None,
+        count,
+        None,
+        &raw mut size,
+    ));
+    let mut storage = vec![0_u64; size.div_ceil(8)];
+    let list = LPPROC_THREAD_ATTRIBUTE_LIST(storage.as_mut_ptr().cast());
+    InitializeProcThreadAttributeList(Some(list), count, None, &raw mut size)
+        .map_err(failed("InitializeProcThreadAttributeList"))
+        .map_err(NotStarted::Created)?;
+    let mut created = UpdateProcThreadAttribute(
+        list,
+        0,
+        PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+        Some(handles.as_ptr().cast()),
+        size_of_val(&handles),
+        None,
+        None,
+    )
+    .map_err(failed("UpdateProcThreadAttribute"));
+    if created.is_ok() && refuse_win32k {
+        created = UpdateProcThreadAttribute(
+            list,
+            0,
+            PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY as usize,
+            Some((&raw const policy).cast()),
+            size_of::<u64>(),
+            None,
+            None,
+        )
+        .map_err(failed("UpdateProcThreadAttribute"));
+    }
+    if created.is_ok() && sid.is_some() {
+        created = UpdateProcThreadAttribute(
+            list,
+            0,
+            PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize,
+            Some((&raw const capabilities).cast()),
+            size_of::<SECURITY_CAPABILITIES>(),
+            None,
+            None,
+        )
+        .map_err(failed("UpdateProcThreadAttribute"));
+    }
+    let mut startup = STARTUPINFOEXW::default();
+    startup.StartupInfo.cb = u32::try_from(size_of::<STARTUPINFOEXW>()).unwrap_or(u32::MAX);
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = handles[0];
+    startup.StartupInfo.hStdOutput = handles[1];
+    startup.StartupInfo.hStdError = handles[2];
+    startup.lpAttributeList = list;
+    let mut information = PROCESS_INFORMATION::default();
+    if created.is_ok() {
+        created = CreateProcessW(
+            PCWSTR(name.as_ptr()),
+            Some(PWSTR(line.as_mut_ptr())),
+            None,
+            None,
+            true,
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
+            None,
+            PCWSTR::null(),
+            (&raw const startup).cast(),
+            &raw mut information,
+        )
+        .map_err(failed("CreateProcessW"));
+    }
+    DeleteProcThreadAttributeList(list);
+    // The worker holds its own copies now; this process's are closed.
+    drop(given);
+    created.map_err(NotStarted::Created)?;
+    let (process, job) = resumed(&information, ceiling)?;
+    Ok(Started {
+        process,
+        job,
+        input,
+        output,
+        errors,
+    })
+}
+
+/// The pipes a worker is given — this process's ends, then the worker's three, inheritable.
+unsafe fn piped() -> Result<(PipeWriter, PipeReader, PipeReader, [OwnedHandle; 3]), NotStarted> {
+    let pipe =
+        |error: std::io::Error| NotStarted::Created(refused("CreatePipe", error.to_string()));
+    let (their_input, input) = std::io::pipe().map_err(pipe)?;
+    let (output, their_output) = std::io::pipe().map_err(pipe)?;
+    let (errors, their_errors) = std::io::pipe().map_err(pipe)?;
+    let given = [
+        OwnedHandle::from(their_input),
+        OwnedHandle::from(their_output),
+        OwnedHandle::from(their_errors),
+    ];
+    for handle in &given {
+        // Inheritable only for the handle list the worker is created with: another thread's
+        // `CreateProcess` with inheritance on, before the caller drops them, would take them too.
+        // The broker starts no other process while it starts a worker.
+        SetHandleInformation(
+            HANDLE(handle.as_raw_handle()),
+            HANDLE_FLAG_INHERIT.0,
+            HANDLE_FLAG_INHERIT,
+        )
+        .map_err(failed("SetHandleInformation"))
+        .map_err(NotStarted::Created)?;
+    }
+    Ok((input, output, errors, given))
+}
+
+/// The suspended worker's handles taken, the worker put in its job object, and resumed; ended
+/// where either fails, having run nothing.
+unsafe fn resumed(
+    information: &PROCESS_INFORMATION,
+    ceiling: u64,
+) -> Result<(OwnedHandle, Job), NotStarted> {
+    let process = OwnedHandle::from_raw_handle(information.hProcess.0);
+    let thread = OwnedHandle::from_raw_handle(information.hThread.0);
+    let job = match held(information.hProcess, ceiling) {
+        Ok(job) => job,
+        Err(error) => {
+            drop(TerminateProcess(information.hProcess, 1));
+            return Err(NotStarted::Held(error));
+        }
+    };
+    if ResumeThread(HANDLE(thread.as_raw_handle())) == u32::MAX {
+        let error = last_error("ResumeThread");
+        drop(TerminateProcess(information.hProcess, 1));
+        return Err(NotStarted::Created(error));
+    }
+    Ok((process, job))
 }
 
 /// A job object with the ceiling, kill-on-close and death on an unhandled exception, and `process`
 /// in it.
 unsafe fn held(process: HANDLE, ceiling: u64) -> Result<Job, Error> {
-    let job = Job(CreateJobObjectW(None, PCWSTR::null()).map_err(failed("CreateJobObjectW"))?);
+    let job = CreateJobObjectW(None, PCWSTR::null()).map_err(failed("CreateJobObjectW"))?;
+    let job = Job(OwnedHandle::from_raw_handle(job.0));
+    let handle = HANDLE(job.0.as_raw_handle());
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     // Death on an unhandled exception ends the worker at once rather than holding it for the
     // system's error reporting, so the broker reads its death while the job is still its own.
@@ -101,13 +436,13 @@ unsafe fn held(process: HANDLE, ceiling: u64) -> Result<Job, Error> {
     let size = u32::try_from(size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
         .map_err(|_| refused("SetInformationJobObject", "the limit record is past 4 GiB"))?;
     SetInformationJobObject(
-        job.0,
+        handle,
         JobObjectExtendedLimitInformation,
         (&raw const limits).cast(),
         size,
     )
     .map_err(failed("SetInformationJobObject"))?;
-    AssignProcessToJobObject(job.0, process).map_err(failed("AssignProcessToJobObject"))?;
+    AssignProcessToJobObject(handle, process).map_err(failed("AssignProcessToJobObject"))?;
     Ok(job)
 }
 
@@ -131,24 +466,22 @@ unsafe fn peak_memory(job: HANDLE) -> Result<u64, Error> {
     Ok(u64::try_from(limits.PeakProcessMemoryUsed).unwrap_or(u64::MAX))
 }
 
-/// `CloseHandle` on the job; a failure has no one to tell, the handle being gone either way.
-unsafe fn close(job: HANDLE) {
-    drop(CloseHandle(job));
+/// `TerminateProcess` where `end` asks, then the wait for the process and `GetExitCodeProcess`.
+unsafe fn exit_of(process: HANDLE, end: bool) -> Result<u32, Error> {
+    if end {
+        // A process already ended refuses to be terminated; its exit code is read either way.
+        drop(TerminateProcess(process, 1));
+    }
+    if WaitForSingleObject(process, INFINITE) != WAIT_OBJECT_0 {
+        return Err(last_error("WaitForSingleObject"));
+    }
+    let mut code = 0_u32;
+    GetExitCodeProcess(process, &raw mut code).map_err(failed("GetExitCodeProcess"))?;
+    Ok(code)
 }
 
-/// `DisallowWin32kSystemCalls` set on this process, then read back.
-unsafe fn system_calls_disabled() -> Result<(), Error> {
-    let policy = PROCESS_MITIGATION_SYSTEM_CALL_DISABLE_POLICY {
-        Anonymous: PROCESS_MITIGATION_SYSTEM_CALL_DISABLE_POLICY_0 {
-            Flags: DISALLOW_WIN32K,
-        },
-    };
-    SetProcessMitigationPolicy(
-        ProcessSystemCallDisablePolicy,
-        (&raw const policy).cast(),
-        size_of::<PROCESS_MITIGATION_SYSTEM_CALL_DISABLE_POLICY>(),
-    )
-    .map_err(failed("SetProcessMitigationPolicy"))?;
+/// `ProcessSystemCallDisablePolicy` read with `GetProcessMitigationPolicy`.
+unsafe fn system_calls_refused() -> Result<(), Error> {
     let mut read = PROCESS_MITIGATION_SYSTEM_CALL_DISABLE_POLICY::default();
     GetProcessMitigationPolicy(
         GetCurrentProcess(),
@@ -159,9 +492,66 @@ unsafe fn system_calls_disabled() -> Result<(), Error> {
     .map_err(failed("GetProcessMitigationPolicy"))?;
     if read.Anonymous.Flags & DISALLOW_WIN32K == 0 {
         return Err(refused(
-            "SetProcessMitigationPolicy",
-            "the system accepted DisallowWin32kSystemCalls and does not report it set",
+            "GetProcessMitigationPolicy",
+            "DisallowWin32kSystemCalls does not read back set",
         ));
     }
     Ok(())
+}
+
+/// `TokenIsAppContainer` read from this process's own token.
+unsafe fn token_in_container() -> Result<bool, Error> {
+    let mut token = HANDLE::default();
+    OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token)
+        .map_err(failed("OpenProcessToken"))?;
+    let token = OwnedHandle::from_raw_handle(token.0);
+    let mut answer = 0_u32;
+    let mut written = 0_u32;
+    GetTokenInformation(
+        HANDLE(token.as_raw_handle()),
+        TokenIsAppContainer,
+        Some((&raw mut answer).cast()),
+        u32::try_from(size_of::<u32>()).unwrap_or(u32::MAX),
+        &raw mut written,
+    )
+    .map_err(failed("GetTokenInformation"))?;
+    Ok(answer != 0)
+}
+
+/// `wingdi.h`'s `CreateDCW`, looked up at run time.
+type CreateDc = unsafe extern "system" fn(PCWSTR, PCWSTR, PCWSTR, *const c_void) -> isize;
+
+/// `wingdi.h`'s `DeleteDC`, looked up at run time.
+type DeleteDc = unsafe extern "system" fn(isize) -> i32;
+
+/// `gdi32.dll` loaded from the system directory, `CreateDCW` called on `printer` and the context
+/// deleted. It is looked up rather than imported so that a process this is asked in does not need
+/// `gdi32.dll` to start: under win32k's refusal the load or the call is refused, and said so.
+unsafe fn device_context(printer: &[u16]) -> Result<(), Error> {
+    let library: HMODULE = LoadLibraryExW(w!("gdi32.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+        .map_err(failed("LoadLibraryExW(gdi32.dll)"))?;
+    let (Some(create), Some(delete)) = (
+        GetProcAddress(library, s!("CreateDCW")),
+        GetProcAddress(library, s!("DeleteDC")),
+    ) else {
+        let error = last_error("GetProcAddress");
+        drop(FreeLibrary(library));
+        return Err(error);
+    };
+    let create: CreateDc = std::mem::transmute(create);
+    let delete: DeleteDc = std::mem::transmute(delete);
+    let context = create(
+        w!("WINSPOOL"),
+        PCWSTR(printer.as_ptr()),
+        PCWSTR::null(),
+        std::ptr::null(),
+    );
+    let answer = if context == 0 {
+        Err(last_error("CreateDCW"))
+    } else {
+        delete(context);
+        Ok(())
+    };
+    drop(FreeLibrary(library));
+    answer
 }

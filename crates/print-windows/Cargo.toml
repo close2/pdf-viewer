@@ -11,6 +11,12 @@ repository.workspace = true
 name = "quorra-print"
 path = "src/bin/quorra-print/main.rs"
 
+# The confined worker `quorra-print --confined` starts (ADR 5157): the same job, in a program that
+# imports neither `user32.dll` nor `gdi32.dll`, so that it can start with win32k refused.
+[[bin]]
+name = "quorra-print-worker"
+path = "src/bin/quorra-print/worker.rs"
+
 [dependencies]
 # The package's bytes and its print ticket: the only things the library hands to Windows.
 print-job.workspace = true
@@ -45,6 +51,7 @@ windows = { version = "0.62.2", features = [
     "Win32_Graphics_Printing",
     "Win32_Graphics_Printing_PrintTicket",
     "Win32_Security",
+    "Win32_Security_Isolation",
     "Win32_Storage_Packaging_Opc",
     "Win32_Storage_Xps",
     "Win32_Storage_Xps_Printing",

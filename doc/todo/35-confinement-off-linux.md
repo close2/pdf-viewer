@@ -39,27 +39,25 @@ process's own; and an address-space ceiling, so a decompression bomb is bounded 
 machine.
 
 **The printer, on Windows** (RFC 0017 section 4.4's phase 4): `quorra-print --confined` reads,
-interprets and writes each document in a worker — the same program — which its broker holds in a
-job object (5 GiB of committed memory per process, ended with the broker, ADR 5078) and which
-refuses itself win32k and reads the policy back (ADR 5079); every call into the print system is
-the broker's (ADR 5077). The report's line names each layer that holds and each that does not, and
-always that the file system and the network are open. CI's `print-windows` job tries each layer
-(`examples/confinement_probe.rs`) and prints through the worker.
+interprets and writes each document in a worker — `quorra-print-worker`, a program of its own that
+imports neither `user32.dll` nor `gdi32.dll` — which its broker creates suspended with win32k's
+system calls refused from creation (ADR 5157), in the AppContainer `quorra-print-worker` with no
+capability (ADR 5159), and holds in a job object (5 GiB of committed memory per process, ended with
+the broker, ADR 5078) before it runs; the worker reads the policy and its token back (ADR 5079)
+and every call into the print system is the broker's (ADR 5077). The report's line names each
+layer that holds and each that does not. CI's `print-windows` job checks the worker's imports,
+tries each layer (`examples/confinement_probe.rs`, `examples/confinement_worker.rs`) and prints
+through the worker.
 
 ## The printer's worker: what is left, in order
 
-1. **Read CI's "Confine the print worker and print through it" step** on `windows-latest`, which
-   runs whatever the fixtures step found (ADR 5086): the
-   probe's three verdicts, and whether the runtime win32k policy holds in a process that loaded
-   `user32.dll`. If it does not, the worker becomes a program of its own that does not import it.
-2. **Make `--confined` the default** once that step passes (ADR 5081), keeping `--unconfined` only
-   if a measurement argues for it.
-3. **`AppContainer` with no capabilities** — no file system, no network:
-   `CreateAppContainerProfile`, `SECURITY_CAPABILITIES` through
-   `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` in a `CreateProcessW` of the `abi`'s own, the
-   worker's executable and `pdf-sandbox`'s decoder granted read and execute for the container's
-   SID, the pipes passed by `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`; tested by a worker refused a file
-   the test made and a socket to a listener the test opened.
+1. **An installer's grant**: `ALL APPLICATION PACKAGES` read and execute on the directory that
+   holds the worker and `pdf-sandbox`'s decoder (ADR 5159), and `quorra-print` checking it before
+   it starts a worker, refusing by name where it is missing; CI grants it on `target/release`.
+2. **Make `--confined` the default** (ADR 5081's condition met by run 48135688472, ADR 5160) once
+   the grant is made by the install, keeping `--unconfined` only if a measurement argues for it.
+3. **Measure the confined start**: on a two-core Windows 11 notebook the confined dry run of one
+   page took about 6 s; how much is the container's profile and the worker's start is unmeasured.
 4. **A restricted token** (`CreateRestrictedToken`, `CreateProcessAsUserW`), its own tested step.
 5. **The print dialog brokered** (`--choose` with `--confined`, status 9 today): its request and
    answer carried, the page count read by the worker.

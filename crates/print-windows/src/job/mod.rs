@@ -333,6 +333,19 @@ impl PrintJob {
     /// reason is the report's line, read the way every other job's report is read.
     #[must_use]
     pub fn open(name: &str, bytes: Vec<u8>, password: Option<&Secret>) -> Self {
+        Self::open_with(name, bytes, password, Box::new(ThisProcess))
+    }
+
+    /// [`Self::open`], the job's Windows calls made through `system` from the start: a confined
+    /// worker's [`crate::confined::Brokered`], so that the worker's program never names this
+    /// process's own print system and is linked without `user32.dll` or `gdi32.dll` (ADR 5157).
+    #[must_use]
+    pub fn open_with(
+        name: &str,
+        bytes: Vec<u8>,
+        password: Option<&Secret>,
+        system: Box<dyn PrintSystem>,
+    ) -> Self {
         let mut job = Self {
             name: name.to_owned(),
             settings: Settings::default(),
@@ -344,7 +357,7 @@ impl PrintJob {
             stage: Stage::Opened,
             stop: None,
             spooled: None,
-            system: Box::new(ThisProcess),
+            system,
         };
         match steps::open(bytes, password) {
             Ok(opened) => job.document = Some(opened),
