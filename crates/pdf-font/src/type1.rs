@@ -393,13 +393,9 @@ fn assigned_codes(data: &[u8]) -> Box<[bool; 256]> {
         if keyword != b"dup" || !name.starts_with(b"/") || put != b"put" {
             continue;
         }
-        // not a repair: bytes that are no UTF-8 are no decimal code either, and the empty text
-        //   fails the parse below as they would; the entry is passed over like any `dup` that is
-        //   not an assignment.
-        let Ok(code) = std::str::from_utf8(code)
-            .unwrap_or_default()
-            .parse::<usize>()
-        else {
+        // not a repair: a token that is no integer is no code, and the entry is passed over like
+        //   any `dup` that is not an assignment.
+        let Some(code) = postscript_integer(code) else {
             continue;
         };
         if let Some(slot) = assigned.get_mut(code) {
@@ -407,6 +403,35 @@ fn assigned_codes(data: &[u8]) -> Box<[bool; 256]> {
         }
     }
     assigned
+}
+
+/// A code written as a PostScript integer: decimal, or in another base as `base#number`.
+///
+/// The cleartext is PostScript (ISO 32000-2 §9.9.1's NOTE 2), and the PostScript Language
+/// Reference (third edition, section 3.2.2) admits a radix number beside the decimal one: `base`
+/// a decimal integer from 2 to 36, and `number` written in that base, its digits above 9 the
+/// letters A to Z in either case. A program of the late 1980s writes its whole array in octal,
+/// `dup 8#40 /space put`, and `read-fonts` resolves that array by the same rule; a scan that read
+/// only decimals found no code in it and the font was refused as reaching no glyph (ADR 5173).
+/// `None` for any other text, a base out of range, or a digit the base does not have.
+fn postscript_integer(token: &[u8]) -> Option<usize> {
+    // not a repair: a token that is no number is not an assignment, and the scan passes it over.
+    let text = std::str::from_utf8(token).ok()?;
+    let Some((base, digits)) = text.split_once('#') else {
+        // not a repair: section 3.2.2's decimal form, or no number.
+        return text.parse().ok();
+    };
+    // not a repair: a base out of section 3.2.2's 2 to 36 makes the token no number.
+    let base = base
+        .parse::<u32>()
+        .ok()
+        .filter(|base| (2..=36).contains(base))?;
+    // `from_str_radix` also takes a leading sign, which section 3.2.2's form does not have.
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return None;
+    }
+    // not a repair: a digit the base does not have makes the token no number.
+    usize::from_str_radix(digits, base).ok()
 }
 
 /// The tokens of a stretch of PostScript, as far as [`assigned_codes`] needs them.
@@ -421,6 +446,9 @@ fn assigned_codes(data: &[u8]) -> Box<[bool; 256]> {
 /// So `dup 32/space put` is four tokens as `dup 32 /space put` is, and font editors write both.
 /// A name keeps its leading `/`, and every other delimiter is a token of one byte: an encoding
 /// assignment contains none of them, so nothing finer is needed to pass over the rest (ADR 5133).
+/// The one exception is `%`: the PostScript Language Reference's section 3.2.2 makes everything
+/// from it to the end of its line a comment, so an assignment written there is text and is
+/// skipped with it, the line ending at a line feed or a carriage return (ADR 5173).
 struct PostScriptTokens<'a> {
     rest: &'a [u8],
 }
@@ -432,9 +460,21 @@ impl<'a> Iterator for PostScriptTokens<'a> {
         // §7.2.3's Table 1 white-space characters, which PostScript shares.
         let white = |byte: &u8| matches!(byte, b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ');
         let delimiter = |byte: &u8| b"()<>[]{}/%".contains(byte);
-        let start = self.rest.iter().position(|byte| !white(byte))?;
-        let from = self.rest.get(start..)?;
-        let (&first, after) = from.split_first()?;
+        let mut from = self.rest;
+        let (first, after) = loop {
+            let start = from.iter().position(|byte| !white(byte))?;
+            from = from.get(start..)?;
+            let (&first, after) = from.split_first()?;
+            if first != b'%' {
+                break (first, after);
+            }
+            // not a repair: a comment that no line ends runs to the end of the cleartext.
+            let line_end = after
+                .iter()
+                .position(|byte| matches!(byte, b'\n' | b'\r'))
+                .unwrap_or(after.len());
+            from = after.get(line_end..)?;
+        };
         // not a repair: a token that nothing ends runs to the end of the cleartext, which is where
         //   the scanned text ends; nothing is substituted.
         let regular = after
@@ -735,6 +775,44 @@ pub(crate) mod tests {
         );
         assert!(!assigned[67], "`putinterval` is not `put`");
         assert_eq!(assigned.iter().filter(|slot| **slot).count(), 3);
+    }
+
+    #[test]
+    fn an_assignment_whose_code_is_a_radix_number_is_read() {
+        // The PostScript Language Reference's section 3.2.2 writes an integer in another base as
+        // `base#number`, and an Adobe-era program writes its whole array in octal this way, one
+        // assignment to a line with a `%` comment after it and carriage returns between lines.
+        // `8#40` is 32 and `16#41` is 65; a base outside 2 to 36 or a digit the base does not
+        // have makes no number, so `9#9` and `37#1` assign nothing.
+        let octal = b"/Encoding 256 array\r\
+            0 1 255 {1 index exch /.notdef put } for\r\
+            dup 8#40   /space   put %032 space\r\
+            dup 16#41 /A put\r\
+            dup 2#1000010 /B put\r\
+            dup 9#9 /C put\r\
+            dup 37#1 /D put\r\
+            readonly def\r\
+            currentfile eexec\r";
+        let assigned = assigned_codes(octal);
+        assert!(assigned[32], "`dup 8#40 /space put` assigns code 32");
+        assert!(assigned[65], "`16#41` is 65");
+        assert!(assigned[66], "`2#1000010` is 66");
+        assert_eq!(assigned.iter().filter(|slot| **slot).count(), 3);
+    }
+
+    #[test]
+    fn an_assignment_inside_a_comment_assigns_nothing() {
+        // Section 3.2.2's comment runs from `%` to the end of its line, so an assignment written
+        // after one is text and not code.
+        let commented = b"dup 32 /space put % dup 65 /A put\rdup 66 /B put\n%dup 67 /C put\n";
+        let assigned = assigned_codes(commented);
+        assert!(assigned[32] && assigned[66]);
+        assert!(
+            !assigned[65],
+            "the comment ends at a carriage return, not before"
+        );
+        assert!(!assigned[67]);
+        assert_eq!(assigned.iter().filter(|slot| **slot).count(), 2);
     }
 
     #[test]
