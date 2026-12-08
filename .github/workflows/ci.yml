@@ -711,8 +711,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
+      # `pdf-sandbox-worker` beside the examples: the check reads a printed page's JPEG strips
+      # (`--raster --route gdi`) through the confined decoder (A1129), which it finds one
+      # directory above `examples/`. Without it the strips are refused and the page reads blank.
       - name: Build quorra-print and the check
-        run: cargo build --release -p print-windows --bin quorra-print --example print_fixtures --example printed_check --example printed_sheet --example glyph_run_probe --example tiled_run_probe --example printed_colour --example printed_rules
+        run: cargo build --release -p pdf-sandbox --bin pdf-sandbox-worker -p print-windows --bin quorra-print --example print_fixtures --example printed_check --example printed_sheet --example glyph_run_probe --example tiled_run_probe --example printed_colour --example printed_rules
 
       # The library a C program links: `viewer_ffi.dll` and its import library.
       - name: Build the C ABI's library
