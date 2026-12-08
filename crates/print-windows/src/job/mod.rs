@@ -256,6 +256,7 @@ struct Settings {
     max_spool: Option<NonZeroU64>,
     no_fallback: bool,
     raster: bool,
+    route: Route,
     scaling: Option<Scaling>,
     per_sheet: PagesPerSheet,
     collate: Option<bool>,
@@ -478,6 +479,14 @@ impl PrintJob {
     /// [`RASTER_REFUSES_NOTHING`].
     pub fn set_raster(&mut self, raster: bool) {
         self.settings.raster = raster;
+    }
+
+    /// The transport (RFC 0017 section 4.2's `--route`): native XPS unless a person asks for GDI,
+    /// which sends the oracle's raster alone and is therefore asked together with
+    /// [`Self::set_raster`]; a job asked for GDI without it stops when it is prepared, with
+    /// [`Status::Usage`] and [`GDI_IS_A_RASTER`] (ADR 5053).
+    pub fn set_route(&mut self, route: Route) {
+        self.settings.route = route;
     }
 
     /// Where the package goes.
@@ -784,6 +793,44 @@ pub fn scaling_named(word: &str) -> Option<Scaling> {
         _ => return None,
     })
 }
+
+/// The transports RFC 0017 section 3.8 builds; `--route ipp` and `--route raw` are a later
+/// phase's, and the executable answers them with status 9 (ADR 4527).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Route {
+    /// `--route xps` and `auto`: a native XPS package through the Print Document Package API.
+    #[default]
+    Xps,
+    /// `--route gdi`: the oracle's raster in bands through GDI's `StretchDIBits`, PNG where the
+    /// driver takes it, uncompressed and held to `--max-spool` where it does not (ADRs 5053 and
+    /// 5054).
+    Gdi,
+}
+
+impl Route {
+    /// Its word on the command line and in the report.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Xps => "xps",
+            Self::Gdi => "gdi",
+        }
+    }
+}
+
+/// The route `--route` names, `auto` being native XPS; `None` for a word the command line does
+/// not take, and for `ipp` and `raw`, which the executable answers before it asks.
+#[must_use]
+pub fn route_named(word: &str) -> Option<Route> {
+    match word {
+        "auto" | "xps" => Some(Route::Xps),
+        "gdi" => Some(Route::Gdi),
+        _ => None,
+    }
+}
+
+/// Why a job asked for the GDI route without `--raster` is not a job (ADR 5053).
+pub const GDI_IS_A_RASTER: &str = "--route gdi sends every page as the oracle's raster and      nothing else, so it is asked together with --raster";
 
 /// Why a job asked for `--raster` and `--no-fallback` together is not a job (ADR 4975).
 pub const RASTER_REFUSES_NOTHING: &str = "--raster sends every page as the oracle's raster, which \

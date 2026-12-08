@@ -28,9 +28,11 @@
 
 pub mod capabilities;
 pub mod check;
+pub mod gdi;
 mod image;
 pub mod job;
 mod jpeg;
 pub mod sheet;
 pub mod ticket;
+pub mod xgc;
 pub mod xps;

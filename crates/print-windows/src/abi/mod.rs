@@ -7,14 +7,16 @@
 //!   is *entirely* the unsafe operation — a block around nearly every line of a function marks
 //!   nothing out;
 //! - each safe function this module and its children give the crate — [`printers`],
-//!   [`default_printer`], [`queue_defaults`], [`spool`], [`dialog::choose`] and [`ask::ask`] — makes
+//!   [`default_printer`], [`queue_defaults`], [`spool`], [`dialog::choose`], [`ask::ask`],
+//!   [`gdi::spool`] and [`gdi::takes_png`] — makes
 //!   one `unsafe` block, and the status sink's one method makes one, each under a `SAFETY` comment
 //!   stating what the `unsafe fn` it calls upholds; every other `unsafe fn` is called only from an
 //!   `unsafe fn`, and those blocks are the crate's only way in.
 //!
 //! The lift below covers the child modules, which split the calls by what they serve: [`dialog`]
 //! the print dialog (`--choose`), [`ask`] the question after it, [`status`] the job's progress
-//! (`--wait`).
+//! (`--wait`), [`gdi`] the GDI raster route (`--raster --route gdi`, ADR 5054), whose strips are
+//! pixels this tree drew.
 //!
 //! **What crosses**: a printer's name, a job's name, a print ticket's markup and a package's
 //! bytes, all written by this tree — never a byte of a PDF (RFC 0017 section 4.1). The package is handed
@@ -33,6 +35,7 @@
 
 pub(crate) mod ask;
 pub(crate) mod dialog;
+pub(crate) mod gdi;
 mod status;
 
 use std::sync::{Arc, Mutex};
@@ -454,7 +457,7 @@ unsafe fn spool_package(job: &Job<'_>) -> Result<Spooled, Error> {
     let (pages, kind) = written?;
     Ok(Spooled {
         pages,
-        target: kind,
+        target: crate::Transport::Package(kind),
         job: status::job_number(&seen),
         waited,
     })

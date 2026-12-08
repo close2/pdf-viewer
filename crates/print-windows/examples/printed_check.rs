@@ -2,8 +2,13 @@
 //! Print to PDF" made of `quorra-print`'s job, both read by this tree, compared.
 //!
 //! ```text
-//! cargo run -p print-windows --example printed_check -- <original.pdf> <printed.pdf> [COPIES [TEXT]]
+//! cargo run -p print-windows --example printed_check -- [--raster] <original.pdf> <printed.pdf> [COPIES [TEXT]]
 //! ```
+//!
+//! `--raster` reads a job sent as the oracle's raster (`--raster`, and `--raster --route gdi`,
+//! ADR 5054): its pages are images and hold no text, so the text and the field values are not
+//! read and an image is expected; the page count, the size and the similarity are held as for any
+//! job.
 //!
 //! `COPIES` is the count the job printed, which its report's `copies:` line states — 1 where the
 //! queue's default stood, as it does for a silent job whatever the document's Table 147
@@ -95,8 +100,12 @@ fn read(path: &str) -> Read {
 }
 
 fn main() {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "usage: printed_check <original.pdf> <printed.pdf> [COPIES [TEXT]]";
+    let mut arguments: Vec<String> = std::env::args().skip(1).collect();
+    let usage = "usage: printed_check [--raster] <original.pdf> <printed.pdf> [COPIES [TEXT]]";
+    let raster = arguments.first().is_some_and(|first| first == "--raster");
+    if raster {
+        arguments.remove(0);
+    }
     let (original, printed, rest) = match arguments.as_slice() {
         [original, printed, rest @ ..] if rest.len() <= 2 => (original, printed, rest),
         _ => panic!("{usage}"),
@@ -140,7 +149,7 @@ fn main() {
             failures.push(format!("the line {line:?} is not in the printed text"));
         }
     }
-    for field in &original.page.fields {
+    for field in original.page.fields.iter().filter(|_| !raster) {
         if field.is_text && !field.printed.is_empty() {
             let found = text.contains(&compact(&field.printed));
             println!("field {:?}: {:?} found {found}", field.field, field.printed);
@@ -153,7 +162,9 @@ fn main() {
         }
     }
     println!("images on the printed page: {}", printed.page.images.len());
-    if !printed.page.images.is_empty() {
+    if raster && printed.page.images.is_empty() {
+        failures.push("no image was printed where the job sent the oracle's raster".to_owned());
+    } else if !raster && !printed.page.images.is_empty() {
         failures.push("an image was printed where the package held none".to_owned());
     }
     match (original.page.target, printed.page.target) {

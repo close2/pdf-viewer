@@ -35,6 +35,17 @@ pub(super) struct Seen {
     completion: Option<Completion>,
 }
 
+impl Seen {
+    /// A job whose number is known from the start, as `StartDoc` returns it on the GDI route
+    /// (ADR 5054): followed by `GetJob` alone, as no status event reports on it.
+    pub(super) fn of_job(job: u32) -> Self {
+        Self {
+            job: Some(job),
+            completion: None,
+        }
+    }
+}
+
 /// The sink, in a module of its own so that the lints its generated code trips are expected
 /// there and nowhere else.
 mod sink {

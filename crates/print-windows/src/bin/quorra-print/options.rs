@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use print_windows::job::RASTER_REFUSES_NOTHING;
 use print_windows::job::{
-    DPI_RANGE, Level, PagesPerSheet, Scaling, TrayAsked, page_ranges, pages_per_sheet, paper_named,
-    scaling_named, spool_size, tray_asked,
+    DPI_RANGE, Level, PagesPerSheet, Route, Scaling, TrayAsked, page_ranges, pages_per_sheet,
+    paper_named, route_named, scaling_named, spool_size, tray_asked,
 };
 use print_windows::wait::DEFAULT_CEILING;
 use print_windows::{Duplex, Paper};
@@ -17,7 +17,7 @@ pub(crate) const USAGE: &str = "usage: quorra-print [--printer NAME] [--choose] 
      [--paper A3|A4|A5|Letter|Legal|Tabloid|auto] [--tray auto|manual|cassette|tractor|sheet-feeder|NAME] \
      [--scale fit|actual|shrink] [--n-up 1|2|4] \
      [--dpi N] [--jpeg-passthrough] [--native-colour] [--restrictions off|warn|ask|on] [--wait[=SECONDS]] \
-     [--max-spool SIZE] [--no-fallback] [--raster] [--password-stdin] [--dry-run OUT] [--report text|json] \
+     [--max-spool SIZE] [--no-fallback] [--raster] [--route auto|xps|gdi] [--password-stdin] [--dry-run OUT] [--report text|json] \
      FILE.pdf...\n\
      SIZE is a number of bytes, or one followed by kB, MB, GB (powers of 1000) or KiB, MiB, GiB \
      (powers of 1024); the default is 512MB.";
@@ -73,6 +73,8 @@ pub(crate) struct Options {
     /// `--raster`: every page as the oracle's raster, at `--dpi` or the printer's resolution (RFC
     /// 0017 section 3.8, ADR 4975).
     pub(crate) raster: bool,
+    /// `--route`: native XPS where absent; `gdi` sends `--raster`'s bands through GDI (ADR 5053).
+    pub(crate) route: Route,
     /// `--report json`: the report as one JSON object a document (ADR 4711); text where false.
     pub(crate) json: bool,
     /// `--password-stdin`: §7.6's password, read from standard input once for every document
@@ -102,8 +104,14 @@ pub(crate) enum Refusal {
 const MAX_WAIT_SECONDS: u64 = 86_400;
 
 /// The options RFC 0017 section 4.2 states that a later phase of RFC 0017 section 6 builds, with that
-/// phase: the transports past native XPS, each with its reason in ADR 4869.
-const LATER: [(&str, u8); 3] = [("--route", 3), ("--uri", 3), ("--pdl", 3)];
+/// phase: the transports past native XPS and GDI, each with its reason in ADR 4869 — a route by
+/// its word, `--route=ipp` and `--route=raw`, as a value is matched spelled with its option.
+const LATER: [(&str, u8); 4] = [
+    ("--route=ipp", 3),
+    ("--route=raw", 3),
+    ("--uri", 3),
+    ("--pdl", 3),
+];
 
 /// Reads `arguments` (without the program's name).
 ///
@@ -187,6 +195,7 @@ pub(crate) fn parse(arguments: &[String]) -> Result<Options, Refusal> {
                 });
             }
             "--dry-run" => options.dry_run = Some(value),
+            "--route" => options.route = route_named(&value).ok_or_else(bad)?,
             "--max-spool" => options.max_spool = Some(spool_size(&value).ok_or_else(bad)?),
             "--report" => {
                 options.json = match value.as_str() {
@@ -377,12 +386,32 @@ mod tests {
             })
         );
         assert_eq!(
-            parse(&words("--route=gdi a.pdf")).err(),
+            parse(&words("--route ipp a.pdf")).err(),
             Some(Refusal::NotBuilt {
-                option: "--route".to_owned(),
+                option: "--route=ipp".to_owned(),
                 phase: 3
             })
         );
+        assert_eq!(
+            parse(&words("--route=raw a.pdf")).err(),
+            Some(Refusal::NotBuilt {
+                option: "--route=raw".to_owned(),
+                phase: 3
+            })
+        );
+    }
+
+    #[test]
+    fn the_route_is_xps_unless_gdi_is_named() {
+        let route = |line: &str| parse(&words(line)).map(|options| options.route);
+        assert_eq!(route("a.pdf").ok(), Some(Route::Xps));
+        assert_eq!(route("--route auto a.pdf").ok(), Some(Route::Xps));
+        assert_eq!(route("--route=xps a.pdf").ok(), Some(Route::Xps));
+        assert_eq!(route("--raster --route=gdi a.pdf").ok(), Some(Route::Gdi));
+        assert!(matches!(
+            parse(&words("--route pcl a.pdf")).err(),
+            Some(Refusal::Usage(_))
+        ));
     }
 
     #[test]

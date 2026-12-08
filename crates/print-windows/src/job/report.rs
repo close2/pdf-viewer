@@ -15,10 +15,6 @@ use super::{PrintJob, Stage, Treatment};
 /// changes meaning or goes (ADR 4711 point 4).
 pub const REPORT_SCHEMA: &str = "quorra-print-report/1";
 
-/// The route the package went by. Native XPS through the Print Document Package API is the only
-/// one built; section 3.8's others are phase 3's `--route`.
-const ROUTE: &str = "xps";
-
 impl PrintJob {
     /// The job's report as one JSON object of ADR 4711's schema, as far as the job has got.
     #[must_use]
@@ -33,7 +29,7 @@ impl PrintJob {
             "stage": stage_name(self.stage),
             "stopped": self.stop.as_ref().map(|stop| stop.why.as_str()),
             "printer": record.printer,
-            "route": ROUTE,
+            "route": self.settings.route.word(),
             "dpi": record.dpi.map(|(value, from)| json!({ "value": value, "from": from })),
             "pages": record.pages.map(|(selected, of)| json!({ "selected": selected, "of": of })),
             "bytes": {

@@ -137,7 +137,7 @@ unsafe fn seeded_devmode(
 /// `PTConvertPrintTicketToDevMode` of `markup` at job scope over the user's default `DEVMODE` —
 /// the one the dialog opens on where no tray is asked — in a buffer aligned for a `DEVMODEW` and at
 /// least as large as the driver's own, which [`validate_devmode`] then writes into whole.
-unsafe fn ticket_devmode(
+pub(super) unsafe fn ticket_devmode(
     handle: PRINTER_HANDLE,
     name: &HSTRING,
     markup: &str,

@@ -840,10 +840,30 @@ jobs:
           Write-Output $said
           if ($trayStatus -ne 2) { throw "--tray with a name the queue does not offer exited $trayStatus, not 2" }
           if ($said -notmatch 'offers no tray named "No such tray"') { throw "the refusal did not name the trays offered: $said" }
+          # `--raster --route gdi` (ADR 5054): each page the oracle's raster in strips through GDI's
+          # `StretchDIBits`, PNG where the driver answers `CHECKPNGFORMAT`; the report's route line
+          # says which this runner's "Microsoft Print To PDF" took, and whether its driver takes XPS
+          # (the queue line). The printed PDF is held to check 3's similarity, its pages images.
+          foreach ($name in @('vector-page', 'soft-masks')) {
+            $out = Join-Path $work "$name.gdi.printed.pdf"
+            $printer = "Quorra print check gdi $name"
+            Add-PrinterPort -Name $out
+            Add-Printer -Name $printer -DriverName $driver.Name -PortName $out
+            $said = (& "$bin/quorra-print.exe" --printer $printer --paper Letter --raster --route gdi (Join-Path $work "$name.pdf")) -join "`n"
+            $gdiStatus = $LASTEXITCODE
+            Write-Output $said
+            if ($gdiStatus -ne 0) { throw "--raster --route gdi exited $gdiStatus for $name" }
+            $waited = 0
+            while (-not (Test-Path $out) -and $waited -lt 60) { Start-Sleep -Seconds 2; $waited += 2 }
+            if (-not (Test-Path $out)) { throw "no PDF was printed through GDI for $name in $waited s" }
+            do { $size = (Get-Item $out).Length; Start-Sleep -Seconds 2 } while ($size -ne (Get-Item $out).Length)
+            & "$bin/examples/printed_check.exe" --raster (Join-Path $work "$name.pdf") $out
+            if ($LASTEXITCODE -ne 0) { throw "check 3's Windows half failed for $name through GDI" }
+          }
           # A later phase's option says so rather than doing something else (ADR 4527). `--choose`
-          # is built now and would open the system's dialog on this runner, so `--route=gdi` stands in.
-          & "$bin/quorra-print.exe" --route=gdi (Join-Path $work 'filled-form.pdf')
-          if ($LASTEXITCODE -ne 9) { throw "--route=gdi exited $LASTEXITCODE, not 9" }
+          # is built now and would open the system's dialog on this runner, so `--route=ipp` stands in.
+          & "$bin/quorra-print.exe" --route=ipp (Join-Path $work 'filled-form.pdf')
+          if ($LASTEXITCODE -ne 9) { throw "--route=ipp exited $LASTEXITCODE, not 9" }
           # The runner ends a PowerShell step with the last native command's status, and the last one
           # here is meant to fail; every expectation above has been met, so the step has passed.
           exit 0

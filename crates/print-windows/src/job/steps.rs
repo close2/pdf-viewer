@@ -23,7 +23,7 @@ use viewer_core::{
 };
 
 use super::arrange::{self, SheetPaper};
-use super::{Output, Question, Restriction, Settings, Status, Stop, TrayAsked, Treatment};
+use super::{Output, Question, Restriction, Route, Settings, Status, Stop, TrayAsked, Treatment};
 use crate::devmode::{Devmode, PaperSize, Seed, fallback_dpi};
 use crate::dialog::{Answer as DialogAnswer, chosen_ranges, offered_ranges};
 use crate::settings::{Chosen, Source, answered, choose as chosen_from};
@@ -125,6 +125,17 @@ pub(super) struct Ready {
     devmode: Option<Vec<u8>>,
     /// The queue; `None` where the caller takes the package.
     printer: Option<String>,
+    /// On the GDI route, what the band stream in `package` goes under (ADR 5054).
+    gdi: Option<GdiReady>,
+}
+
+/// What a GDI job's band stream goes under.
+#[derive(Debug)]
+struct GdiReady {
+    /// Whether its strips are PNG.
+    png: bool,
+    /// Each sheet's size in points and the paper it asks for.
+    sheets: Vec<((f32, f32), Option<crate::SheetPaper>)>,
 }
 
 /// What the job's settings are, from wherever each came.
@@ -153,6 +164,9 @@ pub(super) struct Plan {
     dpi: (f32, &'static str),
     /// The queue.
     printer: Option<String>,
+    /// The resolution a v3 queue's XPS-to-GDI conversion renders at, where the queue's driver is
+    /// known not to take XPS (ADR 5055); `None` for an XPS queue, or one not read.
+    v3_dpi: Option<f32>,
 }
 
 /// The queue, then the system's dialog opened on it (ADR 4541).
@@ -217,6 +231,9 @@ pub(super) fn prepare(
     if settings.raster && settings.no_fallback {
         return Err(stop(Status::Usage, super::RASTER_REFUSES_NOTHING));
     }
+    if settings.route == Route::Gdi && !settings.raster {
+        return Err(stop(Status::Usage, super::GDI_IS_A_RASTER));
+    }
     let plan = match plan {
         Some(plan) => plan,
         None => silent(settings, &preferences, record)?,
@@ -280,9 +297,10 @@ pub(super) fn prepare(
             _ => None,
         },
         collate: plan.collate.value,
-        tray: plan.tray.value,
+        tray: plan.tray.value.clone(),
     };
-    let (package, written_losses) = package(&pages, &sheets, &ticket, settings, record)?;
+    let (package, written_losses, gdi) =
+        by_route(&pages, &sheets, &ticket, &plan, settings, record)?;
     let mut losses = losses_of(&pages);
     losses.extend(written_losses);
     let question = decide(losses, &asked, settings.level, mode, record)?;
@@ -295,6 +313,7 @@ pub(super) fn prepare(
             ticket,
             devmode: plan.devmode,
             printer: plan.printer,
+            gdi,
         },
         question,
     ))
@@ -944,6 +963,7 @@ fn silent_plan(
             queue.map(|queue| (queue.devmode, queue.resolutions.as_slice())),
         ),
         printer: destination.map(|destination| destination.printer.clone()),
+        v3_dpi: queue.and_then(v3_dpi),
     }
 }
 
@@ -1022,6 +1042,13 @@ fn ask_the_dialog(
         }
     };
     record.say(format!("printer: {} (the dialog)", choice.printer));
+    // The queue read before the dialog says whether its driver takes XPS; a queue the reader
+    // chose in the dialog instead was not read, and is taken to keep the package.
+    let v3 = destination
+        .queue
+        .as_ref()
+        .filter(|_| destination.printer == choice.printer)
+        .and_then(v3_dpi);
     record.say(queue_line("the dialog's DEVMODE", choice.fields, None));
     let stated = choice.fields.settings();
     Ok(Plan {
@@ -1056,6 +1083,20 @@ fn ask_the_dialog(
         ),
         printer: Some(choice.printer),
         devmode: Some(choice.devmode),
+        v3_dpi: v3,
+    })
+}
+
+/// Where `queue`'s driver is known not to take XPS — a v3 GDI driver, whose queue converts the
+/// package with XGC — the resolution it renders at: its `DEVMODE`'s, the larger of the two, else
+/// RFC 0017 section 2.3's 300 (ADR 5055).
+fn v3_dpi(queue: &crate::QueueDefaults) -> Option<f32> {
+    (queue.xps_driver == Some(false)).then(|| {
+        queue
+            .devmode
+            .resolution()
+            .and_then(|(x, y)| u16::try_from(x.max(y)).ok())
+            .map_or(DPI, f32::from)
     })
 }
 
@@ -1185,6 +1226,261 @@ fn package(
     record.package_bytes = Some(written.package.len());
     within_budget(&written, settings.max_spool(), record)?;
     Ok((written.package, lost))
+}
+
+/// The transport's bytes by the route asked (ADR 5053): the XPS package, held on a v3 queue to what
+/// XGC is predicted to make of it, or the GDI band stream; with what check 3's text half found lost.
+#[expect(
+    clippy::type_complexity,
+    reason = "the three things the route's step hands back, each named where it is taken apart"
+)]
+fn by_route(
+    pages: &[Box<PrintPage>],
+    sheets: &[print_job::xps::SheetToWrite],
+    ticket: &print_job::ticket::Ticket,
+    plan: &Plan,
+    settings: &Settings,
+    record: &mut Record,
+) -> Result<(Vec<u8>, Vec<Loss>, Option<GdiReady>), Stop> {
+    match settings.route {
+        Route::Xps => {
+            let (package, lost) = package(pages, sheets, ticket, settings, record)?;
+            if let Some(dpi) = plan.v3_dpi {
+                flattened_within_budget(&package, dpi, pages, sheets, plan, settings, record)?;
+            }
+            Ok((package, lost, None))
+        }
+        Route::Gdi => {
+            let (stream, ready) = gdi_bands(pages, sheets, plan, settings, record)?;
+            Ok((stream, Vec::new(), Some(ready)))
+        }
+    }
+}
+
+/// RFC 0017 section 3.8's budget on a v3 queue (ADR 5055): the package as written plus every bitmap
+/// XGC is expected to flatten from it, uncompressed at the queue's resolution, said on every such
+/// job by construct; past `--max-spool` the job is not started, and the stop names the area to
+/// blame and the size of the alternative, `--raster --route gdi`.
+fn flattened_within_budget(
+    package: &[u8],
+    dpi: f32,
+    pages: &[Box<PrintPage>],
+    sheets: &[print_job::xps::SheetToWrite],
+    plan: &Plan,
+    settings: &Settings,
+    record: &mut Record,
+) -> Result<(), Stop> {
+    let budget = settings.max_spool().get();
+    let Some(predicted) = v3_past_budget(package, dpi, budget, record)? else {
+        return Ok(());
+    };
+    let alternative = raster_alternative(pages, sheets, plan, settings);
+    record.say(format!("refused: {alternative}"));
+    Err(stop(
+        Status::SpoolTooLarge,
+        format!(
+            "the spool XGC is predicted to make, {predicted} bytes, passes --max-spool's {budget}, \
+             so nothing was sent"
+        ),
+    ))
+}
+
+/// The prediction for `package` on a v3 queue rendering at `dpi`, said, and the construct to blame
+/// said where the package and the bitmaps together pass `budget`: `Some` predicted spool where they
+/// do.
+fn v3_past_budget(
+    package: &[u8],
+    dpi: f32,
+    budget: u64,
+    record: &mut Record,
+) -> Result<Option<u64>, Stop> {
+    let read =
+        print_job::xps::read(package, &print_job::xps::Limits::default()).map_err(|error| {
+            stop(
+                Status::Refused,
+                format!("the package written does not read back: {error}"),
+            )
+        })?;
+    let prediction = print_job::xgc::predict(&read, dpi);
+    let size = u64::try_from(package.len()).unwrap_or(u64::MAX);
+    let predicted = size.saturating_add(prediction.bytes);
+    let parts: Vec<String> = prediction
+        .by_construct()
+        .iter()
+        .map(|(construct, pixels, bytes)| {
+            format!("{} {pixels} px, {bytes} bytes", construct.words())
+        })
+        .collect();
+    record.say(format!(
+        "v3 queue: its driver does not take XPS, so the spooler converts the package with XGC at \
+         {dpi} dpi; it may flatten into uncompressed bitmaps {}, a predicted spool of {predicted} \
+         bytes (a prediction from RFC 0017 section 3.5's v3 column, not a count)",
+        if parts.is_empty() {
+            "nothing".to_owned()
+        } else {
+            parts.join("; ")
+        }
+    ));
+    if predicted <= budget {
+        return Ok(None);
+    }
+    if let Some(largest) = prediction.largest() {
+        record.say(format!(
+            "refused: the largest is {} on sheet {} at {:?} points, {} bytes",
+            largest.construct.words(),
+            largest.sheet.saturating_add(1),
+            largest.rect,
+            largest.bytes
+        ));
+    }
+    Ok(Some(predicted))
+}
+
+/// The size `--raster --route gdi` would send in this job's place, drawn and counted under the same
+/// budget, in the report's words.
+fn raster_alternative(
+    pages: &[Box<PrintPage>],
+    sheets: &[print_job::xps::SheetToWrite],
+    plan: &Plan,
+    settings: &Settings,
+) -> String {
+    let (encoding, how) = encoding_for(plan.printer.as_deref());
+    let lists: Vec<&pdf_render::DisplayList> = pages.iter().map(|page| &*page.list).collect();
+    match print_job::gdi::write(
+        &lists,
+        sheets,
+        &print_job::gdi::Options {
+            dpi: plan.dpi.0,
+            encoding,
+            band_pixels: NonZeroU64::new(viewer_core::MAX_PIXELS),
+            budget: settings.max_spool(),
+        },
+    ) {
+        Ok(written) => format!(
+            "--raster --route gdi sends {} bytes at {} dpi ({how}), within the budget",
+            written.spool, plan.dpi.0
+        ),
+        Err(error) => format!("--raster --route gdi does not fit either ({how}): {error}"),
+    }
+}
+
+/// Whether a GDI job's strips go as PNG: where a queue is named, its driver is asked with a strip
+/// of the kind every strip is; with none, or where it cannot be asked, uncompressed, the budget's
+/// worst case. Answers the encoding and the report's words for why.
+fn encoding_for(printer: Option<&str>) -> (print_job::gdi::Encoding, String) {
+    let Some(printer) = printer else {
+        return (
+            print_job::gdi::Encoding::Uncompressed,
+            "no queue to ask CHECKPNGFORMAT, so uncompressed".to_owned(),
+        );
+    };
+    let sample = match print_job::gdi::png_sample() {
+        Ok(sample) => sample,
+        Err(error) => {
+            return (
+                print_job::gdi::Encoding::Uncompressed,
+                format!("no PNG to ask CHECKPNGFORMAT with ({error}), so uncompressed"),
+            );
+        }
+    };
+    match crate::takes_png(printer, &sample) {
+        Ok(true) => (
+            print_job::gdi::Encoding::Png,
+            "the driver answers CHECKPNGFORMAT, so PNG".to_owned(),
+        ),
+        Ok(false) => (
+            print_job::gdi::Encoding::Uncompressed,
+            "the driver does not answer CHECKPNGFORMAT, so uncompressed".to_owned(),
+        ),
+        Err(error) => (
+            print_job::gdi::Encoding::Uncompressed,
+            format!("CHECKPNGFORMAT was not asked ({error}), so uncompressed"),
+        ),
+    }
+}
+
+/// `--raster --route gdi` (RFC 0017 section 3.8, ADRs 5053 and 5054): every sheet the oracle's
+/// raster in strips, PNG where the queue's driver takes it, counted against `--max-spool` before
+/// anything is sent; a stream past it is the stop, with the figure counted and what would fit.
+fn gdi_bands(
+    pages: &[Box<PrintPage>],
+    sheets: &[print_job::xps::SheetToWrite],
+    plan: &Plan,
+    settings: &Settings,
+    record: &mut Record,
+) -> Result<(Vec<u8>, GdiReady), Stop> {
+    let (encoding, how) = encoding_for(plan.printer.as_deref());
+    record.say(format!("route: gdi, {how}"));
+    let lists: Vec<&pdf_render::DisplayList> = pages.iter().map(|page| &*page.list).collect();
+    let budget = settings.max_spool();
+    let written = print_job::gdi::write(
+        &lists,
+        sheets,
+        &print_job::gdi::Options {
+            dpi: plan.dpi.0,
+            encoding,
+            band_pixels: NonZeroU64::new(viewer_core::MAX_PIXELS),
+            budget,
+        },
+    )
+    .map_err(|error| match error {
+        print_job::gdi::GdiError::PastTheBudget { .. } => {
+            record.say(format!("refused: {error}"));
+            stop(
+                Status::SpoolTooLarge,
+                format!(
+                    "the GDI spool passes --max-spool, so nothing was sent; {}",
+                    if encoding == print_job::gdi::Encoding::Png {
+                        "a lower --dpi or a larger --max-spool sends it"
+                    } else {
+                        "a lower --dpi, a larger --max-spool, or --raster on the XPS route, whose \
+                         bands are PNG, sends it"
+                    }
+                ),
+            )
+        }
+        other => stop(
+            Status::Refused,
+            format!("the bands were not written: {other}"),
+        ),
+    })?;
+    record.say(format!(
+        "bands: {} strips of up to {} rows in {} drawn bands, {} white strips left out, {} grey \
+         at 8 bits; spool {} bytes of --max-spool's {}",
+        written.strips,
+        print_job::gdi::STRIP_ROWS,
+        written.bands,
+        written.white,
+        written.grey,
+        written.spool,
+        budget.get()
+    ));
+    record.package_bytes = Some(written.stream.len());
+    let ready = GdiReady {
+        png: encoding == print_job::gdi::Encoding::Png,
+        sheets: sheets
+            .iter()
+            .map(|sheet| (sheet.size, sheet.media.map(sheet_paper)))
+            .collect(),
+    };
+    Ok((written.stream, ready))
+}
+
+/// A sheet's own paper as its `DEVMODE` states it: a named paper's `DMPAPER_` number, else its
+/// size in tenths of a millimetre (ADR 4870).
+fn sheet_paper(media: print_job::ticket::MediaSize) -> crate::SheetPaper {
+    match media {
+        print_job::ticket::MediaSize::Named(paper) => {
+            crate::SheetPaper::Number(crate::devmode::paper_number(paper))
+        }
+        print_job::ticket::MediaSize::Custom { width, height } => {
+            let tenths = |microns: u32| i16::try_from(microns / 100).unwrap_or(i16::MAX);
+            crate::SheetPaper::Tenths {
+                width: tenths(width),
+                length: tenths(height),
+            }
+        }
+    }
 }
 
 /// Each fallback region as the report's line: its page, whether it is the whole page, its
@@ -1372,13 +1668,37 @@ pub(super) fn deliver(
             ceiling.as_secs()
         ));
     }
-    let spooled = crate::spool(&crate::Job {
-        printer,
-        name,
-        ticket,
-        package: &ready.package,
-        wait: settings.wait,
-    })
+    let spooled = match &ready.gdi {
+        None => crate::spool(&crate::Job {
+            printer,
+            name,
+            ticket,
+            package: &ready.package,
+            wait: settings.wait,
+        }),
+        Some(gdi) => {
+            let stream = print_job::gdi::read(&ready.package)
+                .map_err(|error| stop(Status::Unsent, format!("not spooled: {error}")))?;
+            crate::spool_gdi(&crate::GdiJob {
+                printer,
+                name,
+                ticket,
+                dpi: stream.dpi,
+                sheets: stream
+                    .sheets
+                    .into_iter()
+                    .zip(&gdi.sheets)
+                    .map(|(sheet, &(points, paper))| crate::GdiSheet {
+                        points,
+                        paper,
+                        sheet,
+                    })
+                    .collect(),
+                png: gdi.png,
+                wait: settings.wait,
+            })
+        }
+    }
     .map_err(|error| stop(Status::Unsent, format!("not spooled: {error}")))?;
     record.say(format!(
         "spooled: {} pages as {:?} to {printer}{}",
@@ -1529,6 +1849,80 @@ mod tests {
     use super::*;
 
     use crate::fixtures;
+
+    /// A package whose one page holds a translucent 100 × 50 point square over an opaque one: at
+    /// 144 dpi XGC may flatten the translucent one into 200 × 100 pixels, 60 000 bytes (ADR 5055).
+    fn translucent_package() -> Vec<u8> {
+        use pdf_render::paint::{BlendMode, Color, Paint};
+        use pdf_render::{Command, DisplayList, FillRule, Path, PathCommand, Point, Size};
+        let square = |x0: f32, y0: f32, x1: f32, y1: f32, a: f32| {
+            let mut path = Path::new();
+            path.push(PathCommand::MoveTo(Point::new(x0, y0)));
+            path.push(PathCommand::LineTo(Point::new(x1, y0)));
+            path.push(PathCommand::LineTo(Point::new(x1, y1)));
+            path.push(PathCommand::LineTo(Point::new(x0, y1)));
+            path.push(PathCommand::Close);
+            Command::Fill {
+                path: std::sync::Arc::new(path),
+                transform: pdf_render::Transform::IDENTITY,
+                fill_rule: FillRule::NonZero,
+                paint: Paint::Solid(Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 1.0,
+                    a,
+                }),
+                clip: None,
+                mask: None,
+                blend: BlendMode::Normal,
+            }
+        };
+        let mut list = DisplayList::new(Size::new(300.0, 200.0));
+        list.push(square(0.0, 0.0, 300.0, 10.0, 1.0));
+        list.push(square(50.0, 50.0, 150.0, 100.0, 0.5));
+        print_job::xps::write(
+            &[print_job::xps::PageToWrite {
+                list: &list,
+                target: TargetSpec::for_page(&list, 2.0, 1 << 26).expect("a small page"),
+                glyphs: &[],
+                tiled_fills: &[],
+                images: &[],
+                colours: &[],
+            }],
+            &print_job::ticket::Ticket::default(),
+            &print_job::xps::Options::default(),
+        )
+        .expect("the package is written")
+        .package
+    }
+
+    #[test]
+    fn on_a_v3_queue_the_package_and_what_xgc_may_flatten_are_held_to_the_budget() {
+        let package = translucent_package();
+        let size = u64::try_from(package.len()).expect("a small package");
+        let predicted = size + 60_000;
+        let mut record = Record::new();
+        assert_eq!(
+            v3_past_budget(&package, 144.0, predicted, &mut record).ok(),
+            Some(None),
+            "a prediction equal to the budget is within it"
+        );
+        assert!(
+            record.lines[0].contains("opacity 20000 px, 60000 bytes"),
+            "{:?}",
+            record.lines
+        );
+        let mut record = Record::new();
+        assert_eq!(
+            v3_past_budget(&package, 144.0, predicted - 1, &mut record).ok(),
+            Some(Some(predicted))
+        );
+        assert!(
+            record.lines[1].starts_with("refused: the largest is opacity on sheet 1"),
+            "{:?}",
+            record.lines
+        );
+    }
 
     /// `clear` under §7.6.4's standard security handler with an empty user password and Table 22's
     /// bit 3 clear: a document that opens and asserts that it may not be printed.

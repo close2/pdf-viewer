@@ -148,6 +148,7 @@ fn job(
     job.set_max_spool(options.max_spool);
     job.set_no_fallback(options.no_fallback);
     job.set_raster(options.raster);
+    job.set_route(options.route);
     if options.dry_run.is_some() {
         job.set_output(Output::Package);
     }
@@ -163,7 +164,13 @@ fn job(
     {
         let written = match std::fs::write(out, package) {
             Ok(()) => {
-                lines.push(format!("dry run: the package is written to {out}"));
+                lines.push(format!(
+                    "dry run: the {} is written to {out}",
+                    match options.route {
+                        print_windows::job::Route::Xps => "package",
+                        print_windows::job::Route::Gdi => "GDI band stream",
+                    }
+                ));
                 None
             }
             Err(error) => {
@@ -201,7 +208,7 @@ fn not_run(
         "stage": "stopped",
         "stopped": why,
         "printer": options.printer,
-        "route": "xps",
+        "route": options.route.word(),
         "dpi": null,
         "pages": null,
         "bytes": {

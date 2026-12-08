@@ -104,6 +104,102 @@ pub enum PackageTarget {
     MsXps,
 }
 
+/// What a job was handed to the spooler as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transport {
+    /// A package, through the Print Document Package API, in the format the queue took.
+    Package(PackageTarget),
+    /// `--route gdi`'s bands, one `StretchDIBits` a strip (ADR 5054).
+    GdiBands {
+        /// Whether the strips went as `BI_PNG`.
+        png: bool,
+    },
+}
+
+/// One sheet of a [`GdiJob`]: its paper where the sheet asks for its own (ADR 4870), and its
+/// strips.
+#[derive(Debug, Clone)]
+pub struct GdiSheet<'a> {
+    /// The sheet's size in points, which its strips are placed on.
+    pub points: (f32, f32),
+    /// The paper to reset the device context to before the sheet, where it asks for its own.
+    pub paper: Option<SheetPaper>,
+    /// The sheet as the band stream holds it: its pixels and its strips.
+    pub sheet: print_job::gdi::SheetRead<'a>,
+}
+
+/// A sheet's own paper, as a `DEVMODE` states it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SheetPaper {
+    /// `dmPaperSize`, one of the `DMPAPER_` numbers.
+    Number(i16),
+    /// `dmPaperWidth` and `dmPaperLength`, in tenths of a millimetre.
+    Tenths {
+        /// Across.
+        width: i16,
+        /// Down.
+        length: i16,
+    },
+}
+
+/// A printer device context's grid, as `GetDeviceCaps` states it: `LOGPIXELSX` and `LOGPIXELSY`,
+/// and `PHYSICALOFFSETX` and `PHYSICALOFFSETY`, the printable area's corner on the paper — where
+/// the context's origin is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceGrid {
+    /// Device units an inch, across and down.
+    pub dpi: (i32, i32),
+    /// The printable area's corner from the paper's, in device units.
+    pub offset: (i32, i32),
+}
+
+/// Where a strip of the sheet goes on the paper in `grid`'s units, as `StretchDIBits`' `xDest`,
+/// `yDest`, `DestWidth` and `DestHeight`: the strip's rows `top..top + rows` and its `width`
+/// pixels, drawn at `dpi`, scaled to the device's resolution from the paper's corner, so that the
+/// sheet's row `r` lands at the same place on paper whichever strip holds it and one strip's last
+/// row abuts the next one's first (ADR 5054).
+#[must_use]
+pub fn strip_destination(grid: DeviceGrid, dpi: f32, top: u32, rows: u32, width: u32) -> [i32; 4] {
+    let to_device = |pixels: u32, device: i32| -> i32 {
+        let at = (f64::from(pixels) * f64::from(device) / f64::from(dpi)).round();
+        // Clamped to an i32's range first, so the conversion is exact.
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "clamped to the range of i32 just above"
+        )]
+        let at = at.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+        at
+    };
+    let y0 = to_device(top, grid.dpi.1);
+    let y1 = to_device(top.saturating_add(rows), grid.dpi.1);
+    [
+        grid.offset.0.saturating_neg(),
+        y0.saturating_sub(grid.offset.1),
+        to_device(width, grid.dpi.0),
+        y1.saturating_sub(y0),
+    ]
+}
+
+/// One job for [`spool_gdi`]: a band stream's sheets and how they go (RFC 0017 section 3.8, ADR
+/// 5054). What crosses is pixels and settings, as for [`Job`].
+#[derive(Debug, Clone)]
+pub struct GdiJob<'a> {
+    /// The queue, as `EnumPrinters` names it.
+    pub printer: &'a str,
+    /// The job's name in the queue.
+    pub name: &'a str,
+    /// The settings, converted to the device context's `DEVMODE`.
+    pub ticket: JobTicket<'a>,
+    /// The resolution the strips were drawn at.
+    pub dpi: f32,
+    /// The sheets, in order.
+    pub sheets: Vec<GdiSheet<'a>>,
+    /// Whether the strips are PNG, which [`takes_png`] said the queue takes.
+    pub png: bool,
+    /// `--wait`'s ceiling, as for [`Job::wait`].
+    pub wait: Option<std::time::Duration>,
+}
+
 /// The settings a job is spooled under.
 #[derive(Debug, Clone, Copy)]
 pub enum JobTicket<'a> {
@@ -137,8 +233,8 @@ pub struct Job<'a> {
 pub struct Spooled {
     /// The fixed pages added to the job.
     pub pages: u32,
-    /// The package format the queue was given.
-    pub target: PackageTarget,
+    /// What the queue was given.
+    pub target: Transport,
     /// The job's number in the queue, where the print system reported one (only a followed job
     /// listens for it).
     pub job: Option<u32>,
@@ -258,6 +354,46 @@ pub fn spool(job: &Job<'_>) -> Result<Spooled, Error> {
     }
 }
 
+/// Prints a band stream through GDI (ADR 5054): a device context on `job.printer` under the
+/// job's settings, each sheet a page, each strip one `StretchDIBits` onto the paper at the place
+/// its rows hold on the sheet. Where the strips are PNG, every one is put to the driver's
+/// `CHECKPNGFORMAT` before the document is started, so a strip the driver refuses stops the job
+/// with nothing sent. Under `job.wait`, the job is followed by the number `StartDoc` returned.
+///
+/// # Errors
+///
+/// [`Error::NotWindows`] off Windows; [`Error::Call`] naming the first call that failed.
+pub fn spool_gdi(job: &GdiJob<'_>) -> Result<Spooled, Error> {
+    #[cfg(windows)]
+    {
+        abi::gdi::spool(job)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = job;
+        Err(Error::NotWindows)
+    }
+}
+
+/// Whether `printer`'s driver takes `sample` — a PNG of the kind every strip of the job is — under
+/// `StretchDIBits`' `BI_PNG`: `QUERYESCSUPPORT` for `CHECKPNGFORMAT`, then `CHECKPNGFORMAT` itself
+/// (<https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-stretchdibits>).
+///
+/// # Errors
+///
+/// [`Error::NotWindows`] off Windows; [`Error::Call`] where no device context could be made.
+pub fn takes_png(printer: &str, sample: &[u8]) -> Result<bool, Error> {
+    #[cfg(windows)]
+    {
+        abi::gdi::takes_png(printer, sample)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (printer, sample);
+        Err(Error::NotWindows)
+    }
+}
+
 /// Opens the system's print dialog seeded with `request`, owned by a window that is never shown,
 /// and returns the reader's answer (RFC 0017 section 4.3, ADR 4541).
 ///
@@ -296,6 +432,32 @@ pub fn ask(title: &str, question: &str, detail: &str) -> Result<bool, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_strip_lands_where_its_rows_are_on_the_paper_and_abuts_the_next() {
+        // 300 dpi strips on a 600 dpi device whose printable area starts 50 and 60 units in.
+        let grid = DeviceGrid {
+            dpi: (600, 600),
+            offset: (50, 60),
+        };
+        assert_eq!(
+            strip_destination(grid, 300.0, 0, 64, 2550),
+            [-50, -60, 5100, 128]
+        );
+        assert_eq!(
+            strip_destination(grid, 300.0, 64, 64, 2550),
+            [-50, 68, 5100, 128]
+        );
+        // At a ratio that is not whole, each strip ends on the row the next one starts on.
+        let odd = DeviceGrid {
+            dpi: (360, 360),
+            offset: (0, 0),
+        };
+        let first = strip_destination(odd, 150.0, 0, 64, 100);
+        let second = strip_destination(odd, 150.0, 64, 64, 100);
+        assert_eq!(first[1] + first[3], second[1]);
+        assert_eq!(second, [0, 154, 240, 153]);
+    }
 
     #[test]
     fn a_named_printer_must_be_a_queue_and_none_named_is_the_default() {
@@ -340,6 +502,17 @@ mod tests {
             ranges: Vec::new(),
         };
         assert_eq!(choose(&request), Err(Error::NotWindows));
+        let gdi = GdiJob {
+            printer: "x",
+            name: "x",
+            ticket: JobTicket::Markup(""),
+            dpi: 300.0,
+            sheets: Vec::new(),
+            png: false,
+            wait: None,
+        };
+        assert_eq!(spool_gdi(&gdi), Err(Error::NotWindows));
+        assert_eq!(takes_png("x", &[]), Err(Error::NotWindows));
         assert_eq!(ask("t", "q", "d"), Err(Error::NotWindows));
     }
 }

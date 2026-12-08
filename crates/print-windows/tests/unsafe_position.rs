@@ -139,17 +139,19 @@ fn every_unsafe_token_is_in_the_abi_and_is_one_of_four_forms() {
     // `DEVMODE`, the one converted from a tray's ticket (ADR 4974), the two global-block helpers,
     // the owner window, the dialog and its answer.
     // `ask.rs` 3: the lookup, `TaskDialog` and, for a process with no manifest, `MessageBoxW`. `status.rs` 5: the
-    // record, connecting, disconnecting, following and `GetJob`.
+    // record, connecting, disconnecting, following and `GetJob`. `gdi.rs` 8 (ADR 5054): the device
+    // context, the PNG check and its escapes, the job, its `DEVMODE`, the document, a sheet and a
+    // strip.
     assert_eq!(
-        signatures, 38,
+        signatures, 46,
         "one unsafe fn per Windows call group and helper"
     );
     // `printers`, `default_printer`, `queue_defaults`, `print_capabilities`, `spool`,
-    // `dialog::choose` and `ask::ask`: the crate's seven ways in; and the status sink's
-    // `PackageStatusUpdated`, which Windows calls.
+    // `dialog::choose`, `ask::ask`, `gdi::spool` and `gdi::takes_png`: the crate's nine ways in;
+    // and the status sink's `PackageStatusUpdated`, which Windows calls.
     assert_eq!(
-        blocks, 8,
-        "one block in each of the seven safe functions and the sink's method"
+        blocks, 10,
+        "one block in each of the nine safe functions and the sink's method"
     );
 }
 

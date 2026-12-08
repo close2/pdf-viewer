@@ -225,7 +225,7 @@ fn each_status_is_rfc_0017s() {
     assert_eq!(run(&[]).0, 2, "no document");
     assert_eq!(run(&["--copies", "0", &form]).0, 2, "a malformed option");
     assert_eq!(run(&["--help"]).0, 0);
-    let (status, _, errors) = run(&["--route=gdi", &form]);
+    let (status, _, errors) = run(&["--route=ipp", &form]);
     assert_eq!(status, 9, "{errors}");
     assert!(errors.contains("not built yet"), "{errors}");
     let out = directory.join("x.xps").to_string_lossy().into_owned();
@@ -261,6 +261,75 @@ fn each_status_is_rfc_0017s() {
         2,
         "no such page"
     );
+}
+
+/// `--raster --route gdi` (ADRs 5053 and 5054): the dry run writes the GDI band stream — no queue
+/// to ask `CHECKPNGFORMAT`, so uncompressed, the budget's worst case — and says so; each sheet is
+/// the page at 300 dpi with its white strips left out; past `--max-spool` it is status 6 with
+/// nothing written; and the GDI route without `--raster` is a usage error, status 2.
+#[test]
+fn the_gdi_route_writes_bands_held_to_the_budget() {
+    let directory = scratch("gdi-route");
+    let two = file(&directory, "two.pdf", &fixtures::two_sizes(""));
+    let out = directory.join("two.gdi");
+    let written = out.to_string_lossy().into_owned();
+    let (status, report, errors) =
+        run(&["--raster", "--route", "gdi", "--dry-run", &written, &two]);
+    assert_eq!(status, 0, "{report}{errors}");
+    assert!(
+        report.contains("route: gdi, no queue to ask CHECKPNGFORMAT, so uncompressed"),
+        "{report}"
+    );
+    assert!(report.contains("white strips left out"), "{report}");
+    let bytes = std::fs::read(&out).expect("the stream is written");
+    let stream = print_job::gdi::read(&bytes).expect("the stream reads");
+    // A Letter page and a Letter page turned, each on its own paper: 2550 × 3300 and 3300 × 2550
+    // pixels at 300 dpi, each holding its blue square and leaving the rest white.
+    let sizes: Vec<(u32, u32)> = stream
+        .sheets
+        .iter()
+        .map(|sheet| (sheet.width, sheet.height))
+        .collect();
+    assert_eq!(sizes, vec![(2550, 3300), (3300, 2550)]);
+    for sheet in &stream.sheets {
+        let rows: u32 = sheet.strips.iter().map(|strip| strip.height).sum();
+        assert!(
+            rows > 0 && rows < sheet.height,
+            "{rows} of {} rows sent",
+            sheet.height
+        );
+    }
+    let (status, json, _) = run(&[
+        "--raster",
+        "--route=gdi",
+        "--report=json",
+        "--dry-run",
+        &written,
+        &two,
+    ]);
+    assert_eq!(status, 0, "{json}");
+    let job: serde_json::Value = serde_json::from_str(&json).expect("one JSON object");
+    assert_eq!(job["route"], "gdi");
+    let refused = directory.join("refused.gdi");
+    let (status, report, _) = run(&[
+        "--raster",
+        "--route=gdi",
+        "--max-spool",
+        "100kB",
+        "--dry-run",
+        &refused.to_string_lossy(),
+        &two,
+    ]);
+    assert_eq!(status, 6, "{report}");
+    assert!(
+        report.contains("the GDI spool passes --max-spool"),
+        "{report}"
+    );
+    assert!(!refused.exists(), "nothing is written past the budget");
+    let (status, report, errors) = run(&["--route=gdi", "--dry-run", &written, &two]);
+    let said = format!("{report}{errors}");
+    assert_eq!(status, 2, "{said}");
+    assert!(said.contains("asked together with --raster"), "{said}");
 }
 
 /// `--n-up` divides one paper (ADR 4869): two pages on A4 are one sheet, and with no paper to
