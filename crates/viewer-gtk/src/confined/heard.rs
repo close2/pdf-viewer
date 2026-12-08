@@ -18,14 +18,24 @@
 //! **The fields and the open popups are asked every exchange** (ADRs 5141, 5142), whole, as the
 //! in-process window asks its viewer on every refresh: what the controls over the page and
 //! §12.5.6.14's windows show is read from them.
+//!
+//! **§14.7's six questions are asked only in a batch that wants them** (ADR 5214): the page, its
+//! structure, its reports, its readback, and each shown page's label and place — what
+//! `viewer_accessibility::Reading::of` asks the in-process viewer — after a page turn, a resize or
+//! a command that can change the tree, never in front of page one.
 
 use std::borrow::Cow;
 
 use pdf_model::view::{FieldName, ShownValue};
 use pdf_syntax::ObjectId;
-use viewer_confined::{Confined, ConfinedError, Reply};
-use viewer_core::{Answer, FormField, PopupWindow, Query, Selected};
+use viewer_confined::{Confined, ConfinedError, ReadShort, Reply, Reported, Structured};
+use viewer_core::{
+    Answer, FormField, PageGeometry, PageReadback, PageReports, PageStructure, PopupWindow, Query,
+    Selected,
+};
 use viewer_host::answering::Answering;
+
+use super::courier::Batch;
 
 /// The answers that crossed with the last exchange.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -52,6 +62,70 @@ pub(crate) struct Heard {
     /// The four answers a panel of one answer is built from, asked only in a batch that wanted
     /// them (ADR 5189).
     panels: Option<Box<Panels>>,
+    /// The answers §14.7's reading is gathered from, asked only in a batch that wanted them
+    /// (ADR 5214).
+    reading: Option<Box<ReadingAnswers>>,
+}
+
+/// What `viewer_accessibility::Reading::of` asks, owned as it crossed (ADR 5214).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ReadingAnswers {
+    /// [`Query::CurrentPage`]: the page, its label and the page count.
+    page: Option<(viewer_core::DocumentId, usize, Option<String>, usize)>,
+    /// [`Query::AccessibilityTree`]: §14.7's structure of each page shown.
+    structures: Vec<Structured>,
+    /// [`Query::Reports`]: what each page shown could not draw.
+    reports: Vec<Reported>,
+    /// [`Query::Readback`]: §9.10.2's counts of each page shown.
+    readback: Vec<ReadShort>,
+    /// [`Query::PageLabel`] and [`Query::PageGeometry`] of each page in `structures`.
+    pages: Vec<(usize, Option<String>, Option<PageGeometry>)>,
+}
+
+impl ReadingAnswers {
+    /// Asks the six questions, the last two of each page the structure answer is about.
+    fn ask(confined: &mut Confined) -> Result<Self, ConfinedError> {
+        let page = match confined.query(Query::CurrentPage)? {
+            Reply::Page {
+                document,
+                index,
+                label,
+                of,
+            } => Some((document, index, label, of)),
+            _ => None,
+        };
+        let structures = match confined.query(Query::AccessibilityTree)? {
+            Reply::Accessibility(pages) => pages,
+            _ => Vec::new(),
+        };
+        let reports = match confined.query(Query::Reports)? {
+            Reply::Reports(pages) => pages,
+            _ => Vec::new(),
+        };
+        let readback = match confined.query(Query::Readback)? {
+            Reply::Readback(pages) => pages,
+            _ => Vec::new(),
+        };
+        let mut pages = Vec::with_capacity(structures.len());
+        for structure in &structures {
+            let label = match confined.query(Query::PageLabel(structure.page))? {
+                Reply::Label(label) => Some(label),
+                _ => None,
+            };
+            let geometry = match confined.query(Query::PageGeometry(structure.page))? {
+                Reply::Geometry(geometry) => Some(geometry),
+                _ => None,
+            };
+            pages.push((structure.page, label, geometry));
+        }
+        Ok(Self {
+            page,
+            structures,
+            reports,
+            readback,
+            pages,
+        })
+    }
 }
 
 /// §12.3.3's outline, §8.11.4.3's layers, §12.4.3's threads and §14.3.3's properties, owned as
@@ -150,11 +224,11 @@ impl Heard {
     /// and `panels` whether the batch wanted the panels' answers.
     pub(crate) fn ask(
         confined: &mut Confined,
-        needle: &str,
-        point: Option<(f32, f32)>,
+        batch: &Batch,
         dirty: bool,
-        panels: bool,
     ) -> Result<Self, ConfinedError> {
+        let needle = batch.needle.as_str();
+        let point = batch.pointer;
         let selected = match confined.query(Query::Selection)? {
             Reply::Selected { text, quads } => Some((text, quads)),
             _ => None,
@@ -192,8 +266,13 @@ impl Heard {
                 confined.query(Query::SaveReadsTypingLanguage)?,
                 Reply::SaveReadsTypingLanguage(true)
             );
-        let panels = if panels {
+        let panels = if batch.panels {
             Some(Box::new(Panels::ask(confined)?))
+        } else {
+            None
+        };
+        let reading = if batch.reading {
+            Some(Box::new(ReadingAnswers::ask(confined)?))
         } else {
             None
         };
@@ -207,7 +286,13 @@ impl Heard {
             popups,
             save_reads_typing_language,
             panels,
+            reading,
         })
+    }
+
+    /// Whether this exchange carried §14.7's reading answers.
+    pub(crate) const fn has_reading(&self) -> bool {
+        self.reading.is_some()
     }
 
     /// Whether this exchange carried the panels' answers.
@@ -292,6 +377,74 @@ impl Answering for Heard {
                         metadata: panels.metadata.clone(),
                     })
             }
+            Query::CurrentPage
+            | Query::AccessibilityTree
+            | Query::Reports
+            | Query::Readback
+            | Query::PageLabel(_)
+            | Query::PageGeometry(_) => self
+                .reading
+                .as_ref()
+                .map_or(Answer::None, |reading| reading.answer(query)),
+            _ => Answer::None,
+        }
+    }
+}
+
+impl ReadingAnswers {
+    /// The held answer to one of the six questions, lent as the in-process viewer lends it.
+    fn answer(&self, query: Query<'_>) -> Answer<'_> {
+        match query {
+            Query::CurrentPage => match &self.page {
+                Some((document, index, label, of)) => Answer::Page {
+                    document: *document,
+                    index: *index,
+                    label: label.clone(),
+                    of: *of,
+                },
+                None => Answer::None,
+            },
+            Query::AccessibilityTree => Answer::Accessibility(
+                self.structures
+                    .iter()
+                    .map(|structure| PageStructure {
+                        page: structure.page,
+                        nodes: structure.nodes.clone(),
+                        widgets: structure.widgets.clone(),
+                        tagging: structure.tagging,
+                        drawn: structure.drawn.clone(),
+                    })
+                    .collect(),
+            ),
+            Query::Reports => Answer::Reports(
+                self.reports
+                    .iter()
+                    .map(|reported| PageReports {
+                        page: reported.page,
+                        notes: &reported.notes,
+                    })
+                    .collect(),
+            ),
+            Query::Readback => Answer::Readback(
+                self.readback
+                    .iter()
+                    .map(|short| PageReadback {
+                        page: short.page,
+                        shortfall: short.shortfall,
+                    })
+                    .collect(),
+            ),
+            // Only the pages the structure answer was about, which are the pages a reading asks.
+            Query::PageLabel(page) => self
+                .pages
+                .iter()
+                .find_map(|(at, label, _)| (*at == page).then_some(label.as_ref()).flatten())
+                .map_or(Answer::None, |label| Answer::Label(label.clone())),
+            Query::PageGeometry(page) => self
+                .pages
+                .iter()
+                .find_map(|(at, _, geometry)| (*at == page).then_some(*geometry).flatten())
+                .map_or(Answer::None, Answer::Geometry),
             _ => Answer::None,
         }
     }
@@ -320,6 +473,7 @@ mod tests {
             popups: Vec::new(),
             save_reads_typing_language: false,
             panels: None,
+            reading: None,
         };
         let Answer::Selected(selected) = heard.query(Query::Selection) else {
             panic!("a held selection is answered");

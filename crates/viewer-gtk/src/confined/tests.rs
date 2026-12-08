@@ -47,6 +47,10 @@ mod panels;
 /// A file the document names, opened by this side and supplied to the worker (ADR 5190).
 mod files;
 
+/// §14.7's reading through the worker, and a client's click, beside the in-process viewer (ADR
+/// 5214).
+mod speaking;
+
 /// The window's loop, turned until `done` holds or two minutes pass.
 fn turn_until(
     window: &Rc<RefCell<ConfinedWindow>>,
@@ -292,11 +296,17 @@ fn escape_takes_the_drawing_thread_back() {
 }
 
 /// **A worker killed mid-page is a breach of one page, not the end of the reading** (ADR 0734):
-/// the worker is killed with `SIGKILL` while it is drawing the hostile fan-out's raster — the
-/// viewport is the one at which `viewer-confined`'s own cancel test asserts the page crosses as
-/// pixels the worker draws, for seconds — and the window starts another worker, opens the file
-/// again at the reader's view and asks for the page there, without a word from the reader. The
-/// reader's Escape then ends the second worker, which is not restarted.
+/// the worker is killed with `SIGKILL` while it is drawing the hostile fan-out at the size GTK
+/// gave the page area, and the window starts another worker, opens the file again at the reader's
+/// view and asks for the page there, without a word from the reader. The reader's Escape then
+/// ends the second worker, which is not restarted.
+///
+/// **The worker killed is the one drawing GTK's size, and no other size is asked for first**
+/// (ADR 5213). The window opens before GTK has sized it, so the opening answers at once and GTK's
+/// size is the next exchange — the fan-out's page, which keeps the worker for tens of seconds
+/// alone and minutes under load. A second size asked for here is held behind that whole draw, so
+/// waiting for it made the draw's length the test's, which is a wall clock on a claim that is a
+/// count of workers and a page.
 #[gtk4::test]
 fn a_worker_killed_mid_page_is_replaced_at_the_readers_view() {
     let path = written(
@@ -304,16 +314,16 @@ fn a_worker_killed_mid_page_is_replaced_at_the_readers_view() {
         &amplification::document(amplification::LEVELS, amplification::BRANCH),
     );
     let window = a_window(&path);
-    turn_until(&window, "was sized and opened the document", |window| {
-        window.viewport.is_some() && window.at.is_some()
-    });
-    // GTK sizes the area once under `Xvfb`, so this is the last size the worker is told.
-    window.borrow_mut().resized(500, 700, 1.0);
-    turn_until(&window, "sent the page at the viewport", |window| {
-        window.viewport == Some((500, 700, 1.0))
-            && window.held.is_empty()
-            && window.worker.as_ref().is_some_and(|worker| worker.busy)
-    });
+    turn_until(
+        &window,
+        "opened the document and sent the page at GTK's size",
+        |window| {
+            window.viewport.is_some()
+                && window.at.is_some()
+                && window.held.is_empty()
+                && window.worker.as_ref().is_some_and(|worker| worker.busy)
+        },
+    );
     // Long enough for the worker to be inside the page, which it is for seconds.
     std::thread::sleep(Duration::from_millis(300));
     assert!(

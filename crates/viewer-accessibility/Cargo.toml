@@ -16,6 +16,9 @@ accesskit.workspace = true
 pdf-model.workspace = true
 # `AccessibilityNode`, which is what the mapping maps.
 viewer-core.workspace = true
+# `Answering`, the viewer a window asks wherever it lives, which is what a reading is gathered
+# from: the in-process viewer and a confined window's held answers alike (ADR 5214).
+viewer-host.workspace = true
 
 # **Linux only, and the async runtime is confined here.** `accesskit_unix` reaches AT-SPI
 # through `zbus`, which needs an executor; it puts one on a thread of its own, connects to the

@@ -343,7 +343,7 @@ impl Host {
 /// and lives beside each host's own viewport rather than in a shared crate, because what differs
 /// between the three is precisely what "the viewport" means — this host's page area is a widget
 /// and `viewer-ui`'s is the window minus its own drawn sidebar.
-fn delta(low: f32, high: f32, extent: f32) -> f32 {
+pub(crate) fn delta(low: f32, high: f32, extent: f32) -> f32 {
     if low < 0.0 || high - low > extent {
         // Above the viewport, or too large to fit: the near edge comes to the near edge.
         low

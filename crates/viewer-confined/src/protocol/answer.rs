@@ -386,6 +386,7 @@ pub(crate) fn encode_answer(answer: &Answer<'_>, marks: &Marks) -> Result<Vec<u8
                 panels::encode_accessibility(&mut writer, &page.nodes);
                 panels::encode_accessibility(&mut writer, &page.widgets);
                 writer.u8(tagging_code(page.tagging));
+                panels::encode_drawn(&mut writer, page.drawn.as_ref());
             }
         }
         Answer::Outline(outline) => {
@@ -777,6 +778,7 @@ pub(crate) fn decode_answer_reusing(
                 nodes: panels::decode_accessibility(reader)?,
                 widgets: panels::decode_accessibility(reader)?,
                 tagging: tagging_of(reader.u8("which of four answers a page's structure is")?)?,
+                drawn: panels::decode_drawn(reader)?,
             })
         })?),
         value => {

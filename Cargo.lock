@@ -6376,6 +6376,7 @@ dependencies = [
  "pdf-model",
  "pdf-syntax",
  "viewer-core",
+ "viewer-host",
 ]
 
 [[package]]

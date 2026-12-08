@@ -2,7 +2,7 @@
 //!
 //! # Why this is here rather than in each host
 //!
-//! Publishing §14.7's tree is six questions asked of [`viewer_core::Viewer`] and one decision
+//! Publishing §14.7's tree is six questions asked of the viewer and one decision
 //! about *when* to ask them, and none of it is a toolkit's. `viewer-ui` held the whole of it as
 //! a hundred and fifty lines of `access.rs` while the two native hosts published nothing at all;
 //! the moment they do, that becomes three copies of a decision — and `viewer_host`'s own founding
@@ -14,13 +14,19 @@
 //! `viewer-host`. So the crate that already owns the adapter owns the gathering too, and the two
 //! native hosts take it directly. ADR 0623.
 //!
+//! **The viewer is asked through [`Answering`]**, so the questions are the same whether the viewer
+//! is in this process or behind a confined worker's pipe, where the window holds the answers its
+//! worker last gave (ADR 5214). The dependency points the way ADR 0623 needs it to: this crate
+//! reads `viewer-host`, and `viewer-host` never reads this one.
+//!
 //! # What is a host's, and it is exactly three things
 //!
 //! What the window is called, how large the viewport is, and what the document is called. Every
 //! other fact in a [`Reading`] is an answer `viewer_core` gives, which is what makes the tree three
 //! windows publish the same tree.
 
-use viewer_core::{Answer, Query, Viewer};
+use viewer_core::{Answer, Query};
+use viewer_host::answering::Answering;
 
 /// The three facts that decide whether the tree already published is still the right one.
 ///
@@ -49,7 +55,7 @@ impl Showing {
     /// `None` where there is no document open, which is a window with nothing to say rather than a
     /// document with nothing in it — the second is a [`Reading`] with pages in it and no elements.
     #[must_use]
-    pub fn of(viewer: &Viewer, width: u32, height: u32) -> Option<Self> {
+    pub fn of(viewer: &dyn Answering, width: u32, height: u32) -> Option<Self> {
         match viewer.query(Query::CurrentPage) {
             Answer::Page { index, .. } => Some(Self {
                 page: index,
@@ -123,7 +129,7 @@ impl Reading {
     /// then only when [`Showing`] changes — `CLAUDE.md`'s startup section forbids building this on
     /// the way to page one, and `doc/todo/31` has what it costs on a thousand-page document.
     #[must_use]
-    pub fn of(viewer: &Viewer, window: &str, document: &str, viewport: (f32, f32)) -> Self {
+    pub fn of(viewer: &dyn Answering, window: &str, document: &str, viewport: (f32, f32)) -> Self {
         let pages = match viewer.query(Query::CurrentPage) {
             Answer::Page { of, .. } => of,
             _ => 0,
@@ -284,7 +290,7 @@ impl Reading {
     clippy::cast_precision_loss,
     reason = "a raster's extent in device pixels; f32 is exact to 2^24 and no display is"
 )]
-fn place(viewer: &Viewer, page: usize, viewport: (f32, f32)) -> [f32; 4] {
+fn place(viewer: &dyn Answering, page: usize, viewport: (f32, f32)) -> [f32; 4] {
     match viewer.query(Query::PageGeometry(page)) {
         Answer::Geometry(geometry) => [
             geometry.origin.0,

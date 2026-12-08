@@ -622,7 +622,7 @@ pub fn fields(viewer: &dyn Answering) -> Vec<viewer_core::FormField> {
 /// Answers [`Clicked::Page`] for a point on no widget, which is not a refusal: a click on the page
 /// is what almost every click is.
 #[must_use]
-pub fn clicked(viewer: &Viewer, at: (f32, f32)) -> Clicked {
+pub fn clicked(viewer: &dyn Answering, at: (f32, f32)) -> Clicked {
     let Some(name) = field_at(viewer, at) else {
         return Clicked::Page;
     };

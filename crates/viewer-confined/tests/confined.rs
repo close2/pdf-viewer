@@ -863,6 +863,17 @@ fn every_panel_answer_crosses_a_real_document_unchanged() {
                         crossed.widgets, ours.widgets,
                         "{name}: an untagged page's widgets changed"
                     );
+                    assert_eq!(
+                        crossed.tagging, ours.tagging,
+                        "{name}: which answer the tree is changed"
+                    );
+                    // An untagged page's text is what a person who cannot see it reads, and the
+                    // structure crosses with it or a confined window has nothing to say of the
+                    // page (ADR 5214).
+                    assert_eq!(
+                        crossed.drawn, ours.drawn,
+                        "{name}: an untagged page's text changed"
+                    );
                 }
             }
             (Reply::None, Answer::None) => {}

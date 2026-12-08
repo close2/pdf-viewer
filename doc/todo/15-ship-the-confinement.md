@@ -144,14 +144,25 @@ and their rows are `viewer_host::panel::rows`', the in-process window's. **It op
 document names on this side** (ADR 5190): `Event::NeedsFile` is decided at the reader's
 remote-documents and import levels by the in-process window's functions, this process reads the
 file and the worker is given its bytes as `Command::Supply`; a remote go-to's document replaces
-the tab's in its worker, and the tab names it. **It is off by default** because the rest of what
+the tab's in its worker, and the tab names it. **It publishes §14.7's reading** (ADR 5214):
+`viewer_accessibility::Reading::of` over the worker's answers, asked with the exchange after the
+page, the viewport or the tree moved, through the in-process window's bridge; a client's click is
+decided by the worker's `FieldAt` at its point. **It is off by default** because the rest of what
 the window does is not on it yet; each stays in process, by name, in this order (ADR 5006 has the
 messages each already has on the wire):
 
-1. Accessibility (`Query::AccessibilityTree`'s `Reply::Accessibility` into
-   `viewer_accessibility::Bridge`, asked as the panels are, when a reader of the tree is there);
-   printing (`Command::Print` and `Query::PrintSize`/`PrintPage`, the marks drawn on this side and
-   handed to the print path the in-process window uses); §12.3.4's miniatures and §7.11.4's files
+1. Printing (`Command::Print` and `Query::PrintSize`/`PrintPage`, the marks drawn on this side and
+   handed to the print path the in-process window uses). GTK's print operation asks three things
+   synchronously that only the worker answers: `request-page-setup` wants `PrintSize` of the page,
+   `begin-print` wants the job held (`viewer_host::printing::hold`, every chosen page's
+   `PrintPage` losses, ADR 4797) before it returns, and the dialogue opens on `Preferences`.
+   GTK's thread never waits on the pipe (ADR 5005). So these answers cross before they are asked
+   for — `Preferences` and every page's `PrintSize` with the batch that carried `Event::Printing`, the
+   dialogue opened on their answer — and the hold moves to the first `draw-page`, which may defer
+   (`set_defer_drawing`). Each chosen page's losses are counted on the courier's thread so that no
+   display list is held past its count. Whether a job cancelled from a deferred first page
+   spools nothing, as ADR 4797 says of one cancelled in `begin-print`, is read from GTK before that
+   move is made. Then §12.3.4's miniatures and §7.11.4's files
    panel (`Command::Extract` and `Event::Extracted` with them); a launched file that is not a PDF
    handed to this machine's handler at the launched-documents level, and Annex O.4's import named
    by a URL fetched at the submissions level.

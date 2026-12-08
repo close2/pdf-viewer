@@ -563,6 +563,9 @@ pub struct Structured {
     /// Which of four answers `nodes` is, as [`viewer_core::PageStructure::tagging`] states it
     /// (ADR 1393).
     pub tagging: viewer_core::Tagging,
+    /// An untagged page's text in page content or article order, as
+    /// [`viewer_core::PageStructure::drawn`] states it (ADRs 3993, 5214).
+    pub drawn: Option<viewer_core::DrawnText>,
 }
 
 /// The answer to a [`Query`], owned.

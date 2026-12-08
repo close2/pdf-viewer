@@ -63,8 +63,8 @@ use pdf_model::xmp::{Name as XmpName, Value as XmpValue, Xmp, XmpError};
 use pdf_render::{Color, Image};
 use pdf_syntax::{Name, Object};
 use viewer_core::{
-    AccessibilityNode, Character, FormField, FormWidget, Layer, LineAlignment, PopupWindow,
-    TableCell, TextLine,
+    AccessibilityNode, Character, DrawnOrder, DrawnText, FormField, FormWidget, Layer,
+    LineAlignment, PopupWindow, TableCell, TextLine,
 };
 
 use super::{ProtocolError, Reader, Uncarried, Writer};
@@ -2105,6 +2105,42 @@ pub(super) fn encode_accessibility(writer: &mut Writer, nodes: &[AccessibilityNo
         // and under the same invariant as the element's own lines (ADR 1501).
         encode_lines(writer, value_lines);
     }
+}
+
+/// An untagged page's text, as [`viewer_core::PageStructure::drawn`] carries it (ADRs 3993,
+/// 5214): absent, or its order and its lines under `read_lines`' invariant.
+pub(super) fn encode_drawn(writer: &mut Writer, drawn: Option<&DrawnText>) {
+    match drawn {
+        None => {
+            writer.u8(0);
+        }
+        Some(drawn) => {
+            writer.u8(match drawn.order {
+                DrawnOrder::PageContent => 1,
+                DrawnOrder::ArticleThreads => 2,
+            });
+            encode_lines(writer, &drawn.lines);
+        }
+    }
+}
+
+/// [`encode_drawn`]'s inverse, refusing an order it does not write.
+pub(super) fn decode_drawn(reader: &mut Reader<'_>) -> Result<Option<DrawnText>, ProtocolError> {
+    let order = match reader.u8("which order a page's drawn text is in")? {
+        0 => return Ok(None),
+        1 => DrawnOrder::PageContent,
+        2 => DrawnOrder::ArticleThreads,
+        value => {
+            return Err(ProtocolError::Unrecognised {
+                what: "which order a page's drawn text is in",
+                value: u32::from(value),
+            });
+        }
+    };
+    Ok(Some(DrawnText {
+        order,
+        lines: read_lines(reader)?,
+    }))
 }
 
 /// Each line's text, then one character at a time: how many bytes of that text it produced and

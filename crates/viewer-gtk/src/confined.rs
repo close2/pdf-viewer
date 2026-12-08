@@ -36,6 +36,10 @@
 //! for** with the GTK window's own §7.6.4.1 prompt, the password crossing inside `Command::Open`,
 //! and Annex O's fragment reaches the first open (ADR 5103).
 //!
+//! **§14.7's structure reaches AT-SPI** ([`speaking`], ADR 5214): the in-process window's
+//! `viewer_accessibility::Reading`, asked of the worker's answers with the exchange after the page
+//! or the tree moved.
+//!
 //! **Form fields are filled and popups opened through the worker** ([`filling`], ADRs 5141 and
 //! 5142): the courier asks `Fields` and `Popups` in the same exchange, the in-process window's own
 //! controls are placed over the widgets the answer names, a change to one is sent as the in-process
@@ -50,8 +54,8 @@
 //! update's bytes, the language question is the in-process window's, and
 //! [`viewer_host::saving::saved`] writes the file beside the document.
 //!
-//! What the in-process window does beyond that — the panels, accessibility, printing, the links
-//! that name a file, media, scripts and the archival conversion — is **not** served here yet, and
+//! What the in-process window does beyond that — printing, the miniatures and the files panel,
+//! media, scripts and the archival conversion — is **not** served here yet, and
 //! each is said by name on standard error when the worker's viewer asks for it rather than
 //! dropped; `doc/todo/15` lists each in order (ADR 5006). That is why the switch is off by
 //! default: a default window that could no longer print would be a regression wearing a security
@@ -94,6 +98,7 @@ mod filling;
 mod heard;
 mod panels;
 mod saving;
+mod speaking;
 mod tabs;
 #[cfg(test)]
 mod tests;
@@ -369,6 +374,8 @@ pub struct ConfinedWindow {
     /// Where the pointer last was over the pages, in device pixels of the viewport: the point
     /// each batch asks the positional questions about (ADR 5101). `None` once it has left.
     pointer: Option<(f32, f32)>,
+    /// §14.7's structure on AT-SPI, through the in-process window's bridge (ADR 5214).
+    speaking: speaking::Speaking,
     /// What the cursor shows the pointer is over, as last set.
     under: viewer_host::Under,
     /// The last sentence the window said, which a test reads.
@@ -520,6 +527,7 @@ impl ConfinedWindow {
                 pages_left: 0,
                 reask: false,
                 pointer: None,
+                speaking: speaking::Speaking::default(),
                 under: viewer_host::Under::Nothing,
                 said: None,
                 poll: None,
@@ -539,6 +547,16 @@ impl ConfinedWindow {
 
     /// The window's signals, each holding the window weakly.
     fn connect(this: &Rc<RefCell<Self>>, area: &gtk4::DrawingArea) {
+        // Whether the window has the keyboard, which a screen reader follows (ADR 1565).
+        let me = Rc::downgrade(this);
+        let window = this.borrow().window.clone();
+        window.connect_is_active_notify(move |window| {
+            if let Some(this) = me.upgrade()
+                && let Ok(mut this) = this.try_borrow_mut()
+            {
+                this.window_focused(window.is_active());
+            }
+        });
         let me = Rc::downgrade(this);
         area.connect_resize(move |area, width, height| {
             if let Some(this) = me.upgrade() {
@@ -760,6 +778,7 @@ impl ConfinedWindow {
             pointer: self.pointer,
             dirty: false,
             panels: false,
+            reading: false,
         };
         if let Err(problem) = courier::start(canceller.clone(), opening, asked, tell, wake) {
             self.stop(format!(
@@ -829,6 +848,11 @@ impl ConfinedWindow {
         {
             self.held.pop();
         }
+        // A command the tree follows asks for it again with the batch it goes out in, as the
+        // in-process window forgets what it spoke (ADR 0623).
+        if self.speaking.is_up() && viewer_accessibility::republishes(&command) {
+            self.speaking.wanted = true;
+        }
         self.held.push(command);
         self.send_held();
     }
@@ -848,6 +872,7 @@ impl ConfinedWindow {
             pointer: self.pointer,
             dirty: self.dirty,
             panels: std::mem::take(&mut self.side.wanted),
+            reading: std::mem::take(&mut self.speaking.wanted),
         };
         if worker.asks.send(batch).is_err() {
             // The courier has ended; what it said on the way out is in `told`, and `look` takes it.
@@ -1106,6 +1131,7 @@ impl ConfinedWindow {
                         reopen.attempt, reopen.of
                     ),
                 );
+                self.speaking.forget();
                 self.start_worker(Some(reopen));
             }
         }
@@ -1167,7 +1193,8 @@ impl ConfinedWindow {
         if self.stopped.is_some() {
             return;
         }
-        if !frames.is_empty() {
+        let shown = !frames.is_empty();
+        if shown {
             // A frame crossed, so this is where a restart goes back to, and the restart budget
             // starts again: what it bounds is a recovery that is not working (ADR 0734).
             if let Some(view) = view {
@@ -1175,6 +1202,7 @@ impl ConfinedWindow {
             }
             self.take(frames);
         }
+        self.attend(shown);
     }
 
     /// What the worker's viewer said.

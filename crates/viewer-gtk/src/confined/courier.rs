@@ -47,6 +47,8 @@ pub(crate) struct Batch {
     pub dirty: bool,
     /// Whether the panels' answers are wanted with this exchange (ADR 5189).
     pub panels: bool,
+    /// Whether §14.7's reading answers are wanted with this exchange (ADR 5214).
+    pub reading: bool,
 }
 
 /// What the courier tells the window.
@@ -139,7 +141,7 @@ fn exchange(confined: &mut Confined, batch: &Batch) -> Result<Exchanged, Confine
         Event::Dirty { dirty, .. } => *dirty,
         _ => dirty,
     });
-    let heard = Heard::ask(confined, &batch.needle, batch.pointer, dirty, batch.panels)?;
+    let heard = Heard::ask(confined, batch, dirty)?;
     Ok(Exchanged {
         events,
         frames,
