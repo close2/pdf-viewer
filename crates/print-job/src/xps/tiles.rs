@@ -20,7 +20,7 @@
 
 use std::sync::Arc;
 
-use pdf_render::{FillRule, Path, TilingMark, Transform};
+use pdf_render::{Path, TiledPart, TilingMark, Transform};
 
 /// The smallest distance, in device pixels, between the two pairs of opposite sides of a tile that
 /// is written as a brush: 2 (ADR 4982).
@@ -47,8 +47,9 @@ pub(crate) struct TiledRegion {
     pub(crate) outline: Arc<Path>,
     /// The outline's space (glyph space, or the path's user space) to the list's space.
     pub(crate) transform: Transform,
-    /// §8.5.3.3's rule the region is the outline's interior under: a glyph's is non-zero.
-    pub(crate) fill_rule: FillRule,
+    /// Which painting of the outline the tiling was the colour of: a fill under its rule (a
+    /// glyph's is non-zero), or a stroke (ADR 5045).
+    pub(crate) part: TiledPart,
     /// Whether the outline is a glyph's, whose text a run carries beside the brush (ADR 4981);
     /// else a path's, which is the brush's element alone (ADR 5031).
     pub(crate) glyph: bool,

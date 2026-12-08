@@ -753,6 +753,9 @@ impl<'a> PageReader<'a> {
     ) -> Result<(), ReadError> {
         match element.name.as_str() {
             "Path" if tiled_brush(element).is_some() => self.tiled(element, clip, out)?,
+            "Path" if tiled_stroke_brush(element).is_some() => {
+                self.tiled_stroke(element, clip, out)?;
+            }
             "Path" => out.push(self.path(element, clip, None)?),
             "Glyphs" => self.glyph_run(element, clip, out)?,
             // A copy of a tiled brush's cell (ADR 4981): its elements in the space it moves them to.
@@ -957,7 +960,7 @@ impl<'a> PageReader<'a> {
                 self.fill_tiled(
                     brush,
                     *render,
-                    (&outline, transform, FillRule::NonZero),
+                    Area::Fill(&outline, transform, FillRule::NonZero),
                     clip,
                     out,
                 )?;
@@ -1250,18 +1253,49 @@ impl<'a> PageReader<'a> {
         let (rule, path) = self.data(element.required("Data")?)?;
         let brush = tiled_brush(element)
             .ok_or_else(|| ReadError::Unexpected("a tiled brush's brush".to_owned()))?;
-        let region = (path.as_ref(), to_list, rule.unwrap_or(FillRule::EvenOdd));
+        let region = Area::Fill(path.as_ref(), to_list, rule.unwrap_or(FillRule::EvenOdd));
         self.fill_tiled(brush, render, region, clip, out)
     }
 
-    /// The region `path` encloses under `to_list` and `rule`, filled with the tiled `brush` of an
-    /// element whose `RenderTransform` is `render`: a `<Path>`'s region is its geometry, and a
-    /// `<Glyphs>` run's each of its glyphs' outlines (ADR 5030).
+    /// A `<Path>` whose `Path.Stroke` is a tiled `VisualBrush` (ADR 5045): section 11.1.3's
+    /// borders the stroke properties deposit, filled with the brush — the tiles shaped by an alpha
+    /// mask of the stroke, as §11.5.2 states a stroke's shape and the interpretation draws one.
+    fn tiled_stroke(
+        &mut self,
+        element: &Element,
+        clip: Option<ClipId>,
+        out: &mut Vec<Command>,
+    ) -> Result<(), ReadError> {
+        let stroke = pen(element)?;
+        if element.attribute("Stroke").is_some() || element.attribute("Opacity").is_some() {
+            return Err(ReadError::Unexpected(
+                "a tiled stroke's colour or opacity".to_owned(),
+            ));
+        }
+        let render = element
+            .attribute("RenderTransform")
+            .map_or(Ok(Transform::IDENTITY), parse_matrix)?;
+        let to_list = render.then(self.space);
+        let (_, path) = self.data(element.required("Data")?)?;
+        let brush = tiled_stroke_brush(element)
+            .ok_or_else(|| ReadError::Unexpected("a tiled stroke's brush".to_owned()))?;
+        self.fill_tiled(
+            brush,
+            render,
+            Area::Stroke(path.as_ref(), to_list, &stroke),
+            clip,
+            out,
+        )
+    }
+
+    /// The `area` filled with the tiled `brush` of an element whose `RenderTransform` is `render`:
+    /// a `<Path>`'s region is its geometry or its stroke, and a `<Glyphs>` run's each of its
+    /// glyphs' outlines (ADR 5030).
     fn fill_tiled(
         &mut self,
         brush: &Element,
         render: Transform,
-        (path, to_list, rule): (&Path, Transform, FillRule),
+        area: Area<'_>,
         clip: Option<ClipId>,
         out: &mut Vec<Command>,
     ) -> Result<(), ReadError> {
@@ -1307,20 +1341,30 @@ impl<'a> PageReader<'a> {
             Some([canvas]) if canvas.name == "Canvas" && canvas.attributes.is_empty() => canvas,
             _ => return Err(unexpected("visual")),
         };
-        let region = self
-            .list
-            .add_clip(Clip {
-                path: path.clone(),
-                transform: to_list,
-                fill_rule: rule,
-                parent: clip,
-            })
-            .map_err(|_| ReadError::Table)?;
+        // What cuts the tiles: a fill's region is a clip; a stroke's tiles stay inside `clip` and
+        // are shaped by the stroke afterwards.
+        let (region, hull) = match area {
+            Area::Fill(path, to_list, rule) => {
+                let region = self
+                    .list
+                    .add_clip(Clip {
+                        path: path.clone(),
+                        transform: to_list,
+                        fill_rule: rule,
+                        parent: clip,
+                    })
+                    .map_err(|_| ReadError::Table)?;
+                (Some(region), path.hull().map(|hull| hull.mapped(to_list)))
+            }
+            Area::Stroke(path, to_list, stroke) => {
+                (clip, pdf_render::stroked_bounds(path, stroke, to_list))
+            }
+        };
         // The tiles the region reaches: its hull in the list's space, carried into the brush's.
-        let Some(hull) = path.hull() else {
+        let Some(hull) = hull else {
             return Ok(());
         };
-        let reach = hull.mapped(to_list).mapped(into_brush);
+        let reach = hull.mapped(into_brush);
         let span = |low: f32, high: f32, origin: f32, size: f32| {
             let first = ((low - origin) / size).floor();
             let last = ((high - origin) / size).ceil();
@@ -1339,14 +1383,64 @@ impl<'a> PageReader<'a> {
         let viewport = Rect::from_corners(Point::new(x, y), Point::new(x + width, y + height));
         let cuts = self.viewport_cuts(canvas, viewport)?;
         let outer = self.space;
+        let mut shaped = Vec::new();
         let read = self.tiles_over(
             (canvas, [x, y, width, height], brush_to_list),
             (columns, rows),
             (region, cuts),
-            out,
+            if matches!(area, Area::Stroke(..)) {
+                &mut shaped
+            } else {
+                out
+            },
         );
         self.space = outer;
-        read
+        read?;
+        if let Area::Stroke(path, to_list, stroke) = area {
+            self.shaped(shaped, (path, to_list, stroke), out)?;
+        }
+        Ok(())
+    }
+
+    /// A tiled stroke's tiles `shaped` as the interpretation states a stroke's region: one
+    /// isolated group under an alpha mask whose one command is the stroke in opaque white (ADR
+    /// 5045, §11.5.2).
+    fn shaped(
+        &mut self,
+        shaped: Vec<Command>,
+        (path, to_list, stroke): (&Path, Transform, &Stroke),
+        out: &mut Vec<Command>,
+    ) -> Result<(), ReadError> {
+        let shape = self
+            .list
+            .add_soft_mask(SoftMask {
+                commands: vec![Command::Stroke {
+                    path: Arc::new(path.clone()),
+                    transform: to_list,
+                    stroke: stroke.clone(),
+                    paint: Paint::Solid(Color::WHITE),
+                    clip: None,
+                    mask: None,
+                    blend: BlendMode::Normal,
+                }],
+                kind: SoftMaskKind::Alpha,
+                transfer: None,
+                luminance: None,
+                black: None,
+            })
+            .map_err(|_| ReadError::Table)?;
+        out.push(Command::Group {
+            commands: shaped,
+            alpha: 1.0,
+            clip: None,
+            mask: Some(shape),
+            blend: BlendMode::Normal,
+            isolated: true,
+            knockout: false,
+            alpha_is_shape: false,
+            blending: None,
+        });
+        Ok(())
     }
 
     /// Whether `viewport` cuts any of what `canvas` draws, in the brush's own space: a mark it
@@ -1373,7 +1467,7 @@ impl<'a> PageReader<'a> {
         &mut self,
         (canvas, [x, y, width, height], brush_to_list): (&Element, [f32; 4], Transform),
         (columns, rows): ((f32, f32), (f32, f32)),
-        (region, cuts): (ClipId, bool),
+        (region, cuts): (Option<ClipId>, bool),
         out: &mut Vec<Command>,
     ) -> Result<(), ReadError> {
         let mut tile = Path::new();
@@ -1396,15 +1490,16 @@ impl<'a> PageReader<'a> {
                             path: tile.clone(),
                             transform: placed,
                             fill_rule: FillRule::NonZero,
-                            parent: Some(region),
+                            parent: region,
                         })
                         .map_err(|_| ReadError::Table)?
+                        .into()
                 } else {
                     region
                 };
                 self.space = placed;
                 for child in &canvas.children {
-                    self.element(child, Some(cut), out)?;
+                    self.element(child, cut, out)?;
                 }
                 column += 1.0;
             }
@@ -1836,6 +1931,24 @@ type GlyphMapping<'a> = (Option<(usize, usize)>, usize, &'a str);
 
 /// The most tiles a tiled brush is read back over along one side of the region it fills.
 const MOST_TILES_ACROSS: f32 = 4_096.0;
+
+/// What a tiled brush fills: a fill's region, or a stroke's (ADR 5045).
+#[derive(Debug, Clone, Copy)]
+enum Area<'a> {
+    /// The path's interior under the transform to the list's space and the rule.
+    Fill(&'a Path, Transform, FillRule),
+    /// The outline the stroke deposits around the path under the transform to the list's space.
+    Stroke(&'a Path, Transform, &'a Stroke),
+}
+
+/// A `<Path>`'s tiled `VisualBrush` in its `Path.Stroke` (ADR 5045): one whose `TileMode` is
+/// `Tile`.
+fn tiled_stroke_brush(element: &Element) -> Option<&Element> {
+    element
+        .child("Path.Stroke")?
+        .child("VisualBrush")
+        .filter(|brush| brush.attribute("TileMode") == Some("Tile"))
+}
 
 /// A `<Path>`'s tiled `VisualBrush` (ADR 4981): one whose `TileMode` is `Tile`.
 fn tiled_brush(element: &Element) -> Option<&Element> {

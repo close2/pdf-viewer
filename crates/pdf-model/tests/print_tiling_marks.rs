@@ -77,10 +77,14 @@ fn interpret(bytes: Vec<u8>, purpose: Purpose) -> pdf_model::content::Interpreta
 }
 
 /// Whether `command` is drawn inside `clip`.
-fn inside(list: &pdf_render::DisplayList, command: &Command, clip: pdf_render::ClipId) -> bool {
+fn inside(
+    list: &pdf_render::DisplayList,
+    command: &Command,
+    clip: Option<pdf_render::ClipId>,
+) -> bool {
     let mut at = command.clip();
     while let Some(id) = at {
-        if id == clip {
+        if Some(id) == clip {
             return true;
         }
         at = list.clip(id).and_then(|link| link.parent);
@@ -114,7 +118,7 @@ fn a_printed_glyph_in_a_tiling_records_its_tiles_its_cell_and_its_lattice() {
             "code 2 keeps the file's matrix"
         );
         let region = list
-            .clip(tiling.region_clip)
+            .clip(tiling.region_clip.expect("a fill's region is a clip"))
             .expect("the region is a clip of the list");
         assert_eq!(
             region.path, *mark.outline,

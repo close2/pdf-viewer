@@ -72,6 +72,7 @@ use super::runs::{self, GlyphAsPath, GlyphsAsPaths, PageGlyphs, Run, RunFill};
 use super::tiles::{self, Kept, TiledRegion};
 use super::zip::{self, Entry, ZipError};
 use crate::ticket::Ticket;
+use pdf_render::TiledPart;
 
 /// One page of a job: its print display list and the raster the job would draw it onto.
 #[derive(Debug, Clone, Copy)]
@@ -1094,10 +1095,14 @@ struct PageWriter<'a> {
     table: PageGlyphs,
     font_parts: &'a [(String, Vec<u8>)],
     run: Option<Run>,
-    /// Inside a tiled glyph's brush, the clip the tiling was cut to: every clip from it outward is
-    /// the glyph's outline and what encloses it, which the `<Path>` the brush fills states, so
-    /// a command's chain is written from the clip below it (ADR 4981).
+    /// Inside a tiled region's brush, the clip the tiling was drawn inside: every clip from it
+    /// outward is the region's outline and what encloses it, or for a stroke the clip in force,
+    /// which the `<Path>` the brush paints and the canvases around it state, so a command's chain
+    /// is written from the clip below it (ADRs 4981 and 5045).
     floor: Option<ClipId>,
+    /// How many tiled regions' brushes enclose what is written: a glyph inside one is painted
+    /// once a copy and a tile, so it is not text the page states once.
+    in_brush: usize,
     /// Whether the tiled glyphs keep their tiles, because their brushes took the page past section
     /// 18.2's element count.
     tiles_given_up: bool,
@@ -1171,6 +1176,7 @@ impl<'a> PageWriter<'a> {
             font_parts,
             run: None,
             floor: None,
+            in_brush: 0,
             tiles_given_up: false,
             fonts: BTreeSet::new(),
             in_runs: 0,
@@ -1658,7 +1664,7 @@ impl<'a> PageWriter<'a> {
         }
         // A glyph inside a tiled glyph's cell is painted once a copy and a tile, so it is not text
         // the page states once; it stays a path.
-        let glyph = if self.floor.is_some() {
+        let glyph = if self.in_brush > 0 {
             None
         } else {
             self.table.glyph_of(command, false)
@@ -1771,15 +1777,26 @@ impl<'a> PageWriter<'a> {
         let mut free_from = 0_usize;
         for (place, tiled) in self.table.tiled.iter().enumerate() {
             let mark = &tiled.tiling;
-            let region = Some(mark.region_clip);
+            let region = mark.region_clip;
             let Some(tiles) = self.list.commands().get(mark.commands.clone()) else {
                 continue;
             };
+            let tiles_held = match &tiled.part {
+                TiledPart::Fill(_) => {
+                    region.is_some()
+                        && tiles.iter().all(|command| {
+                            command.mask().is_none()
+                                && classify::within_clip(self.list, command, region)
+                        })
+                }
+                TiledPart::Stroke { stroke, shape } => {
+                    self.shaped_by_the_stroke(tiled, tiles, (stroke, *shape))
+                        && self.one_stroke_element(tiled, stroke, &context)
+                }
+            };
             let well_formed = !tiles.is_empty()
                 && mark.commands.start >= free_from
-                && tiles.iter().all(|command| {
-                    command.mask().is_none() && classify::within_clip(self.list, command, region)
-                })
+                && tiles_held
                 && mark.cell.iter().all(|command| {
                     tile_command(command, |inner| {
                         inner.mask().is_none()
@@ -1815,6 +1832,97 @@ impl<'a> PageWriter<'a> {
         (taken, kept)
     }
 
+    /// ADR 5045: whether a tiled stroke's `expanded` commands are what the interpretation draws for one — a
+    /// single isolated group, at full alpha and under the `Normal` mode, shaped by the alpha mask
+    /// `shape` whose one command strokes the region's own outline with `stroke` in opaque white,
+    /// and whose elements are unmasked and inside the clip the record names. That group is §11.5.2's
+    /// shape of the stroke applied to the tiles, which is what a stroke's brush paints.
+    fn shaped_by_the_stroke(
+        &self,
+        tiled: &TiledRegion,
+        expanded: &[Command],
+        (stroke, shape): (&Stroke, SoftMaskId),
+    ) -> bool {
+        let [
+            Command::Group {
+                commands,
+                alpha,
+                clip: None,
+                mask: Some(mask),
+                blend: pdf_render::BlendMode::Normal,
+                isolated: true,
+                knockout: false,
+                blending: None,
+                ..
+            },
+        ] = expanded
+        else {
+            return false;
+        };
+        let Some(shaping) = self.list.soft_mask(shape) else {
+            return false;
+        };
+        let stroked = matches!(
+            shaping.commands.as_slice(),
+            [Command::Stroke {
+                path,
+                transform,
+                stroke: drawn,
+                paint: Paint::Solid(pdf_render::Color::WHITE),
+                clip: None,
+                mask: None,
+                blend: pdf_render::BlendMode::Normal,
+            }] if Arc::ptr_eq(path, &tiled.outline)
+                && *transform == tiled.transform
+                && drawn == stroke
+        );
+        *mask == shape
+            // A group's alpha is at most 1.0, so this is the full alpha the interpreter states.
+            && *alpha >= 1.0
+            && classify::states_as_alpha(shaping)
+            && stroked
+            && commands.iter().all(|command| {
+                command.mask().is_none()
+                    && classify::within_clip(self.list, command, tiled.tiling.region_clip)
+            })
+    }
+
+    /// ADR 5045: whether a tiled stroke is one element the writer states exactly: the stroke a
+    /// solid colour would be written as is markup, and is one `<Path>` — a stroke whose §8.5.3.2
+    /// circles are elements of their own would paint the brush twice where they meet the rest.
+    /// A mixed mitre (ADR 4894's outline filled) is not taken: the outline's region under a tiled
+    /// brush read back past the placed bound where the solid outline reads back within it.
+    fn one_stroke_element(
+        &self,
+        tiled: &TiledRegion,
+        stroke: &Stroke,
+        context: &classify::Context<'_>,
+    ) -> bool {
+        let solid = Command::Stroke {
+            path: Arc::clone(&tiled.outline),
+            transform: tiled.transform,
+            stroke: stroke.clone(),
+            paint: Paint::Solid(pdf_render::Color::BLACK),
+            clip: tiled.tiling.region_clip,
+            mask: None,
+            blend: pdf_render::BlendMode::Normal,
+        };
+        if context.fallback(&solid, 0).is_some() {
+            return false;
+        }
+        let Some(pen) = classify::pen(
+            &tiled.outline,
+            tiled.transform,
+            self.target.transform,
+            stroke,
+        ) else {
+            return false;
+        };
+        classify::mitre(&pen.path, &pen.stroke) != Mitre::Mixed
+            && figures::stroked(&pen.path, pen.stroke.cap, pen.stroke.width)
+                .is_none_or(|written| written.dots.is_empty() || written.figures.is_empty())
+    }
+
     /// A tiled region: its outline filled with the brush of its tiling (ECMA-388 sections 13.3 and
     /// 13.4), and a glyph's text in a run, as a shaded glyph's is (ADRs 4877, 4898, 4981, 5031). The
     /// run joins the line's other glyphs where [`Self::command`] would join them.
@@ -1828,11 +1936,17 @@ impl<'a> PageWriter<'a> {
             .cloned()
             .ok_or_else(inconsistent)?;
         let brush = tiles::brush(&tiled, self.target.transform).map_err(|_| inconsistent())?;
-        let outside = self
-            .list
-            .clip(tiled.tiling.region_clip)
-            .ok_or_else(inconsistent)?
-            .parent;
+        // A fill's tiles are inside the region's clip, which the element's geometry states; a
+        // stroke's are inside the clip in force, which its element is written inside.
+        let outside = match &tiled.part {
+            TiledPart::Fill(_) => {
+                self.list
+                    .clip(tiled.tiling.region_clip.ok_or_else(inconsistent)?)
+                    .ok_or_else(inconsistent)?
+                    .parent
+            }
+            TiledPart::Stroke { .. } => tiled.tiling.region_clip,
+        };
         let chain =
             classify::links(self.list, self.target.transform, outside).ok_or_else(inconsistent)?;
         // The fill no command makes, stated so that a run measures it as it measures any glyph's.
@@ -1845,6 +1959,11 @@ impl<'a> PageWriter<'a> {
             mask: None,
             blend: pdf_render::BlendMode::Normal,
         };
+        if let TiledPart::Stroke { stroke, .. } = &tiled.part {
+            self.flush_run();
+            self.open_chain(stack, &chain)?;
+            return self.tiled_stroke(&tiled, stroke);
+        }
         if !tiled.glyph {
             self.flush_run();
             self.open_chain(stack, &chain)?;
@@ -1907,7 +2026,11 @@ impl<'a> PageWriter<'a> {
         tiled: &TiledRegion,
         brush: &tiles::Brush,
     ) -> Result<(), WriteError> {
-        let data = self.data(&tiled.outline, tiled.fill_rule, Some(tiled.fill_rule));
+        let rule = match tiled.part {
+            TiledPart::Fill(rule) => rule,
+            TiledPart::Stroke { .. } => return Err(WriteError::Inconsistent(self.index)),
+        };
+        let data = self.data(&tiled.outline, rule, Some(rule));
         let _ = write!(self.out, "<Path Data=\"{data}\"");
         self.opacity_and_transform(1.0, tiled.transform);
         self.out.push_str("><Path.Fill>");
@@ -1915,6 +2038,53 @@ impl<'a> PageWriter<'a> {
         self.elements = self.elements.saturating_add(1);
         let written = self.visual_brush(tiled, brush);
         self.out.push_str("</Path.Fill></Path>");
+        written
+    }
+
+    /// ADR 5045: a tiled stroke as the `<Path>` its solid stroke would be (ADRs 4782, 4783, 4893),
+    /// with the tiling's `VisualBrush` in `Path.Stroke` — ECMA-388 section 11.1.3: "a brush, which
+    /// is used to fill the borders according to the stroke properties" — or, where the stroke is
+    /// its circles alone, in `Path.Fill`. The brush is placed in the
+    /// space the element is written in, which for the thinnest line is the device's.
+    fn tiled_stroke(&mut self, tiled: &TiledRegion, stroke: &Stroke) -> Result<(), WriteError> {
+        let inconsistent = || WriteError::Inconsistent(self.index);
+        let pen = classify::pen(
+            &tiled.outline,
+            tiled.transform,
+            self.target.transform,
+            stroke,
+        )
+        .ok_or_else(inconsistent)?;
+        let (pen_path, transform, stroke) = (pen.path.as_ref(), pen.transform, pen.stroke.as_ref());
+        let in_pen_space = TiledRegion {
+            transform,
+            ..tiled.clone()
+        };
+        let brush =
+            tiles::brush(&in_pen_space, self.target.transform).map_err(|_| inconsistent())?;
+        let (data, filled) = match figures::stroked(pen_path, stroke.cap, stroke.width) {
+            None => (path_data(pen_path, None), false),
+            Some(written) if !written.figures.is_empty() => {
+                (path_data(&written.figures, None), false)
+            }
+            Some(written) => (path_data(&written.dots, Some(FillRule::NonZero)), true),
+        };
+        let _ = write!(self.out, "<Path Data=\"{data}\"");
+        if !filled {
+            let join = match (stroke.join, classify::mitre(pen_path, stroke)) {
+                (LineJoin::Miter, Mitre::Bevelled | Mitre::Mixed) | (LineJoin::Bevel, _) => "Bevel",
+                (LineJoin::Miter, Mitre::Kept) => "Miter",
+                (LineJoin::Round, _) => "Round",
+            };
+            self.pen(stroke, join);
+        }
+        self.opacity_and_transform(1.0, transform);
+        let property = if filled { "Path.Fill" } else { "Path.Stroke" };
+        let _ = write!(self.out, "><{property}>");
+        // The path.
+        self.elements = self.elements.saturating_add(1);
+        let written = self.visual_brush(&in_pen_space, &brush);
+        let _ = write!(self.out, "</{property}></Path>");
         written
     }
 
@@ -1964,8 +2134,9 @@ impl<'a> PageWriter<'a> {
         // The run being gathered belongs outside the brush, and the brush's commands are composed
         // by the tile before they reach the page (section 18.7.4).
         let run = self.run.take();
-        let floor = self.floor.replace(tiled.tiling.region_clip);
+        let floor = std::mem::replace(&mut self.floor, tiled.tiling.region_clip);
         self.composed = self.composed.saturating_add(1);
+        self.in_brush = self.in_brush.saturating_add(1);
         let mut written = Ok(());
         for copy in &brush.copies {
             let _ = write!(self.out, "<Canvas RenderTransform=\"{}\">", matrix(*copy));
@@ -1977,6 +2148,7 @@ impl<'a> PageWriter<'a> {
             }
         }
         self.composed = self.composed.saturating_sub(1);
+        self.in_brush = self.in_brush.saturating_sub(1);
         self.floor = floor;
         self.run = run;
         self.out

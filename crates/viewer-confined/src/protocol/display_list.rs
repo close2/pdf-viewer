@@ -244,7 +244,7 @@ pub(crate) fn encode(list: &DisplayList) -> Result<Vec<u8>, Uncodable> {
 /// fire, and is therefore the exact price.
 fn write_down(list: &DisplayList, budget: usize) -> Result<Vec<u8>, Uncodable> {
     let mut writer = Writer::new();
-    write_list(&mut writer, list, true, budget)?;
+    write_list(&mut writer, list, (true, None), budget)?;
     Ok(writer.finish())
 }
 
@@ -270,6 +270,9 @@ pub(crate) struct Marked {
     pub(crate) colours: Vec<pdf_render::ColourMark>,
     /// The page's count of `ICCBased` colours left in sRGB, by why.
     pub(crate) colours_in_srgb: pdf_render::ColoursInSrgb,
+    /// The page's paths filled or stroked with a tiling whose outlines the decoded list shares
+    /// (ADRs 5031 and 5045).
+    pub(crate) tiled_fills: Vec<pdf_render::TiledFill>,
 }
 
 /// [`encode`], with `marked`'s side tables after the list, each mark an index into its tables.
@@ -279,7 +282,30 @@ pub(crate) struct Marked {
 /// [`encode`]'s.
 pub(crate) fn encode_marked(list: &DisplayList, marked: &Marked) -> Result<Vec<u8>, Uncodable> {
     let mut writer = Writer::new();
-    let tables = write_list(&mut writer, list, true, usize::MAX)?;
+    // Each tiling's cell once, in the order the marks below name them.
+    let tilings: Vec<&pdf_render::TilingMark> = marked
+        .glyphs
+        .iter()
+        .filter_map(|mark| mark.tiling.as_deref())
+        .chain(marked.tiled_fills.iter().map(|fill| fill.tiling.as_ref()))
+        .collect();
+    let riders = Riders {
+        cells: tilings.iter().map(|tiling| tiling.cell.as_ref()).collect(),
+        outlines: marked
+            .glyphs
+            .iter()
+            .filter(|mark| mark.tiling.is_some())
+            .map(|mark| &mark.outline)
+            .chain(marked.tiled_fills.iter().map(|fill| &fill.outline))
+            .collect(),
+    };
+    let tables = write_list(&mut writer, list, (true, Some(&riders)), usize::MAX)?;
+    let cell_of = |tiling: &pdf_render::TilingMark| {
+        tilings
+            .iter()
+            .position(|held| std::ptr::eq(*held, tiling))
+            .and_then(|at| u32::try_from(at).ok())
+    };
     let glyphs: Vec<(u32, &pdf_render::GlyphMark)> = marked
         .glyphs
         .iter()
@@ -294,6 +320,19 @@ pub(crate) fn encode_marked(list: &DisplayList, marked: &Marked) -> Result<Vec<u
             .u32(mark.code)
             .f32(mark.advance)
             .str(&mark.text);
+        match mark
+            .tiling
+            .as_deref()
+            .and_then(|tiling| Some((tiling, cell_of(tiling)?)))
+        {
+            Some((tiling, cell)) => {
+                writer.bool(true);
+                write_tiling(&mut writer, tiling, cell)?;
+            }
+            None => {
+                writer.bool(false);
+            }
+        }
     }
     let images: Vec<(u32, &pdf_render::ImageMark)> = marked
         .images
@@ -310,7 +349,174 @@ pub(crate) fn encode_marked(list: &DisplayList, marked: &Marked) -> Result<Vec<u
         .usize(unmarked.stroked)
         .usize(unmarked.clip_only);
     write_colour_marks(&mut writer, &tables.paths, marked);
+    let fills: Vec<(u32, u32, &pdf_render::TiledFill)> = marked
+        .tiled_fills
+        .iter()
+        .filter_map(|fill| {
+            Some((
+                tables.paths.index_of(&fill.outline)?,
+                cell_of(&fill.tiling)?,
+                fill,
+            ))
+        })
+        .collect();
+    writer.usize(fills.len());
+    for (outline, cell, fill) in fills {
+        writer.u32(outline);
+        write_transform(&mut writer, fill.transform);
+        match &fill.part {
+            pdf_render::TiledPart::Fill(rule) => {
+                writer.u8(0).u8(fill_rule_tag(*rule));
+            }
+            pdf_render::TiledPart::Stroke { stroke, shape } => {
+                writer.u8(1);
+                write_stroke(&mut writer, stroke);
+                writer.u32(identifier("a tiled stroke's shape", shape.index())?);
+            }
+        }
+        write_tiling(&mut writer, &fill.tiling, cell)?;
+    }
     Ok(writer.finish())
+}
+
+/// A page's tiling cells as the interpretation drew them once (ADRs 4981, 5031 and 5045): in the
+/// body, so that their paths are interned with the list's and their clips and masks are the list's
+/// own, and named by index from the marks after the list. A tiled region's outline fills no
+/// command (its region is a clip, or a shape), so it is interned here for its record to name.
+/// Written for a marked print page alone ([`encode_marked`]); every other list states none.
+fn write_riders(
+    body: &mut Writer,
+    riders: &Riders<'_>,
+    tables: &mut Tables,
+) -> Result<(), Uncodable> {
+    body.usize(riders.cells.len());
+    for cell in &riders.cells {
+        write_commands(body, cell, tables, 0)?;
+    }
+    for outline in &riders.outlines {
+        tables.paths.intern("a tiled region's outline", outline)?;
+    }
+    Ok(())
+}
+
+/// What a print page's tiling records need the list's own tables to hold besides its commands
+/// (ADRs 5031 and 5045): each tiling's cell, written in the list's body, and each tiled region's
+/// outline, which no command of the list paints.
+#[derive(Debug, Default)]
+struct Riders<'a> {
+    /// The cells, in the order the records name them.
+    cells: Vec<&'a [Command]>,
+    /// The outlines.
+    outlines: Vec<&'a Arc<Path>>,
+}
+
+/// What a tiling expanded (`pdf_render::TilingMark`): its tiles' range of the list's commands, the
+/// clip they are inside, its cell as the index of the body's `cell`-th cell, and the lattice.
+fn write_tiling(
+    writer: &mut Writer,
+    tiling: &pdf_render::TilingMark,
+    cell: u32,
+) -> Result<(), Uncodable> {
+    writer
+        .usize(tiling.commands.start)
+        .usize(tiling.commands.end);
+    match tiling.region_clip {
+        Some(clip) => {
+            writer
+                .bool(true)
+                .u32(identifier("a tiling mark's clip", clip.index())?);
+        }
+        None => {
+            writer.bool(false);
+        }
+    }
+    writer.u32(cell);
+    write_transform(writer, tiling.matrix);
+    writer
+        .f32(tiling.step.0)
+        .f32(tiling.step.1)
+        .f32(tiling.site.0)
+        .f32(tiling.site.1);
+    match tiling.bbox {
+        Some([x0, y0, x1, y1]) => {
+            writer.bool(true).f32(x0).f32(y0).f32(x1).f32(y1);
+        }
+        None => {
+            writer.bool(false);
+        }
+    }
+    Ok(())
+}
+
+/// [`write_tiling`]'s inverse, every index checked against what `list` and `cells` hold: tiles past
+/// the list's commands, a clip past its clips, a cell past the body's, a step of zero or a value
+/// that is not finite is a refusal naming the field — a reader that took one would replace
+/// commands the record does not hold (ADR 5045).
+fn read_tiling(
+    reader: &mut Reader<'_>,
+    list: &DisplayList,
+    cells: &[Arc<[Command]>],
+) -> Result<pdf_render::TilingMark, ProtocolError> {
+    let start = reader.usize("a tiling mark's first command")?;
+    let end = reader.usize("a tiling mark's end")?;
+    let held = list.command_count();
+    if start >= end || end > held {
+        return Err(ProtocolError::OutOfTable {
+            what: "a tiling mark's commands",
+            index: end,
+            held,
+        });
+    }
+    let region_clip =
+        option_index(reader, "a tiling mark's clip", list.clip_count())?.map(ClipId::new);
+    let held = cells.len();
+    let at = at_least(index(reader, "a tiling mark's cell", held)?);
+    let cell = cells
+        .get(at)
+        .map(Arc::clone)
+        .ok_or(ProtocolError::OutOfTable {
+            what: "a tiling mark's cell",
+            index: at,
+            held,
+        })?;
+    let matrix = read_transform(reader, "a tiling mark's matrix")?;
+    let step = (
+        reader.f32("a tiling mark's step")?,
+        reader.f32("a tiling mark's step")?,
+    );
+    let site = (
+        reader.f32("a tiling mark's site")?,
+        reader.f32("a tiling mark's site")?,
+    );
+    let bbox = if reader.bool("a tiling mark's box")? {
+        Some([
+            reader.f32("a tiling mark's box")?,
+            reader.f32("a tiling mark's box")?,
+            reader.f32("a tiling mark's box")?,
+            reader.f32("a tiling mark's box")?,
+        ])
+    } else {
+        None
+    };
+    let finite = [step.0, step.1, site.0, site.1]
+        .into_iter()
+        .chain(bbox.into_iter().flatten())
+        .all(f32::is_finite);
+    if !finite || step.0 == 0.0 || step.1 == 0.0 {
+        return Err(ProtocolError::Unbuildable {
+            what: "a tiling mark's lattice",
+            why: "a step of zero, or a step, a site or a box that is not finite, places no lattice",
+        });
+    }
+    Ok(pdf_render::TilingMark {
+        commands: start..end,
+        region_clip,
+        cell,
+        matrix,
+        step,
+        site,
+        bbox,
+    })
 }
 
 /// The colour marks after the other tables: each distinct profile once — a page paints thousands of
@@ -367,8 +573,12 @@ fn write_colour_marks(writer: &mut Writer, paths: &Interned<Path>, marked: &Mark
 /// [`decode`]'s, and an index past the table it names.
 pub(crate) fn decode_marked(bytes: &[u8]) -> Result<(DisplayList, Marked), ProtocolError> {
     let mut reader = Reader::new(bytes);
-    let (list, paths, samples) =
-        read_list_tables(&mut reader, true, &Shared::default(), &mut Read::default())?;
+    let (list, paths, samples, cells) = read_list_tables(
+        &mut reader,
+        (true, true),
+        &Shared::default(),
+        &mut Read::default(),
+    )?;
     let glyphs = table(
         &mut reader,
         "a print page's glyph marks",
@@ -391,9 +601,11 @@ pub(crate) fn decode_marked(bytes: &[u8]) -> Result<(DisplayList, Marked), Proto
                 code: reader.u32("a glyph mark's code")?,
                 advance: reader.f32("a glyph mark's advance")?,
                 text: reader.string("a glyph mark's text")?,
-                // ADR 4981: the protocol does not carry a tiling's record, so a glyph printed from
-                // a confined interpretation keeps its tiles and loses its text, as the report says.
-                tiling: None,
+                tiling: if reader.bool("whether a glyph mark is tiled")? {
+                    Some(Arc::new(read_tiling(reader, &list, &cells)?))
+                } else {
+                    None
+                },
             })
         },
     )?;
@@ -424,6 +636,7 @@ pub(crate) fn decode_marked(bytes: &[u8]) -> Result<(DisplayList, Marked), Proto
         clip_only: reader.usize("a print page's clip-only glyphs")?,
     };
     let (colours, colours_in_srgb) = read_colour_marks(&mut reader, &paths)?;
+    let tiled_fills = read_tiled_fills(&mut reader, &paths, &list, &cells)?;
     reader.end("a print page's marks")?;
     Ok((
         list,
@@ -433,8 +646,59 @@ pub(crate) fn decode_marked(bytes: &[u8]) -> Result<(DisplayList, Marked), Proto
             unmarked,
             colours,
             colours_in_srgb,
+            tiled_fills,
         },
     ))
+}
+
+/// The tiled fills and strokes after the colour marks (ADRs 5031 and 5045): each naming an outline
+/// of the decoded list's own table, its part — a rule, or a stroke and a shape mask of the list's
+/// — and a tiling record [`read_tiling`] checks against the list and its cells.
+fn read_tiled_fills(
+    reader: &mut Reader<'_>,
+    paths: &[Arc<Path>],
+    list: &DisplayList,
+    cells: &[Arc<[Command]>],
+) -> Result<Vec<pdf_render::TiledFill>, ProtocolError> {
+    table(
+        reader,
+        "a print page's tiled fills",
+        least::TILED_FILL,
+        |reader| {
+            let held = paths.len();
+            let at = at_least(index(reader, "a tiled fill's outline", held)?);
+            let outline = paths
+                .get(at)
+                .map(Arc::clone)
+                .ok_or(ProtocolError::OutOfTable {
+                    what: "a tiled fill's outline",
+                    index: at,
+                    held,
+                })?;
+            let transform = read_transform(reader, "a tiled fill's transform")?;
+            let part = match reader.u8("a tiled fill's part")? {
+                0 => pdf_render::TiledPart::Fill(read_fill_rule(reader, "a tiled fill's rule")?),
+                1 => {
+                    let stroke = read_stroke(reader)?;
+                    let held = list.soft_mask_count();
+                    let shape = SoftMaskId::new(index(reader, "a tiled stroke's shape", held)?);
+                    pdf_render::TiledPart::Stroke { stroke, shape }
+                }
+                value => {
+                    return Err(ProtocolError::Unrecognised {
+                        what: "a tiled fill's part",
+                        value: u32::from(value),
+                    });
+                }
+            };
+            Ok(pdf_render::TiledFill {
+                outline,
+                transform,
+                part,
+                tiling: Arc::new(read_tiling(reader, list, cells)?),
+            })
+        },
+    )
 }
 
 /// [`write_colour_marks`]'s inverse. A mark names a path of the decoded list's own table and a
@@ -925,7 +1189,7 @@ fn read_or_find_samples(
 fn write_list(
     writer: &mut Writer,
     list: &DisplayList,
-    page: bool,
+    (page, riders): (bool, Option<&Riders<'_>>),
     budget: usize,
 ) -> Result<Tables, Uncodable> {
     // §11.7.5.2's channel is a second sequence of marks per run and this format has no shape
@@ -942,6 +1206,9 @@ fn write_list(
     write_clips(&mut body, list)?;
     write_soft_masks(&mut body, list, &mut tables)?;
     write_commands(&mut body, list.commands(), &mut tables, 0)?;
+    if let Some(riders) = riders {
+        write_riders(&mut body, riders, &mut tables)?;
+    }
 
     // **The two places the budget can be known before the bytes exist**, and between them they
     // cover both shapes of an oversized list. The body is written, so its length is a fact. The
@@ -993,7 +1260,12 @@ fn write_list(
         (true, Some(space), Some(black), _, _) if list.separation().is_some() => {
             writer.u8(4);
             write_blending_space(writer, space);
-            write_list(writer, black, false, budget.saturating_sub(writer.len()))?;
+            write_list(
+                writer,
+                black,
+                (false, None),
+                budget.saturating_sub(writer.len()),
+            )?;
             if let Some(separation) = list.separation() {
                 write_separation(writer, separation, budget)?;
             }
@@ -1001,7 +1273,12 @@ fn write_list(
         (true, Some(space), Some(black), _, _) => {
             writer.u8(1);
             write_blending_space(writer, space);
-            write_list(writer, black, false, budget.saturating_sub(writer.len()))?;
+            write_list(
+                writer,
+                black,
+                (false, None),
+                budget.saturating_sub(writer.len()),
+            )?;
         }
         // §10.8.3's simulated press on a page whose group composites in one or three components:
         // the list is its own process separation, carried onto the press by the conversion
@@ -1585,7 +1862,12 @@ fn write_separation(
     write_colour_cube(writer, separation.process_to_flat());
     write_colour_cube(writer, separation.flat_to_device());
     for plane in separation.planes() {
-        write_list(writer, plane, false, budget.saturating_sub(writer.len()))?;
+        write_list(
+            writer,
+            plane,
+            (false, None),
+            budget.saturating_sub(writer.len()),
+        )?;
     }
     Ok(())
 }
@@ -1782,8 +2064,15 @@ fn blend_tag(blend: BlendMode) -> u8 {
 mod least {
     /// A path: its own step count.
     pub(super) const PATH: usize = 8;
-    /// A glyph mark: an outline index, a transform, a font, a code, an advance and a text's length.
-    pub(super) const GLYPH_MARK: usize = 4 + 24 + 8 + 4 + 4 + 8;
+    /// A glyph mark: an outline index, a transform, a font, a code, an advance, a text's length and
+    /// whether it is tiled.
+    pub(super) const GLYPH_MARK: usize = 4 + 24 + 8 + 4 + 4 + 8 + 1;
+    /// A tiling cell: its command count.
+    pub(super) const CELL: usize = 8;
+    /// A tiled fill: an outline index, a transform, a part tag and a rule, and the smallest tiling
+    /// mark — a range, a clip's presence byte, a cell index, a matrix, a step, a site and a box's
+    /// presence byte.
+    pub(super) const TILED_FILL: usize = 4 + 24 + 1 + 1 + (16 + 1 + 4 + 24 + 8 + 8 + 1);
     /// An image mark: a samples index and a codestream's length.
     pub(super) const IMAGE_MARK: usize = 4 + 8;
     /// A colour mark: a path index, a transform, a stroke flag, an output-intent flag, a colour, a
@@ -1824,17 +2113,22 @@ fn read_list(
     shared: &Shared,
     read: &mut Read,
 ) -> Result<DisplayList, ProtocolError> {
-    Ok(read_list_tables(reader, page, shared, read)?.0)
+    Ok(read_list_tables(reader, (page, false), shared, read)?.0)
 }
 
 /// The outlines and the samples a list's commands share, in its tables' order.
-type ReadTables = (DisplayList, Vec<Arc<Path>>, Vec<Arc<[u8]>>);
+type ReadTables = (
+    DisplayList,
+    Vec<Arc<Path>>,
+    Vec<Arc<[u8]>>,
+    Vec<Arc<[Command]>>,
+);
 
 /// [`read_list`], with the list's path and sample tables beside it, for the marks that index them
 /// ([`decode_marked`]).
 fn read_list_tables(
     reader: &mut Reader<'_>,
-    page: bool,
+    (page, marked): (bool, bool),
     shared: &Shared,
     read: &mut Read,
 ) -> Result<ReadTables, ProtocolError> {
@@ -1908,9 +2202,22 @@ fn read_list_tables(
     for command in commands {
         list.push(command);
     }
+    // [`write_riders`]' tiling cells, a marked print page's alone.
+    let cells = if marked {
+        table(
+            reader,
+            "a print page's tiling cells",
+            least::CELL,
+            |reader| {
+                Ok(read_commands(reader, &paths, &samples, &shadings, clips, masks, 0)?.into())
+            },
+        )?
+    } else {
+        Vec::new()
+    };
 
     read_blending(reader, &mut list, page, shared, read)?;
-    Ok((list, paths, samples))
+    Ok((list, paths, samples, cells))
 }
 
 /// The page's blending shape [`write_list`] wrote after its commands — §11.4.7's pair, curve or
@@ -3419,7 +3726,7 @@ mod tests {
         // A spot plane that itself states a separation is refused on the way in: `write_list`
         // never writes one, so only a hostile message can.
         let mut writer = Writer::new();
-        write_list(&mut writer, &list, true, usize::MAX).expect("the page encodes");
+        write_list(&mut writer, &list, (true, None), usize::MAX).expect("the page encodes");
         let bytes = writer.finish();
         let mut reader = Reader::new(&bytes);
         assert!(matches!(

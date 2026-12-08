@@ -1737,6 +1737,7 @@ impl<'a> Interpreter<'a> {
             glyph_marks: Vec::new(),
             tiling_to_record: false,
             recorded_tiling: None,
+            recorded_shape: None,
             tiling_cells_running: 0,
             image_marks: Vec::new(),
             tiled_fills: Vec::new(),
@@ -1895,6 +1896,7 @@ impl<'a> Interpreter<'a> {
             // One fill's, set before it tiles and taken by its mark, so no seam falls inside it.
             tiling_to_record: _,
             recorded_tiling: _,
+            recorded_shape: _,
             tiling_cells_running: _,
             descriptions_running: _,
             // Accumulated: the tail of every one of these is what the annotation pass appends.
@@ -3456,13 +3458,15 @@ struct Interpreter<'a> {
     text_layer: Vec<Placed>,
     /// See [`Interpretation::glyph_marks`]: pushed under `Purpose::Print` alone.
     glyph_marks: Vec<pdf_render::GlyphMark>,
-    /// Set under `Purpose::Print` alone by a glyph's fill (ADR 4981) or another path's fill (ADR
-    /// 5031) just before it tiles, and taken by the first [`Interpreter::tile`] that runs, so that
-    /// a tiling inside that cell records nothing.
+    /// Set under `Purpose::Print` alone by a glyph's fill (ADR 4981), another path's fill (ADR
+    /// 5031) or a path's or a glyph's stroke (ADR 5045) just before it tiles, and taken by the
+    /// first [`Interpreter::tile`] that runs, so that a tiling inside that cell records nothing.
     tiling_to_record: bool,
     /// What that tiling expanded, for the glyph's mark or the path's [`pdf_render::TiledFill`] to
     /// carry.
     recorded_tiling: Option<pdf_render::TilingMark>,
+    /// The shape mask that tiling's stroke was applied as, where it was a stroke's (ADR 5045).
+    recorded_shape: Option<SoftMaskId>,
     /// How many tiling cells are being interpreted: a path filled inside one records nothing,
     /// since the commands it would name are the cell's, which the tiling copies and folds after
     /// the record is taken (ADR 5031).

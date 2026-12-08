@@ -782,6 +782,10 @@ pub enum Reply {
         /// The `ICCBased` colours left in sRGB, by why — see
         /// [`viewer_core::PrintPage::colours_in_srgb`].
         colours_in_srgb: pdf_render::ColoursInSrgb,
+        /// Which paths of `list` were filled or stroked with a tiling pattern, and what it
+        /// expanded, each holding the decoded list's own outline and cell — see
+        /// [`viewer_core::PrintPage::tiled_fills`] (ADRs 5031 and 5045).
+        tiled_fills: Arc<[pdf_render::TiledFill]>,
         /// The raster to draw them onto at the job's resolution, where one could be made.
         target: Option<pdf_render::TargetSpec>,
         /// What could not be drawn on it, already worded.

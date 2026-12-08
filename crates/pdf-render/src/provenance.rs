@@ -21,7 +21,7 @@
 
 use std::sync::Arc;
 
-use crate::{ClipId, Color, Command, FillRule, Path, Transform};
+use crate::{ClipId, Color, Command, FillRule, Path, SoftMaskId, Stroke, Transform};
 
 /// One glyph a print interpretation filled.
 #[derive(Debug, Clone, PartialEq)]
@@ -63,9 +63,11 @@ pub struct TilingMark {
     /// [`Self::region_clip`] before replacing them, since a wrapper the interpreter adds later
     /// moves them.
     pub commands: std::ops::Range<usize>,
-    /// The clip `Interpreter::tile` made of the region (§8.5.3.3's fill of the glyph's outline):
-    /// every tile, and every command of [`Self::cell`], is drawn inside it.
-    pub region_clip: ClipId,
+    /// The clip every tile, and every command of [`Self::cell`], is drawn inside. For a fill it is
+    /// the clip `Interpreter::tile` made of the region (§8.5.3.3's fill of the outline), and never
+    /// `None`; for a stroke it is the clip in force at the stroke, `None` where none was, since a
+    /// stroke's region is the shape mask [`TiledPart::Stroke`] names rather than a clip (ADR 5045).
+    pub region_clip: Option<ClipId>,
     /// The cell's own commands as the interpretation drew them once, in the list's space at
     /// [`Self::site`], before `fold_repeated_marks`: inside [`Self::region_clip`], clipped to
     /// `/BBox` by a clip whose parent it is unless `unclip_redundant_cell` found the box cut
@@ -84,24 +86,47 @@ pub struct TilingMark {
     pub bbox: Option<[f32; 4]>,
 }
 
-/// One path, not a glyph, whose fill (ISO 32000-2 §8.5.3.3) a print interpretation painted with a
-/// tiling pattern (§8.7.3), and what the tiling expanded (ADR 5031): the record [`TilingMark`] is
-/// to a glyph's mark, for a print job to state the region as the path filled with a tiled brush.
+/// One path, not a glyph's fill, whose fill (ISO 32000-2 §8.5.3.3) or stroke (§8.5.3.2) a print
+/// interpretation painted with a tiling pattern (§8.7.3), and what the tiling expanded (ADRs 5031
+/// and 5045): the record [`TilingMark`] is to a glyph's mark, for a print job to state the region
+/// as the path filled, or stroked, with a tiled brush.
+///
+/// A stroke is recorded here rather than in a list of its own because §8.7.2 makes a pattern one
+/// colour whichever operator paints with it, and a reader states both in one order — the order of
+/// their tiles — which one list keeps without a merge (ADR 5045). A glyph's stroke is recorded
+/// here too, as the path its outline is in user space: a glyph's *fill* alone carries text.
 ///
 /// Named by identity as [`GlyphMark`] is: the outline is the very `Arc` the interpretation shared
-/// between the fill and any stroke of the same operator, and no command fills it — the region is
-/// the clip [`TilingMark::region_clip`] names, which is the outline under [`Self::transform`] and
-/// [`Self::fill_rule`].
+/// between the fill and any stroke of the same operator, and no command fills or strokes it — a
+/// fill's region is the clip [`TilingMark::region_clip`] names, which is the outline under
+/// [`Self::transform`] and the rule; a stroke's is the shape mask [`TiledPart::Stroke`] names.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TiledFill {
-    /// The path the fill painted.
+    /// The path the fill or the stroke painted.
     pub outline: Arc<Path>,
     /// The path's transform, user space to the list's space.
     pub transform: Transform,
-    /// §8.5.3.3's rule the fill was painted under.
-    pub fill_rule: FillRule,
+    /// Which of the path's two paintings the tiling was the colour of.
+    pub part: TiledPart,
     /// What the tiling expanded.
     pub tiling: Arc<TilingMark>,
+}
+
+/// Which painting of a path a tiling pattern was the colour of (ISO 32000-2 §8.7.2: "All patterns
+/// shall be treated as colours").
+#[derive(Debug, Clone, PartialEq)]
+pub enum TiledPart {
+    /// §8.5.3.3's fill, under this rule: the region is the clip [`TilingMark::region_clip`].
+    Fill(FillRule),
+    /// §8.5.3.2's stroke, under these parameters (in the path's space, as a
+    /// [`Command::Stroke`]'s are): the region is the outline the stroke deposits, applied to the
+    /// tiles as the shape mask `shape`, whose one command strokes the path in opaque white.
+    Stroke {
+        /// The stroke's parameters.
+        stroke: Stroke,
+        /// The mask the tiles' group is shaped by: §11.6.4.2's shape of the stroke.
+        shape: SoftMaskId,
+    },
 }
 
 /// One image a print interpretation drew from a `DCTDecode` codestream (ISO 32000-2 §7.4.8): the

@@ -907,6 +907,222 @@ fn a_print_page_carries_its_glyph_marks_across_holding_the_decoded_lists_outline
     assert_eq!(unmarked_glyphs, page.unmarked_glyphs);
 }
 
+/// A page whose text, an `f*` ring and a stroke are each painted with one coloured tiling
+/// (ISO 32000-2 §8.7.3), a blue and a green square in a ten-unit cell.
+fn a_tiled_page() -> Vec<u8> {
+    use std::fmt::Write as _;
+    let content = "/Pattern cs /P scn /Pattern CS /P SCN BT /F1 48 Tf 40 220 Td (Ab) Tj ET \
+                   40 40 200 100 re 100 70 60 40 re f* 6 w 30 170 m 250 190 l S";
+    let cell = "0.1 0.2 0.7 rg 1 1 4 4 re f 0.1 0.6 0.2 rg 6 6 3 3 re f";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] \
+         /Resources << /Font << /F1 6 0 R >> /Pattern << /P 5 0 R >> >> /Contents 4 0 R >>"
+            .to_owned(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len().saturating_add(1)
+        ),
+        format!(
+            "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] \
+             /XStep 10 /YStep 10 /Resources << >> /Length {} >>\nstream\n{cell}\nendstream",
+            cell.len().saturating_add(1)
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+    ];
+    let mut out = String::from("%PDF-1.7\n");
+    let mut offsets = Vec::new();
+    for (number, body) in (1_usize..).zip(&objects) {
+        offsets.push(out.len());
+        let _ = write!(out, "{number} 0 obj\n{body}\nendobj\n");
+    }
+    let xref = out.len();
+    let size = objects.len().saturating_add(1);
+    let _ = write!(out, "xref\n0 {size}\n0000000000 65535 f \n");
+    for offset in offsets {
+        let _ = writeln!(out, "{offset:010} 00000 n ");
+    }
+    let _ = write!(
+        out,
+        "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+    );
+    out.into_bytes()
+}
+
+/// A viewer holding `bytes` with a 300 dpi job running, as the confined process holds one.
+fn printing(bytes: Vec<u8>) -> viewer_core::Viewer {
+    let mut viewer = viewer_core::Viewer::new(400, 400, 1.0);
+    let _: Vec<Event> = viewer
+        .handle(Command::Open {
+            id: DocumentId(1),
+            bytes: bytes.into(),
+            password: None,
+            fragment: None,
+        })
+        .collect();
+    let _: Vec<Event> = viewer
+        .handle(Command::Print(viewer_core::Printing::Start(
+            viewer_core::Sheet {
+                media: Some([0.0, 0.0, 595.0, 842.0]),
+                scale: 300.0 / 72.0,
+                page_scale: 1.0,
+            },
+        )))
+        .collect();
+    viewer
+}
+
+/// Whether two tiling records say the same thing, the cell compared by value.
+fn same_tiling(crossed: &pdf_render::TilingMark, sent: &pdf_render::TilingMark) -> bool {
+    (
+        &crossed.commands,
+        crossed.region_clip,
+        crossed.matrix,
+        crossed.step,
+        crossed.site,
+        crossed.bbox,
+    ) == (
+        &sent.commands,
+        sent.region_clip,
+        sent.matrix,
+        sent.step,
+        sent.site,
+        sent.bbox,
+    ) && *crossed.cell == *sent.cell
+}
+
+/// ADR 5046: a print page's tiling records cross with it — a tiled glyph's on its mark, a tiled
+/// fill's and a tiled stroke's in their own table — each naming the decoded list's own outline and
+/// a cell the list's body carried, so that a confined print gets the brushes one in process gets.
+#[test]
+fn a_print_page_carries_its_tiling_records_across() {
+    let viewer = printing(a_tiled_page());
+    let answer = viewer.query(Query::PrintPage(0));
+    let Answer::PrintPage(page) = &answer else {
+        panic!("a job is running, so page one prints: {answer:?}");
+    };
+    let tiled_glyphs = page
+        .glyphs
+        .iter()
+        .filter(|mark| mark.tiling.is_some())
+        .count();
+    assert_eq!(tiled_glyphs, 2, "both glyphs are tiled");
+    assert_eq!(
+        page.tiled_fills.len(),
+        2,
+        "the ring's fill and the line's stroke"
+    );
+    let encoded = encode_answer(&answer, &Marks::default()).expect("a print page crosses");
+    let Reply::PrintPage {
+        list,
+        glyphs,
+        tiled_fills,
+        ..
+    } = decode_answer(&encoded).expect("what was written reads back")
+    else {
+        panic!("a print page answer decodes as one");
+    };
+    assert_eq!(
+        list.commands(),
+        page.list.commands(),
+        "the list crossed whole"
+    );
+    assert_eq!(glyphs.len(), page.glyphs.len(), "every mark crossed");
+    for (crossed, sent) in glyphs.iter().zip(page.glyphs.iter()) {
+        match (&crossed.tiling, &sent.tiling) {
+            (Some(crossed), Some(sent)) => assert!(same_tiling(crossed, sent)),
+            (None, None) => {}
+            other => panic!("a glyph's record changed crossing: {other:?}"),
+        }
+    }
+    assert_eq!(
+        tiled_fills.len(),
+        page.tiled_fills.len(),
+        "every record crossed"
+    );
+    for (crossed, sent) in tiled_fills.iter().zip(page.tiled_fills.iter()) {
+        assert_eq!(*crossed.outline, *sent.outline);
+        assert_eq!(
+            (crossed.transform, &crossed.part),
+            (sent.transform, &sent.part)
+        );
+        assert!(same_tiling(&crossed.tiling, &sent.tiling));
+    }
+    let stroke = tiled_fills
+        .iter()
+        .find_map(|fill| match &fill.part {
+            pdf_render::TiledPart::Stroke { shape, .. } => Some((fill, *shape)),
+            pdf_render::TiledPart::Fill(_) => None,
+        })
+        .expect("the line's stroke crossed");
+    let shaping = list
+        .soft_mask(stroke.1)
+        .expect("the shape is the decoded list's");
+    let [pdf_render::Command::Stroke { path, .. }] = shaping.commands.as_slice() else {
+        panic!("the shape strokes the line: {:?}", shaping.commands);
+    };
+    assert!(
+        std::sync::Arc::ptr_eq(path, &stroke.0.outline),
+        "the record names the decoded shape's own outline"
+    );
+}
+
+/// ADR 5046: a tiling record the list does not hold is refused by the field it names — tiles past
+/// the list's commands, a cell past the body's, a lattice of no step — and never handed to a
+/// writer that would replace commands by it.
+#[test]
+fn a_hostile_tiling_record_is_refused_by_name() {
+    let viewer = printing(a_tiled_page());
+    let answer = viewer.query(Query::PrintPage(0));
+    let Answer::PrintPage(page) = &answer else {
+        panic!("a job is running, so page one prints: {answer:?}");
+    };
+    let sent = page.tiled_fills.first().expect("a record").clone();
+    let refusal = |edit: &dyn Fn(&mut pdf_render::TilingMark)| {
+        let mut tiling = sent.tiling.as_ref().clone();
+        edit(&mut tiling);
+        let marked = display_list::Marked {
+            tiled_fills: vec![pdf_render::TiledFill {
+                tiling: std::sync::Arc::new(tiling),
+                ..sent.clone()
+            }],
+            ..display_list::Marked::default()
+        };
+        let bytes = display_list::encode_marked(&page.list, &marked).expect("the page encodes");
+        display_list::decode_marked(&bytes).expect_err("the record is refused")
+    };
+    let past = page.list.command_count().saturating_add(1);
+    assert!(matches!(
+        refusal(&|tiling| tiling.commands = 0..past),
+        ProtocolError::OutOfTable {
+            what: "a tiling mark's commands",
+            ..
+        }
+    ));
+    assert!(matches!(
+        refusal(&|tiling| tiling.commands = 3..3),
+        ProtocolError::OutOfTable {
+            what: "a tiling mark's commands",
+            ..
+        }
+    ));
+    assert!(matches!(
+        refusal(&|tiling| tiling.step = (0.0, 10.0)),
+        ProtocolError::Unbuildable {
+            what: "a tiling mark's lattice",
+            ..
+        }
+    ));
+    assert!(matches!(
+        refusal(&|tiling| tiling.site = (f32::NAN, 0.0)),
+        ProtocolError::Unbuildable {
+            what: "a tiling mark's lattice",
+            ..
+        }
+    ));
+}
+
 /// A page that fills and strokes in one `ICCBased` space over sRGB2014 (§8.6.5.5), and fills once
 /// in `DeviceRGB`.
 fn an_iccbased_page() -> Vec<u8> {

@@ -144,7 +144,7 @@ fn tiled_line(
             text: letter.to_string(),
             tiling: Some(Arc::new(TilingMark {
                 commands: start..list.command_count(),
-                region_clip: region,
+                region_clip: Some(region),
                 cell,
                 matrix: pattern.matrix,
                 step: pattern.step,

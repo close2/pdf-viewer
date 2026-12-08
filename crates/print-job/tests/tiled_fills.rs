@@ -154,10 +154,10 @@ fn tiled_path(
     let fills = vec![TiledFill {
         outline: Arc::clone(outline),
         transform,
-        fill_rule: rule,
+        part: pdf_render::TiledPart::Fill(rule),
         tiling: Arc::new(TilingMark {
             commands: 0..list.command_count(),
-            region_clip: region,
+            region_clip: Some(region),
             cell,
             matrix: pattern.matrix,
             step: pattern.step,

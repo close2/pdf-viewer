@@ -140,7 +140,7 @@ impl Interpreter<'_> {
                     self.tiled_fills.push(pdf_render::TiledFill {
                         outline: Arc::clone(&shared),
                         transform: state.transform,
-                        fill_rule: rule,
+                        part: pdf_render::TiledPart::Fill(rule),
                         tiling: Arc::new(recorded),
                     });
                 }
@@ -169,6 +169,9 @@ impl Interpreter<'_> {
             if let (Some(_), Some(PatternPaint::Tiling(tiling))) =
                 (stroke, state.stroke_pattern.clone())
             {
+                // ADR 5045: as the fill above, the stroke's tiling is recorded for a print job to
+                // state as the path stroked with a tiled brush.
+                self.prepare_tiling_record();
                 cells_composite |= self.tile(
                     &shared,
                     state.transform,
@@ -176,6 +179,7 @@ impl Interpreter<'_> {
                     &tiling,
                     painting,
                 );
+                self.take_stroke_record(&shared, state.transform, &state.stroke);
             } else if stroke.is_some() {
                 self.note_colourants_without_a_plane(&state.stroke_space);
                 let transfer = self.mark_transfer(state, Painted::of(state, true));

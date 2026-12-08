@@ -163,7 +163,7 @@ impl PageGlyphs {
         self.tiled.extend(fills.iter().map(|fill| TiledRegion {
             outline: Arc::clone(&fill.outline),
             transform: fill.transform,
-            fill_rule: fill.fill_rule,
+            part: fill.part.clone(),
             glyph: false,
             tiling: Arc::clone(&fill.tiling),
         }));
@@ -201,7 +201,7 @@ pub(crate) fn collect(pages: &[&[GlyphMark]]) -> (JobFonts, Vec<PageGlyphs>) {
                 table.tiled.push(TiledRegion {
                     outline: Arc::clone(&mark.outline),
                     transform: mark.transform,
-                    fill_rule: FillRule::NonZero,
+                    part: pdf_render::TiledPart::Fill(FillRule::NonZero),
                     glyph: true,
                     tiling: Arc::clone(tiling),
                 });

@@ -573,3 +573,92 @@ fn neighbouring_triangles_share_the_points_their_side_is_cut_at() {
     }
     assert!(paper.is_empty(), "paper inside the mesh at {paper:?}");
 }
+
+/// ADR 5047: a corner of one triangle on another's side — patches tessellated at different
+/// fineness meet so — shares the points that side is cut at. Each square below is cut along its
+/// diagonal; one half is one triangle and the other two, meeting at the diagonal's midpoint, a job
+/// pixel centre. In half the squares the whole half is coloured by the primaries (cut into bands
+/// that cross the diagonal at hundreds of points) and the two are grey; in the rest the two are
+/// the primaries' and the whole half grey. §8.7.4.5.5's triangles cover the square without a gap,
+/// so, as in the test above, a pixel whose centre lies inside a square may not be paper.
+#[test]
+#[expect(
+    clippy::indexing_slicing,
+    clippy::cast_precision_loss,
+    reason = "pixel indices of a fixture's raster, a few hundred across"
+)]
+fn a_corner_on_a_neighbours_side_shares_the_points_that_side_is_cut_at() {
+    use pdf_render::Rasterizer as _;
+    let list = page();
+    let spec = target(&list);
+    let from_device = spec
+        .transform
+        .invert()
+        .expect("the job's transform inverts");
+    let primaries = Corners::Colours([
+        Color::rgb(1.0, 0.0, 0.0),
+        Color::rgb(0.0, 1.0, 0.0),
+        Color::rgb(0.0, 0.0, 1.0),
+    ]);
+    let grey = Corners::Colours([Color::rgb(0.5, 0.5, 0.5); 3]);
+    let mut squares = Vec::new();
+    let mut triangles = Vec::new();
+    for row in 0..3_u32 {
+        for column in 0..8_u32 {
+            // Even, so the diagonal's midpoint is a pixel centre too.
+            let side = 20 + 2 * (column + row);
+            let (k0, m0) = (12 + 50 * column, 12 + 64 * row);
+            let (k1, m1) = (k0 + side, m0 + side);
+            let centre =
+                |k: u32, m: u32| from_device.apply(Point::new(k as f32 + 0.5, m as f32 + 0.5));
+            let [a, b, c, d] = [
+                centre(k0, m0),
+                centre(k1, m0),
+                centre(k1, m1),
+                centre(k0, m1),
+            ];
+            let middle = centre(k0 + side / 2, m0 + side / 2);
+            let (whole, halves) = if (row + column) % 2 == 0 {
+                (primaries, grey)
+            } else {
+                (grey, primaries)
+            };
+            triangles.push(Triangle {
+                points: [a, b, c],
+                corners: whole,
+            });
+            triangles.push(Triangle {
+                points: [a, middle, d],
+                corners: halves,
+            });
+            triangles.push(Triangle {
+                points: [middle, c, d],
+                corners: halves,
+            });
+            squares.push((k0, m0, k1, m1));
+        }
+    }
+    let mut list = list;
+    list.push(fill(
+        mesh(&triangles, None, Transform::IDENTITY),
+        Transform::IDENTITY,
+    ));
+    let written = written(&list);
+    assert!(written.fallbacks.is_empty(), "{:?}", written.fallbacks);
+    let read = xps::read(&written.package, &Limits::default()).expect("the package reads back");
+    let raster = render_cpu::CpuRasterizer::new()
+        .rasterize(&read[0], spec)
+        .expect("the read-back draws");
+    let mut paper = Vec::new();
+    for (k0, m0, k1, m1) in squares {
+        for m in m0 + 1..m1 {
+            for k in k0 + 1..k1 {
+                let at = ((m * raster.width + k) * 4) as usize;
+                if raster.data[at..at + 3].iter().all(|channel| *channel > 250) {
+                    paper.push((k, m));
+                }
+            }
+        }
+    }
+    assert!(paper.is_empty(), "paper inside the mesh at {paper:?}");
+}

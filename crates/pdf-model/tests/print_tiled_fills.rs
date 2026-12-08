@@ -19,7 +19,7 @@ use std::fmt::Write as _;
 
 use pdf_model::optional_content::Purpose;
 use pdf_model::view::ViewState;
-use pdf_render::{Command, FillRule};
+use pdf_render::{Command, FillRule, TiledPart};
 use pdf_syntax::Document;
 
 /// One page whose content is `content`, with the coloured tiling `/P` (whose cell is `cell` and
@@ -78,10 +78,14 @@ fn interpret(bytes: Vec<u8>, purpose: Purpose) -> pdf_model::content::Interpreta
 }
 
 /// Whether `command` is drawn inside `clip`.
-fn inside(list: &pdf_render::DisplayList, command: &Command, clip: pdf_render::ClipId) -> bool {
+fn inside(
+    list: &pdf_render::DisplayList,
+    command: &Command,
+    clip: Option<pdf_render::ClipId>,
+) -> bool {
     let mut at = command.clip();
     while let Some(id) = at {
-        if id == clip {
+        if Some(id) == clip {
             return true;
         }
         at = list.clip(id).and_then(|link| link.parent);
@@ -99,13 +103,13 @@ fn a_printed_path_filled_with_a_tiling_records_its_rule_its_tiles_and_its_cell()
     assert_eq!(printed.tiled_fills.len(), 1, "{:?}", printed.tiled_fills);
     let fill = &printed.tiled_fills[0];
     assert_eq!(
-        fill.fill_rule,
-        FillRule::EvenOdd,
+        fill.part,
+        TiledPart::Fill(FillRule::EvenOdd),
         "`f*` is §8.5.3.3.3's rule"
     );
     let region = printed
         .display_list
-        .clip(fill.tiling.region_clip)
+        .clip(fill.tiling.region_clip.expect("a fill's region is a clip"))
         .expect("the region's clip is the list's");
     assert_eq!(region.fill_rule, FillRule::EvenOdd);
     assert_eq!(*fill.outline, region.path, "the region is the path's own");
@@ -147,7 +151,10 @@ fn a_path_filled_inside_a_tilings_cell_records_nothing() {
         Purpose::Print,
     );
     assert_eq!(printed.tiled_fills.len(), 1, "{:?}", printed.tiled_fills);
-    assert_eq!(printed.tiled_fills[0].fill_rule, FillRule::EvenOdd);
+    assert_eq!(
+        printed.tiled_fills[0].part,
+        TiledPart::Fill(FillRule::EvenOdd)
+    );
 }
 
 /// Text in the same tiling is a glyph's record (ADR 4981), not a path's.
@@ -165,5 +172,131 @@ fn text_in_a_tiling_records_glyphs_and_no_tiled_fill() {
             .filter(|glyph| glyph.tiling.is_some())
             .count(),
         2
+    );
+}
+
+/// The tiled fill or stroke records of `printed` that are strokes, each with its stroke and shape.
+fn strokes(
+    printed: &pdf_model::content::Interpretation,
+) -> Vec<(
+    &pdf_render::TiledFill,
+    &pdf_render::Stroke,
+    pdf_render::SoftMaskId,
+)> {
+    printed
+        .tiled_fills
+        .iter()
+        .filter_map(|fill| match &fill.part {
+            TiledPart::Stroke { stroke, shape } => Some((fill, stroke, *shape)),
+            TiledPart::Fill(_) => None,
+        })
+        .collect()
+}
+
+/// ADR 5045: a path stroked with a tiling (§8.7.2 makes the pattern the stroke's colour) records
+/// its stroke and the shape its tiles are cut to — one group, shaped by an alpha mask whose one
+/// command strokes the very outline the record names (§11.5.2) — and no clip is the region.
+#[test]
+fn a_printed_path_stroked_with_a_tiling_records_its_stroke_and_its_shape() {
+    let printed = interpret(
+        document("/Pattern CS /P SCN 6 w 40 40 200 100 re S", CELL),
+        Purpose::Print,
+    );
+    let strokes = strokes(&printed);
+    assert_eq!(strokes.len(), 1, "{:?}", printed.tiled_fills);
+    let (fill, stroke, shape) = strokes[0];
+    assert!(
+        (stroke.width - 6.0).abs() < 1e-6,
+        "the `w` the stroke ran under"
+    );
+    let list = &printed.display_list;
+    let [Command::Group { mask, commands, .. }] = &list.commands()[fill.tiling.commands.clone()]
+    else {
+        panic!(
+            "one group: {:?}",
+            &list.commands()[fill.tiling.commands.clone()]
+        );
+    };
+    assert_eq!(*mask, Some(shape), "the group is shaped by the stroke");
+    assert!(!commands.is_empty(), "the tiles are the group's");
+    let mask = list.soft_mask(shape).expect("the shape is the list's");
+    let [Command::Stroke { path, .. }] = mask.commands.as_slice() else {
+        panic!("one stroke: {:?}", mask.commands);
+    };
+    assert!(
+        std::sync::Arc::ptr_eq(path, &fill.outline),
+        "the record's own outline"
+    );
+    assert!(
+        commands
+            .iter()
+            .all(|command| inside(list, command, fill.tiling.region_clip)
+                || fill.tiling.region_clip.is_none()),
+        "the tiles are inside the clip in force"
+    );
+    assert!(!fill.tiling.cell.is_empty(), "the cell as drawn once");
+    let viewed = interpret(
+        document("/Pattern CS /P SCN 6 w 40 40 200 100 re S", CELL),
+        Purpose::View,
+    );
+    assert!(
+        viewed.tiled_fills.is_empty(),
+        "nothing is marked for the screen"
+    );
+    assert_eq!(viewed.display_list.commands(), list.commands());
+}
+
+/// `B` with the tiling as both colours records the fill and the stroke, each its own part.
+#[test]
+fn a_path_filled_and_stroked_with_a_tiling_records_both_parts() {
+    let printed = interpret(
+        document(
+            "/Pattern cs /P scn /Pattern CS /P SCN 4 w 40 40 200 100 re B",
+            CELL,
+        ),
+        Purpose::Print,
+    );
+    let parts: Vec<bool> = printed
+        .tiled_fills
+        .iter()
+        .map(|fill| matches!(fill.part, TiledPart::Stroke { .. }))
+        .collect();
+    assert_eq!(parts, [false, true], "{:?}", printed.tiled_fills);
+}
+
+/// A glyph stroked with a tiling (§9.3.6's mode 1) records its stroke as a path's, the outline in
+/// user space; and a glyph filled and stroked with it (mode 2) keeps its fill's record on its mark
+/// beside the stroke's.
+#[test]
+fn a_glyph_stroked_with_a_tiling_records_its_stroke_and_keeps_its_fills_record() {
+    let stroked = interpret(
+        document(
+            "/Pattern CS /P SCN 2 w BT /F1 48 Tf 1 Tr 40 120 Td (A) Tj ET",
+            CELL,
+        ),
+        Purpose::Print,
+    );
+    assert_eq!(strokes(&stroked).len(), 1, "{:?}", stroked.tiled_fills);
+    assert!(
+        stroked
+            .glyph_marks
+            .iter()
+            .all(|glyph| glyph.tiling.is_none())
+    );
+    let both = interpret(
+        document(
+            "/Pattern cs /P scn /Pattern CS /P SCN 2 w BT /F1 48 Tf 2 Tr 40 120 Td (A) Tj ET",
+            CELL,
+        ),
+        Purpose::Print,
+    );
+    assert_eq!(strokes(&both).len(), 1, "{:?}", both.tiled_fills);
+    assert_eq!(
+        both.glyph_marks
+            .iter()
+            .filter(|glyph| glyph.tiling.is_some())
+            .count(),
+        1,
+        "the fill's record stays the glyph's"
     );
 }

@@ -433,6 +433,7 @@ pub(crate) fn encode_answer(answer: &Answer<'_>, marks: &Marks) -> Result<Vec<u8
                 unmarked: page.unmarked_glyphs,
                 colours: page.colours.to_vec(),
                 colours_in_srgb: page.colours_in_srgb,
+                tiled_fills: page.tiled_fills.to_vec(),
             };
             let bytes =
                 display_list::encode_marked(&page.list, &marked).map_err(|_| Uncarried {
@@ -744,6 +745,7 @@ pub(crate) fn decode_answer_reusing(
                 unmarked_glyphs: marked.unmarked,
                 colours: marked.colours.into(),
                 colours_in_srgb: marked.colours_in_srgb,
+                tiled_fills: marked.tiled_fills.into(),
                 target,
                 reports: reader.strings("a print page's reports")?,
                 fields: decode_fields(&mut reader)?,

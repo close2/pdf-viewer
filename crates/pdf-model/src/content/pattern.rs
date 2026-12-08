@@ -370,8 +370,11 @@ impl Interpreter<'_> {
         // shape and opacity each one carries.
         self.compose_tiling(mark, (alpha, shape), state, reading);
         self.record_tiling(mark, transfer);
-        if let (Some(cell), Some(region_clip)) = (drawn, clip) {
-            self.note_recorded_tiling(mark, (cell, region_clip), tiling, offset);
+        // A fill's tiles are inside the region's clip, a stroke's inside the clip in force and
+        // shaped by `shape`: `clip` names the first in either case (ADR 5045).
+        if let Some(cell) = drawn {
+            self.recorded_shape = shape;
+            self.note_recorded_tiling(mark, (cell, clip), tiling, offset);
         }
         cell_composites
     }
@@ -400,14 +403,48 @@ impl Interpreter<'_> {
         drawn
     }
 
-    /// ADRs 4981 and 5031: what [`Interpreter::tile`] expanded for a glyph's or a path's fill, for
-    /// its mark to carry — the tiles from `mark` on, the clip `region_clip` they are cut to, the settled `cell`
-    /// drawn at `offset`, and the lattice.
+    /// ADR 5045: readies the record of the tiling a stroke is about to paint — under
+    /// `Purpose::Print` alone, and not inside a cell whose commands the enclosing tiling copies.
+    pub(super) fn prepare_tiling_record(&mut self) {
+        self.recorded_tiling = None;
+        self.recorded_shape = None;
+        self.tiling_to_record = self.view.purpose() == crate::optional_content::Purpose::Print
+            && self.tiling_cells_running == 0;
+    }
+
+    /// ADR 5045: the record of the tiling a stroke of `outline` under `transform` and `stroke` just
+    /// painted, as a [`pdf_render::TiledFill`] whose part is the stroke and its shape mask; nothing
+    /// where the tiling recorded nothing.
+    pub(super) fn take_stroke_record(
+        &mut self,
+        outline: &Arc<Path>,
+        transform: Transform,
+        stroke: &Stroke,
+    ) {
+        let (Some(recorded), Some(shape)) =
+            (self.recorded_tiling.take(), self.recorded_shape.take())
+        else {
+            return;
+        };
+        self.tiled_fills.push(pdf_render::TiledFill {
+            outline: Arc::clone(outline),
+            transform,
+            part: pdf_render::TiledPart::Stroke {
+                stroke: stroke.clone(),
+                shape,
+            },
+            tiling: Arc::new(recorded),
+        });
+    }
+
+    /// ADRs 4981, 5031 and 5045: what [`Interpreter::tile`] expanded for a glyph's or a path's fill
+    /// or stroke, for its mark to carry — the tiles from `mark` on, the clip `region_clip` they are
+    /// drawn inside, the settled `cell` drawn at `offset`, and the lattice.
     #[cold]
     fn note_recorded_tiling(
         &mut self,
         mark: usize,
-        (cell, region_clip): (Arc<[Command]>, pdf_render::ClipId),
+        (cell, region_clip): (Arc<[Command]>, Option<pdf_render::ClipId>),
         tiling: &Tiling,
         offset: Transform,
     ) {

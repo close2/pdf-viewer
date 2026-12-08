@@ -63,7 +63,7 @@
 //! the device's pixels (`PatchMesh::tessellate`, ADR 1217). The writer knows the job's pixels and
 //! asks the same question, so the triangles written are the ones the oracle drew (ADR 4703).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use pdf_render::{Color, Corners, Point, Ramp, Shading, ShadingKind, Transform, Triangle};
@@ -211,8 +211,13 @@ impl MeshCanvas<'_> {
     fn plan(&mut self, triangles: &[Triangle]) -> Result<Vec<Option<Bands>>, Construct> {
         let mut plans = Vec::with_capacity(triangles.len());
         let mut elements = 0_usize;
+        let mut placed = Vec::with_capacity(triangles.len());
         for triangle in triangles {
-            let bands = match (triangle.corners, self.placed(triangle)?) {
+            let at = self.placed(triangle)?;
+            if let Some((list, _)) = at {
+                placed.push(list);
+            }
+            let bands = match (triangle.corners, at) {
                 (Corners::Colours(colours), Some((list, area))) if on_a_line(colours).is_none() => {
                     let bands = Bands::across(list, colours, area)?;
                     elements = bands
@@ -237,11 +242,81 @@ impl MeshCanvas<'_> {
             };
             plans.push(bands);
         }
+        self.join_corners_on_sides(&placed);
         for cuts in self.cuts.values_mut() {
             cuts.sort_by(|x, y| x.0.total_cmp(&y.0));
             cuts.dedup_by(|x, y| same(x.1, y.1));
         }
         Ok(plans)
+    }
+
+    /// ADR 5047: a corner of one triangle that lies on another's side — patches tessellated at
+    /// different fineness meet so — recorded as a point that side is cut at, with every point the
+    /// side and each piece of it that is itself a triangle's side were cut at given to the other.
+    /// The coarse triangle then states its side through the fine triangles' corners and crossings,
+    /// and each fine triangle its piece through the coarse one's crossings, so every pair meets at
+    /// the same end-points, which is section 18.1.7's condition for no gap \[S11.5].
+    ///
+    /// The corners on a side are found by walking from its ends along the sides that leave them:
+    /// a T-junction's pieces are joined end to end, so a piece's far end is the next corner on the
+    /// side, and no corner of the mesh is compared with a side it does not reach.
+    fn join_corners_on_sides(&mut self, placed: &[[Point; 3]]) {
+        let sides: Vec<Side> = placed.iter().flat_map(|list| Side::of(*list)).collect();
+        let keys: HashSet<SideKey> = sides.iter().map(Side::key).collect();
+        let mut leaving: HashMap<[u32; 2], Vec<Point>> = HashMap::new();
+        for side in &sides {
+            leaving.entry(bits(side.low)).or_default().push(side.high);
+            leaving.entry(bits(side.high)).or_default().push(side.low);
+        }
+        let mut joins: Vec<(SideKey, (f32, Point))> = Vec::new();
+        let mut walked = HashSet::new();
+        for side in &sides {
+            if !walked.insert(side.key()) {
+                continue;
+            }
+            let mut on = Vec::new();
+            let mut seen = HashSet::from([bits(side.low), bits(side.high)]);
+            let mut frontier = vec![side.low, side.high];
+            while let Some(at) = frontier.pop() {
+                for next in leaving.get(&bits(at)).into_iter().flatten() {
+                    if let Some(fraction) = side.through(*next)
+                        && seen.insert(bits(*next))
+                    {
+                        on.push((fraction, *next));
+                        frontier.push(*next);
+                    }
+                }
+            }
+            if on.is_empty() {
+                continue;
+            }
+            on.sort_by(|x, y| x.0.total_cmp(&y.0));
+            joins.extend(on.iter().map(|cut| (side.key(), *cut)));
+            let chain: Vec<(f32, Point)> = std::iter::once((0.0, side.low))
+                .chain(on)
+                .chain(std::iter::once((1.0, side.high)))
+                .collect();
+            for pair in chain.windows(2) {
+                let [(from, low), (to, high)] = pair else {
+                    continue;
+                };
+                let piece = Side::new(*low, *high);
+                if !keys.contains(&piece.key()) {
+                    continue;
+                }
+                for (at, point) in self.cuts.get(&side.key()).into_iter().flatten() {
+                    if from < at && at < to {
+                        joins.push((piece.key(), (piece.fraction_of(*point), *point)));
+                    }
+                }
+                for (_, point) in self.cuts.get(&piece.key()).into_iter().flatten() {
+                    joins.push((side.key(), (side.fraction_of(*point), *point)));
+                }
+            }
+        }
+        for (key, cut) in joins {
+            self.cuts.entry(key).or_default().push(cut);
+        }
     }
 
     /// `vertices`, a convex polygon of the triangle whose sides are `sides`, with every point a
@@ -729,6 +804,39 @@ impl Side {
     fn at_corner(&self, corner: Point) -> f32 {
         if same(corner, self.low) { 0.0 } else { 1.0 }
     }
+
+    /// The fraction of the way from `low` to `high` of `point`'s foot on the side's line.
+    fn fraction_of(&self, point: Point) -> f32 {
+        let along = Point::new(self.high.x - self.low.x, self.high.y - self.low.y);
+        let to = Point::new(point.x - self.low.x, point.y - self.low.y);
+        dot(to, along) / dot(along, along)
+    }
+
+    /// ADR 5047: the fraction along the side at which `point` lies strictly between its ends, where
+    /// it lies on the side: within [`ON_A_SIDE`] of the side's length of its line. The clause
+    /// states no tolerance; this one is a choice, wide enough for the ulps two tessellations of
+    /// one straight boundary place a point apart by, and far below a job pixel on any side a mesh
+    /// is written with.
+    fn through(&self, point: Point) -> Option<f32> {
+        if same(point, self.low) || same(point, self.high) {
+            return None;
+        }
+        let along = Point::new(self.high.x - self.low.x, self.high.y - self.low.y);
+        let to = Point::new(point.x - self.low.x, point.y - self.low.y);
+        let length = dot(along, along);
+        let fraction = dot(to, along) / length;
+        let off = along.x.mul_add(to.y, -(along.y * to.x)).abs() / length.sqrt();
+        (fraction > 0.0 && fraction < 1.0 && off <= ON_A_SIDE * length.sqrt()).then_some(fraction)
+    }
+}
+
+/// ADR 5047: how far from a side's line, as a share of its length, a corner of another triangle
+/// may lie and be on it.
+const ON_A_SIDE: f32 = 1.0e-4;
+
+/// A point's bits, which is how a side's ends are looked up.
+fn bits(point: Point) -> [u32; 2] {
+    [point.x.to_bits(), point.y.to_bits()]
 }
 
 /// A corner of a polygon cut from a triangle, with the sides of the triangle it lies on and its

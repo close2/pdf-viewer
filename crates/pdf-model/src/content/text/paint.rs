@@ -117,14 +117,21 @@ impl Interpreter<'_> {
         let in_user_space = Arc::new(in_user_space);
         if let Some(PatternPaint::Tiling(tiling)) = &state.stroke_pattern {
             let tiling = Rc::clone(tiling);
+            // ADR 5045: the stroke is recorded as a path's is; a fill's record this glyph's mark
+            // has yet to take is kept aside until the stroke's is taken.
+            let fills_record = self.recorded_tiling.take();
+            self.prepare_tiling_record();
             // `paints`, as [`Interpreter::fill_glyph`](crate::content::Interpreter::fill_glyph).
-            return self.tile(
+            let composites = self.tile(
                 &in_user_space,
                 state.transform,
                 Tiled::Stroke(&state.stroke),
                 &tiling,
                 paints,
             );
+            self.take_stroke_record(&in_user_space, state.transform, &state.stroke);
+            self.recorded_tiling = fills_record;
+            return composites;
         }
         let glyph_stroke_clip = self.paint_clip(state, false);
         let transfer = self.mark_transfer(state, Painted::of(state, true));
