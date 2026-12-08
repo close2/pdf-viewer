@@ -51,6 +51,7 @@ pub mod restate;
 mod runs;
 mod sfnt;
 pub mod shaping;
+pub mod shipped_program;
 pub mod shown;
 pub mod standard;
 pub mod standard_metrics;

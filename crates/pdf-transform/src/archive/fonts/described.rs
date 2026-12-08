@@ -45,19 +45,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pdf_archive::survey::SelectedFont;
-use pdf_font::encoding::BaseEncoding;
 use pdf_font::standard::ShippedFace;
-use pdf_font::substitute::{Family, Format, Request};
+use pdf_font::substitute::{Family, Format};
 use pdf_font::{Code, LoadedFont};
 use pdf_syntax::object::{Dictionary, Name, Object, ObjectId};
 use pdf_syntax::serialize::{Assembly, Form, Options, serialize};
 use pdf_syntax::{Document, Limits, Version};
-use skrifa::MetadataProvider as _;
-use skrifa::instance::{LocationRef, Size};
-use skrifa::outline::{DrawSettings, OutlinePen};
-use skrifa::raw::FontRead as _;
-use skrifa::raw::ps::cff::CffFontRef;
-use skrifa::raw::ps::cff::dict::{Entry, entries};
 
 use super::super::decision::{Because, Loss, Losses};
 use super::super::prepare::Spare;
@@ -65,6 +58,13 @@ use super::{
     MetricRoute, SubstitutedFont, Substitutes, Table124, base_font, key_for, name_of, no_row,
     program_stream, subtype_dictionary,
 };
+
+// The face's measured descriptor, its PostScript name, the restated encodings and the widths are
+// `pdf_font::shipped_program`'s, which the save that fills a field of a PDF/UA document shares
+// (ADR 5117); this module keeps what only a conversion asks: the proof, the losses, the shared
+// program stream and the restatement of a descriptor the file wrote.
+pub(super) use pdf_font::shipped_program::{Measured, restated_encoding, state_widths};
+use pdf_font::shipped_program::{postscript_name, truetype_encoding};
 
 mod from_pack;
 mod undrawn;
@@ -784,15 +784,6 @@ pub(in crate::archive) fn state_laid_out_widths(entries: &mut Dictionary, source
     state_widths(entries, &|code| source.advance(code));
 }
 
-/// Writes `/FirstChar`, `/LastChar` and `/Widths` into `entries` from the advance `laid_out`
-/// answers for each code, in text-space units.
-fn state_widths(entries: &mut Dictionary, laid_out: &dyn Fn(Code) -> f32) {
-    let (first, last, widths) = laid_out_widths(laid_out);
-    entries.insert(Name::new(&b"FirstChar"[..]), Object::Integer(first.into()));
-    entries.insert(Name::new(&b"LastChar"[..]), Object::Integer(last.into()));
-    entries.insert(Name::new(&b"Widths"[..]), Object::Array(widths.into()));
-}
-
 /// One font's descriptor, program and widths, prepared and proved.
 ///
 /// The program stream is shared by every font of one document that embeds the same face, which
@@ -844,7 +835,7 @@ pub(super) fn describe(
         .take(document)
         .ok_or(Because::NotBuiltYet(super::NO_SPARE_OBJECT))?;
     let font_name = layout.font_name(&requested, &face);
-    let mut descriptor = measured.descriptor(&font_name, face.request, Some((row, program_at)));
+    let mut descriptor = measured.descriptor(&font_name, face.request, Some((row.key, program_at)));
 
     let restated_encoding = encoding.is_some();
     let mut entries = restated_entries(
@@ -983,30 +974,6 @@ impl Layout {
             }
         }
     }
-}
-
-/// The PostScript name a shipped face's own program states: the `name` table's name ID 6 of an
-/// sfnt program (ISO 32000-2 §9.6.3), the font name of a bare Compact Font Format program
-/// (Table 109's `BaseFont` row). `None` where the program states none that a PDF name can carry
-/// without a space or a control byte.
-pub(super) fn postscript_name(face: &ShippedFace) -> Option<Vec<u8>> {
-    let stated: Vec<u8> = match face.format {
-        Format::Sfnt => {
-            let font = skrifa::FontRef::new(face.program).ok()?;
-            let name = font
-                .localized_strings(skrifa::string::StringId::POSTSCRIPT_NAME)
-                .english_or_first()?;
-            name.chars().collect::<String>().into_bytes()
-        }
-        Format::BareCff => CffFontRef::new_cff(face.program, 0, None)
-            .ok()?
-            .metadata()?
-            .name()?
-            .as_bytes()
-            .to_vec(),
-        _ => return None,
-    };
-    (!stated.is_empty() && stated.iter().all(u8::is_ascii_graphic)).then_some(stated)
 }
 
 /// Which layout a font stating no descriptor is given, or why it is refused.
@@ -1340,145 +1307,6 @@ fn advances_are_the_faces(
         }
     }
     Ok(())
-}
-
-/// The encoding a `TrueType` restatement of this font carries: `None` for the file's own,
-/// untouched, and a restated one where the file's is not of the kind ISO 19005-2 section 6.2.11.6
-/// admits for a non-symbolic TrueType font.
-fn truetype_encoding(
-    document: &Document,
-    dict: &Dictionary,
-    source: &LoadedFont,
-) -> Option<Dictionary> {
-    let stated = document.get_key(dict, "Encoding");
-    let admitted = |name: Option<&Name>| {
-        name.is_some_and(|name| matches!(name.as_bytes(), b"WinAnsiEncoding" | b"MacRomanEncoding"))
-    };
-    if admitted(stated.as_name())
-        || stated.as_dict().is_some_and(|encoding| {
-            admitted(document.get_key(encoding, "BaseEncoding").as_name())
-                && differences_are_listed_names(document, encoding)
-        })
-    {
-        return None;
-    }
-    Some(restated_encoding(
-        source,
-        Some((BaseEncoding::WinAnsi, "WinAnsiEncoding")),
-        &BTreeMap::new(),
-    ))
-}
-
-/// Whether every name an encoding dictionary's `/Differences` states is a row of the Adobe Glyph
-/// List.
-///
-/// ISO 19005-2 section 6.2.11.6 and ISO 19005-4 section 6.2.10.6 let a non-symbolic TrueType font
-/// state a `/Differences` array only where every glyph name in it is in the Adobe Glyph List — and
-/// `.notdef`, which producers write over the codes they leave unused, is not. A `Type1` font may
-/// state one freely, so the restatement as `TrueType` is where the rule first binds it, and an
-/// encoding that fails it is restated rather than carried ([`restated_encoding`] names no code
-/// `.notdef`). The reading is the validator's own, [`pdf_font::encoding::is_listed`]: a name that
-/// is not text is not one the list holds (`doc/adr/2278`), and nor is a name only the Adobe Glyph
-/// List Specification's algorithm derives text for (`doc/adr/2540`).
-fn differences_are_listed_names(document: &Document, encoding: &Dictionary) -> bool {
-    let differences = document.get_key(encoding, "Differences");
-    differences.as_array().is_none_or(|items| {
-        items.iter().all(|item| match document.resolve(item) {
-            Object::Name(name) => {
-                std::str::from_utf8(name.as_bytes()).is_ok_and(pdf_font::encoding::is_listed)
-            }
-            _ => true,
-        })
-    })
-}
-
-/// The source's code-to-name table, written as an encoding dictionary on `base`.
-///
-/// §9.6.5.1 makes an encoding exactly that table, so this restates it rather than changing it:
-/// `/Differences` names, for every code whose glyph name the source's encoding states and the
-/// base does not, the name the source gave it. With no base, every named code is listed, which is
-/// what a symbolic face needs: §9.6.5.1 makes the base of a dictionary without `/BaseEncoding` the
-/// *program's* built-in encoding, and the Annex D.5 and D.6 table the viewer read the source's
-/// names from is not the shipped program's. [`proved`] then checks that each name reaches the
-/// same glyph.
-pub(super) fn restated_encoding(
-    source: &LoadedFont,
-    base: Option<(BaseEncoding, &str)>,
-    empty: &BTreeMap<u8, String>,
-) -> Dictionary {
-    let mut differences = Vec::new();
-    let mut run: Option<u8> = None;
-    for code in 0..=u8::MAX {
-        // A code given an empty glyph names it (`super::empty`); every other code names what it
-        // named before.
-        let wanted = empty.get(&code).map(String::as_str).or_else(|| {
-            source
-                .selected_glyph_name(Code::single_byte(code))
-                .filter(|name| !name.is_empty() && *name != ".notdef")
-        });
-        let Some(name) = wanted else {
-            continue;
-        };
-        if base.is_some_and(|(base, _)| base.glyph_name(code) == name) {
-            continue;
-        }
-        // `/Differences` restarts its count at each integer; consecutive codes share one.
-        if run.and_then(|last| last.checked_add(1)) != Some(code) {
-            differences.push(Object::Integer(code.into()));
-        }
-        differences.push(Object::Name(Name::new(name.as_bytes())));
-        run = Some(code);
-    }
-    let mut encoding = Dictionary::new();
-    encoding.insert(
-        Name::new(&b"Type"[..]),
-        Object::Name(Name::new(&b"Encoding"[..])),
-    );
-    if let Some((_, named)) = base {
-        encoding.insert(
-            Name::new(&b"BaseEncoding"[..]),
-            Object::Name(Name::new(named.as_bytes())),
-        );
-    }
-    if !differences.is_empty() {
-        encoding.insert(
-            Name::new(&b"Differences"[..]),
-            Object::Array(differences.into()),
-        );
-    }
-    encoding
-}
-
-/// `/FirstChar`, `/LastChar` and `/Widths` stating the advance the source is laid out by.
-///
-/// The range is every code whose advance is not the descriptor's `/MissingWidth` default of 0, so
-/// a code outside it is laid out at 0 in the output exactly as in the source. A whole number of
-/// glyph-space units is written as an integer, which is what the standard's own metrics are.
-fn laid_out_widths(laid_out: &dyn Fn(Code) -> f32) -> (u8, u8, Vec<Object>) {
-    let advance = |code: u8| laid_out(Code::single_byte(code)) * 1000.0;
-    let first = (0..=u8::MAX)
-        .find(|code| advance(*code) != 0.0)
-        .unwrap_or(0);
-    let last = (0..=u8::MAX)
-        .rev()
-        .find(|code| advance(*code) != 0.0)
-        .unwrap_or(0);
-    let widths = (first..=last)
-        .map(|code| {
-            let width = advance(code);
-            let whole = width.round();
-            if (width - whole).abs() < f32::EPSILON * width.abs().max(1.0) {
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "a glyph advance in thousandths of an em, rounded and checked whole"
-                )]
-                Object::Integer(whole as i64)
-            } else {
-                Object::Real(f64::from(width))
-            }
-        })
-        .collect();
-    (first, last.max(first), widths)
 }
 
 /// The font as it will stand once `program` is embedded under `row`'s key into `descriptor` and
@@ -1815,283 +1643,6 @@ pub(super) fn resolved(document: &Document, value: &Object, depth: u8) -> Object
         }
         Object::Stream(_) | Object::Reference(_) => Object::Null,
         other => other,
-    }
-}
-
-/// The numbers §9.8.1's Table 120 requires of a descriptor, read off one face's program.
-///
-/// Every one is a statement the program makes or a measurement of its outlines, in the
-/// thousandths of an em §9.2.4 puts glyph space in:
-///
-/// - `/FontBBox`, `/ItalicAngle` and whether the face is fixed-pitch are the program's own
-///   statements: a Compact Font Format Top DICT's `FontBBox`, `ItalicAngle` and `isFixedPitch`, an
-///   sfnt's `head` bounding box and `post` table.
-/// - `/Ascent`, `/Descent` and `/CapHeight` are measured, because Table 120 defines them as
-///   measurements — "\[t]he maximum height above the baseline reached by glyphs in this font. The
-///   height of glyphs for accented characters shall be excluded", "the maximum depth below the
-///   baseline", "the vertical coordinate of the top of flat capital letters" — and a Compact Font
-///   Format program states none of them. Over a Latin face the glyphs are those whose names the
-///   Adobe Glyph List takes to a printable ASCII character, which holds no accented character and
-///   every unaccented one of the standard Latin set's letters, digits and punctuation; over the two
-///   symbolic faces, every glyph but `.notdef`; and the capital is `H`.
-/// - `/StemV` is the Compact Font Format Private DICT's `StdVW`, the program's own statement of
-///   its dominant vertical stem, and 0 for an sfnt, which states none — Table 120's own "\[a] value
-///   of 0 indicates an unknown stem thickness".
-struct Measured {
-    bbox: [f32; 4],
-    italic_angle: f32,
-    fixed_pitch: bool,
-    ascent: f32,
-    descent: f32,
-    cap_height: Option<f32>,
-    stem_v: f32,
-}
-
-impl Measured {
-    /// Reads and measures one face, `None` where its program does not open.
-    fn of(face: &ShippedFace) -> Option<Self> {
-        let latin = !matches!(face.request.family, Family::Symbol | Family::ZapfDingbats);
-        match face.format {
-            Format::Sfnt => Self::of_sfnt(face.program, latin),
-            Format::BareCff => Self::of_cff(face.program, latin),
-            _ => None,
-        }
-    }
-
-    fn of_sfnt(program: &[u8], latin: bool) -> Option<Self> {
-        let font = skrifa::FontRef::new(program).ok()?;
-        let stated = font.metrics(Size::unscaled(), LocationRef::default());
-        let units = f32::from(stated.units_per_em);
-        if units <= 0.0 {
-            return None;
-        }
-        let scale = 1000.0 / units;
-        let bounds = stated.bounds?;
-        let outlines = font.outline_glyphs();
-        let mut extent = Extent::default();
-        let mut cap_height = None;
-        let charmap = font.charmap();
-        let measured: Vec<(char, skrifa::GlyphId)> = if latin {
-            ('!'..='~')
-                .filter_map(|character| Some((character, charmap.map(character)?)))
-                .collect()
-        } else {
-            charmap
-                .mappings()
-                .filter_map(|(character, glyph)| Some((char::from_u32(character)?, glyph)))
-                .collect()
-        };
-        for (character, glyph) in measured {
-            if glyph.to_u32() == 0 {
-                continue;
-            }
-            let mut pen = Bounds::default();
-            let settings = DrawSettings::unhinted(Size::unscaled(), LocationRef::default());
-            outlines.get(glyph)?.draw(settings, &mut pen).ok()?;
-            extent.include(&pen);
-            if latin && character == 'H' {
-                cap_height = pen.y_max();
-            }
-        }
-        Some(Self {
-            bbox: [bounds.x_min, bounds.y_min, bounds.x_max, bounds.y_max].map(|v| v * scale),
-            italic_angle: stated.italic_angle,
-            fixed_pitch: stated.is_monospace,
-            ascent: extent.y_max * scale,
-            descent: extent.y_min * scale,
-            cap_height: cap_height.map(|height| height * scale),
-            stem_v: 0.0,
-        })
-    }
-
-    fn of_cff(program: &[u8], latin: bool) -> Option<Self> {
-        let font = CffFontRef::new_cff(program, 0, None).ok()?;
-        let units = f32::from(u16::try_from(font.upem()).ok()?);
-        if units <= 0.0 {
-            return None;
-        }
-        let scale = 1000.0 / units;
-        let meta = font.metadata()?;
-        let bbox = meta.bbox();
-        let mut extent = Extent::default();
-        let mut cap_height = None;
-        for (glyph, sid) in font.charset()?.iter() {
-            if glyph.to_u32() == 0 {
-                continue;
-            }
-            let name = font.string(sid)?;
-            let character = std::str::from_utf8(name)
-                .ok()
-                .and_then(skrifa::raw::ps::agl::name_to_char);
-            if latin && !character.is_some_and(|it| it.is_ascii_graphic()) {
-                continue;
-            }
-            let subfont = font.subfont(font.subfont_index(glyph)?, &[]).ok()?;
-            let mut pen = Bounds::default();
-            font.draw(&subfont, glyph, &[], None, &mut pen).ok()?;
-            extent.include(&pen);
-            if latin && character == Some('H') {
-                cap_height = pen.y_max();
-            }
-        }
-        Some(Self {
-            bbox: [bbox.x_min, bbox.y_min, bbox.x_max, bbox.y_max].map(|v| v.to_f32() * scale),
-            italic_angle: meta.italic_angle().to_f32(),
-            fixed_pitch: meta.is_fixed_pitch(),
-            ascent: extent.y_max * scale,
-            descent: extent.y_min * scale,
-            cap_height: cap_height.map(|height| height * scale),
-            stem_v: std_vw(program).map_or(0.0, |stem| stem * scale),
-        })
-    }
-
-    /// The descriptor dictionary, naming the program at `program` under its row's key where one
-    /// is embedded; an unembedded font's descriptor names none (`undrawn`).
-    ///
-    /// `/Flags` is §9.8.2's Table 121 read from the face: `FixedPitch` where the program says
-    /// so, `Serif` for the face this program ships as Times, `Italic` where the program's angle is
-    /// not zero, and exactly one of `Symbolic` and `Nonsymbolic` — the first for Symbol and
-    /// `ZapfDingbats`, whose character sets are their own (Annex D.5, D.6), the second for a Latin
-    /// face set with a Latin encoding, the reading ADR 1099's appended-page font already takes.
-    fn descriptor(
-        &self,
-        font_name: &[u8],
-        request: Request,
-        program: Option<(Table124, ObjectId)>,
-    ) -> Dictionary {
-        let symbolic = matches!(request.family, Family::Symbol | Family::ZapfDingbats);
-        let mut flags = 0_i64;
-        if self.fixed_pitch {
-            flags |= 1;
-        }
-        if request.family == Family::Serif {
-            flags |= 1 << 1;
-        }
-        flags |= if symbolic { 1 << 2 } else { 1 << 5 };
-        if self.italic_angle != 0.0 {
-            flags |= 1 << 6;
-        }
-        let number = |value: f32| {
-            let whole = value.round();
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "a font metric in thousandths of an em, rounded to the whole unit a \
-                          descriptor states it in and clamped far inside i64"
-            )]
-            Object::Integer(whole.clamp(-1.0e6, 1.0e6) as i64)
-        };
-        let mut dict = Dictionary::new();
-        dict.insert(
-            Name::new(&b"Type"[..]),
-            Object::Name(Name::new(&b"FontDescriptor"[..])),
-        );
-        dict.insert(
-            Name::new(&b"FontName"[..]),
-            Object::Name(Name::new(font_name)),
-        );
-        dict.insert(Name::new(&b"Flags"[..]), Object::Integer(flags));
-        dict.insert(
-            Name::new(&b"FontBBox"[..]),
-            Object::Array(self.bbox.iter().map(|side| number(*side)).collect()),
-        );
-        dict.insert(
-            Name::new(&b"ItalicAngle"[..]),
-            Object::Real(f64::from(self.italic_angle)),
-        );
-        dict.insert(Name::new(&b"Ascent"[..]), number(self.ascent));
-        dict.insert(Name::new(&b"Descent"[..]), number(self.descent));
-        if let Some(cap_height) = self.cap_height {
-            dict.insert(Name::new(&b"CapHeight"[..]), number(cap_height));
-        }
-        dict.insert(Name::new(&b"StemV"[..]), number(self.stem_v));
-        if let Some((row, program)) = program {
-            dict.insert(Name::new(row.key.as_bytes()), Object::Reference(program));
-        }
-        dict
-    }
-}
-
-/// A Compact Font Format program's Private DICT `StdVW`, where it states one.
-fn std_vw(program: &[u8]) -> Option<f32> {
-    let cff = skrifa::raw::tables::cff::Cff::read(skrifa::raw::FontData::new(program)).ok()?;
-    let top = cff.top_dicts().get(0)?;
-    let private = entries(top, None).find_map(|entry| match entry {
-        Ok(Entry::PrivateDictRange(range)) => Some(range),
-        _ => None,
-    })?;
-    let private = program.get(private)?;
-    entries(private, None).find_map(|entry| match entry {
-        Ok(Entry::StdVw(stem)) => Some(stem.to_f32()),
-        _ => None,
-    })
-}
-
-/// The union of several glyphs' vertical extents, in the program's units.
-#[derive(Default)]
-struct Extent {
-    y_min: f32,
-    y_max: f32,
-}
-
-impl Extent {
-    fn include(&mut self, glyph: &Bounds) {
-        if let Some((low, high)) = glyph.vertical() {
-            self.y_min = self.y_min.min(low);
-            self.y_max = self.y_max.max(high);
-        }
-    }
-}
-
-/// One glyph's outline, collected so that its exact extent can be taken.
-///
-/// The extent of the *shape*, not of its control points: Table 120's quantities are heights a
-/// glyph reaches, and a curve's off-curve points can lie beyond what it draws. `kurbo` computes a
-/// path's extrema exactly, which is the reading this tree already takes of its geometry (ADR 1236).
-#[derive(Default)]
-struct Bounds {
-    path: kurbo::BezPath,
-}
-
-impl Bounds {
-    /// The lowest and highest the shape reaches, `None` for a glyph that draws nothing.
-    fn vertical(&self) -> Option<(f32, f32)> {
-        use kurbo::Shape as _;
-        if self.path.elements().is_empty() {
-            return None;
-        }
-        let rect = self.path.bounding_box();
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "glyph coordinates in a program's own units, which an f32 holds exactly"
-        )]
-        Some((rect.y0 as f32, rect.y1 as f32))
-    }
-
-    fn y_max(&self) -> Option<f32> {
-        self.vertical().map(|(_, high)| high)
-    }
-}
-
-impl OutlinePen for Bounds {
-    fn move_to(&mut self, x: f32, y: f32) {
-        self.path.move_to((f64::from(x), f64::from(y)));
-    }
-    fn line_to(&mut self, x: f32, y: f32) {
-        self.path.line_to((f64::from(x), f64::from(y)));
-    }
-    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
-        self.path
-            .quad_to((f64::from(cx), f64::from(cy)), (f64::from(x), f64::from(y)));
-    }
-    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
-        self.path.curve_to(
-            (f64::from(cx0), f64::from(cy0)),
-            (f64::from(cx1), f64::from(cy1)),
-            (f64::from(x), f64::from(y)),
-        );
-    }
-    fn close(&mut self) {
-        self.path.close_path();
     }
 }
 

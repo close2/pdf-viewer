@@ -32,7 +32,9 @@ offers on an existing document, including at least:
 - attachments added or removed;
 - document information edits;
 - the incremental update a reader's edit writes (annotations added, fields filled), and the fresh
-  copy of ADR 4219;
+  copy of ADR 4219 — a filled field whose `/DA` font is one of the fourteen named alone is given the
+  shipped face as its program and keeps the claim (`doc/questions/A2096`, ADR 5118); any other
+  unembedded `/DA` font the value is shown in removes it by name (ADR 4989);
 - archival conversion (PDF/A) of a PDF/UA input;
 - the Windows print tool's output where it writes a PDF (RFC 0017).
 

@@ -18,6 +18,8 @@ use super::{
 };
 use crate::inheritance::Ancestors;
 
+mod shipped_faces;
+
 impl ViewState {
     /// §7.5.6's incremental update for everything a person changed.
     ///
@@ -1326,32 +1328,15 @@ fn shows_an_unembedded_font(document: &Document, update: &Update, stream: &Objec
     let Some(Object::Dictionary(fonts)) = resolve(resources.get("Font")) else {
         return false;
     };
-    let mut lexer = pdf_syntax::Lexer::new(&stream.data);
-    let mut last_name: Option<Vec<u8>> = None;
-    let mut selected: Option<Vec<u8>> = None;
-    let mut shown: BTreeSet<Vec<u8>> = BTreeSet::new();
-    while let Some(token) = lexer.next_token() {
-        match token {
-            pdf_syntax::Token::Name(name) => last_name = Some(name),
-            // Table 107's four operators that show a string.
-            pdf_syntax::Token::Keyword(word) => {
-                match word {
-                    b"Tf" => selected = last_name.take(),
-                    b"Tj" | b"TJ" | b"'" | b"\"" => {
-                        if let Some(font) = &selected {
-                            shown.insert(font.clone());
-                        }
-                    }
-                    _ => {}
-                }
-                last_name = None;
-            }
-            _ => {}
+    shipped_faces::shown_codes(&stream.data).keys().any(|name| {
+        let entry = fonts.get_by_name(&Name::new(name.as_slice()));
+        if let Some(Object::Reference(id)) = entry
+            && update.shipped.wrote(*id)
+        {
+            return false;
         }
-    }
-    shown.iter().any(|name| {
         matches!(
-            resolve(fonts.get_by_name(&Name::new(name.as_slice()))),
+            resolve(entry),
             Some(Object::Dictionary(font)) if matches!(
                 pdf_font::shown::embedding(document, &font),
                 pdf_font::shown::Embedding::NoDescriptor | pdf_font::shown::Embedding::NoProgram
@@ -1392,6 +1377,9 @@ pub(super) struct Update {
     /// Whether the document claims a part of ISO 14289, asked at the first appearance this update
     /// writes for a field and kept for the rest (ADR 4989).
     claims_accessibility: Option<bool>,
+    /// The fonts this update wrote around the shipped face for a field's unembedded `/DA` font,
+    /// once each (ADR 5118).
+    shipped: shipped_faces::ShippedFaces,
 }
 
 impl Update {
@@ -1407,6 +1395,7 @@ impl Update {
             subset_names: crate::variable_text::SubsetNames::default(),
             unshown: Vec::new(),
             claims_accessibility: None,
+            shipped: shipped_faces::ShippedFaces::default(),
         }
     }
 
@@ -1755,10 +1744,16 @@ impl Update {
         // gives: one stream may be every blank field's appearance in a generated form, and §7.5.6's
         // update replacing it would draw this value in all of them (ADR 3953).
         let normal = self.allocate();
-        let stream = self.form_stream(built.normal);
-        if self.claims_accessibility(document) && shows_an_unembedded_font(document, self, &stream)
-        {
-            self.unshown(crate::pdfua::Unshown::FieldFontNotEmbedded);
+        let mut stream = self.form_stream(built.normal);
+        // A document claiming PDF/UA is given the face its value was drawn in as the `/DA` font's
+        // program where that font is one of the fourteen named alone (A2096, ADR 5118), and loses
+        // the claim by name where a font the text shows is still unembedded (ADR 4989).
+        let claims = self.claims_accessibility(document);
+        if claims {
+            stream = self.embed_shipped_faces(document, stream);
+            if shows_an_unembedded_font(document, self, &stream) {
+                self.unshown(crate::pdfua::Unshown::FieldFontNotEmbedded);
+            }
         }
         self.put(normal, stream);
         let Some(mut widget_dict) = self.current(document, widget) else {
@@ -1776,7 +1771,10 @@ impl Update {
             match rebuilt {
                 Some(rebuilt) => {
                     let id = self.allocate();
-                    let stream = self.form_stream(rebuilt);
+                    let mut stream = self.form_stream(rebuilt);
+                    if claims {
+                        stream = self.embed_shipped_faces(document, stream);
+                    }
                     self.put(id, stream);
                     appearances.insert(Name::new(key.as_bytes()), Object::Reference(id));
                 }
