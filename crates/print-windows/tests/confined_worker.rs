@@ -88,6 +88,7 @@ fn a_confined_dry_run_writes_the_package_and_the_report_the_process_writes() {
             for open in [
                 "no job object holds its memory",
                 "win32k is not refused to it",
+                "its token is not restricted",
                 "its file system and network are not closed",
             ] {
                 assert!(confined_report.contains(open), "{open}: {confined_report}");
@@ -180,6 +181,7 @@ fn a_worker_that_ends_without_its_report_is_said_with_its_exit_and_its_last_word
         &mut command,
         print_windows::confined::MEMORY_CEILING,
         print_windows::confined::Win32kAtStart::Open,
+        print_windows::confined::TokenAtStart::Full,
         None,
     )
     .expect_err("a worker that ends unheard does not greet");
@@ -188,4 +190,32 @@ fn a_worker_that_ends_without_its_report_is_said_with_its_exit_and_its_last_word
     };
     assert_eq!(ended, "exit code 0x3");
     assert_eq!(said, ": out of its depth");
+}
+
+/// Every layer held is the whole line, with nothing open after it (ADR 5221): the restricted token
+/// is named beside the others, and one not restricted is named as open with its reason.
+#[test]
+fn a_confinement_line_names_the_restricted_token_and_ends_where_nothing_is_open() {
+    use print_windows::confined::{Container, Installed, Token, Win32k};
+    let mut installed = Installed {
+        job_object: Some(5 << 30),
+        win32k: Win32k::Refused,
+        token: Token::Restricted,
+        container: Container::Inside,
+    };
+    let line = installed.sentence();
+    assert!(
+        line.contains("a restricted token holds no privilege but the traverse check's"),
+        "{line}"
+    );
+    assert!(
+        line.ends_with("closes its file system and network to it"),
+        "{line}"
+    );
+    installed.token = Token::NotRestricted("its token holds privileges".to_owned());
+    let line = installed.sentence();
+    assert!(
+        line.ends_with("; its token is not restricted (its token holds privileges)"),
+        "{line}"
+    );
 }

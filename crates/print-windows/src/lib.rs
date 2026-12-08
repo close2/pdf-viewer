@@ -423,6 +423,30 @@ pub fn opens_device_context(printer: &str) -> Result<(), Error> {
     }
 }
 
+/// `winnt.h`'s `SE_INC_WORKING_SET_PRIVILEGE`, which every user holds and the one privilege besides
+/// the traverse check's that an `AppContainer`'s token keeps: the privilege the confinement probe
+/// asks to enable (ADR 5221).
+pub const INCREASE_WORKING_SET_PRIVILEGE: u32 = 33;
+
+/// Whether this process may enable the privilege whose `winnt.h` value is `privilege` on its own
+/// token (`AdjustTokenPrivileges`) — the confinement probe's question of the restricted token (ADR
+/// 5221), which a token that does not hold it answers with the refusal, named.
+///
+/// # Errors
+///
+/// [`Error::NotWindows`] off Windows; [`Error::Call`] naming the call, or the privilege not held.
+pub fn enables_privilege(privilege: u32) -> Result<(), Error> {
+    #[cfg(windows)]
+    {
+        abi::confine::enables_privilege(privilege)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = privilege;
+        Err(Error::NotWindows)
+    }
+}
+
 /// Opens the system's print dialog seeded with `request`, owned by a window that is never shown,
 /// and returns the reader's answer (RFC 0017 section 4.3, ADR 4541).
 ///

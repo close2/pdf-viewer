@@ -29,6 +29,19 @@
 //! `ERROR_WRITE_PROTECT` once `user32.dll` was loaded, which is why the worker is a program of its
 //! own that imports neither `user32.dll` nor `gdi32.dll` (ADR 5157).
 //!
+//! **The restricted token** (ADR 5221) is made from this process's own primary token by
+//! `CreateRestrictedToken`
+//! (<https://learn.microsoft.com/windows/win32/api/securitybaseapi/nf-securitybaseapi-createrestrictedtoken>)
+//! with `DISABLE_MAX_PRIVILEGE`, which by that page disables every privilege of the new token but
+//! `SeChangeNotifyPrivilege`, and `BUILTIN\Administrators` made
+//! deny-only, and the worker is created with it by `CreateProcessAsUserW`
+//! (<https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessasuserw>),
+//! whose `hToken` may be a restricted version of the caller's own primary token without
+//! `SE_ASSIGNPRIMARYTOKEN_NAME`. Where an `AppContainer` is asked for too, the same call carries the
+//! security-capabilities attribute, and the system makes the container's token from the restricted
+//! one: one token, restricted and in the container, rather than two layers that could be had
+//! apart. The worker reads both back from its own token.
+//!
 //! **The job object** (<https://learn.microsoft.com/windows/win32/procthread/job-objects>) is
 //! created by the broker, given `JOBOBJECT_EXTENDED_LIMIT_INFORMATION`'s `ProcessMemoryLimit`
 //! under `JOB_OBJECT_LIMIT_PROCESS_MEMORY`, and the worker is assigned to it before the broker
@@ -58,8 +71,9 @@ use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 
 use windows::Win32::Foundation::{
-    FreeLibrary, GENERIC_ALL, GENERIC_EXECUTE, GENERIC_READ, HANDLE, HANDLE_FLAG_INHERIT, HLOCAL,
-    HMODULE, LocalFree, SetHandleInformation, WAIT_OBJECT_0,
+    ERROR_NOT_ALL_ASSIGNED, FreeLibrary, GENERIC_ALL, GENERIC_EXECUTE, GENERIC_READ, GetLastError,
+    HANDLE, HANDLE_FLAG_INHERIT, HLOCAL, HMODULE, LUID, LocalFree, SetHandleInformation,
+    WAIT_OBJECT_0,
 };
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
@@ -69,9 +83,13 @@ use windows::Win32::Security::Isolation::{
 };
 use windows::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
-    CreateWellKnownSid, DACL_SECURITY_INFORMATION, EqualSid, FreeSid, GetAce, GetAclInformation,
-    GetTokenInformation, INHERIT_ONLY_ACE, PSECURITY_DESCRIPTOR, PSID, SECURITY_CAPABILITIES,
-    SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TokenIsAppContainer, WinBuiltinAnyPackageSid,
+    AdjustTokenPrivileges, CreateRestrictedToken, CreateWellKnownSid, DACL_SECURITY_INFORMATION,
+    DISABLE_MAX_PRIVILEGE, EqualSid, FreeSid, GetAce, GetAclInformation, GetTokenInformation,
+    INHERIT_ONLY_ACE, LUID_AND_ATTRIBUTES, PSECURITY_DESCRIPTOR, PSID, SE_PRIVILEGE_ENABLED,
+    SECURITY_CAPABILITIES, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES, TOKEN_ACCESS_MASK,
+    TOKEN_ADJUST_PRIVILEGES, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_GROUPS,
+    TOKEN_INFORMATION_CLASS, TOKEN_PRIVILEGES, TOKEN_QUERY, TokenGroups, TokenIsAppContainer,
+    TokenPrivileges, WinBuiltinAdministratorsSid, WinBuiltinAnyPackageSid,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::JobObjects::{
@@ -85,19 +103,20 @@ use windows::Win32::System::LibraryLoader::{
 };
 use windows::Win32::System::SystemServices::{
     ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, PROCESS_MITIGATION_SYSTEM_CALL_DISABLE_POLICY,
+    SE_GROUP_ENABLED,
 };
 use windows::Win32::System::Threading::{
-    CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
-    GetCurrentProcess, GetExitCodeProcess, GetProcessMitigationPolicy, INFINITE,
-    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcessToken,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
-    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION,
-    ProcessSystemCallDisablePolicy, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
-    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+    CREATE_SUSPENDED, CreateProcessAsUserW, CreateProcessW, DeleteProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess,
+    GetProcessMitigationPolicy, INFINITE, InitializeProcThreadAttributeList,
+    LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcessToken, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+    PROCESS_INFORMATION, ProcessSystemCallDisablePolicy, ResumeThread, STARTF_USESTDHANDLES,
+    STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows::core::{PCWSTR, PWSTR, s, w};
 
-use super::{failed, last_error, refused};
+use super::{aligned, failed, last_error, refused};
 use crate::Error;
 
 /// `DisallowWin32kSystemCalls`, the policy's first bit.
@@ -121,6 +140,10 @@ const FILE_GENERIC_EXECUTE: u32 = 0x0012_00A0;
 
 /// What a container needs on a program to start it: both of the above, which `(RX)` grants.
 const RUNS: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+
+/// `winnt.h`'s `SE_CHANGE_NOTIFY_PRIVILEGE`, the one privilege `DISABLE_MAX_PRIVILEGE` leaves: it
+/// bypasses the traverse check, which a container's start needs (ADR 5197).
+const CHANGE_NOTIFY_PRIVILEGE: u32 = 23;
 
 /// A job object this process created and holds; the last handle closed ends every process in it.
 #[derive(Debug)]
@@ -152,17 +175,30 @@ pub(crate) enum NotStarted {
     Held(Error),
 }
 
+/// What a worker is created under besides its job object.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Layers<'a> {
+    /// Win32k's system calls refused from creation.
+    pub(crate) refuse_win32k: bool,
+    /// Created with a restricted token made from this process's (ADR 5221).
+    pub(crate) restrict_token: bool,
+    /// The `AppContainer` it runs in, with no capability, where one is named.
+    pub(crate) container: Option<&'a str>,
+}
+
 /// [`created`]'s safe face: `program` started with `arguments`, its standard streams piped, held
-/// in a job object whose ceiling is `ceiling` bytes before it runs, win32k refused to it from
-/// creation where `refuse_win32k` asks, and in the `AppContainer` named `container`, with no
-/// capability, where one is named.
+/// in a job object whose ceiling is `ceiling` bytes before it runs, and under each of `layers`.
 pub(crate) fn start(
     program: &OsStr,
     arguments: &[&OsStr],
     ceiling: u64,
-    refuse_win32k: bool,
-    container: Option<&str>,
+    layers: Layers<'_>,
 ) -> Result<Started, NotStarted> {
+    let Layers {
+        refuse_win32k,
+        restrict_token,
+        container,
+    } = layers;
     let line = command_line(program, arguments);
     let name: Vec<u16> = program.encode_wide().chain([0]).collect();
     let container: Option<Vec<u16>> =
@@ -170,7 +206,16 @@ pub(crate) fn start(
     // SAFETY: `name`, `line` and the container's name are NUL-terminated buffers that outlive the
     // call, `line` writable as `CreateProcessW` requires; `created` closes or owns every handle it
     // is given or makes, and frees the container's SID.
-    unsafe { created(&name, line, ceiling, refuse_win32k, container.as_deref()) }
+    unsafe {
+        created(
+            &name,
+            line,
+            ceiling,
+            refuse_win32k,
+            restrict_token,
+            container.as_deref(),
+        )
+    }
 }
 
 /// [`container_reads`]' safe face: whether the file `program` grants `ALL APPLICATION PACKAGES`
@@ -209,6 +254,22 @@ pub(crate) fn in_app_container() -> Result<bool, Error> {
     // SAFETY: the token's handle is owned and closed by the call; the answer is a local of the
     // size passed with it.
     unsafe { token_in_container() }
+}
+
+/// [`token_restricted`]'s safe face: whether this process's token holds no privilege but
+/// `SeChangeNotifyPrivilege` and no `BUILTIN\Administrators` it may be granted by (ADR 5221).
+pub(crate) fn token_is_restricted() -> Result<(), Error> {
+    // SAFETY: the token's handle is owned and closed by the call; each record is read from a
+    // buffer the system wrote, within the size it answered.
+    unsafe { token_restricted() }
+}
+
+/// [`privilege_enabled`]'s safe face: whether this process may enable the privilege whose
+/// `winnt.h` value is `privilege` on its own token — the probe's question (ADR 5221).
+pub(crate) fn enables_privilege(privilege: u32) -> Result<(), Error> {
+    // SAFETY: the token's handle is owned and closed by the call; the record is a local of the
+    // size passed with it.
+    unsafe { privilege_enabled(privilege) }
 }
 
 /// [`device_context`]'s safe face: whether this process may open a device context on `printer`.
@@ -276,15 +337,21 @@ unsafe fn created(
     mut line: Vec<u16>,
     ceiling: u64,
     refuse_win32k: bool,
+    restrict_token: bool,
     container: Option<&[u16]>,
 ) -> Result<Started, NotStarted> {
+    let token = if restrict_token {
+        Some(restricted().map_err(NotStarted::Created)?)
+    } else {
+        None
+    };
     let asked = std::time::Instant::now();
     let sid = match container {
         Some(container) => Some(container_sid(container).map_err(NotStarted::Created)?),
         None => None,
     };
     let profile = asked.elapsed();
-    let started = attributed(name, &mut line, ceiling, refuse_win32k, sid)
+    let started = attributed(name, &mut line, ceiling, refuse_win32k, token.as_ref(), sid)
         .map(|started| Started { profile, ..started });
     if let Some(sid) = sid {
         FreeSid(sid);
@@ -337,12 +404,57 @@ unsafe fn profile_exists(sid: PSID) -> bool {
     }
 }
 
-/// [`created`] once the container's SID, where there is one, is in hand.
+/// This process's primary token restricted (ADR 5221): every privilege but
+/// `SeChangeNotifyPrivilege` removed, and `BUILTIN\Administrators` deny-only — the system ignores a
+/// SID to disable that the token does not hold, so an account that is no administrator, or one
+/// whose administrators group is already deny-only under User Account Control, loses nothing more.
+/// No restricting SID is added: a restricting list would have to grant the system's own DLLs
+/// that the container's check already decides.
+unsafe fn restricted() -> Result<OwnedHandle, Error> {
+    let own = own_token(TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_QUERY)?;
+    let mut administrators = [0_u8; SECURITY_MAX_SID_SIZE as usize];
+    let mut size = SECURITY_MAX_SID_SIZE;
+    let administrators = PSID(administrators.as_mut_ptr().cast());
+    CreateWellKnownSid(
+        WinBuiltinAdministratorsSid,
+        None,
+        Some(administrators),
+        &raw mut size,
+    )
+    .map_err(failed("CreateWellKnownSid"))?;
+    let disabled = [SID_AND_ATTRIBUTES {
+        Sid: administrators,
+        Attributes: 0,
+    }];
+    let mut token = HANDLE::default();
+    CreateRestrictedToken(
+        HANDLE(own.as_raw_handle()),
+        DISABLE_MAX_PRIVILEGE,
+        Some(&disabled),
+        None,
+        None,
+        &raw mut token,
+    )
+    .map_err(failed("CreateRestrictedToken"))?;
+    Ok(OwnedHandle::from_raw_handle(token.0))
+}
+
+/// This process's primary token, opened for `access`.
+unsafe fn own_token(access: TOKEN_ACCESS_MASK) -> Result<OwnedHandle, Error> {
+    let mut token = HANDLE::default();
+    OpenProcessToken(GetCurrentProcess(), access, &raw mut token)
+        .map_err(failed("OpenProcessToken"))?;
+    Ok(OwnedHandle::from_raw_handle(token.0))
+}
+
+/// [`created`] once the container's SID, where there is one, and the restricted token, where one
+/// is asked for, are in hand.
 unsafe fn attributed(
     name: &[u16],
     line: &mut [u16],
     ceiling: u64,
     refuse_win32k: bool,
+    token: Option<&OwnedHandle>,
     sid: Option<PSID>,
 ) -> Result<Started, NotStarted> {
     let (input, output, errors, given) = piped()?;
@@ -413,19 +525,7 @@ unsafe fn attributed(
     startup.lpAttributeList = list;
     let mut information = PROCESS_INFORMATION::default();
     if created.is_ok() {
-        created = CreateProcessW(
-            PCWSTR(name.as_ptr()),
-            Some(PWSTR(line.as_mut_ptr())),
-            None,
-            None,
-            true,
-            EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
-            None,
-            PCWSTR::null(),
-            (&raw const startup).cast(),
-            &raw mut information,
-        )
-        .map_err(failed("CreateProcessW"));
+        created = process_created(token, name, line, &startup, &mut information);
     }
     DeleteProcThreadAttributeList(list);
     // The worker holds its own copies now; this process's are closed.
@@ -440,6 +540,49 @@ unsafe fn attributed(
         errors,
         profile: std::time::Duration::ZERO,
     })
+}
+
+/// `CreateProcessAsUserW` with the restricted token where there is one, else `CreateProcessW`,
+/// each with the extended startup record and created suspended.
+unsafe fn process_created(
+    token: Option<&OwnedHandle>,
+    name: &[u16],
+    line: &mut [u16],
+    startup: &STARTUPINFOEXW,
+    information: &mut PROCESS_INFORMATION,
+) -> Result<(), Error> {
+    let flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED;
+    match token {
+        // The security-capabilities attribute, where it is in the list, makes the container's
+        // token from this one: the two are one token (ADR 5221).
+        Some(token) => CreateProcessAsUserW(
+            Some(HANDLE(token.as_raw_handle())),
+            PCWSTR(name.as_ptr()),
+            Some(PWSTR(line.as_mut_ptr())),
+            None,
+            None,
+            true,
+            flags,
+            None,
+            PCWSTR::null(),
+            (&raw const *startup).cast(),
+            information,
+        )
+        .map_err(failed("CreateProcessAsUserW")),
+        None => CreateProcessW(
+            PCWSTR(name.as_ptr()),
+            Some(PWSTR(line.as_mut_ptr())),
+            None,
+            None,
+            true,
+            flags,
+            None,
+            PCWSTR::null(),
+            (&raw const *startup).cast(),
+            information,
+        )
+        .map_err(failed("CreateProcessW")),
+    }
 }
 
 /// The pipes a worker is given — this process's ends, then the worker's three, inheritable.
@@ -573,10 +716,7 @@ unsafe fn system_calls_refused() -> Result<(), Error> {
 
 /// `TokenIsAppContainer` read from this process's own token.
 unsafe fn token_in_container() -> Result<bool, Error> {
-    let mut token = HANDLE::default();
-    OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token)
-        .map_err(failed("OpenProcessToken"))?;
-    let token = OwnedHandle::from_raw_handle(token.0);
+    let token = own_token(TOKEN_QUERY)?;
     let mut answer = 0_u32;
     let mut written = 0_u32;
     GetTokenInformation(
@@ -588,6 +728,115 @@ unsafe fn token_in_container() -> Result<bool, Error> {
     )
     .map_err(failed("GetTokenInformation"))?;
     Ok(answer != 0)
+}
+
+/// One class of this process's token information, in a buffer aligned for the records it holds.
+unsafe fn token_information(
+    token: &OwnedHandle,
+    class: TOKEN_INFORMATION_CLASS,
+) -> Result<Vec<u64>, Error> {
+    let handle = HANDLE(token.as_raw_handle());
+    let mut size = 0_u32;
+    // The first call answers the size and fails with ERROR_INSUFFICIENT_BUFFER, as documented.
+    drop(GetTokenInformation(handle, class, None, 0, &raw mut size));
+    let mut buffer = aligned(size);
+    GetTokenInformation(
+        handle,
+        class,
+        Some(buffer.as_mut_ptr().cast()),
+        size,
+        &raw mut size,
+    )
+    .map_err(failed("GetTokenInformation"))?;
+    Ok(buffer)
+}
+
+/// The token read for what [`restricted`] removes: every privilege but `SeChangeNotifyPrivilege`,
+/// and `BUILTIN\Administrators` enabled. Each one found is the refusal's reason.
+unsafe fn token_restricted() -> Result<(), Error> {
+    let token = own_token(TOKEN_QUERY)?;
+    let buffer = token_information(&token, TokenPrivileges)?;
+    let record = buffer.as_ptr().cast::<TOKEN_PRIVILEGES>();
+    let first = (&raw const (*record).Privileges).cast::<LUID_AND_ATTRIBUTES>();
+    let count = usize::try_from((*record).PrivilegeCount).unwrap_or(0);
+    let held: Vec<String> = (0..count)
+        .map(|index| (*first.add(index)).Luid)
+        .filter(|luid| {
+            *luid
+                != LUID {
+                    LowPart: CHANGE_NOTIFY_PRIVILEGE,
+                    HighPart: 0,
+                }
+        })
+        .map(|luid| format!("{}", luid.LowPart))
+        .collect();
+    if !held.is_empty() {
+        return Err(refused(
+            "GetTokenInformation(TokenPrivileges)",
+            format!(
+                "its token holds privileges besides SeChangeNotifyPrivilege (winnt.h's {})",
+                held.join(", ")
+            ),
+        ));
+    }
+    let mut administrators = [0_u8; SECURITY_MAX_SID_SIZE as usize];
+    let mut size = SECURITY_MAX_SID_SIZE;
+    let administrators = PSID(administrators.as_mut_ptr().cast());
+    CreateWellKnownSid(
+        WinBuiltinAdministratorsSid,
+        None,
+        Some(administrators),
+        &raw mut size,
+    )
+    .map_err(failed("CreateWellKnownSid"))?;
+    let buffer = token_information(&token, TokenGroups)?;
+    let record = buffer.as_ptr().cast::<TOKEN_GROUPS>();
+    let first = (&raw const (*record).Groups).cast::<SID_AND_ATTRIBUTES>();
+    let count = usize::try_from((*record).GroupCount).unwrap_or(0);
+    let enabled = SE_GROUP_ENABLED.cast_unsigned();
+    let grants = (0..count).map(|index| *first.add(index)).any(|group| {
+        group.Attributes & enabled != 0 && EqualSid(group.Sid, administrators).is_ok()
+    });
+    if grants {
+        return Err(refused(
+            "GetTokenInformation(TokenGroups)",
+            "its token is granted access as BUILTIN\\Administrators",
+        ));
+    }
+    Ok(())
+}
+
+/// `AdjustTokenPrivileges` asked to enable `privilege` on this process's token. The call answers
+/// success where it enabled none of them, and says so in the last-error value,
+/// `ERROR_NOT_ALL_ASSIGNED`, which is read as the refusal.
+unsafe fn privilege_enabled(privilege: u32) -> Result<(), Error> {
+    let token = own_token(TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY)?;
+    let asked = TOKEN_PRIVILEGES {
+        PrivilegeCount: 1,
+        Privileges: [LUID_AND_ATTRIBUTES {
+            Luid: LUID {
+                LowPart: privilege,
+                HighPart: 0,
+            },
+            Attributes: SE_PRIVILEGE_ENABLED,
+        }],
+    };
+    AdjustTokenPrivileges(
+        HANDLE(token.as_raw_handle()),
+        false,
+        Some(&raw const asked),
+        0,
+        None,
+        None,
+    )
+    .map_err(failed("AdjustTokenPrivileges"))?;
+    if GetLastError() == ERROR_NOT_ALL_ASSIGNED {
+        return Err(refused(
+            "AdjustTokenPrivileges",
+            format!("the token does not hold privilege {privilege} (ERROR_NOT_ALL_ASSIGNED)"),
+        ));
+    }
+    Ok(())
 }
 
 /// `wingdi.h`'s `CreateDCW`, looked up at run time.

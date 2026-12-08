@@ -14,8 +14,8 @@ use std::process::Command;
 use std::path::{Path, PathBuf};
 
 use print_windows::confined::{
-    ANY_PACKAGE, APP_CONTAINER, Confined, DOCUMENT_LIMIT, MEMORY_CEILING, Start, WORKER_PROGRAM,
-    Win32kAtStart, container_may_run,
+    ANY_PACKAGE, APP_CONTAINER, Confined, DOCUMENT_LIMIT, MEMORY_CEILING, Start, TokenAtStart,
+    WORKER_PROGRAM, Win32kAtStart, container_may_run,
 };
 use print_windows::job::Status;
 
@@ -90,6 +90,7 @@ pub(crate) fn run(
         &mut Command::new(program),
         MEMORY_CEILING,
         Win32kAtStart::Refused,
+        TokenAtStart::Restricted,
         Some(APP_CONTAINER),
     )
     .map_err(|error| (NOT_STARTED.to_owned(), error.to_string()))?;

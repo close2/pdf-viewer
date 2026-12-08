@@ -1,0 +1,47 @@
+# The confined print's start, and the bands each stage is held to (ADR 5223).
+#
+# `quorra-print` reads each document in a confined worker by default on Windows (ADR 5199), so the
+# worker's start is latency the person who pressed print waits through (principle 2). Its report's
+# `worker` object carries the start by stage (ADR 5198): `profile` (the AppContainer's profile found
+# or made), `created` (the process created suspended under its restricted token and container, put
+# in its job object and resumed, the profile included) and `hello` (the program loaded, its policy
+# and token read back). `served`, the job itself, is the document's and is not banded here.
+#
+# A start is a clock, and a clock is a claim about a machine, so each machine has a row of its own
+# and a machine with no row is not judged against another's (as `doc/checks/machines/` holds the
+# launch path's clock bands). A band is `doc/checks/launch-path.toml`'s clock rule over the warm
+# starts it was taken from — the smallest × 0.85 to the largest × 1.20, rounded outwards to a
+# hundredth — and a first start of a newly linked program is never judged: the antivirus reads a
+# new image once, 0.65 to 0.8 s in `created` on the notebook (ADR 5198). A band is moved only with
+# a reading that says why, and widened only with the owner's word.
+#
+# The judge is `crates/print-windows/examples/start_band.rs`, run from the workspace's root:
+#
+#   start_band <machine> <worker-json>...
+#
+# CI's `print-windows` job runs it over its second and third starts; on the notebook it is run by
+# hand over the same objects.
+
+[[machine]]
+name = "notebook-i7-3540m"
+# The Windows 11 notebook (i7-3540M, two cores), an elevated administrator over ssh, a release build
+# inside Defender's exclusions; `form-in-form-without-resources.pdf`, one page, a dry run, with the
+# restricted token (ADR 5221). Fifteen warm starts on 2026-12-08 in two readings, each the second
+# start onwards after a new link: profile 0.774 to 1.017 ms, created 6.458 to 9.296, hello 6.075 to
+# 7.476. In the second reading the second and third starts after the link took 9.2 and 9.3 ms in
+# `created` and every later one 6.6 to 7.2: a band from the first reading's five alone (to 8.64)
+# failed them, and those are the positions CI judges.
+profile_ms = 0.65 .. 1.23
+created_ms = 5.48 .. 11.16
+hello_ms = 5.16 .. 8.98
+why = "the two-core end: a start the person who pressed print waits through, on the slowest machine that runs it"
+
+[[machine]]
+name = "github-windows-latest"
+# CI's runner. No run has reached the start's loop yet: runs 48145334954 and 48159292432 were
+# cancelled at the job's ceiling before it (ADR 5222). The step prints each start's line in this
+# file's shape until the band is taken from its runs.
+profile_ms = none
+created_ms = none
+hello_ms = none
+why = "the gate every merge's CI runs"
