@@ -897,8 +897,8 @@ fn the_stroked_text_page_dry_runs_to_its_text_beside_its_strokes() {
     );
 }
 
-/// ADRs 5031 and 5062: the ring CI's `tiling-fill` row prints dry-runs with no fallback region, as
-/// the oracle's tiles until a path's brush is shown to print in place, its package read back by
+/// ADRs 5031, 5062 and 5093: the ring CI's `tiling-fill` row prints dry-runs with no fallback
+/// region, as the oracle's tiles, a path's brush being asked for alone, its package read back by
 /// the oracle.
 #[test]
 fn the_tiling_fill_page_dry_runs_to_its_tiles_with_no_region() {
@@ -915,4 +915,30 @@ fn the_tiling_fill_page_dry_runs_to_its_tiles_with_no_region() {
     let pages = print_job::xps::read(&package, &print_job::xps::Limits::default())
         .expect("the package reads back");
     assert_eq!(pages.len(), 1);
+}
+
+/// ADR 5093: the probe's two rings, at steps of 16 and 16.33 package units, dry-run as
+/// `tiling-fill` does, with no fallback region and a package that reads back — so that what CI's
+/// probe step prints differs from the default job in the brush alone.
+#[test]
+fn the_probe_rings_dry_run_to_their_tiles_with_no_region() {
+    for (name, step) in [("tiling-ring-16", 12.0), ("tiling-ring-16.33", 12.2475)] {
+        let directory = scratch(name);
+        let page = file(
+            &directory,
+            &format!("{name}.pdf"),
+            &fixtures::tiling_ring(step),
+        );
+        let out = directory
+            .join(format!("{name}.xps"))
+            .to_string_lossy()
+            .into_owned();
+        let (status, report, errors) = run(&["--paper", "Letter", "--dry-run", &out, &page]);
+        assert_eq!(status, 0, "{name}: {report}{errors}");
+        assert!(!report.contains("fallback:"), "{name}: {report}");
+        let package = std::fs::read(&out).expect("the package was written");
+        let pages = print_job::xps::read(&package, &print_job::xps::Limits::default())
+            .expect("the package reads back");
+        assert_eq!(pages.len(), 1, "{name}");
+    }
 }

@@ -390,11 +390,170 @@ fn a_folding_curve_with_mixed_mitres_is_the_pieces_filled() {
 fn under_one_transfer(mut list: DisplayList, table: [u8; 256]) -> DisplayList {
     let map = Arc::new(pdf_render::TransferMap::uniform(table));
     let mut channel = pdf_render::TransferBuilder::default();
-    for command in list.commands() {
-        channel.push(Some(Arc::clone(&map)), command);
-    }
+    push_elementary(&mut channel, &map, list.commands());
     list.set_transfers(channel.finish().expect("a map that is not the identity"));
     list
+}
+
+/// Each elementary mark of `commands` into `channel` under `map`, a group's by its elements, as
+/// `pdf-model` records each mark it draws inside a group (§11.7.5.2 reads elementary objects).
+fn push_elementary(
+    channel: &mut pdf_render::TransferBuilder,
+    map: &Arc<pdf_render::TransferMap>,
+    commands: &[Command],
+) {
+    for command in commands {
+        match command {
+            Command::Group { commands, .. } => push_elementary(channel, map, commands),
+            _ => channel.push(Some(Arc::clone(map)), command),
+        }
+    }
+}
+
+/// The negative transfer `{1 exch sub}`, the one the corpus census found on all but one of its
+/// affine pages (ADR 4965).
+fn negative() -> [u8; 256] {
+    std::array::from_fn(|i| 255 - i as u8)
+}
+
+/// A whole-pixel page whose first mark is an opaque white fill of it, then `marks`, every one
+/// under [`negative`]: ADR 4965's page, its marks now any ADR 5094 takes through the map.
+fn inverted_page_of(marks: Vec<Command>) -> DisplayList {
+    let mut list = whole_pixel_page();
+    list.push(fill(0.0, 0.0, 144.0, 72.0, solid(1.0, 1.0, 1.0, 1.0)));
+    for mark in marks {
+        list.push(mark);
+    }
+    under_one_transfer(list, negative())
+}
+
+/// A two-by-two image of red, green, blue and white samples, every one opaque.
+fn four_samples(sample_alpha: u8) -> pdf_render::Image {
+    let data: Vec<u8> = [
+        [255, 0, 0, sample_alpha],
+        [0, 255, 0, 255],
+        [0, 0, 255, 255],
+        [255, 255, 255, 255],
+    ]
+    .concat();
+    pdf_render::Image {
+        width: 2,
+        height: 2,
+        data: data.into(),
+        interpolate: false,
+        sample_alpha: pdf_render::SampleAlpha::Shape,
+    }
+}
+
+/// `image` drawn into the rectangle from (20, 10) to (60, 50).
+fn image_mark(image: pdf_render::Image) -> Command {
+    Command::Image {
+        image: pdf_render::ImageSource::Decoded(image),
+        transform: Transform::new(40.0, 0.0, 0.0, 40.0, 20.0, 10.0),
+        alpha: 1.0,
+        clip: None,
+        mask: None,
+        blend: BlendMode::Normal,
+    }
+}
+
+/// ADR 5094: an opaque image on ADR 4965's inverted page. The oracle composites the image over
+/// the white fill and maps each finished pixel by T(x) = 1 − x (§11.7.5.2); every pixel is a
+/// convex combination of samples and the fill, so writing each sample through T and the fill as
+/// black is the same page. The image's upper left sample, red (§8.9.5.1: the image's first
+/// sample is its top row's), reads back cyan, and the lower right, white, black.
+#[test]
+fn an_affine_transfer_over_an_opaque_image_maps_its_samples() {
+    let list = inverted_page_of(vec![image_mark(four_samples(255))]);
+    let (written, markup, drawn) = written_and_drawn(&list);
+    assert!(markup.contains("<ImageBrush"), "{markup}");
+    assert_eq!(written.fallbacks, []);
+    assert_eq!(rgb(&drawn, cell(&list, at(30.0, 40.0))), [0, 255, 255]);
+    assert_eq!(rgb(&drawn, cell(&list, at(50.0, 20.0))), [0, 0, 0]);
+    assert_eq!(rgb(&drawn, cell(&list, at(100.0, 60.0))), [0, 0, 0]);
+}
+
+/// ADR 5094: an image one of whose samples is not opaque leaves a pixel that is no longer the
+/// topmost object's alone, and the page stays the oracle's raster (ADR 4965).
+#[test]
+fn an_affine_transfer_over_an_image_with_alpha_stays_the_page() {
+    let list = inverted_page_of(vec![image_mark(four_samples(128))]);
+    assert_eq!(whole_page_regions(&list), 1);
+}
+
+/// ADR 5094: an axial shading from red to blue on the inverted page. ECMA-388's gradient brush
+/// interpolates its stops linearly as the oracle's ramp does (section 13.2), and an affine T
+/// commutes with every convex combination, so the ramp's stops through T are the oracle's page
+/// within the level: the left end reads back cyan, the right yellow.
+#[test]
+fn an_affine_transfer_over_an_axial_shading_maps_its_stops() {
+    let shading = pdf_render::Shading {
+        kind: Arc::new(pdf_render::ShadingKind::Axial {
+            start: at(20.0, 0.0),
+            end: at(120.0, 0.0),
+            ramp: pdf_render::Ramp {
+                stops: [
+                    pdf_render::Stop {
+                        at: 0.0,
+                        colour: Color::rgba(1.0, 0.0, 0.0, 1.0),
+                    },
+                    pdf_render::Stop {
+                        at: 1.0,
+                        colour: Color::rgba(0.0, 0.0, 1.0, 1.0),
+                    },
+                ]
+                .into(),
+            },
+            extend: (true, true),
+        }),
+        transform: Transform::IDENTITY,
+        background: None,
+        anti_alias: false,
+    };
+    let list = inverted_page_of(vec![fill(
+        10.0,
+        10.0,
+        130.0,
+        60.0,
+        Paint::Shading(Arc::new(shading)),
+    )]);
+    let (written, markup, drawn) = written_and_drawn(&list);
+    assert!(markup.contains("<LinearGradientBrush"), "{markup}");
+    assert_eq!(written.fallbacks, []);
+    let left = rgb(&drawn, cell(&list, at(12.0, 30.0)));
+    let right = rgb(&drawn, cell(&list, at(128.0, 30.0)));
+    assert!(left[0] <= 1 && left[1] >= 254 && left[2] >= 254, "{left:?}");
+    assert!(
+        right[0] >= 254 && right[1] >= 254 && right[2] <= 1,
+        "{right:?}"
+    );
+}
+
+/// ADR 5094: a group of alpha one under `Normal` holding two opaque fills, on the inverted page.
+/// §11.4's group composites its elements and the result over the backdrop by `Normal`'s convex
+/// combination, so every pixel is still a convex combination of the colours the writer maps: the
+/// group is a canvas of mapped colours, red cyan and green magenta.
+#[test]
+fn an_affine_transfer_over_a_group_maps_its_elements() {
+    let group = Command::Group {
+        commands: vec![
+            fill(20.0, 20.0, 60.0, 50.0, solid(1.0, 0.0, 0.0, 1.0)),
+            fill(50.0, 20.0, 100.0, 50.0, solid(0.0, 1.0, 0.0, 1.0)),
+        ],
+        alpha: 1.0,
+        clip: None,
+        mask: None,
+        blend: BlendMode::Normal,
+        isolated: true,
+        knockout: false,
+        alpha_is_shape: false,
+        blending: None,
+    };
+    let list = inverted_page_of(vec![group]);
+    let (written, _, drawn) = written_and_drawn(&list);
+    assert_eq!(written.fallbacks, []);
+    assert_eq!(rgb(&drawn, cell(&list, at(30.0, 35.0))), [0, 255, 255]);
+    assert_eq!(rgb(&drawn, cell(&list, at(80.0, 35.0))), [255, 0, 255]);
 }
 
 /// A page of 144 by 72 units, which the job's 150 pixels to the inch make 300 by 150 whole pixels.

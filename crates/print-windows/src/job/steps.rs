@@ -1167,7 +1167,7 @@ fn package(
             native_colour: settings.native_colour,
             context_colour_in_runs: settings.context_colour_in_runs,
             tiled_brush_in_runs: settings.tiled_brush_in_runs,
-            tiled_paths_as_brushes: false,
+            tiled_paths_as_brushes: settings.tiled_paths_as_brushes,
             raster: settings.raster,
             band_pixels: NonZeroU64::new(viewer_core::MAX_PIXELS),
         },

@@ -342,12 +342,13 @@ fn a_stroke_record_the_shape_does_not_match_keeps_the_tiles() {
 }
 
 /// A stroke mitred at one join and bevelled at another by §8.4.3.5's limit is its outline filled
-/// where solid (ADR 4894); under a tiled brush that outline is a fill, which a reader takes as
-/// tiles cut by its anti-aliased clip where the oracle shaped its tiles by the stroke's mask, 52
-/// levels apart at the edge, so it keeps its tiles (ADRs 5045 and 5064), and the page is still the
-/// oracle's drawing.
+/// where solid (ADR 4894). Under a tiling the interpretation draws its tiles in one group shaped
+/// by the stroke's mask (§11.5.2), so a pixel of the outline's coverage `k` under two tiles of
+/// coverage `a` and `b` is `k·(1 − (1 − a)(1 − b))`: the outline is written as section 13.8's
+/// `OpacityMask` over a canvas whose path, past the outline's device bounds, the brush fills,
+/// which is that product (ADR 5095), and the page reads back within the level.
 #[test]
-fn a_mixed_mitre_stroke_with_a_tiling_keeps_its_tiles() {
+fn a_mixed_mitre_stroke_with_a_tiling_is_its_outline_masking_the_brush() {
     let mut path = Path::new();
     path.push(PathCommand::MoveTo(Point::new(0.0, 0.0)));
     path.push(PathCommand::LineTo(Point::new(60.0, 0.0)));
@@ -364,13 +365,17 @@ fn a_mixed_mitre_stroke_with_a_tiling_keeps_its_tiles() {
         &stroke,
     );
     let written = written(&list, &fills, 150.0);
+    let markup = page_markup(&written.package);
+    assert_eq!(markup.matches("TileMode=\"Tile\"").count(), 1, "{markup}");
     assert_eq!(
-        page_markup(&written.package)
-            .matches("TileMode=\"Tile\"")
-            .count(),
-        0
+        markup.matches("<Canvas.OpacityMask>").count(),
+        1,
+        "{markup}"
     );
     let read = xps::read(&written.package, &Limits::default()).expect("the package reads");
     let compared = check::read_back(&list, &read[0], target(&list, 150.0)).expect("both draw");
-    assert!(compared.within_bound(), "{compared:?}");
+    assert!(
+        compared.within_bound() && compared.keeps_every_mark(),
+        "{compared:?}"
+    );
 }

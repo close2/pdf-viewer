@@ -134,13 +134,14 @@ pub struct Options {
     /// can be dropped for tiled glyphs is decided on what a printed PDF shows.
     pub tiled_brush_in_runs: bool,
     /// Write a path, not a glyph, filled or stroked with a tiling pattern as its outline under the
-    /// tiling's tiled `VisualBrush` (ADRs 5031 and 5045) rather than as the oracle's tiles. Off by
-    /// default, and no command line sets it (ADR 5062): Microsoft Print to PDF printed CI's
-    /// `tiling-fill` ring (CI run 47949478885), a turned lattice whose step is 16.33 of the page's
-    /// units, with its tiles drifting from where §8.7.3.1 places them by about one part in a
-    /// hundred of the distance across the page (structural similarity 0.865), so the brush is not
-    /// yet a construction a print may take. A glyph's tiled fill keeps its brush, which CI's
-    /// `tiling-text`, a step of 8 units, printed in place.
+    /// tiling's tiled `VisualBrush` (ADRs 5031, 5045 and 5095) rather than as the oracle's tiles.
+    /// Off by default, and no command line sets it; `print-windows`' `tiled_path_probe` example
+    /// asks for it (ADR 5093). Microsoft Print to PDF prints the brush where the package places it
+    /// — the lattice of CI's `tiling-fill` ring held to a third of a point — but as one image of
+    /// the region at the queue's resolution where the tiles print as vectors, and check 3's
+    /// 72-dpi reading of that image scores 0.865 where the tiles score 0.99996, so the route stays
+    /// asked for until that reading and the owner's word on a driver's raster settle it. A
+    /// glyph's tiled fill keeps its brush.
     pub tiled_paths_as_brushes: bool,
     /// Write every page as one raster of the oracle's drawing of it, [`Construct::Asked`]: RFC
     /// 0017 section 4.2's `--raster`, which only a person's request turns on (ADR 4975). Off by
@@ -2028,8 +2029,9 @@ impl<'a> PageWriter<'a> {
         ) else {
             return false;
         };
-        classify::mitre(&pen.path, &pen.stroke) != Mitre::Mixed
-            && figures::stroked(&pen.path, pen.stroke.cap, pen.stroke.width)
+        // A stroke of mixed mitres is its outline, one mask over the brush (ADR 5095).
+        classify::mitre(&pen.path, &pen.stroke) == Mitre::Mixed
+            || figures::stroked(&pen.path, pen.stroke.cap, pen.stroke.width)
                 .is_none_or(|written| written.dots.is_empty() || written.figures.is_empty())
     }
 
@@ -2181,6 +2183,9 @@ impl<'a> PageWriter<'a> {
         };
         let brush =
             tiles::brush(&in_pen_space, self.target.transform).map_err(|_| inconsistent())?;
+        if classify::mitre(pen_path, stroke) == Mitre::Mixed {
+            return self.masked_tiled_stroke(&in_pen_space, &brush, (pen_path, stroke));
+        }
         let (data, filled) = match figures::stroked(pen_path, stroke.cap, stroke.width) {
             None => (path_data(pen_path, None), false),
             Some(written) if !written.figures.is_empty() => {
@@ -2204,6 +2209,68 @@ impl<'a> PageWriter<'a> {
         self.elements = self.elements.saturating_add(1);
         let written = self.visual_brush(&in_pen_space, &brush);
         let _ = write!(self.out, "</{property}></Path>");
+        written
+    }
+
+    /// ADR 5095: a tiled stroke whose mitres §8.4.3.5's limit keeps at one join and bevels at
+    /// another, as a `<Canvas>` whose `OpacityMask` is the stroke's outline (ADR 4894's, filled
+    /// under the non-zero rule) and whose content is a `<Path>` past the outline's device bounds
+    /// filled with the tiling's brush (ECMA-388 sections 13.8 and 18.7).
+    ///
+    /// The interpretation draws a tiled stroke as its tiles in one group shaped by the stroke's
+    /// mask (§11.5.2, ADR 0735), so a pixel of the outline's coverage `k` under two tiles of
+    /// coverage `a` and `b` is `k·(1 − (1 − a)(1 − b))`. Section 13.8's mask multiplies the
+    /// canvas's composed content by the alpha of the outline at that pixel, `k`, and the content
+    /// is the tiles composed by the brush over a path that covers the pixel whole: the same
+    /// product, where the outline filled with the brush is a fill the reader cuts each tile of
+    /// (ADR 5064).
+    fn masked_tiled_stroke(
+        &mut self,
+        tiled: &TiledRegion,
+        brush: &tiles::Brush,
+        (pen_path, stroke): (&Path, &Stroke),
+    ) -> Result<(), WriteError> {
+        let inconsistent = || WriteError::Inconsistent(self.index);
+        let transform = tiled.transform;
+        let to_device = transform.then(self.target.transform);
+        let outline =
+            figures::mitred_outline(pen_path, stroke, to_device).ok_or_else(inconsistent)?;
+        // The cover reaches two device pixels past the outline on every side, so no pixel the
+        // outline touches is a partial pixel of the cover: its coverage there is one, and the
+        // mask's `k` is the only edge.
+        let bounds = outline.bounds(to_device).ok_or_else(inconsistent)?;
+        let from_device = tiles::invert_wide(to_device).ok_or_else(inconsistent)?;
+        let (x0, y0) = (bounds.min.x - COVER_MARGIN, bounds.min.y - COVER_MARGIN);
+        let (x1, y1) = (bounds.max.x + COVER_MARGIN, bounds.max.y + COVER_MARGIN);
+        let mut cover = Path::new();
+        cover.push(PathCommand::MoveTo(from_device.apply(Point::new(x0, y0))));
+        for corner in [(x1, y0), (x1, y1), (x0, y1)] {
+            cover.push(PathCommand::LineTo(
+                from_device.apply(Point::new(corner.0, corner.1)),
+            ));
+        }
+        cover.push(PathCommand::Close);
+        let size = self.list.page_size;
+        let box_ = format!("0,0,{},{}", size.width, size.height);
+        let _ = write!(
+            self.out,
+            "<Canvas><Canvas.OpacityMask><VisualBrush Viewbox=\"{box_}\" ViewboxUnits=\"Absolute\" \
+             Viewport=\"{box_}\" ViewportUnits=\"Absolute\" TileMode=\"None\"><VisualBrush.Visual>\
+             <Canvas><Path Data=\"{}\" Fill=\"#FF000000\"",
+            path_data(&outline, Some(FillRule::NonZero))
+        );
+        self.opacity_and_transform(1.0, transform);
+        let _ = write!(
+            self.out,
+            "/></Canvas></VisualBrush.Visual></VisualBrush></Canvas.OpacityMask><Path Data=\"{}\"",
+            path_data(&cover, None)
+        );
+        self.opacity_and_transform(1.0, transform);
+        self.out.push_str("><Path.Fill>");
+        // The canvas, the mask's brush, its visual's canvas, the outline, and the cover.
+        self.elements = self.elements.saturating_add(5);
+        let written = self.visual_brush(tiled, brush);
+        self.out.push_str("</Path.Fill></Path></Canvas>");
         written
     }
 
@@ -2486,6 +2553,16 @@ impl<'a> PageWriter<'a> {
                 if path.commands().is_empty() {
                     return Ok(());
                 }
+                // ADR 5094: under the page's affine transfer, the ramp's stops through the map.
+                let mapped = match self.transfer {
+                    Some(transfer) => Some(
+                        transfer
+                            .shading(shading)
+                            .ok_or(WriteError::Inconsistent(self.index))?,
+                    ),
+                    None => None,
+                };
+                let shading = mapped.as_ref().unwrap_or(shading);
                 let brush = super::markup::in_element_space(shading, *transform)
                     .ok_or(WriteError::Inconsistent(self.index))
                     .and_then(|placed| {
@@ -2518,41 +2595,57 @@ impl<'a> PageWriter<'a> {
                 transform,
                 alpha,
                 ..
-            } => {
-                let placement = transform.then(self.target.transform);
-                if classify::by_centres(image, placement) {
-                    self.png_for(ImageAsPng::ByCentres);
-                    return self.image_by_centres(image, *transform, *alpha);
-                }
-                // More samples than the job has pixels for are the oracle's reduction of them
-                // first (ADR 4471): the samples the oracle filters, and no more than the printer
-                // places.
-                let reduced = image.area_averaged(placement);
-                if reduced.is_some() {
-                    self.png_for(ImageAsPng::Reduced);
-                } else if self.verdicts.asked() {
-                    match self.verdicts.of(image, self.image_marks) {
-                        Ok(passed) => {
-                            self.as_jpeg = self.as_jpeg.saturating_add(1);
-                            self.jpeg_path(&passed, *transform, *alpha);
-                            return Ok(());
-                        }
-                        Err(reason) => self.as_png.push(reason),
-                    }
-                }
-                // The list's own samples are keyed before they are encoded (ADR 4571); a
-                // reduction is this placement's, and is found by its PNG's bytes (ADR 4511).
-                let name = match &reduced {
-                    Some(reduced) => self.image_parts.name_for(encode(reduced)?, ImagePart::Png),
-                    None => self.image_parts.png_of_samples(image)?,
-                };
-                let image = reduced.as_ref().unwrap_or(image);
-                let viewbox = (f64::from(image.width), f64::from(image.height));
-                self.image_path(name, viewbox, *transform, *alpha);
-            }
+            } => self.image_element(image, *transform, *alpha)?,
             // The classification sent every other construct to a region.
             _ => return Err(WriteError::Inconsistent(self.index)),
         }
+        Ok(())
+    }
+
+    /// A decoded image as an `ImageBrush` of its samples, of the oracle's reduction of them, or of
+    /// its own codestream where the job asked for one passed through (ADRs 4471, 4493, 4571).
+    fn image_element(
+        &mut self,
+        image: &Image,
+        transform: Transform,
+        alpha: f32,
+    ) -> Result<(), WriteError> {
+        // ADR 5094: under the page's affine transfer, the samples through the oracle's
+        // tables, and no codestream passed through, since it holds the samples unmapped.
+        let mapped = self.transfer.map(|transfer| transfer.image(image));
+        let image = mapped.as_ref().unwrap_or(image);
+        let placement = transform.then(self.target.transform);
+        if classify::by_centres(image, placement) {
+            self.png_for(ImageAsPng::ByCentres);
+            return self.image_by_centres(image, transform, alpha);
+        }
+        // More samples than the job has pixels for are the oracle's reduction of them
+        // first (ADR 4471): the samples the oracle filters, and no more than the printer
+        // places.
+        let reduced = image.area_averaged(placement);
+        if reduced.is_some() {
+            self.png_for(ImageAsPng::Reduced);
+        } else if mapped.is_none() && self.verdicts.asked() {
+            match self.verdicts.of(image, self.image_marks) {
+                Ok(passed) => {
+                    self.as_jpeg = self.as_jpeg.saturating_add(1);
+                    self.jpeg_path(&passed, transform, alpha);
+                    return Ok(());
+                }
+                Err(reason) => self.as_png.push(reason),
+            }
+        }
+        // The list's own samples are keyed before they are encoded (ADR 4571); a
+        // reduction is this placement's, and is found by its PNG's bytes (ADR 4511).
+        // A mapped copy is this page's, so it is found by its PNG's bytes as a reduction is.
+        let name = match (&reduced, &mapped) {
+            (Some(reduced), _) => self.image_parts.name_for(encode(reduced)?, ImagePart::Png),
+            (None, Some(mapped)) => self.image_parts.name_for(encode(mapped)?, ImagePart::Png),
+            (None, None) => self.image_parts.png_of_samples(image)?,
+        };
+        let image = reduced.as_ref().unwrap_or(image);
+        let viewbox = (f64::from(image.width), f64::from(image.height));
+        self.image_path(name, viewbox, transform, alpha);
         Ok(())
     }
 
@@ -3004,6 +3097,11 @@ fn band_rows(width: u32, height: u32, budget: Option<NonZeroU64>) -> u32 {
 /// The canvases a tiled glyph's cell is written inside, beyond the page's own clips: the root's,
 /// the visual's and the copy's.
 const BRUSH_CANVASES: usize = 3;
+
+/// How far, in device pixels, the cover of a masked tiled stroke reaches past its outline's
+/// bounds on each side ([`PageWriter::masked_tiled_stroke`]): two, so that no pixel the outline
+/// touches is one the cover only partly covers.
+const COVER_MARGIN: f32 = 2.0;
 
 /// Whether `test` holds for `command` and for every command a group or a shaped object holds.
 fn tile_command(command: &Command, test: impl Fn(&Command) -> bool + Copy) -> bool {

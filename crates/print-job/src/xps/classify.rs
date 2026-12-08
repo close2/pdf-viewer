@@ -116,6 +116,9 @@ impl Construct {
 pub(crate) struct AffineTransfer {
     scale: [f32; 3],
     offset: [f32; 3],
+    /// The oracle's own tables, one byte per input, red then green then blue: what a sample of an
+    /// image, already a byte, is taken through (ADR 5094).
+    tables: [[u8; 256]; 3],
 }
 
 impl AffineTransfer {
@@ -131,6 +134,138 @@ impl AffineTransfer {
             a: colour.a,
         }
     }
+
+    /// `image` with each sample's colour taken through the oracle's tables, its alpha left alone
+    /// (ADR 5094). Exact at a sample drawn as one pixel; where the consumer interpolates or
+    /// reduces, a convex combination of samples, the map is the line the tables lie within half a
+    /// level of, so the two orders agree within that half level and the rounding after it.
+    pub(crate) fn image(&self, image: &Image) -> Image {
+        let mut data = image.data.to_vec();
+        for sample in data.as_chunks_mut::<4>().0 {
+            for (value, table) in sample.iter_mut().zip(&self.tables) {
+                *value = table[usize::from(*value)];
+            }
+        }
+        Image {
+            data: data.into(),
+            ..image.clone()
+        }
+    }
+
+    /// `shading` with each stop of its ramp taken through the map, for an axial or a radial
+    /// shading, whose gradient brush interpolates its stops linearly as the oracle's ramp does,
+    /// so the affine map commutes with the interpolation (ADR 5094); `None` for any other kind.
+    pub(crate) fn shading(&self, shading: &pdf_render::Shading) -> Option<pdf_render::Shading> {
+        let mapped = |ramp: &pdf_render::Ramp| pdf_render::Ramp {
+            stops: ramp
+                .stops
+                .iter()
+                .map(|stop| pdf_render::Stop {
+                    at: stop.at,
+                    colour: self.apply(stop.colour),
+                })
+                .collect(),
+        };
+        let kind = match shading.kind.as_ref() {
+            ShadingKind::Axial {
+                start,
+                end,
+                ramp,
+                extend,
+            } => ShadingKind::Axial {
+                start: *start,
+                end: *end,
+                ramp: mapped(ramp),
+                extend: *extend,
+            },
+            ShadingKind::Radial {
+                start,
+                start_radius,
+                end,
+                end_radius,
+                ramp,
+                extend,
+            } => ShadingKind::Radial {
+                start: *start,
+                start_radius: *start_radius,
+                end: *end,
+                end_radius: *end_radius,
+                ramp: mapped(ramp),
+                extend: *extend,
+            },
+            _ => return None,
+        };
+        Some(pdf_render::Shading {
+            kind: std::sync::Arc::new(kind),
+            ..shading.clone()
+        })
+    }
+}
+
+/// Whether `command` is a mark [`affine_transfer`] takes through the map: opaque, under `Normal`,
+/// with no mask, and stating its colours where the writer can rewrite them — a solid colour, an
+/// image's own samples, an axial or radial shading's ramp, or a group of such marks (ADRs 4965,
+/// 5094).
+///
+/// A soft mask, a blend mode other than `Normal` and an alpha below one each make a pixel more
+/// than a convex combination of colours the writer writes, or hand it to the page's default
+/// (§11.7.5.2); a mesh's colours are not one ramp, and a shading the oracle rasters
+/// (`/Background`, `/AntiAlias`) is its region; each keeps the page the oracle's raster.
+fn mapped_mark(command: &Command) -> bool {
+    match command {
+        Command::Fill {
+            paint: Paint::Solid(colour),
+            mask: None,
+            blend: BlendMode::Normal,
+            ..
+        }
+        | Command::Stroke {
+            paint: Paint::Solid(colour),
+            mask: None,
+            blend: BlendMode::Normal,
+            ..
+        } => colour.a >= 1.0,
+        Command::Fill {
+            paint: Paint::Shading(shading),
+            mask: None,
+            blend: BlendMode::Normal,
+            ..
+        } => {
+            matches!(
+                shading.kind.as_ref(),
+                ShadingKind::Axial { .. } | ShadingKind::Radial { .. }
+            ) && shading.is_opaque()
+                && !shading.is_rastered()
+        }
+        Command::Image {
+            image: ImageSource::Decoded(image),
+            alpha,
+            mask: None,
+            blend: BlendMode::Normal,
+            ..
+        } => *alpha >= 1.0 && image.is_opaque(),
+        Command::Group {
+            commands,
+            alpha,
+            mask: None,
+            blend: BlendMode::Normal,
+            ..
+        } => *alpha >= 1.0 && commands.iter().all(mapped_mark),
+        _ => false,
+    }
+}
+
+/// How many elementary marks `commands` holds, a group's counted by its elements: what the
+/// interpretation records in the transfer channel, which §11.7.5.2 reads by elementary object
+/// and never by group.
+fn elementary_marks(commands: &[Command]) -> usize {
+    commands
+        .iter()
+        .map(|command| match command {
+            Command::Group { commands, .. } => elementary_marks(commands),
+            _ => 1,
+        })
+        .fold(0, usize::saturating_add)
 }
 
 /// The page's transfer as an [`AffineTransfer`] where rewriting each colour is the oracle's page
@@ -145,8 +280,10 @@ impl AffineTransfer {
 /// - every mark on the page is painted under the one map, so no pixel takes another function
 ///   and none takes the default under a mark: every command is in the channel's runs, each run
 ///   under the same map, opaque for every component;
-/// - every mark is a solid colour of alpha 1 under `Normal` with no mask, so the topmost object at
-///   each pixel is fully opaque and every colour on the page is one the writer rewrites;
+/// - every mark is opaque under `Normal` with no mask — a solid colour, an image's samples, an
+///   axial or radial ramp, or a group of these ([`mapped_mark`], ADR 5094) — so the topmost
+///   object at each pixel is fully opaque and every colour on the page is one the writer
+///   rewrites;
 /// - and `w₀·T(paper) = w₀·paper`: the map leaves white white, or the paper's weight is nought at
 ///   every pixel of `target`'s raster — the page fills whole pixels and the first mark is an opaque
 ///   fill of a rectangle holding all of them.
@@ -160,23 +297,9 @@ pub(crate) fn affine_transfer(list: &DisplayList, target: &TargetSpec) -> Option
     let every_mark_under_it = runs
         .iter()
         .all(|run| run.map() == Some(map) && run.opaque_for().is_none())
-        && runs.iter().map(|run| run.shapes().len()).sum::<usize>() == list.commands().len();
-    let solid = |command: &Command| match command {
-        Command::Fill {
-            paint: Paint::Solid(colour),
-            mask: None,
-            blend: BlendMode::Normal,
-            ..
-        }
-        | Command::Stroke {
-            paint: Paint::Solid(colour),
-            mask: None,
-            blend: BlendMode::Normal,
-            ..
-        } => colour.a >= 1.0,
-        _ => false,
-    };
-    if !every_mark_under_it || !list.commands().iter().all(solid) {
+        && runs.iter().map(|run| run.shapes().len()).sum::<usize>()
+            == elementary_marks(list.commands());
+    if !every_mark_under_it || !list.commands().iter().all(mapped_mark) {
         return None;
     }
     let tables: [[u8; 256]; 3] = {
@@ -241,7 +364,11 @@ pub(crate) fn affine_transfer(list: &DisplayList, target: &TargetSpec) -> Option
                     .is_some_and(covers_the_raster),
                 _ => false,
             });
-    (keeps_white || paper_covered).then_some(AffineTransfer { scale, offset })
+    (keeps_white || paper_covered).then_some(AffineTransfer {
+        scale,
+        offset,
+        tables,
+    })
 }
 
 /// Why a whole page is a fallback before any of its commands is asked: a state of the list

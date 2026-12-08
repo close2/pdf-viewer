@@ -813,7 +813,26 @@ impl<'a> PageReader<'a> {
                             "a canvas that is neither a clip, a group nor a mask".to_owned(),
                         ));
                     };
-                    out.push(self.path(path, clip, Some(mask))?);
+                    if tiled_brush(path).is_some() {
+                        // ADR 5095: a tiled stroke of mixed mitres, its outline the mask over a
+                        // cover the brush fills — the tiles in one group the mask shapes, as the
+                        // interpretation draws a tiled stroke (§11.5.2).
+                        let mut tiles = Vec::new();
+                        self.tiled(path, None, &mut tiles)?;
+                        out.push(Command::Group {
+                            commands: tiles,
+                            alpha: 1.0,
+                            clip,
+                            mask: Some(mask),
+                            blend: BlendMode::Normal,
+                            isolated: true,
+                            knockout: false,
+                            alpha_is_shape: false,
+                            blending: None,
+                        });
+                    } else {
+                        out.push(self.path(path, clip, Some(mask))?);
+                    }
                 }
             }
             other => return Err(ReadError::Unexpected(other.to_owned())),

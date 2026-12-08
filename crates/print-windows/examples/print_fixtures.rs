@@ -92,6 +92,7 @@ fn main() {
         .expect("the tiling-filled line is written");
     std::fs::write(directory.join("tiling-fill.pdf"), fixtures::tiling_fill())
         .expect("the tiling-filled ring is written");
+    probe_rings(directory);
     std::fs::write(directory.join("stroked-text.pdf"), fixtures::stroked_text())
         .expect("the stroked line is written");
     std::fs::write(
@@ -113,7 +114,7 @@ fn main() {
          DeviceCMYK under a stated profile; triangle-mesh.pdf, patch-mesh.pdf and \
          gouraud-triangle.pdf hold mesh shadings; unprintable-stamp.pdf holds a loss; multiplied.pdf holds a region \
          --no-fallback refuses; type3-iccbased.pdf and pattern-text.pdf set text in an ICCBased \
-         colour by a Type 3 font and by a pattern; tiling-text.pdf sets {:?} in a tiling pattern and tiling-fill.pdf fills a ring with one; stroked-text.pdf sets {:?} only stroked; rendering-rules.pdf holds the three marks \
+         colour by a Type 3 font and by a pattern; tiling-text.pdf sets {:?} in a tiling pattern and tiling-fill.pdf fills a ring with one, and tiling-ring-16.pdf and tiling-ring-16.33.pdf at two steps; stroked-text.pdf sets {:?} only stroked; rendering-rules.pdf holds the three marks \
          ECMA-388 clause 18 draws otherwise than ISO 32000-2 paints them; soft-masks.pdf holds a \
          luminosity mask and a mask with /TR; stated-constructions.pdf holds a line of width 0, \
          mixed mitres and a non-isolated group, each printed as markup",
@@ -125,4 +126,15 @@ fn main() {
         fixtures::TILING_LINE,
         fixtures::STROKED_LINE
     );
+}
+
+/// ADR 5093's probe rings: steps of 16 and 16.33 of the package's units.
+fn probe_rings(directory: &std::path::Path) {
+    for (name, step) in [
+        ("tiling-ring-16.pdf", 12.0),
+        ("tiling-ring-16.33.pdf", 12.2475),
+    ] {
+        std::fs::write(directory.join(name), fixtures::tiling_ring(step))
+            .expect("a probe ring is written");
+    }
 }

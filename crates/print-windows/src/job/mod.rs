@@ -270,6 +270,7 @@ struct Settings {
     native_colour: bool,
     context_colour_in_runs: bool,
     tiled_brush_in_runs: bool,
+    tiled_paths_as_brushes: bool,
     level: Option<Level>,
     wait: Option<Duration>,
     output: Output,
@@ -471,6 +472,16 @@ impl PrintJob {
     /// (ADR 5030).
     pub fn set_tiled_brush_in_runs(&mut self, probe: bool) {
         self.settings.tiled_brush_in_runs = probe;
+    }
+
+    /// Whether a path, not a glyph, filled or stroked with a tiling pattern is its outline under
+    /// the tiling's brush rather than the oracle's tiles
+    /// ([`print_job::xps::Options::tiled_paths_as_brushes`]). No option of `quorra-print` and no
+    /// setter of the C ABI reaches it: it is the `tiled_path_probe` example's, which prints such
+    /// paths at a whole and a fractional step so that the printed PDF says where the consumer put
+    /// the brush's tiles (ADR 5093).
+    pub fn set_tiled_paths_as_brushes(&mut self, probe: bool) {
+        self.settings.tiled_paths_as_brushes = probe;
     }
 
     /// The reader's level for Table 22's bits 3 and 12 and for ADR 4337's losses; `None` where

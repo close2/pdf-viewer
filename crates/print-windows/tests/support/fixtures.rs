@@ -333,6 +333,38 @@ pub(crate) fn tiling_fill() -> Vec<u8> {
     ])
 }
 
+/// ADR 5062's probe ring: [`tiling_fill`]'s ring under the even-odd rule, filled with an
+/// axis-aligned tiling whose cell is `step` points square — dark red with a blue square in its
+/// middle half — and whose `/XStep` and `/YStep` are `step`. `TilingType` 2 (Table 74's "no
+/// distortion") keeps the step the file's at every resolution, so 12 points is a whole 16 of the
+/// package's units and 12.2475 points is 16.33 of them, and the print job writes the ring as its
+/// outline under the tiled brush where the probe asks for path brushes (ADR 5093).
+#[must_use]
+pub(crate) fn tiling_ring(step: f64) -> Vec<u8> {
+    let (quarter, half) = (step / 4.0, step / 2.0);
+    document(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+         /Resources << /Pattern << /P 5 0 R >> >> /Contents 4 0 R >>"
+            .to_owned(),
+        stream(
+            "",
+            "/Pattern cs /P scn 72 400 400 300 re 222 500 100 100 re f*",
+        ),
+        stream(
+            &format!(
+                "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 2 \
+                 /BBox [0 0 {step} {step}] /XStep {step} /YStep {step} /Resources << >>"
+            ),
+            &format!(
+                "0.6 0.1 0.1 rg 0 0 {step} {step} re f \
+                 0.1 0.2 0.7 rg {quarter} {quarter} {half} {half} re f"
+            ),
+        ),
+    ])
+}
+
 /// A page whose one annotation cannot be drawn: a `Stamp` with Table 167's Print flag and no
 /// appearance stream, which §12.5.6.12 leaves this reader no artwork to construct (ADR 4337) — a
 /// named loss.

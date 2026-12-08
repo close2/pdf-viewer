@@ -1009,6 +1009,43 @@ jobs:
           Write-Output "the probe's printed_check exited $LASTEXITCODE (a report, not a gate)"
           exit 0
 
+      # ADR 5093's probe of ADR 5062's suspended path brush: three rings printed with each path's
+      # tiling as its outline under the tiled `VisualBrush` (`tiled_path_probe`, an example the
+      # release binary does not carry) — `tiling-ring-16` at a step of a whole 16 of the package's
+      # units, `tiling-ring-16.33` at 16.33, both axis-aligned under `TilingType` 2, and
+      # `tiling-fill`'s turned lattice. It reports and never fails the job. Run 47949478885's
+      # printed ring held the package's lattice to a third of a point, the driver having drawn the
+      # brush as one image at 600 dpi, and check 3's 72-dpi reading of that image scored 0.865:
+      # alike similarities at 16 and at 16.33 say the reading, a lower one at 16.33 alone says the
+      # driver rounds the step. The printed PDFs are kept with the rest for the lattice's own
+      # measurement.
+      - name: Probe a path's tiled brush at a whole and a fractional step (reports, never fails)
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          cargo build --release -p print-windows --example tiled_path_probe
+          $bin = 'target/release'
+          $work = Join-Path $env:RUNNER_TEMP 'print-check'
+          $driver = Get-PrinterDriver | Where-Object { $_.Name -like 'Microsoft Print To PDF' }
+          foreach ($name in @('tiling-ring-16', 'tiling-ring-16.33', 'tiling-fill')) {
+            $out = Join-Path $work "$name.brush.printed.pdf"
+            $printer = "Quorra print check tiled-path probe $name"
+            Add-PrinterPort -Name $out
+            Add-Printer -Name $printer -DriverName $driver.Name -PortName $out
+            & "$bin/examples/tiled_path_probe.exe" (Join-Path $work "$name.pdf") (Join-Path $work "$name.brush.xps") $printer
+            Write-Output "the probe's job for $name exited $LASTEXITCODE"
+            $waited = 0
+            while (-not ((Test-Path $out) -and (Get-Item $out).Length -gt 0) -and $waited -lt 120) {
+              Start-Sleep -Seconds 2; $waited += 2
+            }
+            if (-not (Test-Path $out)) { Write-Output "no PDF was printed for $name in $waited s"; continue }
+            do { $size = (Get-Item $out).Length; Start-Sleep -Seconds 2 } while ($size -ne (Get-Item $out).Length)
+            & "$bin/examples/printed_check.exe" (Join-Path $work "$name.pdf") $out
+            Write-Output "the probe's printed_check for $name exited $LASTEXITCODE (a report, not a gate)"
+          }
+          exit 0
+
       # Each fixture, its package and the PDF the driver printed of it, kept whatever the check
       # said: a page that printed wrong is read from these bytes, not guessed at (ADR 4725).
       - name: Keep the printed documents
