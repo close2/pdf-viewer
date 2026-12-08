@@ -160,9 +160,14 @@ messages each already has on the wire):
    for — `Preferences` and every page's `PrintSize` with the batch that carried `Event::Printing`, the
    dialogue opened on their answer — and the hold moves to the first `draw-page`, which may defer
    (`set_defer_drawing`). Each chosen page's losses are counted on the courier's thread so that no
-   display list is held past its count. Whether a job cancelled from a deferred first page
-   spools nothing, as ADR 4797 says of one cancelled in `begin-print`, is read from GTK before that
-   move is made. Then §12.3.4's miniatures and §7.11.4's files
+   display list is held past its count. **A job cancelled from a deferred first page spools
+   nothing**, as one cancelled in `begin-print` does (ADR 4797), on one condition: GTK 4.18.6's
+   `gtk_print_operation_cancel` only sets `cancelled`, `print_pages_idle` reads it once the page is
+   finished, and `unix_end_run` returns before `gtk_print_job_send` when it is set. So the hold
+   that refuses calls `cancel` *and then* `draw_page_finish`, as the in-process Escape already
+   does. Without `draw_page_finish` the operation waits on the deferred page indefinitely (round
+   2630 read `gtkprintoperation.c` and `gtkprintoperation-unix.c` at tag 4.18.6; the run of a
+   `PrintOperationAction::Print` to the file backend found no printer under Xvfb). Then §12.3.4's miniatures and §7.11.4's files
    panel (`Command::Extract` and `Event::Extracted` with them); a launched file that is not a PDF
    handed to this machine's handler at the launched-documents level, and Annex O.4's import named
    by a URL fetched at the submissions level.

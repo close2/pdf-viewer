@@ -401,6 +401,16 @@ fn page_one_s_marks_are_drawn_on_the_graphics_device() {
         );
     }
     assert!(window.borrow().stopped.is_none());
+    // Closed as the reader closes it, which lets the device go before this process leaves `main`:
+    // a device still compiling its compute lane at exit died of `SIGSEGV` in Mesa's exit handlers
+    // in 21 of 300 runs (ADR 5245).
+    // Not borrowed across the close, whose handler takes the lane from the document.
+    let toplevel = window.borrow().window.clone();
+    gtk4::prelude::GtkWindowExt::close(&toplevel);
+    assert!(
+        window.borrow().lane.is_none(),
+        "the closed window let its device go"
+    );
     let _ = std::fs::remove_file(&path);
 }
 

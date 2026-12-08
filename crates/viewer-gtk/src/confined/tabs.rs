@@ -128,11 +128,19 @@ impl Strip {
                 // Each courier's end let go: every worker is killed and reaped as its thread ends,
                 // and the documents with them, which held the strip.
                 let documents = std::mem::take(&mut *strip.documents.borrow_mut());
+                let mut lanes = vec![strip.spare.borrow_mut().take()];
                 for document in documents {
                     if let Ok(mut document) = document.try_borrow_mut() {
                         document.worker = None;
+                        lanes.push(document.lose_the_front());
                     }
                 }
+                // The device's lane is let go here, at the close, rather than whenever the last
+                // `Rc` of its document is: dropping it joins the device's thread, and the device
+                // joins the warm-up thread compiling its compute lane. A process that leaves
+                // `main` with that thread still inside the driver runs Mesa's exit handlers under
+                // it and dies of `SIGSEGV` (ADR 5245).
+                drop(lanes);
             }
             glib::Propagation::Proceed
         });
