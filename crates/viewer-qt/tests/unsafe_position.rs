@@ -266,10 +266,11 @@ fn only_the_named_crates_in_the_tree_lift_the_denial() {
             "viewer-display-link".to_owned(),
             "viewer-ffi".to_owned(),
             "viewer-qt".to_owned(),
+            "windows-projection".to_owned(),
             "windows-sandbox".to_owned(),
         ],
         "only the two C ABIs, the crate with the C++ bridge, the helpers' shared close, the \
-         macOS display link, Windows' print calls, the macOS confinement's two calls and the \
-         Windows confinement's layers lift it"
+         macOS display link, Windows' print calls, the macOS confinement's two calls, the \
+         Windows confinement's layers and Windows' projected file system (ADR 5477) lift it"
     );
 }
