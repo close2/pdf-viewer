@@ -12,7 +12,7 @@ use pdf_render::{ClipId, DisplayList, Path, SoftMaskId, Transform};
 
 use crate::fill::rectangular_mark;
 use crate::soft_mask::MaskReach;
-use crate::surface::{Band, Placed, Surface, ToDevice};
+use crate::surface::{Band, Placed, Shown, Surface, ToDevice};
 use crate::{CpuRasterError, area, convert, scan};
 
 /// The rectangle a fill should be drawn as instead, where its mask leaves room for less.
@@ -227,6 +227,14 @@ pub(crate) struct MaskCache {
     /// The marks a clip chain's own buffers declined to the library's converter, kept until the
     /// draw asks (ADR 2280); the marks [`MaskCache::scratch`]'s buffers declined are kept there.
     declined: Vec<area::UnionDecline>,
+    /// Pixels of mask every chain this cache built was converted over: what a clip costs to
+    /// build, counted so that a test can hold it to the columns the chain admits (ADR 5365).
+    #[cfg(test)]
+    converted: u64,
+    /// Converts every chain over the whole surface's width, as this cache did before ADR 5365,
+    /// so that a test can hold the narrow conversion to the wide one byte for byte.
+    #[cfg(test)]
+    whole_width: bool,
 }
 
 /// Largest total size of the masks a [`MaskCache`] holds, in bytes.
@@ -270,6 +278,10 @@ impl MaskCache {
             scratch: scan::Scratch::for_page(surface.page.width, surface.page.height),
             reach: Arc::new(HashMap::new()),
             declined: Vec::new(),
+            #[cfg(test)]
+            converted: 0,
+            #[cfg(test)]
+            whole_width: false,
         }
     }
 
@@ -923,21 +935,33 @@ impl MaskCache {
         // answering in the fill would cost one per fill drawn. Measured: page 6's rasterisation
         // is 4 004.7 M without the crop and 4 021.7 M with it asked per fill, which is the
         // whole of the +0.42%.
-        let admits = bounds
+        let rounded = bounds
             .and_then(|bounds| bounds.outset(1.0, 1.0))
-            .and_then(|bounds| bounds.round_out())
+            .and_then(|bounds| bounds.round_out());
+        let admits = rounded
             .map(|rounded| rounded.to_rect())
             .filter(|admits| !self.covers_the_surface(*admits));
 
-        let to_band = self.surface.to_device(band);
-        let extent = (self.surface.width(), band.height);
+        // The columns the chain is converted over: the ones its bound reaches, and not the
+        // surface's. A tiling's every cell carries its own `/BBox` clip nested in the painted
+        // path's (Table 74), and `poppler-57-0` states 900 000 of them under a page-wide fill:
+        // converted across the surface, each cost three rows of the page's 3371 columns for a cell
+        // two pixels across, and the page did not finish in twenty minutes. Exact, and not a
+        // saving with a departure in it (ADR 5365): a window of the page is drawn on the page's
+        // grid (ADR 2132), so every column it holds is the column the whole width writes, and a
+        // column outside the bound is one every step's coverage leaves empty, which is what the
+        // widened mask holds there.
+        let drawn = rounded.map_or(self.surface, |rounded| self.columns_of(rounded));
+        #[cfg(test)]
+        {
+            self.converted = self
+                .converted
+                .saturating_add(u64::from(drawn.width()).saturating_mul(u64::from(band.height)));
+        }
+        let to_band = drawn.to_device(band);
+        let extent = (drawn.width(), band.height);
         let shapes = state_regions(shapes, to_band, extent)?;
-        let mut mask = tiny_skia::Mask::new(self.surface.width(), band.height).ok_or(
-            CpuRasterError::Allocation {
-                width: self.surface.width(),
-                height: band.height,
-            },
-        )?;
+        let mut mask = Self::band_mask(drawn.width(), band)?;
         // A fresh mask blocks everything, so filling the root path is what opens it.
         let Some((root, nested)) = shapes.split_first() else {
             // Every step admitted the whole band, so the chain's region is the whole band: what
@@ -945,7 +969,7 @@ impl MaskCache {
             // coverage takes.
             mask.data_mut().fill(u8::MAX);
             return Ok(Some(Built {
-                mask,
+                mask: self.widened(mask, drawn, band)?,
                 band,
                 admits,
                 outside: 0,
@@ -955,7 +979,7 @@ impl MaskCache {
         self.compose(&mut mask, (root, nested), band)?;
 
         Ok(Some(Built {
-            mask,
+            mask: self.widened(mask, drawn, band)?,
             band,
             admits,
             // §8.5.4: outside the clipping path nothing is admitted, so outside its band
@@ -994,12 +1018,12 @@ impl MaskCache {
         let mut scratch = if nested.is_empty() && root.union_marks.is_none() {
             None
         } else {
-            Some(self.band_mask(band)?)
+            Some(Self::band_mask(mask.width(), band)?)
         };
         // A second one only where a *nested* step states that union, because there the first is
         // already holding the step's own fill while the union is composed.
         let mut second = if nested.iter().any(|shape| shape.union_marks.is_some()) {
-            Some(self.band_mask(band)?)
+            Some(Self::band_mask(mask.width(), band)?)
         } else {
             None
         };
@@ -1044,12 +1068,69 @@ impl MaskCache {
         Ok(())
     }
 
-    /// A clear mask the width of this surface and the height of `band`.
-    fn band_mask(&self, band: Band) -> Result<tiny_skia::Mask, CpuRasterError> {
-        tiny_skia::Mask::new(self.surface.width(), band.height).ok_or(CpuRasterError::Allocation {
-            width: self.surface.width(),
+    /// A clear mask `width` pixels across and the height of `band`.
+    fn band_mask(width: u32, band: Band) -> Result<tiny_skia::Mask, CpuRasterError> {
+        tiny_skia::Mask::new(width, band.height).ok_or(CpuRasterError::Allocation {
+            width,
             height: band.height,
         })
+    }
+
+    /// This surface narrowed to the page columns `rounded` reaches, or the surface itself where
+    /// it reaches every column or none (ADR 5365).
+    ///
+    /// None is left to the whole surface rather than answered here, because the mask built across
+    /// it is what every caller already draws with; only the saving is new.
+    fn columns_of(&self, rounded: tiny_skia::IntRect) -> Surface {
+        #[cfg(test)]
+        {
+            if self.whole_width {
+                return self.surface;
+            }
+        }
+        let shown = self.surface.shown;
+        let end = shown.left.saturating_add(shown.width);
+        // A column left of the page is column 0's side of it; `try_from` refuses only those.
+        let left = u32::try_from(rounded.left()).unwrap_or(0).max(shown.left);
+        let right = u32::try_from(rounded.right()).unwrap_or(0).min(end);
+        match right.checked_sub(left) {
+            Some(width) if width > 0 && width < shown.width => Surface {
+                shown: Shown {
+                    left,
+                    width,
+                    ..shown
+                },
+                ..self.surface
+            },
+            _ => self.surface,
+        }
+    }
+
+    /// `mask`, converted over `drawn`'s columns, placed in a mask as wide as this surface: zero
+    /// in every other column, which lies outside the chain's bound (ADR 5365).
+    fn widened(
+        &self,
+        mask: tiny_skia::Mask,
+        drawn: Surface,
+        band: Band,
+    ) -> Result<tiny_skia::Mask, CpuRasterError> {
+        if drawn.shown.width == self.surface.width() {
+            return Ok(mask);
+        }
+        let mut wide = Self::band_mask(self.surface.width(), band)?;
+        let first = drawn.shown.left.saturating_sub(self.surface.shown.left) as usize;
+        let columns = drawn.shown.width as usize;
+        let across = self.surface.width() as usize;
+        for (into, from) in wide
+            .data_mut()
+            .chunks_exact_mut(across)
+            .zip(mask.data().chunks_exact(columns))
+        {
+            if let Some(cells) = into.get_mut(first..first.saturating_add(columns)) {
+                cells.copy_from_slice(from);
+            }
+        }
+        Ok(wide)
     }
 
     /// Whether a device rectangle reaches every pixel of this surface.
@@ -1532,6 +1613,142 @@ mod tests {
             cache.soft_bytes,
             surface.rows.mask_bytes(target.width),
             "a second expansion charged the budget again"
+        );
+    }
+
+    /// A page two thousand units wide, a wedge across the whole of it, and `count` tiling cells
+    /// nested in the wedge: squares turned half a right angle, each at a fractional place
+    /// of its own — `poppler-57-0`'s hatch, whose cells each carry their own `/BBox` clip inside
+    /// the fill's (Table 74, ADR 5365).
+    fn cells_in_a_wide_wedge(count: u16) -> (DisplayList, Vec<ClipId>, TargetSpec) {
+        let mut list = DisplayList::new(Size::new(2000.0, 300.0));
+        let mut wedge = Path::new();
+        wedge.push(PathCommand::MoveTo(Point::new(0.0, 100.3)));
+        wedge.push(PathCommand::LineTo(Point::new(2000.0, 110.6)));
+        wedge.push(PathCommand::LineTo(Point::new(2000.0, 200.2)));
+        wedge.push(PathCommand::LineTo(Point::new(0.0, 190.9)));
+        wedge.push(PathCommand::Close);
+        let wedge = list
+            .add_clip(Clip {
+                path: wedge,
+                transform: Transform::IDENTITY,
+                fill_rule: FillRule::NonZero,
+                parent: None,
+            })
+            .expect("under the clip limit");
+        let mut square = Path::new();
+        square.push(PathCommand::MoveTo(Point::new(-1.05, -1.05)));
+        square.push(PathCommand::LineTo(Point::new(2.25, -1.05)));
+        square.push(PathCommand::LineTo(Point::new(2.25, 1.05)));
+        square.push(PathCommand::LineTo(Point::new(-1.05, 1.05)));
+        square.push(PathCommand::Close);
+        let mut ids = Vec::with_capacity(usize::from(count));
+        for index in 0..count {
+            let at = f32::from(index);
+            let turned = Transform::new(
+                -0.97,
+                0.97,
+                0.97,
+                0.97,
+                3.0 + at * 4.93,
+                104.0 + (at * 7.31) % 90.0,
+            );
+            ids.push(
+                list.add_clip(Clip {
+                    path: square.clone(),
+                    transform: turned,
+                    fill_rule: FillRule::NonZero,
+                    parent: Some(wedge),
+                })
+                .expect("under the clip limit"),
+            );
+        }
+        let target = TargetSpec::for_page(&list, 1.0, 1 << 30).expect("valid target");
+        (list, ids, target)
+    }
+
+    /// A cell's clip costs the columns the cell reaches, and not the page's width.
+    ///
+    /// `poppler-57-0`'s first page did not finish in 20 minutes: 900 000 tiling cells, each under
+    /// its own `/BBox` clip nested in a page-wide fill's, and each chain converted across every
+    /// column of its band — three rows of 3371 pixels for a cell two pixels across. A cell here
+    /// spans at most seven columns of the wedge's two thousand, so its chain is held to eight
+    /// columns of each row its band holds (ADR 5365).
+    #[test]
+    fn a_cells_clip_is_converted_over_its_own_columns_and_not_the_pages() {
+        let (list, ids, target) = cells_in_a_wide_wedge(400);
+        let mut cache = MaskCache::new(Surface::whole(target), true, MASK_BUDGET);
+        let mut rows = 0_u64;
+        for &id in &ids {
+            let band = cache
+                .get(&list, id)
+                .expect("a cell's chain builds")
+                .map(|built| built.band)
+                .expect("every cell lies inside the wedge");
+            rows = rows.saturating_add(u64::from(band.height));
+        }
+        assert!(
+            cache.converted <= rows.saturating_mul(10),
+            "{} cells converted {} mask pixels over {} band rows: {} a row, where a cell \
+             reaches at most seven columns of the {} the page has",
+            ids.len(),
+            cache.converted,
+            rows,
+            cache.converted / rows.max(1),
+            target.width
+        );
+    }
+
+    /// A chain converted over its own columns is the chain converted over the whole width,
+    /// byte for byte, on a page, a strip of it and a window of it alike: every pixel of a window
+    /// is the page's (ADR 2132), and outside the chain's bound every step's coverage is nothing
+    /// (ADR 5365).
+    #[test]
+    fn a_chain_converted_over_its_own_columns_is_the_chain_converted_whole() {
+        let (list, ids, target) = cells_in_a_wide_wedge(120);
+        let surfaces = [
+            Surface::whole(target),
+            Surface {
+                rows: Band {
+                    top: 140,
+                    height: 37,
+                },
+                ..Surface::whole(target)
+            },
+            Surface::showing(
+                target,
+                crate::surface::Shown {
+                    left: 211,
+                    top: 97,
+                    width: 389,
+                    height: 120,
+                },
+            ),
+        ];
+        let mut compared = 0_usize;
+        for surface in surfaces {
+            let mut narrow = MaskCache::new(surface, true, MASK_BUDGET);
+            let mut wide = MaskCache::new(surface, true, MASK_BUDGET);
+            wide.whole_width = true;
+            for &id in &ids {
+                let read = |cache: &mut MaskCache| {
+                    cache
+                        .get(&list, id)
+                        .expect("a cell's chain builds")
+                        .map(|built| (built.band, built.admits, built.mask.data().to_vec()))
+                };
+                let (one, other) = (read(&mut narrow), read(&mut wide));
+                if one.as_ref().is_some_and(|(_, _, bytes)| {
+                    bytes.iter().any(|&level| level > 0 && level < u8::MAX)
+                }) {
+                    compared += 1;
+                }
+                assert_eq!(one, other, "clip {id:?} on {surface:?}");
+            }
+        }
+        assert!(
+            compared > 100,
+            "only {compared} chains had a partly covered pixel to compare"
         );
     }
 }
