@@ -157,13 +157,21 @@ with no display list kept past its count, a refusal cancels and *then* finishes 
 GTK 4.18.6 reads its cancel only once that page is finished and then sends nothing — and each page's
 marks cross and are drawn on this side. What a type 1 shading's programs met while this side drew a
 page, for the screen or the printer, is not asked: that record is the worker's interpretation's.
+**It lists, previews and extracts §7.11.4's embedded files** (ADR 5301): the panel, a §12.3.5
+collection included, is `viewer_host::panel::files_panel` over a listing both sides implement,
+Table 155's compressed size crosses with each file, a preview is asked per key in the next batch, and
+`Event::Extracted` is written beside the document by the in-process writer; Table 45's checksum is the
+worker's viewer's to check. **It hands a launched file that is not a PDF to this machine** at the
+reader's launched-documents level (ADR 5302), and **it fetches Annex O.4's import named by a URL** at
+the submissions level, answered as `Command::Respond` (ADR 5303).
 **It is off by default** because the rest of what
 the window does is not on it yet; each stays in process, by name, in this order (ADR 5006 has the
 messages each already has on the wire):
 
-1. §7.11.4's files panel (`Command::Extract` and `Event::Extracted` with it); a launched file that is not a PDF
-   handed to this machine's handler at the launched-documents level, and Annex O.4's import named
-   by a URL fetched at the submissions level.
+1. What the files panel still owes: §12.3.5's collection presented when the document opens — the
+   window asks for panels only when they are shown (ADR 5189), so a Table 158 `/View N` applies when
+   the panel is shown and Table 29's `/PageMode` waits for a presentation at opening — and §O.2.1's
+   `ef` opening an embedded PDF in a tab of its own, where tabs open by path (ADR 5301).
 2. Media, scripts, the archival conversion and a copy encrypted afresh, which `quorra-confined`
    serves and this window names.
 

@@ -23,6 +23,11 @@
 //! structure, its reports, its readback, and each shown page's label and place — what
 //! `viewer_accessibility::Reading::of` asks the in-process viewer — after a page turn, a resize or
 //! a command that can change the tree, never in front of page one.
+//!
+//! **§7.11.4's files cross without their streams** (ADR 5301): the list, the external files and
+//! §12.3.5's collection come with the panels' answers, each file as [`Listed`] — the worker's
+//! `viewer_confined::Attachment`, which `viewer_host::panel::ListedFile` reads as it reads the
+//! in-process viewer's — and §12.3.6's preview of a file only in the exchange after its row asked.
 
 use std::borrow::Cow;
 
@@ -34,6 +39,7 @@ use viewer_core::{
     Selected,
 };
 use viewer_host::answering::Answering;
+use viewer_host::panel::{ListedFile, PanelRow};
 
 use super::courier::Batch;
 
@@ -67,7 +73,60 @@ pub(crate) struct Heard {
     reading: Option<Box<ReadingAnswers>>,
     /// §12.3.4's rows the batch asked about, a page at a time (ADR 5294).
     miniatures: Vec<Miniature>,
+    /// §12.3.6's preview of each file whose row the batch asked about, by `/EmbeddedFiles` key,
+    /// and `None` where the file states none (ADR 5301).
+    previews: Vec<(String, Option<pdf_model::thumbnail::Thumbnail>)>,
 }
+
+/// One of §7.11.4's files as the worker listed it, which the files panel's rows read
+/// (ADR 5301).
+///
+/// A type of this crate's around `viewer_confined::Attachment` because the trait the rows read is
+/// `viewer-host`'s and the type is `viewer-confined`'s, and the worker's crate links no host
+/// crate (ADR 1871): the one crate that names both is a window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Listed(pub(crate) viewer_confined::Attachment);
+
+impl ListedFile for Listed {
+    fn key(&self) -> &str {
+        &self.0.name
+    }
+
+    fn file_name(&self) -> Option<&str> {
+        self.0.file_name.as_deref()
+    }
+
+    fn description(&self) -> Option<&str> {
+        self.0.description.as_deref()
+    }
+
+    fn media_type(&self) -> Option<&str> {
+        self.0.media_type.as_deref()
+    }
+
+    fn size(&self) -> Option<i64> {
+        self.0.size
+    }
+
+    fn created(&self) -> Option<&String> {
+        self.0.created.as_ref()
+    }
+
+    fn modified(&self) -> Option<&String> {
+        self.0.modified.as_ref()
+    }
+
+    fn compressed_size(&self) -> i64 {
+        self.0.compressed_size
+    }
+}
+
+/// §12.3.5's collection as it crossed: Table 153, the file it opens on and its `/Sort` applied.
+type Arranged = (
+    Box<pdf_model::collection::Collection>,
+    pdf_model::collection::Initial,
+    Vec<String>,
+);
 
 /// One page's [`Query::PageLabel`] and [`Query::Thumbnail`], asked because the panel's list is
 /// about to draw its row (ADR 5294).
@@ -151,10 +210,16 @@ pub(crate) struct Panels {
     articles: Vec<pdf_model::article::Thread>,
     information: pdf_model::metadata::Information,
     metadata: Option<Result<pdf_model::xmp::Xmp, pdf_model::xmp::XmpError>>,
+    /// §7.11.4's embedded files, without their streams.
+    files: Vec<Listed>,
+    /// §14.13.2's associated files outside the document.
+    external: Vec<pdf_model::attachment::ExternalAssociatedFile>,
+    /// §12.3.5's collection, where the document states one.
+    collection: Option<Arranged>,
 }
 
 impl Panels {
-    /// Asks the four questions.
+    /// Asks the four questions, and the files panel's three.
     ///
     /// **Not every exchange**: a panel is chrome a person opens, and these answers change only
     /// when the document does or a layer is turned — so they are asked when the panel is shown
@@ -180,12 +245,31 @@ impl Panels {
             } => (*information, metadata),
             _ => (pdf_model::metadata::Information::default(), None),
         };
+        let files = match confined.query(Query::Attachments)? {
+            Reply::Attachments(files) => files.into_iter().map(Listed).collect(),
+            _ => Vec::new(),
+        };
+        let external = match confined.query(Query::ExternalFiles)? {
+            Reply::ExternalFiles(external) => external,
+            _ => Vec::new(),
+        };
+        let collection = match confined.query(Query::Collection)? {
+            Reply::Collection {
+                collection,
+                initial,
+                order,
+            } => Some((collection, initial, order)),
+            _ => None,
+        };
         Ok(Self {
             outline,
             layers,
             articles,
             information,
             metadata,
+            files,
+            external,
+            collection,
         })
     }
 }
@@ -311,6 +395,18 @@ impl Heard {
                 })
             })
             .collect::<Result<_, ConfinedError>>()?;
+        // A file at a time, and only the files whose rows asked, as the miniatures are.
+        let previews = batch
+            .previews
+            .iter()
+            .map(|name| {
+                let preview = match confined.query(Query::AttachmentPreview(name))? {
+                    Reply::Thumbnail(thumbnail) => Some(thumbnail),
+                    _ => None,
+                };
+                Ok((name.clone(), preview))
+            })
+            .collect::<Result<_, ConfinedError>>()?;
         Ok(Self {
             selected,
             found,
@@ -323,6 +419,7 @@ impl Heard {
             panels,
             reading,
             miniatures,
+            previews,
         })
     }
 
@@ -346,6 +443,38 @@ impl Heard {
     /// Whether this exchange carried the panels' answers.
     pub(crate) const fn has_panels(&self) -> bool {
         self.panels.is_some()
+    }
+
+    /// The files panel's rows, by `viewer_host::panel::files_panel` as the in-process window
+    /// builds them, where this exchange carried the panels' answers.
+    pub(crate) fn file_rows(&self) -> Option<Vec<PanelRow>> {
+        let panels = self.panels.as_ref()?;
+        let arranged = panels
+            .collection
+            .as_ref()
+            .map(|(collection, initial, order)| (&**collection, initial, order.as_slice()));
+        Some(viewer_host::panel::files_panel(
+            &panels.files,
+            &panels.external,
+            arranged,
+        ))
+    }
+
+    /// §12.3.5's collection, where this exchange carried the panels' answers and the document
+    /// states one.
+    pub(crate) fn collection(&self) -> Option<&pdf_model::collection::Collection> {
+        let (collection, _, _) = self.panels.as_ref()?.collection.as_ref()?;
+        Some(collection)
+    }
+
+    /// §12.3.6's previews this exchange answered, by key.
+    pub(crate) fn previews(&self) -> impl Iterator<Item = (&str, Option<&pdf_render::Image>)> {
+        self.previews.iter().map(|(name, preview)| {
+            (
+                name.as_str(),
+                preview.as_ref().map(|thumbnail| &thumbnail.image),
+            )
+        })
     }
 
     /// What the worker answered about the point the last batch carried, where it carried one.
@@ -538,6 +667,7 @@ mod tests {
             panels: None,
             reading: None,
             miniatures: Vec::new(),
+            previews: Vec::new(),
         };
         let Answer::Selected(selected) = heard.query(Query::Selection) else {
             panic!("a held selection is answered");

@@ -330,6 +330,9 @@ fn every_panel_answer_round_trips() {
             modified: Some("D:20240202120000Z".to_owned()),
             checksum: Some(vec![0u8; 16]),
             relationship: Relationship::Other("Annex".to_owned()),
+            // Table 155's `CompressedSize` of a stream whose dictionary states no `/Length`: the
+            // five bytes it holds, measured where the stream is.
+            compressed_size: 5,
         }],
         "an attachment changed on the way through"
     );

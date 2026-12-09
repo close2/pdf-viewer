@@ -230,7 +230,7 @@ pub use keys::{
 pub use loading::{Ahead, Loading};
 pub use measuring::Measuring;
 pub use panel::{
-    Held, ItemStyle, KEPT_MINIATURES, Miniatures, PageEntry, PanelRow, RowAction, Tab,
+    Held, ItemStyle, KEPT_MINIATURES, ListedFile, Miniatures, PageEntry, PanelRow, RowAction, Tab,
     article_rows, attachment_rows, collection_rows, external_rows, file_rows, layer_rows,
     outline_rows, page_entry, property_rows, stamp,
 };

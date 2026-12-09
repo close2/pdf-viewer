@@ -853,6 +853,10 @@ pub struct Attachment {
     pub checksum: Option<Vec<u8>>,
     /// Table 43's `/AFRelationship`, §14.13's own subject.
     pub relationship: pdf_model::attachment::Relationship,
+    /// Table 155's `CompressedSize`, measured by the worker from the stream that stays behind
+    /// ([`pdf_model::attachment::compressed_size`]): the one fact about the stream a collection's
+    /// column shows, and a number rather than the bytes (ADR 5301).
+    pub compressed_size: i64,
 }
 
 impl Attachment {

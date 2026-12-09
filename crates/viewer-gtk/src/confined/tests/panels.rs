@@ -211,3 +211,135 @@ fn a_page_s_row_through_the_worker_is_the_in_process_row() {
     });
     let _ = std::fs::remove_file(&path);
 }
+
+/// One page, and a §12.3.5 collection of two §7.11.4 files laid out by §12.3.6's `Linear`
+/// navigator, opening on the text file (`/D`), with Table 155's `CompressedSize` as a column — the
+/// row `Linear` previews shows the schema's fields: `extracted`, five bytes of text whose
+/// Table 45 `/CheckSum` is sixteen zero bytes, which is not their MD5; and `inner.pdf`, the
+/// thumbnailed document above, whose first page's `/Thumb` is §12.3.6's preview of it.
+fn a_collection(extracted: &str) -> Vec<u8> {
+    let inner = String::from_utf8(a_thumbnailed_document()).expect("the inner document is text");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(inner.pdf) 6 0 R \
+         (notes) 4 0 R] >> >> /Collection << /Type /Collection /D (notes) /View /C /Navigator << \
+         /Layout /Linear >> /Schema << /packed << /Subtype /CompressedSize /N (Packed) >> >> >> >>"
+            .to_owned(),
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>".to_owned(),
+        format!("<< /Type /Filespec /F ({extracted}) /UF ({extracted}) /EF << /F 5 0 R >> >>"),
+        "<< /Type /EmbeddedFile /Subtype /text#2Fplain /Params << /Size 5 /CheckSum \
+         <00000000000000000000000000000000> >> /Length 5 >>\nstream\nhello\nendstream"
+            .to_owned(),
+        "<< /Type /Filespec /F (inner.pdf) /UF (inner.pdf) /EF << /F 7 0 R >> >>".to_owned(),
+        format!(
+            "<< /Type /EmbeddedFile /Subtype /application#2Fpdf /Length {} >>\nstream\n{inner}\
+             \nendstream",
+            inner.len()
+        ),
+    ];
+    a_document(&objects, None)
+}
+
+/// **§7.11.4's files through the worker are the in-process files** (ADR 5301): the panel's rows,
+/// read from the worker's stream-less list by `viewer_host::panel::files_panel`, equal the rows
+/// read from the in-process viewer — Table 155's `CompressedSize` column included, which is the one
+/// fact about a stream that crosses — and are shown as a tree; `inner.pdf`'s preview
+/// is asked when its row is bound and is the in-process preview; and a press on the text file's
+/// row brings its bytes back and writes them beside the document as the in-process window would.
+#[gtk4::test]
+fn the_files_panel_through_the_worker_is_the_in_process_panel() {
+    let extracted = format!("viewer-gtk-confined-{}-extracted.txt", std::process::id());
+    let path = written("files", &a_collection(&extracted));
+    let (window, viewer) = both_sides(&path);
+    let _ = window
+        .borrow_mut()
+        .pressed(gtk4::gdk::Key::o, gtk4::gdk::ModifierType::empty());
+    // The panel the window built rather than the answers it was built from: an exchange a row's
+    // preview asks for can replace those within the same look, before a turn sees them.
+    turn_until(&window, "built the files panel", |window| {
+        window.side.files.is_some()
+    });
+
+    let files = match viewer.query(Query::Attachments) {
+        Answer::Attachments(files) => files,
+        _ => Vec::new(),
+    };
+    let external = match viewer.query(Query::ExternalFiles) {
+        Answer::ExternalFiles(external) => external,
+        _ => Vec::new(),
+    };
+    let Answer::Collection {
+        collection,
+        initial,
+        order,
+    } = viewer.query(Query::Collection)
+    else {
+        panic!("the document states a collection");
+    };
+    let in_process = panel::files_panel(
+        &files,
+        &external,
+        Some((&collection, &initial, order.as_slice())),
+    );
+    assert!(
+        in_process
+            .iter()
+            .any(|row| row.cells.iter().any(|cell| cell.value == "5")),
+        "the text file's row shows its five packed bytes, so the column is exercised: \
+         {in_process:?}"
+    );
+    assert!(
+        window
+            .borrow()
+            .side
+            .files
+            .as_ref()
+            .is_some_and(|(rows, scattered)| *rows == in_process && !*scattered),
+        "the panel shows those rows, as a tree: `Linear` is not §12.3.6's FreeForm scatter"
+    );
+
+    // §12.3.6's preview: asked as GTK asks when it binds the row, which it may already have done.
+    let preview = window.borrow().preview_sink();
+    let _ = preview("inner.pdf");
+    turn_until(&window, "held the worker's preview", |window| {
+        window.side.previews.borrow().get("inner.pdf").is_some()
+    });
+    let in_process = panel::attachment_preview(&viewer, "inner.pdf").map(|image| {
+        samples_of(&crate::page::thumbnail(&image).expect("the in-process preview converts"))
+    });
+    assert!(
+        in_process.is_some(),
+        "inner.pdf's first page states a /Thumb"
+    );
+    assert_eq!(
+        preview("inner.pdf").as_ref().map(samples_of),
+        in_process,
+        "inner.pdf's preview"
+    );
+
+    // §7.11.4's bytes, by the action of the row the panel shows: the exchange that brought the
+    // preview carried no panels' answers, and the panel was built again from the rows it held.
+    let row = window
+        .borrow()
+        .side
+        .files
+        .as_ref()
+        .and_then(|(rows, _)| rows.iter().find(|row| row.label == extracted).cloned())
+        .expect("the text file is a row");
+    let press = window.borrow().row_sink();
+    press(&row.action);
+    let target = std::env::temp_dir().join(&extracted);
+    turn_until(&window, "wrote the extracted file", |window| {
+        window
+            .said
+            .as_deref()
+            .is_some_and(|said| said.starts_with("wrote 5 bytes to "))
+    });
+    let written_bytes = std::fs::read(&target).expect("the file was written beside the document");
+    let _ = std::fs::remove_file(&target);
+    assert_eq!(
+        written_bytes, b"hello",
+        "the extracted bytes are the stream's"
+    );
+    let _ = std::fs::remove_file(&path);
+}

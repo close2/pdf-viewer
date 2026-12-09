@@ -54,12 +54,17 @@
 //! update's bytes, the language question is the in-process window's, and
 //! [`viewer_host::saving::saved`] writes the file beside the document.
 //!
-//! What the in-process window does beyond that — printing, the miniatures and the files panel,
-//! media, scripts and the archival conversion — is **not** served here yet, and
-//! each is said by name on standard error when the worker's viewer asks for it rather than
-//! dropped; `doc/todo/15` lists each in order (ADR 5006). That is why the switch is off by
-//! default: a default window that could no longer print would be a regression wearing a security
-//! fix.
+//! **The files panel is the in-process window's** ([`files`], ADR 5301): §7.11.4's embedded files and
+//! §12.3.5's collection are listed by [`viewer_host::panel::files_panel`] from the worker's answer,
+//! and an extracted file is written by this side. A launched file that is not a PDF is handed to this
+//! machine at the reader's level (ADR 5302), and Annex O.4's import named by a URL is fetched here
+//! (ADR 5303).
+//!
+//! What the in-process window does beyond that — media, scripts and the archival conversion —
+//! is **not** served here yet, and each is said by name on standard error when the worker's viewer
+//! asks for it rather than dropped; `doc/todo/15` lists each in order (ADR 5006). That is why the
+//! switch is off by default: a default window that could no longer play a document's media would be
+//! a regression wearing a security fix.
 //!
 //! # What the boundary costs the launch
 //!
@@ -269,6 +274,12 @@ pub struct Confining {
     pub remote_documents: viewer_host::RemoteDocuments,
     /// The level §12.7.6.4's import of a file beside the document is at (ADR 3991, ADR 5190).
     pub import_data: viewer_host::ImportedData,
+    /// The level §12.6.4.6's launched file that is not a PDF is handed to this machine's own
+    /// handler at, as `--launched-documents=` set it: the in-process window's (ADR 5302).
+    pub launched_documents: viewer_host::LaunchedDocuments,
+    /// The level a request to a server is sent at, which Annex O.4's import named by a URL is
+    /// fetched under, as `--submissions=` set it: the in-process window's (ADR 5303).
+    pub submissions: viewer_host::Submissions,
     /// The level a print job that would leave out a mark is held at, as `--print-losses=` set
     /// it: the in-process window's (ADR 4797, ADR 5261).
     pub print_losses: viewer_host::printing::PrintLosses,
@@ -295,6 +306,9 @@ pub struct ConfinedWindow {
     column: gtk4::Box,
     /// The panels beside the page (ADR 5189).
     side: panels::Side,
+    /// The imports named by a URL this window fetches, each on a thread of its own, made at the
+    /// first (ADR 5303).
+    fetches: Option<viewer_host::submit::Submitter>,
     /// The area the pages are over, which takes the pointer and shows its cursor.
     area: gtk4::DrawingArea,
     /// The pages, placed at their origins.
@@ -476,7 +490,7 @@ impl ConfinedWindow {
         let placing = Rc::clone(&positions);
         overlay.connect_get_child_position(move |_, child| filling::position_of(&placing, child));
         let find = crate::host::find_bar();
-        let side = panels::Side::new();
+        let mut side = panels::Side::new();
         let beside = side.beside(&overlay);
         let column = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         column.append(&find.0);
@@ -525,6 +539,7 @@ impl ConfinedWindow {
                 viewport: None,
                 at: None,
                 unserved: BTreeSet::new(),
+                fetches: None,
                 heard: Heard::default(),
                 asking: viewer_host::password::Asking::new(),
                 kept: viewer_host::password::Kept::new(),
@@ -793,6 +808,7 @@ impl ConfinedWindow {
             printing: None,
             // The rows still wanted are asked with the batch after the opening, which has a page.
             miniatures: Vec::new(),
+            previews: Vec::new(),
         };
         if let Err(problem) = courier::start(canceller.clone(), opening, asked, tell, wake) {
             self.stop(format!(
@@ -889,6 +905,7 @@ impl ConfinedWindow {
             reading: std::mem::take(&mut self.speaking.wanted),
             printing: self.print.as_mut().and_then(|job| job.asking.take()),
             miniatures: self.side.wanted_pages.iter().copied().collect(),
+            previews: self.side.wanted_previews.borrow().iter().cloned().collect(),
         };
         if worker.asks.send(batch).is_err() {
             // The courier has ended; what it said on the way out is in `told`, and `look` takes it.
@@ -1116,6 +1133,14 @@ impl ConfinedWindow {
         self.said = Some(said);
     }
 
+    /// Says a [`viewer_host::Said`] that may carry a reader's warning (ADR 4062). This window's
+    /// every sentence goes to standard error, which no document's `/HideWindowUI` hides, so a
+    /// warning is said as any other sentence is; the one name keeps a warning's carrier from
+    /// reaching `say` by an arm a later window could hide.
+    fn tell(&mut self, said: &viewer_host::Said) {
+        self.say(said.words());
+    }
+
     /// **The reader's abort** (ADR 0729): the worker is killed and the drawing thread's interrupt
     /// raised, and neither is waited for. A worker the reader ended is never started again.
     pub(crate) fn abort(&mut self) {
@@ -1177,6 +1202,7 @@ impl ConfinedWindow {
     /// Looks at what the courier told and what the drawing thread finished, and puts the result
     /// on the screen.
     fn look(&mut self) {
+        self.take_the_fetches();
         loop {
             let Some(told) = self
                 .worker
@@ -1228,6 +1254,7 @@ impl ConfinedWindow {
         self.place_popups();
         self.build_panels();
         self.hold_the_miniatures();
+        self.hold_the_previews();
         for event in events {
             self.event(event);
         }
@@ -1328,6 +1355,16 @@ impl ConfinedWindow {
             Event::Dirty { dirty, .. } => self.dirty = dirty,
             Event::Saved { bytes, .. } => self.saved(&bytes),
             Event::ListOpens { field, .. } => self.open_list(field),
+            Event::Extracted {
+                asked, name, bytes, ..
+            } => self.extracted(asked, &name, &bytes),
+            // The list a shown panel was built from has moved: asked again, as the in-process
+            // window builds its files tab again; a hidden panel asks when it is shown.
+            Event::AttachmentsChanged { .. } => {
+                if self.side.notebook.is_visible() {
+                    self.want_panels();
+                }
+            }
             Event::Printing {
                 pages,
                 fidelity,
@@ -1740,7 +1777,6 @@ fn unserved(event: &Event) -> &'static str {
         Event::FreshCopyOffered { .. } | Event::FreshCopy { .. } => {
             "a copy encrypted afresh (§7.6)"
         }
-        Event::Extracted { .. } => "an attachment extracted",
         Event::Media { .. } | Event::OperateMedia { .. } | Event::Poster { .. } => {
             "a media clip (clause 13)"
         }
@@ -1751,7 +1787,6 @@ fn unserved(event: &Event) -> &'static str {
         | Event::Console { .. } => "a script's question",
         Event::Beep { .. } => "a script's beep",
         Event::Archiving { .. } => "an archival conversion",
-        Event::AttachmentsChanged { .. } => "the attachments panel",
         Event::Opened { .. }
         | Event::OpenFailed { .. }
         | Event::PasswordRequired { .. }
@@ -1760,6 +1795,8 @@ fn unserved(event: &Event) -> &'static str {
         | Event::Dirty { .. }
         | Event::Saved { .. }
         | Event::ListOpens { .. }
+        | Event::AttachmentsChanged { .. }
+        | Event::Extracted { .. }
         | Event::Printing { .. }
         | Event::Refused { .. }
         | Event::Warned { .. }

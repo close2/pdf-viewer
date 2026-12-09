@@ -377,13 +377,14 @@ pub(super) fn encode_attachments(writer: &mut Writer, attachments: &[FileAttachm
             modified,
             checksum,
             relationship,
-            // The three fields this encoding does not carry, named so that the pattern stays
+            stream,
+            // The two fields this encoding does not carry, named so that the pattern stays
             // exhaustive: a field added to `Attachment` still fails to compile here. The stream
-            // is the payload, which crosses one file at a time by `Command::Extract`; Table 43's
+            // is the payload, which crosses one file at a time by `Command::Extract`, and only its
+            // Table 155 `CompressedSize` crosses with the list; Table 43's
             // `/Thumb` is a second stream and would cross the same way for the same reason; and
             // `/EP` is read by nothing on this side of the pipe, because §7.6.7's answer for a
             // handler this program does not have is to name it where a person is looking.
-            stream: _,
             thumbnail: _,
             payload: _,
         } = attachment;
@@ -397,6 +398,7 @@ pub(super) fn encode_attachments(writer: &mut Writer, attachments: &[FileAttachm
             .option_str(modified.as_deref())
             .option_bytes(checksum.as_deref());
         encode_relationship(writer, relationship);
+        writer.i64(pdf_model::attachment::compressed_size(stream));
     }
 }
 
@@ -415,6 +417,7 @@ pub(super) fn decode_attachments(
             modified: reader.option_string("an attachment's modification date")?,
             checksum: reader.option_bytes("an attachment's checksum")?,
             relationship: decode_relationship(reader)?,
+            compressed_size: reader.i64("an attachment's compressed size")?,
         })
     })
 }

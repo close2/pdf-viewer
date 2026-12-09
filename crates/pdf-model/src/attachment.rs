@@ -237,6 +237,26 @@ pub fn checksum_matches(stated: Option<&[u8]>, bytes: &[u8]) -> Option<bool> {
     Some(stated == digest.as_slice())
 }
 
+/// ISO 32000-2 §12.3.5, Table 155's `CompressedSize` of an embedded file stream: "the length of
+/// the embedded file stream, as identified by the Length entry in the embedded file stream
+/// dictionary".
+///
+/// The direct `/Length` where the stream dictionary states one; otherwise — an indirect
+/// `/Length`, already resolved when the stream was read — the length of the bytes the stream
+/// holds, which is what that `/Length` delimited.
+///
+/// Here rather than in the panel that shows it, because two processes ask: a window that holds the
+/// stream, and a confined worker that answers for a window that never sees it (ADR 5301).
+#[must_use]
+pub fn compressed_size(stream: &Stream) -> i64 {
+    match stream.dict.get("Length") {
+        Some(Object::Integer(length)) => *length,
+        // not a repair: §7.3.8.2, an indirect `/Length` was resolved when the stream was read and
+        // these are the bytes it delimited; a length past `i64::MAX` is one no memory holds.
+        _ => i64::try_from(stream.data.len()).unwrap_or(i64::MAX),
+    }
+}
+
 /// Table 43's `/AFRelationship`: what an associated file is *to* the object that names it.
 ///
 /// The clause is careful about what this is for, and it is not processing: "\[t]he value of

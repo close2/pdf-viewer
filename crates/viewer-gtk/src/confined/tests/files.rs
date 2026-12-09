@@ -138,3 +138,124 @@ fn a_remote_go_to_refused_is_said_and_opens_nothing() {
     let _ = std::fs::remove_file(&from);
     let _ = std::fs::remove_file(&target);
 }
+
+/// One page of 300 by 200 points whose §12.5.6.5 link over [20 20 120 50] is §12.6.4.6's launch
+/// action naming `name`.
+fn a_launch_of(name: &str) -> Vec<u8> {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R] >>".to_owned(),
+        format!(
+            "<< /Type /Annot /Subtype /Link /Rect [20 20 120 50] /Border [0 0 0] /A << /S /Launch \
+             /F ({name}) >> >>"
+        ),
+    ];
+    a_document(&objects, None)
+}
+
+/// Clicks a launch of a file holding `bytes` in a window at the remote-documents level `open` and
+/// the launched-documents level `level`, and returns what the in-process decision says of it.
+fn launch(stem: &str, bytes: &[u8], level: viewer_host::LaunchedDocuments) -> String {
+    let target = written(&format!("{stem}-target"), bytes);
+    let name = target
+        .file_name()
+        .expect("a written file has a name")
+        .to_string_lossy()
+        .into_owned();
+    let from = written(stem, &a_launch_of(&name));
+    let (window, mut viewer) = both_sides(&from);
+    window.borrow().window.close();
+    let window = a_window_confined(
+        &from,
+        None,
+        crate::confined::Confining {
+            remote_documents: viewer_host::RemoteDocuments::Open,
+            launched_documents: level,
+            ..nothing_restricted()
+        },
+    );
+    turn_until(&window, "showed page one", |window| {
+        window.viewport.is_some() && window.at.is_some()
+    });
+    assert_eq!(
+        click_the_link(&window, &mut viewer),
+        [(Purpose::LaunchDocument, name.clone())],
+        "the in-process viewer asks for the file the launch names"
+    );
+    let Some(viewer_host::Launched::Program(said) | viewer_host::Launched::Refuse(said)) =
+        viewer_host::policy::launched(&target, &name, bytes, level)
+    else {
+        panic!("the file is one the level does not hand over");
+    };
+    let said = of_the_worker(said);
+    turn_until(&window, "said what became of the launched file", |window| {
+        window.said.as_deref() == Some(said.as_str())
+    });
+    {
+        let window = window.borrow();
+        assert_eq!(
+            window.path, from,
+            "a launched file that is not a PDF replaces nothing"
+        );
+        assert!(window.replacing.is_none(), "nor is it waited for");
+    }
+    let _ = std::fs::remove_file(&from);
+    let _ = std::fs::remove_file(&target);
+    said
+}
+
+/// **A launched document is decided at the reader's launched-documents level on this side**
+/// (ADR 5302): at `refuse`, the in-process window's refusal is said and nothing is handed over.
+#[gtk4::test]
+fn a_launched_document_refused_is_said_on_this_side() {
+    let said = launch(
+        "launch-refuse",
+        b"plain text, which is a document and not a program\n",
+        viewer_host::LaunchedDocuments::Refuse,
+    );
+    assert!(!said.is_empty(), "the refusal says something");
+}
+
+/// **A launched program is started at no level** (ADR 5302): at `open`, the level that hands a
+/// document over, a file that says it is a program is refused by name.
+#[gtk4::test]
+fn a_launched_program_is_never_handed_over() {
+    let said = launch(
+        "launch-program",
+        b"#!/bin/sh\necho launched\n",
+        viewer_host::LaunchedDocuments::Open,
+    );
+    assert!(!said.is_empty(), "the refusal says something");
+}
+
+/// **Annex O.4's import named by a URL is decided at the reader's submissions level on this side**
+/// (ADR 5303): the fragment's `fdf` names a server, the worker's viewer asks for it, and at
+/// `refuse` the in-process window's sentence is said and nothing is fetched.
+#[gtk4::test]
+fn an_import_named_by_a_url_refused_is_said_and_fetches_nothing() {
+    let url = "https://example.invalid/answers.fdf";
+    let path = written("fetch-refuse", &three_pages());
+    let window = a_window_confined(
+        &path,
+        None,
+        crate::confined::Confining {
+            fragment: Some(format!("fdf={url}")),
+            ..nothing_restricted()
+        },
+    );
+    let viewer_host::Sending::Refuse(why) =
+        viewer_host::may_fetch_import(url, viewer_host::Submissions::Refuse)
+    else {
+        panic!("the refuse level refuses");
+    };
+    let said = of_the_worker(viewer_host::fetch_note(url, Some(&why)));
+    turn_until(&window, "said the refusal", |window| {
+        window.said.as_deref() == Some(said.as_str())
+    });
+    assert!(
+        window.borrow().fetches.is_none(),
+        "no fetch was started, so no thread was made for one"
+    );
+    let _ = std::fs::remove_file(&path);
+}

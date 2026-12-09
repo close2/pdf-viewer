@@ -59,19 +59,8 @@ impl Host {
     }
 
     /// §7.11.4's embedded files, arranged as §12.3.5 says to where the document states a
-    /// collection.
-    ///
-    /// > If this dictionary is present in a PDF document, the interactive PDF processor shall
-    /// > present the document as a portable collection.
-    ///
-    /// The collection is asked for *first* because it decides how this same list is shown: a
-    /// document stating one gets §12.3.5.2's folder tree and Table 155's columns, and every other
-    /// document gets the `/EmbeddedFiles` tree's own order. Both mappings are
-    /// `viewer_host::panel`'s, so this window and `viewer-qt` present a collection identically.
-    ///
-    /// §14.13.2's associated files outside the document follow either arrangement, as rows with
-    /// no save action (`viewer_host::panel::external_rows`, ADR 2799): a collection arranges the
-    /// files the document holds, and these it does not.
+    /// collection, by `viewer_host::panel::files_panel`, which the confined window's panel reads
+    /// from its worker's answers (ADR 5301).
     fn file_rows(&self) -> Vec<panel::PanelRow> {
         let files = match self.state.viewer.query(Query::Attachments) {
             Answer::Attachments(files) => files,
@@ -81,17 +70,18 @@ impl Host {
             Answer::ExternalFiles(external) => external,
             _ => Vec::new(),
         };
-        if let Answer::Collection {
-            collection,
-            initial,
-            order,
-        } = self.state.viewer.query(Query::Collection)
-        {
-            let mut rows = panel::collection_rows(&collection, &initial, &order, &files);
-            rows.extend(panel::external_rows(&external));
-            return rows;
+        match self.state.viewer.query(Query::Collection) {
+            Answer::Collection {
+                collection,
+                initial,
+                order,
+            } => panel::files_panel(
+                &files,
+                &external,
+                Some((&collection, &initial, order.as_slice())),
+            ),
+            _ => panel::files_panel(&files, &external, None),
         }
-        panel::file_rows(&files, &external)
     }
 
     /// Builds every panel from its own answer.

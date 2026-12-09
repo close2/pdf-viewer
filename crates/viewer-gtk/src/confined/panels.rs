@@ -8,8 +8,16 @@
 //! press on a row is the same command, sent to the worker. **A page's row is asked for when GTK
 //! binds it**, as the in-process window decodes it then: the row answers
 //! [`crate::pages::Answer::Busy`], its page goes out with the next exchange, and the list's own
-//! retry draws it from what came back. §7.11.4's files are the panel this window does not yet
-//! show — a list whose bytes cross only when one is extracted — and `doc/todo/15` names it.
+//! retry draws it from what came back.
+//!
+//! **§7.11.4's files are listed without their bytes** (ADR 5301): the list, §14.13.2's external
+//! files and §12.3.5's collection come with the panels' answers and are arranged by
+//! `viewer_host::panel::files_panel`, the in-process window's; a press on a file sends
+//! `Command::Extract`, and the bytes cross once, in `Event::Extracted`, to be written by
+//! `viewer_host::saving::extracted` as the in-process window writes them. §12.3.6's preview of a
+//! file is asked when GTK binds its row and the panel is built again from the rows it showed once
+//! the exchange brings it, so a collection's pictures cost one exchange and decode only the rows on
+//! the screen.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -19,6 +27,7 @@ use gtk4::gdk;
 use gtk4::prelude::*;
 use viewer_core::{Command, PageTarget};
 use viewer_host::panel::{self, RowAction, Tab};
+use viewer_host::panel::{PanelRow, Previews};
 use viewer_host::{Held, Miniatures};
 
 use super::ConfinedWindow;
@@ -29,6 +38,7 @@ pub(super) const SHOWN: &[Tab] = &[
     Tab::Contents,
     Tab::Pages,
     Tab::Layers,
+    Tab::Files,
     Tab::Articles,
     Tab::Document,
 ];
@@ -53,6 +63,17 @@ pub(super) struct Side {
     /// The pages whose rows asked and have not been answered, which every batch asks about until
     /// one is.
     pub(super) wanted_pages: BTreeSet<usize>,
+    /// §12.3.6's previews the worker has answered, by key, beside the window for
+    /// [`Self::miniatures`]' reason; a file that states none is held as none (ADR 5301).
+    pub(super) previews: Rc<RefCell<Previews<gdk::MemoryTexture>>>,
+    /// The keys whose rows asked for a preview and have not been answered, beside the window so a
+    /// row GTK binds while the window is borrowed still records its ask.
+    pub(super) wanted_previews: Rc<RefCell<BTreeSet<String>>>,
+    /// The files panel's rows as last built, and whether they were §12.3.6's `FreeForm` scatter,
+    /// which the panel is built again from when previews arrive.
+    pub(super) files: Option<(Vec<PanelRow>, bool)>,
+    /// The page area beside the notebook, which Table 158's `/Direction` `N` takes out.
+    pub(super) page: Option<gtk4::Widget>,
 }
 
 impl Side {
@@ -67,11 +88,16 @@ impl Side {
             wanted: false,
             miniatures: Rc::default(),
             wanted_pages: BTreeSet::new(),
+            previews: Rc::default(),
+            wanted_previews: Rc::default(),
+            files: None,
+            page: None,
         }
     }
 
     /// The notebook beside `page`, in a box that takes the page's place.
-    pub(super) fn beside(&self, page: &impl IsA<gtk4::Widget>) -> gtk4::Box {
+    pub(super) fn beside(&mut self, page: &impl IsA<gtk4::Widget>) -> gtk4::Box {
+        self.page = Some(page.clone().upcast());
         let beside = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         beside.append(&self.notebook);
         beside.append(page);
@@ -91,7 +117,7 @@ impl ConfinedWindow {
     }
 
     /// Asks for the panels' answers with the next exchange.
-    fn want_panels(&mut self) {
+    pub(super) fn want_panels(&mut self) {
         self.side.wanted = true;
         self.reask = true;
         self.send_held();
@@ -105,12 +131,14 @@ impl ConfinedWindow {
             return;
         }
         let act = self.row_sink();
-        // The four panels of rows have no pictures; only §7.11.4's files have, and those are not
-        // shown yet.
+        // Only §7.11.4's files have pictures; the four panels of rows ask for none.
         let pictures: crate::tree::Previews = Rc::new(|_| None);
         let count = self.at.as_ref().map_or(0, |(_, _, of)| *of);
         self.side.miniatures.borrow_mut().clear();
         self.side.wanted_pages.clear();
+        self.side.previews.borrow_mut().clear();
+        self.side.wanted_previews.borrow_mut().clear();
+        self.dedicate_to_the_collection();
         let (row, show) = (self.page_sink(), self.show_page_sink());
         for (tab, slot) in SHOWN.iter().zip(&self.side.slots) {
             while let Some(child) = slot.first_child() {
@@ -123,8 +151,113 @@ impl ConfinedWindow {
                 slot.append(&pages::page_list(count, &row, &show));
                 continue;
             }
+            if *tab == Tab::Files {
+                let scattered = self.heard.collection().is_some_and(|collection| {
+                    panel::presentation(collection) == panel::Mode::FreeForm
+                });
+                self.side.files = Some((self.heard.file_rows().unwrap_or_default(), scattered));
+                self.show_the_files();
+                continue;
+            }
             let rows = panel::rows(*tab, &self.heard).unwrap_or_default();
             slot.append(&crate::tree::tree(&rows, &act, &pictures));
+        }
+    }
+
+    /// Puts the files panel's rows in its slot: §12.3.6's `FreeForm` on a surface with places on
+    /// it, as the in-process window draws it (ADR 1251), and every other arrangement as a tree.
+    fn show_the_files(&self) {
+        let (Some((rows, scattered)), Some(slot)) = (
+            self.side.files.as_ref(),
+            SHOWN
+                .iter()
+                .position(|tab| *tab == Tab::Files)
+                .and_then(|at| self.side.slots.get(at)),
+        ) else {
+            return;
+        };
+        while let Some(child) = slot.first_child() {
+            slot.remove(&child);
+        }
+        let (act, pictures) = (self.row_sink(), self.preview_sink());
+        if *scattered {
+            slot.append(&crate::tree::scatter(rows, &act, &pictures));
+        } else {
+            slot.append(&crate::tree::tree(rows, &act, &pictures));
+        }
+    }
+
+    /// Table 158's `/Direction` `N`, obeyed as the in-process window obeys it: the page area
+    /// taken out and the files panel shown, and put back for a document that does not ask.
+    ///
+    /// §12.3.5.1, Table 158:
+    ///
+    /// > N indicates that the window is not split. The entire window region shall be dedicated to
+    /// > the file navigation view.
+    fn dedicate_to_the_collection(&self) {
+        let whole = self.heard.collection().is_some_and(panel::whole_window);
+        if let Some(page) = self.side.page.as_ref() {
+            page.set_visible(!whole);
+        }
+        self.side.notebook.set_hexpand(whole);
+        if whole {
+            let files = SHOWN.iter().position(|tab| *tab == Tab::Files);
+            self.side
+                .notebook
+                .set_current_page(files.and_then(|at| u32::try_from(at).ok()));
+        }
+    }
+
+    /// §12.3.6's preview of one file, where the worker has answered for it, and otherwise the
+    /// file's icon with its key asked about in the next exchange (ADR 5301).
+    ///
+    /// [`Self::page_sink`]'s shape, without its retry: a tree row has none, so the rows are built
+    /// again by [`Self::hold_the_previews`] once the answer is in.
+    pub(super) fn preview_sink(&self) -> crate::tree::Previews {
+        let me = self.me.clone();
+        let held = Rc::clone(&self.side.previews);
+        let wanted = Rc::clone(&self.side.wanted_previews);
+        Rc::new(move |name: &str| {
+            if let Some(picture) = held.borrow().get(name) {
+                return picture.clone();
+            }
+            if wanted.borrow_mut().insert(name.to_owned()) {
+                // From the idle queue, because GTK binds a row inside whatever laid the list out,
+                // which is a command holding the window.
+                let me = me.clone();
+                gtk4::glib::idle_add_local_once(move || {
+                    if let Some(this) = me.upgrade()
+                        && let Ok(mut this) = this.try_borrow_mut()
+                        && !this.side.wanted_previews.borrow().is_empty()
+                    {
+                        this.reask = true;
+                        this.send_held();
+                    }
+                });
+            }
+            None
+        })
+    }
+
+    /// Holds the previews this exchange answered and builds the files panel again from the rows
+    /// it showed, so a row asked once is drawn with its picture.
+    pub(super) fn hold_the_previews(&mut self) {
+        let mut answered = false;
+        for (name, image) in self.heard.previews() {
+            self.side.wanted_previews.borrow_mut().remove(name);
+            let _ = self.side.previews.borrow_mut().picture(name, || {
+                image.and_then(|image| {
+                    crate::page::thumbnail(image)
+                        .inspect_err(|error| {
+                            eprintln!("note: cannot show {name:?}'s preview: {error}");
+                        })
+                        .ok()
+                })
+            });
+            answered = true;
+        }
+        if answered {
+            self.show_the_files();
         }
     }
 
@@ -201,8 +334,9 @@ impl ConfinedWindow {
                     this.dispatch(Command::SetGroup { group, on });
                     this.want_panels();
                 }
-                // Only §7.11.4's files panel offers an extraction, and it is not shown here.
-                RowAction::Extract { .. } | RowAction::Inert => {}
+                // §7.11.4's bytes come back as `Event::Extracted`, which `extracted` writes.
+                RowAction::Extract { name } => this.dispatch(Command::Extract { name }),
+                RowAction::Inert => {}
             }
         })
     }

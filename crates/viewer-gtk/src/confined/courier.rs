@@ -58,6 +58,9 @@ pub(crate) struct Batch {
     /// The pages whose §12.3.4 row the panel's list asked for and has not been answered (ADR
     /// 5294).
     pub miniatures: Vec<usize>,
+    /// The `/EmbeddedFiles` keys whose §12.3.6 preview the files panel asked for and has not been
+    /// answered (ADR 5301).
+    pub previews: Vec<String>,
 }
 
 /// What the courier tells the window.

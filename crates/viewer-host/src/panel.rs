@@ -505,7 +505,7 @@ fn row_of_layer(layer: &Layer) -> PanelRow {
 /// query first and falls back to this one, because a collection is *these same files* arranged
 /// rather than a second population of them.
 #[must_use]
-pub fn attachment_rows(attachments: &[Attachment]) -> Vec<PanelRow> {
+pub fn attachment_rows<A: ListedFile>(attachments: &[A]) -> Vec<PanelRow> {
     attachments
         .iter()
         .map(|attachment| PanelRow {
@@ -520,13 +520,13 @@ pub fn attachment_rows(attachments: &[Attachment]) -> Vec<PanelRow> {
             // moves — *name string* being the term Issue #214 takes out of that clause.
             // `pdf_model::attachment` carries the same correction (ADR 0254).
             label: attachment
-                .file_name
-                .clone()
-                .unwrap_or_else(|| attachment.name.clone()),
+                .file_name()
+                .unwrap_or_else(|| attachment.key())
+                .to_owned(),
             detail: detail_of(attachment),
             expanded: false,
             action: RowAction::Extract {
-                name: attachment.name.clone(),
+                name: attachment.key().to_owned(),
             },
             note: false,
             emphasis: false,
@@ -555,10 +555,50 @@ pub fn attachment_rows(attachments: &[Attachment]) -> Vec<PanelRow> {
 /// said only where the document names no file of either form. ADR 2799.
 #[must_use]
 pub fn file_rows(attachments: &[Attachment], external: &[ExternalAssociatedFile]) -> Vec<PanelRow> {
+    listed_rows(attachments, external)
+}
+
+/// [`file_rows`] over any [`ListedFile`], which [`files_panel`] reads; the public function names
+/// the model's type so that a caller's empty slice needs no annotation.
+fn listed_rows<A: ListedFile>(
+    attachments: &[A],
+    external: &[ExternalAssociatedFile],
+) -> Vec<PanelRow> {
     if attachments.is_empty() && external.is_empty() {
         return vec![PanelRow::saying("This document embeds no files.")];
     }
     let mut rows = attachment_rows(attachments);
+    rows.extend(external_rows(external));
+    rows
+}
+
+/// §7.11.4's embedded files, arranged as §12.3.5 says to where the document states a collection,
+/// and §14.13.2's files outside the document after them: the whole of the files panel.
+///
+/// §12.3.5.1:
+///
+/// > If this dictionary is present in a PDF document, the interactive PDF processor shall
+/// > present the document as a portable collection.
+///
+/// `collection` is `viewer_core::Answer::Collection`'s three fields where the document states
+/// one, and decides how this same list is shown: a document stating one gets §12.3.5.2's folder
+/// tree and Table 155's columns, and every other document gets the `/EmbeddedFiles` tree's own
+/// order. The external files follow either arrangement, as rows with no save action
+/// ([`external_rows`], ADR 2799): a collection arranges the files the document holds, and these
+/// it does not.
+///
+/// One function for every window that has the three answers, in process or across a confined
+/// worker's pipe, so the panel is decided once (ADR 5301).
+#[must_use]
+pub fn files_panel<A: ListedFile>(
+    files: &[A],
+    external: &[ExternalAssociatedFile],
+    collection: Option<(&Collection, &Initial, &[String])>,
+) -> Vec<PanelRow> {
+    let Some((collection, initial, order)) = collection else {
+        return listed_rows(files, external);
+    };
+    let mut rows = arranged_rows(collection, initial, order, files);
     rows.extend(external_rows(external));
     rows
 }
@@ -602,17 +642,13 @@ pub fn external_rows(files: &[ExternalAssociatedFile]) -> Vec<PanelRow> {
 ///
 /// An empty description is one an annotation's `/Contents ()` stated (§12.5.6.15), and it has
 /// nothing to show, so the type and size stand in the line it leaves empty.
-fn detail_of(attachment: &Attachment) -> Option<String> {
-    if let Some(description) = attachment
-        .description
-        .clone()
-        .filter(|text| !text.is_empty())
-    {
-        return Some(description);
+fn detail_of(attachment: &impl ListedFile) -> Option<String> {
+    if let Some(description) = attachment.description().filter(|text| !text.is_empty()) {
+        return Some(description.to_owned());
     }
-    match (&attachment.media_type, attachment.size) {
+    match (attachment.media_type(), attachment.size()) {
         (Some(media), Some(size)) => Some(format!("{media}, {size} bytes")),
-        (Some(media), None) => Some(media.clone()),
+        (Some(media), None) => Some(media.to_owned()),
         (None, Some(size)) => Some(format!("{size} bytes")),
         (None, None) => None,
     }
@@ -676,7 +712,7 @@ fn detail_of(attachment: &Attachment) -> Option<String> {
 /// states nothing. They become the row's one detail line, which is what a two-line tree row has
 /// in place of a table's columns.
 ///
-/// Every Table 155 subtype is answered: the file-related ones from the [`Attachment`], and `S`,
+/// Every Table 155 subtype is answered: the file-related ones from the [`ListedFile`], and `S`,
 /// `D` and `N` from §7.11.6's collection item on the file specification's `/CI`, which
 /// [`Collection::items`] carries by the same `/EmbeddedFiles` key. A subtype the standard does
 /// not define has an empty cell under its heading.
@@ -700,6 +736,17 @@ pub fn collection_rows(
     initial: &Initial,
     order: &[String],
     attachments: &[Attachment],
+) -> Vec<PanelRow> {
+    arranged_rows(collection, initial, order, attachments)
+}
+
+/// [`collection_rows`] over any [`ListedFile`], which [`files_panel`] reads; the public function
+/// names the model's type for [`listed_rows`]' reason.
+fn arranged_rows<A: ListedFile>(
+    collection: &Collection,
+    initial: &Initial,
+    order: &[String],
+    attachments: &[A],
 ) -> Vec<PanelRow> {
     let mode = presentation(collection);
     let mut columns: Vec<(&String, &Field)> = collection
@@ -849,13 +896,13 @@ fn folder_names(collection: &Collection) -> std::collections::BTreeMap<u32, Stri
 /// `/D` names the container, names nothing, or names a file the name tree does not hold, the
 /// clause's own fallback applies: "the first item from the list of files to display in its user
 /// interface", which in this list is the first in Table 153's `/Sort` order.
-fn previewed_file(initial: &Initial, attachments: &[&Attachment]) -> Option<String> {
+fn previewed_file<A: ListedFile>(initial: &Initial, attachments: &[&A]) -> Option<String> {
     if let Initial::Embedded(name) = initial
-        && attachments.iter().any(|file| &file.name == name)
+        && attachments.iter().any(|file| file.key() == name)
     {
         return Some(name.clone());
     }
-    attachments.first().map(|file| file.name.clone())
+    attachments.first().map(|file| file.key().to_owned())
 }
 
 /// §12.3.6's three flat layouts, which arrange the same files without §12.3.5.2's tree.
@@ -869,7 +916,11 @@ fn previewed_file(initial: &Initial, attachments: &[&Attachment]) -> Option<Stri
 /// the collection and a folder is not one of them, so the standard states no order between the
 /// two groups; putting the coarser half of the index first is this program's choice, made once
 /// here (ADR 1251).
-fn flat_rows(collection: &Collection, attachments: &[&Attachment], shape: &Shape) -> Vec<PanelRow> {
+fn flat_rows<A: ListedFile>(
+    collection: &Collection,
+    attachments: &[&A],
+    shape: &Shape,
+) -> Vec<PanelRow> {
     let mut rows = Vec::new();
     if shape.mode == Mode::FilmStrip
         && let Some(root) = collection.folders.as_ref()
@@ -913,8 +964,8 @@ fn index_folders(folder: &pdf_model::collection::Folder, shape: &Shape, out: &mu
 /// is the division [`outline_rows`] already states — and *applying* an order is not a thing two
 /// windows may answer differently.
 #[must_use]
-pub fn in_sort_order<'a>(order: &[String], attachments: &'a [Attachment]) -> Vec<&'a Attachment> {
-    let mut sorted: Vec<&Attachment> = attachments.iter().collect();
+pub fn in_sort_order<'a, A: ListedFile>(order: &[String], attachments: &'a [A]) -> Vec<&'a A> {
+    let mut sorted: Vec<&A> = attachments.iter().collect();
     if order.is_empty() {
         return sorted;
     }
@@ -925,12 +976,7 @@ pub fn in_sort_order<'a>(order: &[String], attachments: &'a [Attachment]) -> Vec
         .collect();
     // Stable, so the files the order does not name keep the order they arrived in — which is the
     // `/EmbeddedFiles` tree's, the one other order the document itself stated.
-    sorted.sort_by_key(|attachment| {
-        places
-            .get(attachment.name.as_str())
-            .copied()
-            .unwrap_or(usize::MAX)
-    });
+    sorted.sort_by_key(|attachment| places.get(attachment.key()).copied().unwrap_or(usize::MAX));
     sorted
 }
 
@@ -1182,36 +1228,37 @@ fn stated_ids(root: &pdf_model::collection::Folder) -> std::collections::BTreeSe
 }
 
 /// The files whose name-tree key names `folder`, as rows.
-fn files_in(folder: u32, attachments: &[&Attachment], shape: &Shape) -> Vec<PanelRow> {
+fn files_in<A: ListedFile>(folder: u32, attachments: &[&A], shape: &Shape) -> Vec<PanelRow> {
     files_where(attachments, shape, &|id| id == Some(folder))
 }
 
 /// The files whose key's folder identifier — `None` where the key names none — `wanted` admits.
-fn files_where(
-    attachments: &[&Attachment],
+fn files_where<A: ListedFile>(
+    attachments: &[&A],
     shape: &Shape,
     wanted: &dyn Fn(Option<u32>) -> bool,
 ) -> Vec<PanelRow> {
     attachments
         .iter()
         .filter_map(|attachment| {
-            let (id, name) = match pdf_model::collection::folder_of(&attachment.name) {
+            let key = attachment.key();
+            let (id, name) = match pdf_model::collection::folder_of(key) {
                 Some((id, name)) => (Some(id), name),
-                None => (None, attachment.name.as_str()),
+                None => (None, key),
             };
             if !wanted(id) {
                 return None;
             }
-            let previewed = shape.previewed == Some(attachment.name.as_str());
+            let previewed = shape.previewed == Some(key);
             let mut cells = if shape.shows_fields(previewed) {
-                cells_of(shape.columns, attachment, shape.items.get(&attachment.name))
+                cells_of(shape.columns, *attachment, shape.items.get(key))
             } else {
                 Vec::new()
             };
             if shape.mode == Mode::Linear && previewed {
-                beside_the_preview(&mut cells, shape.columns, attachment);
+                beside_the_preview(&mut cells, shape.columns, *attachment);
             }
-            let mut detail = joined(&cells).or_else(|| detail_of(attachment));
+            let mut detail = joined(&cells).or_else(|| detail_of(*attachment));
             if let Some(sits) = shape.where_it_sits(id) {
                 detail = Some(match detail {
                     Some(line) => format!("{line}  ·  {sits}"),
@@ -1221,17 +1268,12 @@ fn files_where(
             Some(PanelRow {
                 detail,
                 action: RowAction::Extract {
-                    name: attachment.name.clone(),
+                    name: key.to_owned(),
                 },
-                picture: shape.picture(icon_of(attachment), previewed),
+                picture: shape.picture(icon_of(*attachment), previewed),
                 languages: Vec::new(),
                 cells,
-                ..PanelRow::item(
-                    attachment
-                        .file_name
-                        .clone()
-                        .unwrap_or_else(|| name.to_owned()),
-                )
+                ..PanelRow::item(attachment.file_name().unwrap_or(name).to_owned())
             })
         })
         .collect()
@@ -1251,7 +1293,7 @@ fn files_where(
 fn beside_the_preview(
     cells: &mut Vec<Cell>,
     columns: &[(&String, &Field)],
-    attachment: &Attachment,
+    attachment: &impl ListedFile,
 ) {
     let stated: Vec<FieldKind> = columns
         .iter()
@@ -1261,30 +1303,32 @@ fn beside_the_preview(
         (
             FieldKind::FileName,
             "Name",
-            attachment
-                .file_name
-                .clone()
-                .or(Some(attachment.name.clone())),
+            Some(
+                attachment
+                    .file_name()
+                    .unwrap_or(attachment.key())
+                    .to_owned(),
+            ),
         ),
         (
             FieldKind::Description,
             "Description",
-            attachment.description.clone(),
+            attachment.description().map(str::to_owned),
         ),
         (
             FieldKind::Size,
             "Size",
-            attachment.size.map(|size| format!("{size}")),
+            attachment.size().map(|size| format!("{size}")),
         ),
         (
             FieldKind::CreationDate,
             "Created",
-            stamp(attachment.created_date(), attachment.created.as_ref()),
+            stamp(attachment.created_date(), attachment.created()),
         ),
         (
             FieldKind::ModificationDate,
             "Modified",
-            stamp(attachment.modified_date(), attachment.modified.as_ref()),
+            stamp(attachment.modified_date(), attachment.modified()),
         ),
     ] {
         if stated.contains(&kind) {
@@ -1304,9 +1348,9 @@ fn beside_the_preview(
 /// which is §12.3.5's `shall` obeyed in the letter and not at all in what a person sees. The
 /// nesting is bounded by [`pdf_model::collection::Collection::read`], which walks `/Child` and
 /// `/Next` forward only and visits each object once.
-fn folder_row(
+fn folder_row<A: ListedFile>(
     folder: &pdf_model::collection::Folder,
-    attachments: &[&Attachment],
+    attachments: &[&A],
     shape: &Shape,
 ) -> PanelRow {
     let mut children = files_in(folder.id, attachments, shape);
@@ -1373,7 +1417,7 @@ fn mark_first(rows: &mut [PanelRow], wanted: Option<&str>, done: &mut bool) {
 /// heading stands. [`joined`] drops the empty ones, because a line is not a column.
 fn cells_of(
     columns: &[(&String, &Field)],
-    attachment: &Attachment,
+    attachment: &impl ListedFile,
     item: Option<&CollectionItem>,
 ) -> Vec<Cell> {
     columns
@@ -1442,8 +1486,8 @@ pub fn presentation(collection: &Collection) -> Mode {
 /// Public because `viewer_ui::chrome` draws its own rows — the division [`outline_rows`] already
 /// states — and *which kind a file is* is not a thing two windows may answer differently.
 #[must_use]
-pub fn icon_of(attachment: &Attachment) -> Icon {
-    let Some(media) = attachment.media_type.as_deref() else {
+pub fn icon_of(attachment: &impl ListedFile) -> Icon {
+    let Some(media) = attachment.media_type() else {
         return Icon::File;
     };
     let (kind, rest) = media.split_once('/').unwrap_or((media, ""));
@@ -1463,24 +1507,24 @@ pub fn icon_of(attachment: &Attachment) -> Icon {
 /// [`pdf_model::collection::FieldKind`] exists for: `S`, `D` and `N` read §7.11.6's collection
 /// item under the column's own schema key — Table 154's other keys "shall be used to identify a
 /// corresponding collection item dictionary referenced from the file specification
-/// dictionary's CI entry" — and the file-related ones read the file specification an
-/// [`Attachment`] carries.
+/// dictionary's CI entry" — and the file-related ones read the file specification a
+/// [`ListedFile`] carries.
 fn column_value(
     key: &str,
     field: &Field,
-    attachment: &Attachment,
+    attachment: &impl ListedFile,
     item: Option<&CollectionItem>,
 ) -> Option<String> {
     match field.kind {
         FieldKind::Text | FieldKind::Date | FieldKind::Number => {
             item_value(&field.kind, item?.values.get(key)?)
         }
-        FieldKind::FileName => attachment.file_name.clone(),
-        FieldKind::Description => attachment.description.clone(),
-        FieldKind::Size => attachment.size.map(|size| format!("{size}")),
-        FieldKind::CompressedSize => Some(compressed_size(attachment).to_string()),
-        FieldKind::ModificationDate => attachment.modified.clone(),
-        FieldKind::CreationDate => attachment.created.clone(),
+        FieldKind::FileName => attachment.file_name().map(str::to_owned),
+        FieldKind::Description => attachment.description().map(str::to_owned),
+        FieldKind::Size => attachment.size().map(|size| format!("{size}")),
+        FieldKind::CompressedSize => Some(attachment.compressed_size().to_string()),
+        FieldKind::ModificationDate => attachment.modified().cloned(),
+        FieldKind::CreationDate => attachment.created().cloned(),
         FieldKind::Other(_) => None,
     }
 }
@@ -1512,16 +1556,77 @@ fn item_value(kind: &FieldKind, value: &CollectionValue) -> Option<String> {
     })
 }
 
-/// Table 155's `CompressedSize`: "the length of the embedded file stream, as identified by the
-/// Length entry in the embedded file stream dictionary".
+/// §7.11.4's embedded file as the files panel reads it: Table 43's, Table 44's and Table 45's
+/// entries and Table 155's compressed size, and no stream.
 ///
-/// The direct `/Length` where the stream dictionary states one; otherwise — an indirect
-/// `/Length`, already resolved when the stream was read — the length of the bytes the stream
-/// holds, which is what that `/Length` delimited.
-fn compressed_size(attachment: &Attachment) -> i64 {
-    match attachment.stream.dict.get("Length") {
-        Some(Object::Integer(length)) => *length,
-        _ => i64::try_from(attachment.stream.data.len()).unwrap_or(i64::MAX),
+/// **The rows read this and not a type**, because two windows hold the same file two ways. The
+/// in-process viewer answers [`Attachment`], whose stream is beside these entries; a confined
+/// window's worker answers `viewer_confined::Attachment`, which crosses the pipe without it, the
+/// bytes coming back only when one file is extracted. Every function below that builds a row
+/// takes either, so a file is listed, arranged in §12.3.5's collection and given Table 155's
+/// columns by the same code whichever side of the pipe the document is on (ADR 5301).
+pub trait ListedFile {
+    /// The key the `/EmbeddedFiles` tree filed it under, which [`RowAction::Extract`] carries.
+    fn key(&self) -> &str;
+    /// Table 43's `/UF`, or `/F` where the file states no Unicode form.
+    fn file_name(&self) -> Option<&str>;
+    /// Table 43's `/Desc`.
+    fn description(&self) -> Option<&str>;
+    /// Table 44's `/Subtype`, the embedded file's MIME media type as the file spells it.
+    fn media_type(&self) -> Option<&str>;
+    /// Table 45's `/Size`, the document's claim.
+    fn size(&self) -> Option<i64>;
+    /// Table 45's `/CreationDate`, as the §7.9.4 date string the file wrote.
+    fn created(&self) -> Option<&String>;
+    /// Table 45's `/ModDate`, likewise.
+    fn modified(&self) -> Option<&String>;
+    /// Table 155's `CompressedSize`: "the length of the embedded file stream, as identified by
+    /// the Length entry in the embedded file stream dictionary".
+    fn compressed_size(&self) -> i64;
+
+    /// `/CreationDate` parsed as §7.9.4's date.
+    fn created_date(&self) -> Option<pdf_syntax::Date> {
+        pdf_syntax::Date::parse(self.created()?)
+    }
+
+    /// `/ModDate` parsed as §7.9.4's date.
+    fn modified_date(&self) -> Option<pdf_syntax::Date> {
+        pdf_syntax::Date::parse(self.modified()?)
+    }
+}
+
+impl ListedFile for Attachment {
+    fn key(&self) -> &str {
+        &self.name
+    }
+
+    fn file_name(&self) -> Option<&str> {
+        self.file_name.as_deref()
+    }
+
+    fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
+    fn media_type(&self) -> Option<&str> {
+        self.media_type.as_deref()
+    }
+
+    fn size(&self) -> Option<i64> {
+        self.size
+    }
+
+    fn created(&self) -> Option<&String> {
+        self.created.as_ref()
+    }
+
+    fn modified(&self) -> Option<&String> {
+        self.modified.as_ref()
+    }
+
+    /// [`pdf_model::attachment::compressed_size`] of the stream this attachment holds.
+    fn compressed_size(&self) -> i64 {
+        pdf_model::attachment::compressed_size(&self.stream)
     }
 }
 
