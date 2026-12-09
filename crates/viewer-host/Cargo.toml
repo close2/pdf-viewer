@@ -71,15 +71,17 @@ pdf-script.workspace = true
 # target.
 pdf-transform.workspace = true
 pdf-archive.workspace = true
+# The profile the conversion's worker is started under, whose layers and ceiling Windows' starter
+# lays on (ADR 5309); and `tools/conformance/test-support/worker_programs.rs`, which the tests that
+# spawn a worker program include, finds it by the sandbox's own search (ADR 4750). Already in the
+# tree under `confined-transport`.
+pdf-sandbox.workspace = true
 
 [dev-dependencies]
 # `tests/audio_in_use.rs`, the instrument that measures the sound path in use (ADR 3441): a named
 # pipe made, opened without waiting and shrunk to one page, which is the stand-in device's buffer.
 # Safe functions of the sandbox's own `rustix`; the `fs` and `pipe` modules are what it adds.
 rustix = { workspace = true, features = ["fs", "pipe"] }
-# `tools/conformance/test-support/worker_programs.rs`, which the tests that spawn a worker program
-# include, finds it by the sandbox's own search before they wait for it (ADR 4750).
-pdf-sandbox.workspace = true
 
 [lints]
 workspace = true

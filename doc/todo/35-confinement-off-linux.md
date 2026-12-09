@@ -1,12 +1,13 @@
 # Confinement on macOS and Windows
 
-Status: **open for Windows' page and archiving workers; macOS is done (ADR 4521).** The viewer builds and ships
+Status: **open for Windows' transform worker and media ring; macOS is done (ADR 4521).** The viewer builds and ships
 on all three platforms (ADR 0194). The printer's worker reads every document `quorra-print` prints
 on Windows, in an AppContainer, a job object, with win32k refused and under a restricted token
 (ADRs 5077 to 5081, 5157, 5159, 5197 to 5199, 5221), the image decoder's worker is started under
-the same layers (ADRs 5285 to 5289), and so are the script's, the media's and the transform's, each
-in its profile's container at its profile's ceiling (ADR 5309); the confined window's page worker
-and the archiving runner's have none yet, and the transform suite has no worker off Unix.
+the same layers (ADRs 5285 to 5289), and so are the script's, the media's, the transform's, the
+confined window's page worker and the archiving runner's, each in its profile's container at its
+profile's ceiling (ADRs 5309, 5350); the transform suite's worker answers `Unsupported` off Unix,
+so the two that start it read nothing in it there.
 Priority: 35 — capability. Nothing is wrong here; something does not exist.
 Corpus: — (this is not a question about any document)
 Clauses: none. Principle 3, not the standard.
@@ -37,14 +38,14 @@ print worker decodes its images in itself (ADR 5289). `tests/confinement_windows
 and `examples/worker_start.rs` measures the start (ADR 5287). The other workers are started the same
 way by `confined-transport`'s `Host::start_under`, which names the worker's profile so that its job
 holds that profile's ceiling before the worker runs, each profile in a container of its own
-(`lockdown::container_for`, ADR 5309): the script's (`Profile::Script`) and the media's
-(`Profile::Media`). `confinement_windows` asks
+(`lockdown::container_for`, ADR 5309): the script's (`Profile::Script`), the media's
+(`Profile::Media`), and the confined window's `pdf-view-worker` and the archiving runner's
+`quorra-transform-worker` (`Profile::Interpreter`, ADR 5350). `confinement_windows` asks
 each profile's layers the same pairs, and a commit of half its ceiling they must allow. `quorra`'s
 first line on Windows names the workers that get the layers and the grant the container needs.
 
-What a Windows worker with no layers still gets — the confined window's page worker, the
-archiving runner's, and any worker started by `Host::start` rather than `start_under` — and it is
-not nothing:
+What a Windows worker with no layers still gets — one started by `Host::start` rather than
+`start_under`, which is `pdf-vfs`'s alone — and it is not nothing:
 
 - **The worker process**, so a decoder panic costs one image rather than the viewer — release
   builds are `panic = "abort"`, and this is the reason that matters most in practice.
@@ -72,7 +73,8 @@ what `ALL APPLICATION PACKAGES` may read and execute, which `quorra-print --inst
 own folder and the broker reads before it starts a worker, refusing by name (ADR 5197). A warm
 start costs about 21 ms over the in-process job on a two-core notebook (ADR 5198), and each
 stage is held to its machine's band in `doc/checks/print-start.toml` (ADR 5223), CI's row taken
-from run 48170096597. The C ABI's job is held in the same worker and driven a step at a time, its settings
+from run 48170096597. The worker delay-loads the three libraries only a decoder's start names,
+which cost its `hello` 2.4 ms on the notebook once it decoded in itself (ADR 5349). The C ABI's job is held in the same worker and driven a step at a time, its settings
 sent with each step and its state read back (ADR 5254): `quorra_print_job_open` is confined on
 Windows with the worker beside the host's program, `quorra_print_job_open_in` names another or
 reads in the caller's process, and `quorra_print_job_confinement` says which. CI's `print-windows` job checks the worker's imports,
@@ -88,23 +90,17 @@ through the worker.
 
 The three ways out are in ADR 0194's context; option 3 was taken. Option 1 is what closes this
 file. macOS's half is built (ADR 4521); Windows' decoder and print worker are built (ADRs 5285 to
-5289), and the script's and the media's (ADR 5309). What is left, in the order a
+5289), the script's and the media's (ADR 5309), and the page worker's (ADR 5350). What is left, in the order a
 Windows user meets it:
 
-1. **`quorra-confined`'s page worker**: `viewer-confined`'s `Host::start` of `pdf-view-worker`
-   becomes `Host::start_under(.., Profile::Interpreter, ..)`, and its greeting test gains Windows'
-   assertion as `pdf-transform`'s `tests/confined.rs` has. One line, in `crates/viewer-confined/src/lib.rs`.
-2. **The archiving runner** in `viewer-host` (`archiving/runner.rs`): the same line, the same
-   profile.
-3. **`viewer-host`'s tests compile for Windows**, so that `tools/platform-check.sh` can name it
-   (ADR 5310): they call `rustix`'s file and pipe functions and Unix permissions without a `cfg`.
-4. **The media worker's ring** (RFC 0015 section 4.3) is Linux's; a Windows media worker answers
+1. **The media worker's ring** (RFC 0015 section 4.3) is Linux's; a Windows media worker answers
    over the pipe only, and a section shared with an `AppContainer` is its own question.
-5. **The transform suite's worker off Unix**: `quorra-transform-worker` answers `Unsupported` on
-   Windows and `quorra-transform` parses in its own process, saying so; its route already names
-   `Profile::Interpreter`, so the worker's Windows half (the frames over the pipe, as
-   `pdf-view-worker`'s) is what is owed.
-6. `pdf-vfs`'s worker serves RFC 0003's file-system faces — FUSE and macOS's File Provider — and
+2. **The transform suite's worker off Unix**: `quorra-transform-worker` answers `Unsupported` on
+   Windows and `quorra-transform` parses in its own process, saying so; its route and the
+   archiving runner already name `Profile::Interpreter`, so the worker's Windows half (the frames
+   over the pipe, as `pdf-view-worker`'s) is what is owed, and with it the runner's tests, which
+   are Unix's until then.
+3. `pdf-vfs`'s worker serves RFC 0003's file-system faces — FUSE and macOS's File Provider — and
    no Windows face ships; it moves to `Profile::Interpreter`'s start when one does.
 
 **Windows.** A *job object* gives the ceiling (`JOB_OBJECT_LIMIT_PROCESS_MEMORY`), and the

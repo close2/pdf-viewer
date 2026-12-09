@@ -44,6 +44,9 @@ name = "github-windows-latest"
 # second and third, the positions the step judges: profile 0.503 and 0.488 ms, created 2.575 and
 # 2.507, hello 4.546 and 4.324. Two starts of one run on one runner's processor: the next run
 # whose start falls outside is read against these before the band moves (ADR 5223 rule 6).
+# Run 48214178139 (`ci/round-2635-1`) read `hello` at 5.446 and 5.521: the worker had come to import
+# three libraries only a decoder's start names, 2.4 ms of `hello` on the notebook (A2138). It
+# delay-loads them and its `hello` is back where it was, so the row stays (ADR 5349).
 profile_ms = 0.41 .. 0.61
 created_ms = 2.13 .. 3.09
 hello_ms = 3.67 .. 5.46

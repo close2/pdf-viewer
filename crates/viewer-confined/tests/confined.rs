@@ -662,6 +662,30 @@ fn the_confined_viewer_reports_a_confinement_it_actually_has() {
     assert_eq!(confinement.shortfall(), None);
 }
 
+/// On Windows the starter lays the interpreter's layers on (ADR 5309): the worker greets with every
+/// one of them and the interpreter profile's own ceiling as its job object's.
+#[test]
+#[cfg(windows)]
+fn the_confined_viewer_reports_every_windows_layer_and_its_profile_s_ceiling() {
+    let confined = Confined::start().expect("a confined viewer starts");
+    let confinement = confined.confinement();
+    assert_eq!(
+        confinement.system_calls,
+        pdf_sandbox::lockdown::SystemCalls::Windows(pdf_sandbox::lockdown::WindowsLayers {
+            app_container: true,
+            win32k_refused: true,
+            restricted_token: true,
+        }),
+        "every layer, the container where this build directory grants it (ADR 5197)"
+    );
+    assert_eq!(
+        confinement.address_space_limit,
+        4 << 30,
+        "an interpreter's ceiling is four times a decoder's"
+    );
+    assert_eq!(confinement.shortfall(), None);
+}
+
 /// A panel's worth of a document, asked across the boundary and asked here, on real content.
 ///
 /// **Every panel answer crosses (ADR 0223), checked where it matters.** `protocol`'s unit tests

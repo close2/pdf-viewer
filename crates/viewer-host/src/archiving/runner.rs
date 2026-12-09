@@ -612,7 +612,14 @@ fn conversion_in_the_worker(confined: Confined) -> (Said, Arrived) {
     for line in lines {
         world.said.line(line);
     }
-    let ended = match confined_transport::Host::start(&program, &IDENTITY, &canceller) {
+    // `quorra-transform-worker` applies `Profile::Interpreter` itself on Unix; on Windows the
+    // starter lays that profile's layers and ceiling on before it runs (ADRs 5285, 5309).
+    let ended = match confined_transport::Host::start_under(
+        &program,
+        &IDENTITY,
+        pdf_sandbox::lockdown::Profile::Interpreter,
+        &canceller,
+    ) {
         Ok(mut host) => {
             // The faces a document names and does not embed come from this machine through the
             // transport's port, as the command line's broker gives them (ADR 0880).
