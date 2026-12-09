@@ -479,6 +479,68 @@ fn open_links_the_local_only_documents_and_leaves_the_tracked_links_as_committed
     }
 }
 
+/// `git status` names no ignored path, so a new link under `/doc/*.pdf` — a pattern that also
+/// covers tracked links (ADR 5429) — is invisible to it. A pattern that matches a tracked path does
+/// not decide alone: a new path under it is in the population, and only the documents `open` linked
+/// from the main checkout and paths under a pattern no tracked path matches stay out (ADR 5453).
+#[test]
+fn commit_takes_a_new_path_under_an_ignore_pattern_that_covers_tracked_links() {
+    let sandbox = Sandbox::with_links(
+        "ignored",
+        &[
+            (".gitignore", "/doc/*.pdf\n/doc/md/*\n/build-out\n"),
+            ("doc/specs/spec.pdf", "%PDF-2.0\n"),
+            ("doc/specs/md/spec.md", "# spec\n"),
+            ("doc/local.pdf", "%PDF-1.7\n"),
+        ],
+        &[
+            ("doc/spec.pdf", "specs/spec.pdf"),
+            ("doc/md/spec.md", "../specs/md/spec.md"),
+        ],
+    );
+    let worktree = sandbox.worktree();
+    sandbox.write("doc/specs/new.pdf", "%PDF-2.0\n");
+    std::os::unix::fs::symlink("specs/new.pdf", worktree.join("doc/new.pdf"))
+        .expect("a new link under an ignore pattern");
+    std::fs::remove_file(worktree.join("doc/md/spec.md")).expect("a tracked link removed");
+    std::fs::remove_file(worktree.join("doc/spec.pdf")).expect("a tracked link replaced");
+    std::os::unix::fs::symlink("specs/new.pdf", worktree.join("doc/spec.pdf"))
+        .expect("a tracked link changed");
+    sandbox.write("build-out/artefact", "not the batch's\n");
+    sandbox.write("scratchpad/message", "the links\n");
+
+    let message = worktree.join("scratchpad/message");
+    let committed = sandbox.batch(&["commit", message.to_str().expect("a UTF-8 temporary path")]);
+    let said = text(&committed);
+    assert!(committed.status.success(), "commit failed: {said}");
+    assert!(
+        said.contains("population 4 path(s), staged 4 path(s)"),
+        "the population is not the four changed paths: {said}"
+    );
+    let names = sandbox.git(
+        &worktree,
+        &["show", "--no-renames", "--name-status", "--format=", "HEAD"],
+    );
+    let names = String::from_utf8_lossy(&names.stdout);
+    for line in [
+        "A\tdoc/new.pdf",
+        "A\tdoc/specs/new.pdf",
+        "D\tdoc/md/spec.md",
+        "M\tdoc/spec.pdf",
+    ] {
+        assert!(
+            names.lines().any(|name| name == line),
+            "{line} is not in the commit:\n{names}"
+        );
+    }
+    for left_out in ["doc/local.pdf", "build-out/"] {
+        assert!(
+            !names.contains(left_out),
+            "{left_out} was committed:\n{names}"
+        );
+    }
+}
+
 #[test]
 fn close_refuses_a_worktree_with_uncommitted_work_and_removes_nothing() {
     let sandbox = Sandbox::new("close");

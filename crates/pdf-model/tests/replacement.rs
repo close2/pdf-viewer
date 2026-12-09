@@ -84,7 +84,9 @@ const MAGNIFICATIONS: [Option<f32>; 3] = [Some(0.4), Some(3.25), None];
 #[test]
 fn a_replaced_page_is_the_page_it_would_have_been_interpreted_as() {
     let Ok(bytes) = std::fs::read(specification()) else {
-        panic!("{SPECIFICATION} is not unpacked; see doc/environment.md");
+        panic!(
+            "{SPECIFICATION} does not resolve: the submodule doc/specs is not checked out (doc/environment.md)"
+        );
     };
     let document = Document::open(bytes).expect("the specification opens");
     let pages = Pages::new(&document);
@@ -135,7 +137,9 @@ fn a_replaced_page_is_the_page_it_would_have_been_interpreted_as() {
 #[test]
 fn a_page_no_annotation_makes_view_dependent_keeps_nothing_to_replace_from() {
     let Ok(bytes) = std::fs::read(specification()) else {
-        panic!("{SPECIFICATION} is not unpacked; see doc/environment.md");
+        panic!(
+            "{SPECIFICATION} does not resolve: the submodule doc/specs is not checked out (doc/environment.md)"
+        );
     };
     let document = Document::open(bytes).expect("the specification opens");
     let pages = Pages::new(&document);

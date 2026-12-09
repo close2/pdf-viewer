@@ -717,11 +717,12 @@ for entry in members:
 }
 
 # The population a merge commits and a close would destroy: every path `git status` reports in
-# the worktree — modified, deleted, untracked, both sides of a rename — except `scratchpad/`, which
-# is the rounds' and never committed. One record per path, `XY<TAB>path`, NUL-terminated, read from
-# `-z`'s listing, where a path is its bytes and never git's quoted, escaped spelling of them.
-# `check` reads this function too (through `untracked_paths`), so what it reports and what `commit`
-# stages are one population.
+# the worktree — modified, deleted, untracked, both sides of a rename — and every new path
+# `shared_pattern_paths` finds under an ignore pattern, except `scratchpad/`, which is the rounds'
+# and never committed. One record per path, `XY<TAB>path`, NUL-terminated, read from `-z`'s
+# listing, where a path is its bytes and never git's quoted, escaped spelling of them. `check`
+# reads this function too (through `untracked_paths`), so what it reports and what `commit` stages
+# are one population.
 population() {
     local entry
     git -C "$wt" status --porcelain=v1 -z --untracked-files=all --no-renames |
@@ -729,14 +730,48 @@ population() {
             case "${entry:3}" in scratchpad/*) continue ;; esac
             printf '%s\t%s\0' "${entry:0:2}" "${entry:3}"
         done
+    shared_pattern_paths
 }
 
-# The untracked part of `population`, one real path per line: what `check`'s findings about added
+# The new paths `git status` hides because an ignore pattern matches them, where that pattern also
+# matches a tracked path, as `/doc/*.pdf` matches the tracked specification links (ADR 5429): such
+# a pattern does not decide alone, so what is new under it is the batch's (ADR 5453). Two kinds stay out: a path under
+# a pattern no tracked path matches (a build directory, `.cargo/`), and a link `open` or
+# `worktree.sh` made to the main checkout's copy of the same path (a local-only document). Each
+# record is `!!<TAB>path`, git's own code for an ignored path. A change to or the deletion of a
+# tracked path under such a pattern needs nothing here: `git status` reports a tracked path whatever
+# the patterns say.
+shared_pattern_paths() {
+    local shared entry path
+    # `check-ignore` exits 1 when it matched nothing, which is an answer, not a failure.
+    shared=$(git -C "$wt" ls-files -z -ci --exclude-standard |
+        { git -C "$wt" check-ignore -z -v --no-index --stdin || [ $? -eq 1 ]; } |
+        awk 'BEGIN { RS = "\0" } NR % 4 == 1 { source = $0 } NR % 4 == 2 { print source ":" $0 }' |
+        sort -u)
+    [ -n "$shared" ] || return 0
+    # `matching` names an ignored directory once instead of walking it.
+    git -C "$wt" status --porcelain=v1 -z --ignored=matching --untracked-files=all --no-renames |
+        while IFS= read -r -d '' entry; do
+            [ "${entry:0:3}" = '!! ' ] || continue
+            path=${entry:3}
+            case "$path" in scratchpad/*) continue ;; esac
+            [ -L "$wt/$path" ] && [ "$(readlink "$wt/$path")" = "$root/$path" ] && continue
+            printf '%s\0' "$path"
+        done |
+        { git -C "$wt" check-ignore -z -v --no-index --stdin || [ $? -eq 1 ]; } |
+        awk -v shared="$shared" '
+            BEGIN { RS = "\0"; n = split(shared, line, "\n"); for (i = 1; i <= n; i++) keep[line[i]] }
+            NR % 4 == 1 { source = $0 }
+            NR % 4 == 2 { number = $0 }
+            NR % 4 == 0 && (source ":" number) in keep { printf "!!\t%s\0", $0 }'
+}
+
+# The untracked part of `population`, ignored or not, one real path per line: what `check`'s findings about added
 # files read. A path holding a newline is the one spelling this cannot carry, and no round writes one.
 untracked_paths() {
     local entry
     population | while IFS= read -r -d '' entry; do
-        [ "${entry%%$'\t'*}" = "??" ] && printf '%s\n' "${entry#*$'\t'}"
+        case "${entry%%$'\t'*}" in "??" | "!!") printf '%s\n' "${entry#*$'\t'}" ;; esac
     done
     return 0
 }
@@ -765,9 +800,11 @@ commit_batch() {
         # never name it to `git add`.
         [ "$code" = "D " ] || to_add+=("$path")
     done < <(population)
+    # `-f` because a population path may be under an ignore pattern (`shared_pattern_paths`), and
+    # every pathspec is one literal path of the population, so it lets nothing else in.
     if [ "${#to_add[@]}" -gt 0 ]; then
         printf '%s\0' "${to_add[@]}" |
-            git --literal-pathspecs add -A --pathspec-from-file=- --pathspec-file-nul ||
+            git --literal-pathspecs add -A -f --pathspec-from-file=- --pathspec-file-nul ||
             { echo "git add refused (above) — nothing committed; the index may be partly staged, read git status"; return 1; }
     fi
     local want got

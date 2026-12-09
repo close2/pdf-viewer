@@ -18,6 +18,7 @@
 #   tools/state.sh ledger oracle   # named sections, in the order given
 #   tools/state.sh --list          # the section names
 #   tools/state.sh --round 1431 save   # the walks' lock lines name the round
+#   TURN_WATCH="22060 personwithdog" tools/state.sh turn   # and those rows' in-band figures too
 #
 # Exit status is the worst of the commands it ran, so a round may trust a zero. A clock gate that
 # judged none of its figures exits 3 (`not_judged.rs`, ADR 3958); this script exits 3 only when
@@ -629,10 +630,17 @@ section_frame() {
 # claim about that profile (ADR 1513). A few minutes on the graphics device, so not in `quick`.
 # The filter keeps the gate's own line for each figure outside its band: the panic lists them too,
 # but `failure_reasons` keeps three message lines under a panic (ADR 4749), so a fourth miss was
-# counted in "N outside" and printed nowhere (ADR 5373).
+# counted in "N outside" and printed nowhere (ADR 5373). A row a round is watching is named in
+# `TURN_WATCH`, space-separated, each name the start of a document's file name (`22060`), and every
+# figure line of it is kept, inside its band as well as out: a quiet walk's in-band reading of a row
+# that missed before is the evidence a record cites, and the misses-only filter dropped it (ADR 5454).
 section_turn() {
+    local filter='^turn path:|figures banded|: OUTSIDE$' watched
+    for watched in ${TURN_WATCH-}; do
+        filter="$filter|^  $(printf '%s' "$watched" | sed 's/[][\.*^$+?(){}|/]/\\&/g')[^ ]* p[0-9]+ .*: inside$"
+    done
     run "the turn path (doc/performance.md 3e's rows, doc/checks/turn-path.toml)" \
-        '^turn path:|figures banded|: OUTSIDE$' \
+        "$filter" \
         walk clock -- cargo test --release -p render-raster --test turn_path -- --ignored --nocapture
     turn_provenance
 }
