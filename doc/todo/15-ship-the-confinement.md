@@ -194,10 +194,9 @@ worker's update is written only where it extends the file (ADR 5415).
 the window does is not on it yet; what is left stays named, in this order (ADR 5006 has the
 messages each already has on the wire):
 
-1. The courier's batches go one command at a time while a level that runs is held (ADRs 5397, 5416,
-   5447), because a call's answer written behind commands already sent would be read by the relay as
-   the next command; pipelining needs the worker to hold a command that arrives while a call waits.
-   A form's scripts (ADR 2545) stay named until `Form`'s callbacks have a wire.
+1. A form's scripts (ADR 2545) stay named until `Form`'s callbacks have a wire. A batch crosses at
+   once whatever level is held: the worker's link holds the commands written ahead of a call's
+   answer for its reader (ADR 5486).
 
 Then `--confined` becomes the default, `viewer-qt` follows on the same `viewer-host` work, and only
 when all three are confined does `doc/todo/10` §6 let the counting bounds relax.
