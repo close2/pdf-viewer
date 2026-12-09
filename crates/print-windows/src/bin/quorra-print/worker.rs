@@ -3,7 +3,8 @@
 //! from its creation and holds it in a job object before it runs; it reads the policy back, greets
 //! the broker, reads the job and the document from its standard input, runs the job
 //! [`run::run`] runs in-process with every Windows call put to the broker, and reports on its
-//! standard output.
+//! standard output. A start that asks for steps is a C caller's job (ADR 5254): the worker then
+//! holds it and takes each step its broker sends, until the broker's end of the pipe closes.
 //!
 //! **It is a program of its own** because a process created with win32k refused cannot load
 //! `user32.dll`, which `quorra-print` imports for its dialog and its question: this one names no
@@ -50,6 +51,25 @@ fn worker() -> i32 {
             return Status::Usage.code();
         }
     };
+    if start.steps {
+        // The process's one standard input and output, which `system` speaks over too: every
+        // handle to them reads and writes the same buffered stream, in order.
+        return match print_windows::job::drive(
+            Box::new(system),
+            &start,
+            document,
+            &mut std::io::stdin(),
+            &mut std::io::stdout(),
+        ) {
+            Ok(()) => Status::Printed.code(),
+            Err(error) => {
+                eprintln!(
+                    "quorra-print worker: a step did not read or its state was not sent: {error}"
+                );
+                Status::Unsent.code()
+            }
+        };
+    }
     let finished = match options::parse(&start.arguments) {
         Ok(options) => {
             let password = start.password.map(viewer_core::Secret::from);

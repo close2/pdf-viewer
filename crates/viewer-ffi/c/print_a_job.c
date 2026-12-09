@@ -87,6 +87,27 @@ int main(int argc, char **argv) {
     int32_t exit_status = -1;
     uint32_t stage = 99;
 
+    /* Where the document is read (ADR 5254): the default job, a job in this process, and a job
+     * whose worker is not there, which stops at QUORRA_PRINT_UNOPENED. */
+    {
+        char line[2048];
+        size_t said = 0;
+        quorra_print_job *job = NULL;
+        quorra_print_job_open(page, page_len, "page.pdf", NULL, &job);
+        quorra_print_job_confinement(job, line, sizeof line, &said);
+        printf("default confinement: %s\n", line);
+        quorra_print_job_free(job);
+        quorra_print_job_open_in(page, page_len, "page.pdf", NULL, NULL, &job);
+        quorra_print_job_confinement(job, line, sizeof line, &said);
+        printf("in this process: %s\n", line);
+        quorra_print_job_free(job);
+        quorra_print_job_open_in(page, page_len, "page.pdf", NULL, "no-such-print-worker", &job);
+        quorra_print_job_prepare(job, &exit_status);
+        quorra_print_job_progress(job, &stage);
+        printf("no worker: exit %d, stage %u\n", exit_status, stage);
+        quorra_print_job_free(job);
+    }
+
     /* A silent job with no level refuses the loss: status 5, the loss in the batch, no package. */
     quorra_print_job *silent = opened(stamp, stamp_len, "stamp.pdf");
     quorra_print_job_prepare(silent, &exit_status);

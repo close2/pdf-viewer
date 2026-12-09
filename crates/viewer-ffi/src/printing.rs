@@ -12,6 +12,27 @@ use print_windows::job::{Level, PrintJob, Stage, Treatment};
 use crate::kinds::{DuplexKind, RestrictKind};
 use crate::status::Status;
 
+/// The confinement line of a job whose document is read in this process (RFC 0017 section 4.4's
+/// stated loss): what still bounds the reading, and what does not.
+pub(crate) const READ_IN_THIS_PROCESS: &str = "the document is read in this process: no job \
+    object, win32k refusal, restricted token or AppContainer holds its reading; decoders run in \
+    their worker process under the request deadline and MAX_PIXELS";
+
+/// `quorra_print_job_open`'s job (ADR 5254): on Windows held in `quorra-print-worker` beside this
+/// process's program, confined as `quorra-print` confines its own (ADR 5199's default); elsewhere
+/// read in this process, as `quorra-print` reads it there.
+pub(crate) fn open_as_default(
+    name: &str,
+    bytes: &[u8],
+    password: Option<&viewer_core::Secret>,
+) -> PrintJob {
+    if cfg!(windows) {
+        PrintJob::open_confined(name, bytes, password, None)
+    } else {
+        PrintJob::open(name, bytes.to_vec(), password)
+    }
+}
+
 /// What one entry of a [`PrintLosses`] batch is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u32)]

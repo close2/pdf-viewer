@@ -2340,3 +2340,13 @@ test, never shows it. A retry on `ETXTBSY` would only make the loss rarer. The r
 a program it made has a child process write it (`runnable::write_runnable` runs `cp` from a staging
 file, so the only writing descriptor is `cp`'s and is gone when `cp` exits), and the same holds for a
 program copied into place with `std::fs::copy`, which writes in this process too (ADR 5237).
+
+### 336. Windows PowerShell started from PowerShell 7 cannot load its own modules
+
+CI run 48180885850 failed `examples/confinement_probe.rs`'s `administrators` pair: the probe runs
+the system's Windows PowerShell 5.1 for `Set-Acl` and `Get-Acl`, and both said "the command was
+found in the module 'Microsoft.PowerShell.Security', but the module could not be loaded". The probe
+ran from a `pwsh` step, and PowerShell 7 sets `PSModulePath` to its own module directories first;
+the 5.1 child inherited it and found 7's copy of the module, which 5.1 cannot load. On the notebook
+the probe ran from `cmd` over `ssh` and held. The rule: a program that starts Windows PowerShell
+removes `PSModulePath` from the child's environment, and 5.1 then builds its own (ADR 5255).

@@ -1,0 +1,620 @@
+//! A job's settings and state carried between a broker and the worker that holds the job (ADR
+//! 5254): the C ABI's job is driven one step at a time, each step taken in the worker under the
+//! settings the broker holds, and what the step left — its stage, status, report, findings, question,
+//! stop and package — sent back for the broker's readers to read.
+//!
+//! The encoding is the one `confined::wire` writes for the print system's calls: JSON headers, each
+//! value by a word or a number of its own, read back strictly, so a frame that is not of its shape
+//! is a [`WireError`] rather than a guess.
+
+use std::io::{Read, Write};
+use std::num::NonZeroU64;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use super::{
+    Delivered, Loss, Output, Prepared, PrintJob, Question, Restriction, Route, Scaling, Settings,
+    Stage, Status, Stop, Tray, TrayAsked, Treatment, pages_per_sheet, paper_named, scaling_named,
+    tray_named,
+};
+use crate::confined::Start;
+use crate::confined::wire::{
+    WireError, bins_from, bins_to, number, shape, spooled_from, spooled_to, text, texts,
+};
+use crate::system::PrintSystem;
+use crate::{Duplex, Paper};
+use print_job::job::Level;
+
+/// A step the broker asks the worker's job to take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// None: the state as it stands, which the broker reads once the document is opened.
+    State,
+    /// [`PrintJob::choose_printer`].
+    Choose,
+    /// [`PrintJob::prepare`].
+    Prepare,
+    /// [`PrintJob::answer`].
+    Answer(bool),
+    /// [`PrintJob::deliver`].
+    Deliver,
+    /// [`PrintJob::run`].
+    Run,
+}
+
+impl Step {
+    fn word(self) -> &'static str {
+        match self {
+            Self::State => "state",
+            Self::Choose => "choose",
+            Self::Prepare => "prepare",
+            Self::Answer(_) => "answer",
+            Self::Deliver => "deliver",
+            Self::Run => "run",
+        }
+    }
+}
+
+/// What a step answered, as the step's own method returns it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Outcome {
+    /// A step whose success is `()`, or the state step.
+    Done,
+    /// [`PrintJob::prepare`]'s.
+    Prepared(Prepared),
+    /// [`PrintJob::deliver`]'s.
+    Delivered(Delivered),
+    /// [`PrintJob::run`]'s.
+    Ran(Status),
+}
+
+/// The step's frame, with the broker's settings, which the worker's job takes before the step.
+pub(crate) fn step_to(step: Step, settings: &Settings) -> Result<Value, WireError> {
+    let yes = match step {
+        Step::Answer(yes) => Some(yes),
+        _ => None,
+    };
+    Ok(json!({ "step": step.word(), "yes": yes, "settings": settings_to(settings)? }))
+}
+
+/// The worker's half: `header`'s settings taken and its step taken, and the state the step left as
+/// a header and a payload. `package_sent` is whether the package the job holds has crossed already;
+/// it crosses once, with the first state that holds it.
+///
+/// # Errors
+///
+/// [`WireError::Shape`] where the frame is not a step.
+pub(crate) fn take_step(
+    job: &mut PrintJob,
+    header: &Value,
+    package_sent: &mut bool,
+) -> Result<(Value, Vec<u8>), WireError> {
+    job.settings = settings_from(&header["settings"])?;
+    let result = match text(header, "step")? {
+        "state" => Ok(Value::Null),
+        "choose" => job.choose_printer().map(|()| Value::Null),
+        "prepare" => job.prepare().map(|prepared| {
+            json!(match prepared {
+                Prepared::Ready => "ready",
+                Prepared::Asking => "asking",
+            })
+        }),
+        "answer" => {
+            let yes = header["yes"].as_bool().ok_or_else(|| shape("the answer"))?;
+            job.answer(yes).map(|()| Value::Null)
+        }
+        "deliver" => job.deliver().map(|delivered| match delivered {
+            Delivered::Package => json!("package"),
+            Delivered::Spooled(spooled) => json!({ "spooled": spooled_to(&spooled) }),
+        }),
+        "run" => Ok(json!(job.run().code())),
+        _ => return Err(shape("the step")),
+    };
+    let result = match result {
+        Ok(value) => json!({ "ok": value }),
+        Err(stop) => json!({ "stop": stop_to(&stop) }),
+    };
+    let (package, payload) = match job.package() {
+        Some(_) if *package_sent => (json!("kept"), Vec::new()),
+        Some(bytes) => {
+            *package_sent = true;
+            (json!(true), bytes.to_vec())
+        }
+        None => (json!(false), Vec::new()),
+    };
+    let state = json!({
+        "result": result,
+        "stage": job.stage as u32,
+        "status": job.record.status.code(),
+        "lines": job.record.lines,
+        "restrictions": job.record.restrictions.iter().map(restriction_to).collect::<Vec<_>>(),
+        "losses": job.record.losses.iter().map(loss_to).collect::<Vec<_>>(),
+        "question": job.question.as_ref().map(|question| json!({
+            "restrictions": question.restrictions,
+            "losses": question.losses.iter().map(loss_to).collect::<Vec<_>>(),
+        })),
+        "stop": job.stop.as_ref().map(stop_to),
+        "spooled": job.spooled.as_ref().map(spooled_to),
+        "report": job.report_json(),
+        "package": package,
+    });
+    Ok((state, payload))
+}
+
+/// The broker's half: the state a step left, taken into `job`'s readers, and what the step
+/// answered.
+///
+/// # Errors
+///
+/// [`WireError::Shape`] where the frame is not a state, or its outcome is not the step's.
+pub(crate) fn take_state(
+    job: &mut PrintJob,
+    step: Step,
+    state: &Value,
+    payload: Vec<u8>,
+) -> Result<Result<Outcome, Stop>, WireError> {
+    let reached = stage_from(&state["stage"])?;
+    let status = status_from(&state["status"])?;
+    let lines = texts(&state["lines"], "the report's lines")?;
+    let restrictions = list(&state["restrictions"], "the restrictions", restriction_from)?;
+    let losses = list(&state["losses"], "the losses", loss_from)?;
+    let question = match &state["question"] {
+        Value::Null => None,
+        question => Some(Question {
+            restrictions: texts(&question["restrictions"], "the question's restrictions")?,
+            losses: list(&question["losses"], "the question's losses", loss_from)?,
+        }),
+    };
+    let stopped = match &state["stop"] {
+        Value::Null => None,
+        made => Some(stop_from(made)?),
+    };
+    let spooled = match &state["spooled"] {
+        Value::Null => None,
+        spooled => Some(spooled_from(spooled)?),
+    };
+    let package = match &state["package"] {
+        Value::Bool(true) => Some(payload),
+        Value::Bool(false) => None,
+        Value::String(word) if word == "kept" => job
+            .carried
+            .as_mut()
+            .and_then(|carried| carried.package.take()),
+        _ => return Err(shape("the package")),
+    };
+    let result = &state["result"];
+    let outcome = if let Some(stop) = result.get("stop") {
+        Err(stop_from(stop)?)
+    } else {
+        let ok = result.get("ok").ok_or_else(|| shape("the step's result"))?;
+        Ok(match (step, ok) {
+            (Step::State | Step::Choose | Step::Answer(_), Value::Null) => Outcome::Done,
+            (Step::Prepare, Value::String(word)) if word == "ready" => {
+                Outcome::Prepared(Prepared::Ready)
+            }
+            (Step::Prepare, Value::String(word)) if word == "asking" => {
+                Outcome::Prepared(Prepared::Asking)
+            }
+            (Step::Deliver, Value::String(word)) if word == "package" => {
+                Outcome::Delivered(Delivered::Package)
+            }
+            (Step::Deliver, ok) if ok.get("spooled").is_some() => {
+                Outcome::Delivered(Delivered::Spooled(spooled_from(&ok["spooled"])?))
+            }
+            (Step::Run, ok) => Outcome::Ran(status_from(ok)?),
+            _ => return Err(shape("the step's result")),
+        })
+    };
+    job.stage = reached;
+    job.record.status = status;
+    job.record.lines = lines;
+    job.record.restrictions = restrictions;
+    job.record.losses = losses;
+    job.question = question;
+    job.stop = stopped;
+    job.spooled = spooled;
+    if let Some(carried) = job.carried.as_mut() {
+        carried.package = package;
+        carried.report = state["report"].clone();
+    }
+    Ok(outcome)
+}
+
+fn list<T>(
+    value: &Value,
+    what: &str,
+    each: impl Fn(&Value) -> Result<T, WireError>,
+) -> Result<Vec<T>, WireError> {
+    value
+        .as_array()
+        .ok_or_else(|| shape(what))?
+        .iter()
+        .map(each)
+        .collect()
+}
+
+fn stop_to(stop: &Stop) -> Value {
+    json!({ "status": stop.status.code(), "why": stop.why })
+}
+
+fn stop_from(value: &Value) -> Result<Stop, WireError> {
+    Ok(Stop {
+        status: status_from(&value["status"])?,
+        why: text(value, "why")?.to_owned(),
+    })
+}
+
+fn status_from(value: &Value) -> Result<Status, WireError> {
+    Status::from_code(number(value, "a status")?).ok_or_else(|| shape("a status"))
+}
+
+fn stage_from(value: &Value) -> Result<Stage, WireError> {
+    Ok(match number::<u32>(value, "the stage")? {
+        0 => Stage::Opened,
+        1 => Stage::Chosen,
+        2 => Stage::Asking,
+        3 => Stage::Ready,
+        4 => Stage::Delivered,
+        5 => Stage::Stopped,
+        _ => return Err(shape("the stage")),
+    })
+}
+
+fn loss_to(loss: &Loss) -> Value {
+    json!({ "page": loss.page, "sentence": loss.sentence })
+}
+
+fn loss_from(value: &Value) -> Result<Loss, WireError> {
+    Ok(Loss {
+        page: number(&value["page"], "a loss's page")?,
+        sentence: text(value, "sentence")?.to_owned(),
+    })
+}
+
+fn restriction_to(restriction: &Restriction) -> Value {
+    json!({
+        "note": restriction.note,
+        "treatment": match restriction.treatment {
+            Treatment::Warned => "warned",
+            Treatment::Asked => "asked",
+            Treatment::Refused => "refused",
+        },
+    })
+}
+
+fn restriction_from(value: &Value) -> Result<Restriction, WireError> {
+    Ok(Restriction {
+        note: text(value, "note")?.to_owned(),
+        treatment: match text(value, "treatment")? {
+            "warned" => Treatment::Warned,
+            "asked" => Treatment::Asked,
+            "refused" => Treatment::Refused,
+            _ => return Err(shape("a restriction's treatment")),
+        },
+    })
+}
+
+/// Every setting, each by the word or number RFC 0017 section 4.2's option takes where it has one.
+fn settings_to(settings: &Settings) -> Result<Value, WireError> {
+    let Settings {
+        printer,
+        copies,
+        duplex,
+        pages,
+        paper,
+        dpi,
+        jpeg_passthrough,
+        native_colour,
+        context_colour_in_runs,
+        tiled_brush_in_runs,
+        tiled_paths_as_brushes,
+        level,
+        wait,
+        output,
+        interactive,
+        max_spool,
+        no_fallback,
+        raster,
+        route,
+        scaling,
+        per_sheet,
+        collate,
+        tray,
+        paper_by_page,
+    } = settings;
+    Ok(json!({
+        "printer": printer,
+        "copies": copies,
+        "duplex": duplex.map(|duplex| match duplex {
+            Duplex::Simplex => "simplex",
+            Duplex::FlipShortEdge => "short-edge",
+            Duplex::FlipLongEdge => "long-edge",
+        }),
+        "pages": pages,
+        "paper": paper.map(paper_word),
+        "dpi": dpi,
+        "jpeg_passthrough": jpeg_passthrough,
+        "native_colour": native_colour,
+        "context_colour_in_runs": context_colour_in_runs,
+        "tiled_brush_in_runs": tiled_brush_in_runs,
+        "tiled_paths_as_brushes": tiled_paths_as_brushes,
+        "level": level.map(|level| match level {
+            Level::Off => "off",
+            Level::Warn => "warn",
+            Level::Ask => "ask",
+            Level::On => "on",
+        }),
+        "wait": wait.map(|wait| [wait.as_secs(), u64::from(wait.subsec_nanos())]),
+        "output": match output {
+            Output::Queue => "queue",
+            Output::Package => "package",
+        },
+        "interactive": interactive,
+        "max_spool": max_spool.map(NonZeroU64::get),
+        "no_fallback": no_fallback,
+        "raster": raster,
+        "route": route.word(),
+        "scaling": scaling.map(|scaling| match scaling {
+            Scaling::ActualSize => "actual",
+            Scaling::ShrinkToFit => "shrink",
+            Scaling::FitToPage => "fit",
+        }),
+        "per_sheet": per_sheet.count(),
+        "collate": collate,
+        "tray": match tray {
+            None => Value::Null,
+            Some(TrayAsked::Queue(name)) => json!({ "queue": name }),
+            Some(TrayAsked::Keyword(Tray::Offered(bin))) => {
+                json!({ "offered": bins_to(std::slice::from_ref(bin)) })
+            }
+            Some(TrayAsked::Keyword(tray)) => json!({ "keyword": tray_word(tray)? }),
+        },
+        "paper_by_page": paper_by_page,
+    }))
+}
+
+fn settings_from(value: &Value) -> Result<Settings, WireError> {
+    let flag = |key: &str| value[key].as_bool().ok_or_else(|| shape(key));
+    let max_spool = match &value["max_spool"] {
+        Value::Null => None,
+        bytes => Some(
+            bytes
+                .as_u64()
+                .and_then(NonZeroU64::new)
+                .ok_or_else(|| shape("max_spool"))?,
+        ),
+    };
+    Ok(Settings {
+        printer: named(value, "printer", |name| Some(name.to_owned()))?,
+        copies: match &value["copies"] {
+            Value::Null => None,
+            copies => Some(number(copies, "copies")?),
+        },
+        duplex: named(value, "duplex", |word| match word {
+            "simplex" => Some(Duplex::Simplex),
+            "short-edge" => Some(Duplex::FlipShortEdge),
+            "long-edge" => Some(Duplex::FlipLongEdge),
+            _ => None,
+        })?,
+        pages: pages_from(&value["pages"])?,
+        paper: named(value, "paper", paper_named)?,
+        dpi: match &value["dpi"] {
+            Value::Null => None,
+            // Written from an `f32`, so the `f64` read back holds it exactly.
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "the number was an f32 when it was written, and is one again"
+            )]
+            dpi => Some(dpi.as_f64().ok_or_else(|| shape("dpi"))? as f32),
+        },
+        jpeg_passthrough: flag("jpeg_passthrough")?,
+        native_colour: flag("native_colour")?,
+        context_colour_in_runs: flag("context_colour_in_runs")?,
+        tiled_brush_in_runs: flag("tiled_brush_in_runs")?,
+        tiled_paths_as_brushes: flag("tiled_paths_as_brushes")?,
+        level: named(value, "level", |word| match word {
+            "off" => Some(Level::Off),
+            "warn" => Some(Level::Warn),
+            "ask" => Some(Level::Ask),
+            "on" => Some(Level::On),
+            _ => None,
+        })?,
+        wait: wait_from(&value["wait"])?,
+        output: match text(value, "output")? {
+            "queue" => Output::Queue,
+            "package" => Output::Package,
+            _ => return Err(shape("output")),
+        },
+        interactive: flag("interactive")?,
+        max_spool,
+        no_fallback: flag("no_fallback")?,
+        raster: flag("raster")?,
+        route: match text(value, "route")? {
+            "xps" => Route::Xps,
+            "gdi" => Route::Gdi,
+            _ => return Err(shape("route")),
+        },
+        scaling: named(value, "scaling", scaling_named)?,
+        per_sheet: pages_per_sheet(number(&value["per_sheet"], "per_sheet")?)
+            .ok_or_else(|| shape("per_sheet"))?,
+        collate: match &value["collate"] {
+            Value::Null => None,
+            collate => Some(collate.as_bool().ok_or_else(|| shape("collate"))?),
+        },
+        tray: tray_from(&value["tray"])?,
+        paper_by_page: flag("paper_by_page")?,
+    })
+}
+
+fn pages_from(value: &Value) -> Result<Option<Vec<(usize, usize)>>, WireError> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    list(value, "the pages", |range| {
+        match range.as_array().map(Vec::as_slice) {
+            Some([first, last]) => Ok((
+                number(first, "a page range")?,
+                number(last, "a page range")?,
+            )),
+            _ => Err(shape("a page range")),
+        }
+    })
+    .map(Some)
+}
+
+fn wait_from(value: &Value) -> Result<Option<Duration>, WireError> {
+    match value.as_array().map(Vec::as_slice) {
+        None if value.is_null() => Ok(None),
+        Some([seconds, nanos]) => Ok(Some(Duration::new(
+            seconds.as_u64().ok_or_else(|| shape("the wait"))?,
+            number(nanos, "the wait")?,
+        ))),
+        _ => Err(shape("the wait")),
+    }
+}
+
+fn tray_from(value: &Value) -> Result<Option<TrayAsked>, WireError> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(
+        if let Some(name) = value.get("queue").and_then(Value::as_str) {
+            TrayAsked::Queue(name.to_owned())
+        } else if let Some(bins) = value.get("offered") {
+            let [bin] = <[_; 1]>::try_from(bins_from(bins)?).map_err(|_| shape("the tray"))?;
+            TrayAsked::Keyword(Tray::Offered(bin))
+        } else {
+            TrayAsked::Keyword(
+                tray_named(text(value, "keyword")?).ok_or_else(|| shape("the tray"))?,
+            )
+        },
+    ))
+}
+
+/// `value[key]`, a word or null, read by `read`.
+fn named<T>(
+    value: &Value,
+    key: &str,
+    read: impl Fn(&str) -> Option<T>,
+) -> Result<Option<T>, WireError> {
+    match &value[key] {
+        Value::Null => Ok(None),
+        Value::String(word) => read(word).map(Some).ok_or_else(|| shape(key)),
+        _ => Err(shape(key)),
+    }
+}
+
+fn paper_word(paper: Paper) -> &'static str {
+    match paper {
+        Paper::A3 => "a3",
+        Paper::A4 => "a4",
+        Paper::A5 => "a5",
+        Paper::Letter => "letter",
+        Paper::Legal => "legal",
+        Paper::Tabloid => "tabloid",
+    }
+}
+
+/// [`tray_named`]'s word for a keyword tray.
+fn tray_word(tray: &Tray) -> Result<&'static str, WireError> {
+    Ok(match tray {
+        Tray::Auto => "auto",
+        Tray::Manual => "manual",
+        Tray::Cassette => "cassette",
+        Tray::Tractor => "tractor",
+        Tray::SheetFeeder => "sheet-feeder",
+        Tray::Offered(_) => return Err(shape("a keyword tray")),
+    })
+}
+
+/// The largest step frame the worker reads: a step and the settings, a few hundred bytes.
+const STEP_LIMIT: u64 = 1 << 20;
+
+/// The worker's half of a stepped job (`confined::stepped`): the job opened on the document its
+/// broker sent, through `system`, and each
+/// step the broker sends taken, until the broker's end of the pipe closes. `input` and `output`
+/// are the same streams `system` speaks over — the process's standard input and output, which
+/// every handle to reads and writes in order.
+///
+/// # Errors
+///
+/// [`WireError`] where a step does not read or a state is not written.
+pub fn drive(
+    system: Box<dyn PrintSystem>,
+    start: &Start,
+    document: Vec<u8>,
+    input: &mut impl Read,
+    output: &mut impl Write,
+) -> Result<(), WireError> {
+    let password = start.password.clone().map(viewer_core::Secret::from);
+    let mut job = PrintJob::open_with(&start.name, document, password.as_ref(), system);
+    let mut package_sent = false;
+    while let Some(frame) = crate::confined::wire::read(input, STEP_LIMIT)? {
+        let (state, payload) = take_step(&mut job, &frame.header, &mut package_sent)?;
+        crate::confined::wire::write(output, &json!({ "state": state }), &payload)?;
+    }
+    Ok(())
+}
+
+/// What a confined job's broker holds that its in-process job holds elsewhere: the worker, the
+/// package it sent, and the report it wrote.
+pub(crate) struct Carried {
+    pub(crate) worker: crate::confined::stepped::Stepped,
+    pub(crate) package: Option<Vec<u8>>,
+    pub(crate) report: Value,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::job::PagesPerSheet;
+
+    /// Every setting a C caller can make crosses and reads back as itself.
+    #[test]
+    fn every_setting_crosses_and_reads_back_as_itself() {
+        let settings = Settings {
+            printer: Some("A queue".to_owned()),
+            copies: Some(3),
+            duplex: Some(Duplex::FlipShortEdge),
+            pages: Some(vec![(1, 3), (7, 7)]),
+            paper: Some(Paper::Letter),
+            dpi: Some(312.5),
+            jpeg_passthrough: true,
+            native_colour: true,
+            context_colour_in_runs: true,
+            tiled_brush_in_runs: false,
+            tiled_paths_as_brushes: true,
+            level: Some(Level::Ask),
+            wait: Some(Duration::new(90, 250)),
+            output: Output::Package,
+            interactive: true,
+            max_spool: NonZeroU64::new(1 << 33),
+            no_fallback: true,
+            raster: true,
+            route: Route::Gdi,
+            scaling: Some(Scaling::FitToPage),
+            per_sheet: PagesPerSheet::Four,
+            collate: Some(false),
+            tray: Some(TrayAsked::Keyword(Tray::SheetFeeder)),
+            paper_by_page: true,
+        };
+        let back =
+            settings_from(&settings_to(&settings).expect("it is written")).expect("it reads back");
+        assert_eq!(format!("{back:?}"), format!("{settings:?}"));
+        let default = Settings::default();
+        let back =
+            settings_from(&settings_to(&default).expect("it is written")).expect("it reads back");
+        assert_eq!(format!("{back:?}"), format!("{default:?}"));
+    }
+
+    /// A step frame that is not one is refused by name, and the job is not touched.
+    #[test]
+    fn a_frame_that_is_not_a_step_is_refused() {
+        let mut job = PrintJob::open("none", Vec::new(), None);
+        let mut sent = false;
+        let header = json!({ "step": "fly", "settings": settings_to(&Settings::default()).expect("written") });
+        assert!(take_step(&mut job, &header, &mut sent).is_err());
+        assert!(take_step(&mut job, &json!({ "step": "run" }), &mut sent).is_err());
+    }
+}

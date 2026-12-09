@@ -14,8 +14,8 @@ use std::process::Command;
 use std::path::{Path, PathBuf};
 
 use print_windows::confined::{
-    ANY_PACKAGE, APP_CONTAINER, Confined, DOCUMENT_LIMIT, MEMORY_CEILING, Start, TokenAtStart,
-    WORKER_PROGRAM, Win32kAtStart, container_may_run,
+    APP_CONTAINER, Confined, DOCUMENT_LIMIT, MEMORY_CEILING, Start, TokenAtStart, WORKER_PROGRAM,
+    Win32kAtStart, stepped,
 };
 use print_windows::job::Status;
 
@@ -24,44 +24,15 @@ use crate::run::Ran;
 /// The confinement line where no worker was started to be confined.
 const NOT_STARTED: &str = "no worker was started, so nothing confines the document's reading";
 
-/// `pdf_sandbox::WORKER_PROGRAM`, the decoder a worker starts for JBIG2 and JPEG 2000, which runs
-/// in the worker's `AppContainer` and is looked for beside it; this program does not link
-/// `pdf-sandbox` to read the name.
-const DECODER_PROGRAM: &str = "pdf-sandbox-worker";
-
 /// A program beside this one, by its name.
 fn beside(name: &str) -> Result<PathBuf, String> {
-    std::env::current_exe()
-        .map(|own| own.with_file_name(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
-        .map_err(|error| format!("this program's own path is not known: {error}"))
+    stepped::beside_this_program(name)
 }
 
-/// ADR 5197's check, before anything is created: the container may run the worker, and the
-/// decoder where one is beside it, or the reason it may not, naming the grant and the two ways on.
+/// ADR 5197's check, before anything is created, with this program's other way on.
 fn granted(worker: &Path) -> Result<(), String> {
-    let decoder = beside(DECODER_PROGRAM)?;
-    let programs = std::iter::once(worker).chain(decoder.exists().then_some(decoder.as_path()));
-    for program in programs {
-        match container_may_run(program, APP_CONTAINER) {
-            Ok(true) => {}
-            Ok(false) => {
-                return Err(format!(
-                    "the AppContainer {APP_CONTAINER} may not run {}: ALL APPLICATION PACKAGES \
-                     ({ANY_PACKAGE}) is not granted read and execute on it (ADR 5197); \
-                     `quorra-print --install` grants it on this program's directory, or \
-                     --unconfined reads the document in this process",
-                    program.display()
-                ));
-            }
-            Err(error) => {
-                return Err(format!(
-                    "the grant on {} cannot be read: {error}",
-                    program.display()
-                ));
-            }
-        }
-    }
-    Ok(())
+    stepped::granted(worker)
+        .map_err(|why| format!("{why}, or --unconfined reads the document in this process"))
 }
 
 /// The broker's half: the worker started and held, the job served, its report read.
@@ -106,6 +77,7 @@ pub(crate) fn run(
             .collect(),
         password: password.map(|password| password.reveal().to_owned()),
         confinement: confinement.clone(),
+        steps: false,
     };
     let times = worker.start_times();
     let served = std::time::Instant::now();

@@ -3,6 +3,13 @@
 //! package as the job run in-process. On any system; what holds the worker on Windows — the job
 //! object's ceiling and win32k refused — is CI's `print-windows` job's, through
 //! `examples/confinement_probe.rs` (ADRs 5078 and 5079).
+//!
+//! Every test here holds where the code runs, Windows included, and CI's `print-windows` job runs
+//! them there after `quorra-print --install` has granted the build directory (ADR 5253). None
+//! sends a job to a queue: a queue a test asks for is one no system has installed, so the
+//! broker's answer is the print system's refusal rather than a sheet of paper; and each run of the
+//! program is bounded, so one that waits on a queue, a dialog or a silent worker fails by name
+//! rather than hangs.
 #![expect(
     clippy::expect_used,
     reason = "test code: a fixture that cannot exercise the rule must fail loudly rather than pass \
@@ -14,7 +21,8 @@
 mod fixtures;
 
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use print_windows::confined::{Confined, ConfinedError};
 
@@ -27,18 +35,63 @@ fn scratch(name: &str) -> PathBuf {
     directory
 }
 
-/// The program's exit status, standard output and standard error for `arguments`.
+/// How long one run of the program may take. Every run here reads a one-page fixture and sends
+/// nothing to a printer, which takes well under a second warm and a few cold; a run past this
+/// waits on something no test may reach — a queue, a dialog a person would answer, a worker that
+/// does not answer — and is ended and failed by name (ADR 5253).
+const RUN_BOUND: Duration = Duration::from_secs(120);
+
+/// A pipe read to its end on a thread of its own, so that neither pipe fills while the other is
+/// waited on.
+fn drained(mut pipe: impl std::io::Read + Send + 'static) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        drop(pipe.read_to_end(&mut bytes));
+        String::from_utf8_lossy(&bytes).into_owned()
+    })
+}
+
+/// The program's exit status, standard output and standard error for `arguments`, within
+/// [`RUN_BOUND`].
 fn run(arguments: &[&str]) -> (i32, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_quorra-print"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_quorra-print"))
         .args(arguments)
-        .output()
-        .expect("quorra-print runs");
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("quorra-print starts");
+    let out = drained(child.stdout.take().expect("its standard output is piped"));
+    let errors = drained(child.stderr.take().expect("its standard error is piped"));
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("its exit is read") {
+            break status;
+        }
+        let overran = started.elapsed() > RUN_BOUND;
+        if overran {
+            // The broker's end ends its worker: the job object holds it with kill-on-close.
+            drop(child.kill());
+            drop(child.wait());
+        }
+        assert!(
+            !overran,
+            "quorra-print {arguments:?} did not end within {} s and was ended: it waited on a \
+             queue, a dialog or a worker, which no test here may reach",
+            RUN_BOUND.as_secs()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
     (
-        out.status.code().expect("an exit status"),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
+        status.code().expect("an exit status"),
+        out.join().expect("standard output is read"),
+        errors.join().expect("standard error is read"),
     )
 }
+
+/// A queue no system has installed, by a name no installer would give one: what a test that asks
+/// the broker for a queue names, so the answer is the print system's refusal and nothing prints.
+const NO_QUEUE: &str = "Quorra test queue that is never installed (ADR 5253)";
 
 /// The report's lines but its confinement line, which is the one a confined run changes.
 fn but_confinement(report: &str) -> Vec<&str> {
@@ -60,7 +113,12 @@ fn a_confined_dry_run_writes_the_package_and_the_report_the_process_writes() {
         let document = document.to_string_lossy();
         let here = directory.join(format!("{name}-here.xps"));
         let there = directory.join(format!("{name}-there.xps"));
-        let (status, report, errors) = run(&["--dry-run", &here.to_string_lossy(), &document]);
+        let (status, report, errors) = run(&[
+            "--unconfined",
+            "--dry-run",
+            &here.to_string_lossy(),
+            &document,
+        ]);
         assert_eq!(status, 0, "{report}{errors}");
         let (confined_status, confined_report, confined_errors) = run(&[
             "--confined",
@@ -80,11 +138,31 @@ fn a_confined_dry_run_writes_the_package_and_the_report_the_process_writes() {
             "{name}: the worker's package is the process's, byte for byte"
         );
         assert!(
-            confined_report.contains("confinement: the document is read in a worker process"),
-            "{confined_report}"
+            report.contains("the document is interpreted in this process"),
+            "the process's own run says the document is read here: {report}"
         );
-        // Off Windows nothing holds the worker, and the line says each layer is open.
-        if !cfg!(windows) {
+        if cfg!(windows) {
+            // Every layer holds, and the line names each and nothing open (ADRs 5078, 5157,
+            // 5159 and 5221); a build directory not granted is refused by name before this.
+            assert!(
+                confined_report
+                    .contains("confinement: the document is read in a confined worker: "),
+                "{confined_report}"
+            );
+            for held in [
+                "a job object holds its committed memory to",
+                "win32k's system calls are refused to it",
+                "a restricted token holds no privilege",
+                "an AppContainer with no capability closes its file system and network to it",
+            ] {
+                assert!(confined_report.contains(held), "{held}: {confined_report}");
+            }
+        } else {
+            // Off Windows nothing holds the worker, and the line says each layer is open.
+            assert!(
+                confined_report.contains("confinement: the document is read in a worker process"),
+                "{confined_report}"
+            );
             for open in [
                 "no job object holds its memory",
                 "win32k is not refused to it",
@@ -103,11 +181,21 @@ fn a_confined_job_asks_the_broker_for_its_queue_and_reports_what_the_broker_answ
     let document = directory.join("form.pdf");
     std::fs::write(&document, fixtures::filled_form()).expect("the fixture writes");
     let document = document.to_string_lossy();
-    let (status, report, _) = run(&[&document]);
-    let (confined_status, confined_report, errors) = run(&["--confined", &document]);
+    // The queue is one no system has, so the job stops at the print system's answer and nothing is
+    // sent anywhere.
+    let (status, report, _) = run(&["--unconfined", "--printer", NO_QUEUE, &document]);
+    let (confined_status, confined_report, errors) =
+        run(&["--confined", "--printer", NO_QUEUE, &document]);
     assert_eq!(confined_status, status, "{confined_report}{errors}");
     assert_eq!(but_confinement(&confined_report), but_confinement(&report));
-    if !cfg!(windows) {
+    assert_ne!(
+        confined_status, 0,
+        "no queue, yet printed: {confined_report}"
+    );
+    if cfg!(windows) {
+        // The broker asked Windows for the queue by its name, and Windows' refusal came back.
+        assert!(confined_report.contains(NO_QUEUE), "{confined_report}");
+    } else {
         // The worker asked the broker for the printers, and the broker's answer — no print system
         // here — came back as the error the job words.
         assert_eq!(confined_status, 7, "{confined_report}");
@@ -170,7 +258,10 @@ fn a_confined_json_report_names_the_worker_and_a_job_that_chooses_is_confined_to
 fn a_worker_that_ends_without_its_report_is_said_with_its_exit_and_its_last_words() {
     // A worker that dies before its hello, saying why on its standard error.
     let mut command = if cfg!(windows) {
-        let mut command = Command::new("cmd");
+        // By its path: the broker creates a worker with `CreateProcessW`, which, given the
+        // program's name, looks in no directory but the current one.
+        let system = std::env::var_os("SystemRoot").expect("Windows names its own directory");
+        let mut command = Command::new(PathBuf::from(system).join("System32").join("cmd.exe"));
         command.args(["/C", "echo out of its depth 1>&2 & exit 3"]);
         command
     } else {

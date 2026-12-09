@@ -2770,6 +2770,17 @@ typedef struct quorra_print_loss_batch quorra_print_loss_batch;
  * document that does not open is a job stopped at QUORRA_PRINT_UNOPENED. */
 int32_t quorra_print_job_open(const uint8_t *bytes, size_t len, const char *name,
                               const char *password, quorra_print_job **job);
+/* Where the document is read (ADR 5254): quorra_print_job_open holds the job on Windows in
+ * quorra-print-worker beside the host's program, confined as quorra-print confines its own, and
+ * elsewhere reads it in this process. quorra_print_job_open_in names the worker's path, or reads
+ * the document in this process where worker is null. A worker that cannot start, or ends, stops
+ * the job at QUORRA_PRINT_UNOPENED, the report saying why. quorra_print_job_confinement is the
+ * line saying what confines the reading and what does not. */
+int32_t quorra_print_job_open_in(const uint8_t *bytes, size_t len, const char *name,
+                                 const char *password, const char *worker,
+                                 quorra_print_job **job);
+int32_t quorra_print_job_confinement(const quorra_print_job *job, char *out, size_t cap,
+                                     size_t *needed);
 void    quorra_print_job_free(quorra_print_job *job);
 /* The settings, one function each; a null string, a 0 or QUORRA_RESTRICT_INHERIT gives the
  * setting back to the job's own source (Table 147, the queue, the printer). pages is "1-3,7";

@@ -19,6 +19,12 @@ impl PrintJob {
     /// The job's report as one JSON object of ADR 4711's schema, as far as the job has got.
     #[must_use]
     pub fn report_json(&self) -> Value {
+        // A job held in a confined worker reports what the worker's job wrote (ADR 5254).
+        if let Some(carried) = &self.carried
+            && !carried.report.is_null()
+        {
+            return carried.report.clone();
+        }
         let record = &self.record;
         let sent = (self.stage == Stage::Delivered)
             .then_some(record.package_bytes)

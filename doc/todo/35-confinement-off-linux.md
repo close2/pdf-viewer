@@ -55,13 +55,17 @@ what `ALL APPLICATION PACKAGES` may read and execute, which `quorra-print --inst
 own folder and the broker reads before it starts a worker, refusing by name (ADR 5197). A warm
 start costs about 21 ms over the in-process job on a two-core notebook (ADR 5198), and each
 stage is held to its machine's band in `doc/checks/print-start.toml` (ADR 5223), CI's row taken
-from run 48170096597. CI's `print-windows` job checks the worker's imports,
+from run 48170096597. The C ABI's job is held in the same worker and driven a step at a time, its settings
+sent with each step and its state read back (ADR 5254): `quorra_print_job_open` is confined on
+Windows with the worker beside the host's program, `quorra_print_job_open_in` names another or
+reads in the caller's process, and `quorra_print_job_confinement` says which. CI's `print-windows` job checks the worker's imports,
 tries each layer (`examples/confinement_probe.rs`, `examples/confinement_worker.rs`) and prints
 through the worker.
 
 ## The printer's worker: what is left, in order
 
-1. **The C ABI's worker**: `viewer-ffi`'s job runs in-process; a host names the worker's path.
+1. **A person at the notebook** to answer the brokered dialog and a confined C job's question,
+   which no session without one can (ADRs 5238, 5254).
 
 ## What is owed: option 1, per platform
 

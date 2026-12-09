@@ -29,12 +29,14 @@
 #![forbid(unsafe_code)]
 
 mod arrange;
+pub(crate) mod carried;
 mod report;
 mod steps;
 
 use std::num::{NonZeroU32, NonZeroU64};
 use std::time::Duration;
 
+pub use carried::drive;
 pub use print_job::job::{Level, Loss};
 pub use report::REPORT_SCHEMA;
 use viewer_core::Secret;
@@ -259,7 +261,7 @@ pub const DEFAULT_MAX_SPOOL: NonZeroU64 = match NonZeroU64::new(512_000_000) {
     clippy::struct_excessive_bools,
     reason = "each is one setter's yes or no, as RFC 0017 section 4.2 states the option it mirrors"
 )]
-struct Settings {
+pub(crate) struct Settings {
     printer: Option<String>,
     copies: Option<u32>,
     duplex: Option<Duplex>,
@@ -312,6 +314,9 @@ pub struct PrintJob {
     /// What the job asks of Windows' print system: this process's own, or a confined worker's
     /// broker (ADR 5077).
     system: Box<dyn PrintSystem>,
+    /// Where the job is held in a confined worker and driven a step at a time (ADR 5254): the
+    /// worker, and what it sent back that this process's job would otherwise hold itself.
+    carried: Option<carried::Carried>,
 }
 
 impl std::fmt::Debug for PrintJob {
@@ -358,6 +363,7 @@ impl PrintJob {
             stop: None,
             spooled: None,
             system,
+            carried: None,
         };
         match steps::open(bytes, password) {
             Ok(opened) => job.document = Some(opened),
@@ -366,6 +372,101 @@ impl PrintJob {
             }
         }
         job
+    }
+
+    /// [`Self::open`], the document opened, read and written as a package in a confined worker
+    /// rather than in this process (RFC 0017 section 4.4, ADR 5254): `worker`'s program, or
+    /// [`crate::confined::WORKER_PROGRAM`] beside this process's own where `None`, started as
+    /// `quorra-print` starts its own (ADRs 5157, 5159, 5197, 5221) and holding the whole job. Every
+    /// setter and reader is this job's as before; each step is taken in the worker under this job's
+    /// settings, and every call into the print system — the dialog and the question among them —
+    /// is answered by this process's, as the step's own would be.
+    ///
+    /// A worker that cannot be started, or that ends, stops the job with status 3, the reason
+    /// the report's last line, as a document that does not open does.
+    #[must_use]
+    pub fn open_confined(
+        name: &str,
+        bytes: &[u8],
+        password: Option<&Secret>,
+        worker: Option<&std::path::Path>,
+    ) -> Self {
+        let mut job = Self {
+            name: name.to_owned(),
+            settings: Settings::default(),
+            document: None,
+            plan: None,
+            ready: None,
+            question: None,
+            record: steps::Record::new(),
+            stage: Stage::Opened,
+            stop: None,
+            spooled: None,
+            system: Box::new(ThisProcess),
+            carried: None,
+        };
+        let worker = match worker {
+            Some(worker) => Ok(worker.to_path_buf()),
+            None => crate::confined::stepped::beside_this_program(crate::confined::WORKER_PROGRAM),
+        };
+        let started = worker.and_then(|worker| {
+            crate::confined::stepped::Stepped::start(
+                &worker,
+                name,
+                bytes,
+                password.map(Secret::reveal),
+            )
+        });
+        match started {
+            Ok(worker) => {
+                job.carried = Some(carried::Carried {
+                    worker,
+                    package: None,
+                    report: serde_json::Value::Null,
+                });
+                // The document is opened in the worker: whether it opened is its first state.
+                drop(job.stepped(carried::Step::State));
+            }
+            Err(why) => {
+                job.stopped(Stop {
+                    status: Status::Unopened,
+                    why: format!("the document was not read: {why}"),
+                });
+            }
+        }
+        job
+    }
+
+    /// The report's confinement line where the job is held in a confined worker
+    /// ([`crate::confined::Installed::sentence`]), and `None` where it is read in this process.
+    #[must_use]
+    pub fn confinement(&self) -> Option<&str> {
+        self.carried
+            .as_ref()
+            .map(|carried| carried.worker.confinement())
+    }
+
+    /// `step` taken by the job's worker, where it has one; `None` where the job is this process's.
+    /// A worker that does not answer is a stop, and the job has no worker after it.
+    fn stepped(&mut self, step: carried::Step) -> Option<Result<carried::Outcome, Stop>> {
+        let carried = self.carried.as_mut()?;
+        let answered = carried::step_to(step, &self.settings)
+            .map_err(crate::confined::ConfinedError::from)
+            .and_then(|header| carried.worker.step(&header, self.system.as_mut()));
+        let outcome = answered.and_then(|frame| {
+            carried::take_state(self, step, &frame.header["state"], frame.payload)
+                .map_err(crate::confined::ConfinedError::from)
+        });
+        Some(match outcome {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                self.carried = None;
+                Err(self.stopped(Stop {
+                    status: Status::Unopened,
+                    why: format!("the confined worker that held the job did not answer: {error}"),
+                }))
+            }
+        })
     }
 
     /// The queue, as `EnumPrinters` names it; the default printer where `None`.
@@ -569,6 +670,9 @@ impl PrintJob {
     /// opened (every system but Windows), 2 out of order or for a job whose package the caller
     /// takes.
     pub fn choose_printer(&mut self) -> Result<(), Stop> {
+        if let Some(outcome) = self.stepped(carried::Step::Choose) {
+            return outcome.map(drop);
+        }
         self.in_stage(
             Stage::Opened,
             "the printer is chosen once, before the job is prepared",
@@ -608,6 +712,12 @@ impl PrintJob {
     /// The [`Stop`], with RFC 0017 section 4.2's status: 4 for a restriction, 5 for losses, 7
     /// where the queue cannot be read, 2 for a range no page is in.
     pub fn prepare(&mut self) -> Result<Prepared, Stop> {
+        if let Some(outcome) = self.stepped(carried::Step::Prepare) {
+            return match outcome? {
+                carried::Outcome::Prepared(prepared) => Ok(prepared),
+                _ => Err(self.out_of_order("the worker answered another step")),
+            };
+        }
         if self.stage != Stage::Chosen {
             self.in_stage(Stage::Opened, "the job is prepared once")?;
         }
@@ -645,6 +755,9 @@ impl PrintJob {
     /// The [`Stop`] a no is: status 4 where the question named a restriction, 5 where it named
     /// only losses; 2 where no question waits.
     pub fn answer(&mut self, yes: bool) -> Result<(), Stop> {
+        if let Some(outcome) = self.stepped(carried::Step::Answer(yes)) {
+            return outcome.map(drop);
+        }
         self.concluded(Ok(yes))
     }
 
@@ -656,6 +769,12 @@ impl PrintJob {
     /// The [`Stop`]: 7 where the queue refused it or, under a wait, the job failed; 10 where the
     /// wait's ceiling passed; 2 before the job is ready.
     pub fn deliver(&mut self) -> Result<Delivered, Stop> {
+        if let Some(outcome) = self.stepped(carried::Step::Deliver) {
+            return match outcome? {
+                carried::Outcome::Delivered(delivered) => Ok(delivered),
+                _ => Err(self.out_of_order("the worker answered another step")),
+            };
+        }
         self.in_stage(Stage::Ready, "the job is delivered once it is ready")?;
         let Some(ready) = &self.ready else {
             return Err(self.out_of_order("the job is not prepared"));
@@ -685,6 +804,11 @@ impl PrintJob {
     /// waits (ADRs 4542, 4641), and delivered. The executable's whole job after its options,
     /// and `quorra_print_job_run`'s.
     pub fn run(&mut self) -> Status {
+        if let Some(outcome) = self.stepped(carried::Step::Run) {
+            // The job's status is the state's; a stop is recorded in the job either way.
+            drop(outcome);
+            return self.status();
+        }
         if matches!(self.stage, Stage::Opened | Stage::Chosen) {
             // A stop is recorded in the job, which the status below reads.
             drop(self.prepare());
@@ -743,6 +867,9 @@ impl PrintJob {
     /// The package, once prepared.
     #[must_use]
     pub fn package(&self) -> Option<&[u8]> {
+        if let Some(carried) = &self.carried {
+            return carried.package.as_deref();
+        }
         self.ready.as_ref().map(|ready| ready.package.as_slice())
     }
 
