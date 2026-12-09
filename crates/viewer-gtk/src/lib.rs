@@ -70,5 +70,18 @@ mod sounding;
 #[path = "../../../tools/conformance/test-support/worker_programs.rs"]
 mod worker_programs;
 
+/// The clips those documents carry, encoded as `pdf-media-worker`'s own tests encode them.
+#[cfg(test)]
+#[path = "../../pdf-media-worker/tests/support/pcm_stream.rs"]
+#[expect(
+    dead_code,
+    reason = "the fixture's other streams are `pdf-media-worker`'s own tests'"
+)]
+mod pcm_stream;
+/// The video documents both windows' tests show (ADR 5357).
+#[cfg(test)]
+#[path = "../../../tools/conformance/test-support/showing.rs"]
+mod showing;
+
 pub use confined::{ConfinedDevice, ConfinedWindow, Confining};
 pub use host::{Host, HostError, Opening, device_lane};

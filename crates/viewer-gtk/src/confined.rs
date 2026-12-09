@@ -60,11 +60,15 @@
 //! machine at the reader's level (ADR 5302), and Annex O.4's import named by a URL is fetched here
 //! (ADR 5303).
 //!
-//! What the in-process window does beyond that — media, scripts and the archival conversion —
-//! is **not** served here yet, and each is said by name on standard error when the worker's viewer
-//! asks for it rather than dropped; `doc/todo/15` lists each in order (ADR 5006). That is why the
-//! switch is off by default: a default window that could no longer play a document's media would be
-//! a regression wearing a security fix.
+//! **Clause 13's media is the in-process window's** ([`media`], ADRs 5334, 5357): a sound plays
+//! through the same player, and a clip's pictures and §13.4's posters are held up by the same
+//! functions, over the rectangle the courier asks the worker for with each frame.
+//!
+//! What the in-process window does beyond that — scripts, the archival conversion and a copy
+//! encrypted afresh — is **not** served here yet, and each is said by name on standard error when
+//! the worker's viewer asks for it rather than dropped; `doc/todo/15` lists each in order (ADR
+//! 5006). That is why the switch is off by default: a default window that could no longer run a
+//! document's scripts would be a regression wearing a security fix.
 //!
 //! # What the boundary costs the launch
 //!
@@ -110,6 +114,7 @@ mod tabs;
 #[cfg(test)]
 mod tests;
 
+use crate::host::pictures::ShowsPictures as _;
 use courier::{Batch, Exchanged, Told};
 use heard::Heard;
 
@@ -435,6 +440,14 @@ pub struct ConfinedWindow {
     sounds: viewer_host::sound::Sounds,
     /// The desktop portal's calls a clip handed over is out on, whose failures are said at a look.
     portal_calls: viewer_host::policy::PortalCalls,
+    /// A clip's pictures and §13.4's posters, decoded by `pdf-media-worker` in its confinement
+    /// and nothing — no thread or worker — until the first (ADR 5357).
+    clips: viewer_host::video::Pictures,
+    /// The widgets they are held up in, over the pages and in a media window: the in-process
+    /// window's (ADR 5357).
+    shown: crate::host::pictures::HeldUp,
+    /// The annotations the last batch asked `Query::Screen` of (ADR 5357).
+    screens_asked: Vec<pdf_syntax::ObjectId>,
     /// This window, weakly, for the callbacks it installs.
     me: Weak<RefCell<Self>>,
 }
@@ -497,14 +510,7 @@ impl ConfinedWindow {
         let popups = gtk4::Fixed::new();
         popups.set_can_target(false);
         popups.set_overflow(gtk4::Overflow::Hidden);
-        let overlay = gtk4::Overlay::new();
-        overlay.set_overflow(gtk4::Overflow::Hidden);
-        overlay.set_child(Some(&area));
-        overlay.add_overlay(&fixed);
-        // §12.7's controls go between these two as they are built (`filling`), so a popup and the
-        // chrome's marks stay over them, as in the in-process window.
-        overlay.add_overlay(&popups);
-        overlay.add_overlay(&chrome_layer);
+        let overlay = stacked(&area, &fixed, &popups, &chrome_layer);
         let positions = filling::Positions::default();
         let placing = Rc::clone(&positions);
         overlay.connect_get_child_position(move |_, child| filling::position_of(&placing, child));
@@ -581,6 +587,9 @@ impl ConfinedWindow {
                 print_dialogue: printing::Dialogue::Run,
                 sounds: media::sounds(),
                 portal_calls: viewer_host::policy::PortalCalls::new(),
+                clips: viewer_host::video::Pictures::default(),
+                shown: crate::host::pictures::HeldUp::default(),
+                screens_asked: Vec::new(),
                 me: me.clone(),
             })
         });
@@ -617,10 +626,14 @@ impl ConfinedWindow {
                     clippy::cast_possible_truncation,
                     reason = "a wheel's delta is a handful of notches"
                 )]
-                this.borrow_mut().dispatch(Command::Scroll {
-                    dx: dx as f32 * NOTCH,
-                    dy: dy as f32 * NOTCH,
-                });
+                let by = (dx as f32 * NOTCH, dy as f32 * NOTCH);
+                let mut this = this.borrow_mut();
+                // Over a picture that overflows its rectangle, the travel is the picture's (ADR
+                // 3901, ADR 5357).
+                let over = this.pointer;
+                if !over.is_some_and(|at| this.scroll_the_picture(at, by)) {
+                    this.dispatch(Command::Scroll { dx: by.0, dy: by.1 });
+                }
             }
             glib::Propagation::Stop
         });
@@ -725,7 +738,12 @@ impl ConfinedWindow {
         )));
         // §13.2.2's viability is judged for the player a clip reaches, so the worker's viewer is
         // told before the document whether this window plays a sound itself (ADR 3417, ADR 5334).
-        opening.push(Command::PlaysHere(self.sounds.hearing().plays_here()));
+        let hearing = self.sounds.hearing();
+        opening.push(Command::PlaysHere(hearing.plays_here()));
+        // And whether it shows a clip's pictures itself, in a window of their own where a
+        // rendition asks for one, as the in-process GTK window does (ADRs 3545, 3587, 5357).
+        opening.push(Command::ShowsVideoHere(hearing.shows_video()));
+        opening.push(Command::OpensMediaWindows(hearing.media_windows()));
         opening.push(Command::Open {
             id: DOCUMENT,
             bytes,
@@ -824,10 +842,12 @@ impl ConfinedWindow {
         let canceller = Canceller::new();
         let (asks, asked) = mpsc::channel();
         let (tell, told) = mpsc::channel();
+        self.screens_asked = self.screens_held_up();
         let opening = Batch {
             commands: opening,
             needle: self.needle.clone(),
             pointer: self.pointer,
+            screens: self.screens_asked.clone(),
             dirty: false,
             panels: false,
             reading: false,
@@ -917,6 +937,7 @@ impl ConfinedWindow {
 
     /// Sends what is held, if the worker is free to take it.
     fn send_held(&mut self) {
+        let screens = self.screens_held_up();
         let Some(worker) = self.worker.as_mut() else {
             return;
         };
@@ -935,12 +956,14 @@ impl ConfinedWindow {
             printing: self.print.as_mut().and_then(|job| job.asking.take()),
             miniatures: self.side.wanted_pages.iter().copied().collect(),
             previews: self.side.wanted_previews.borrow().iter().cloned().collect(),
+            screens: screens.clone(),
         };
         if worker.asks.send(batch).is_err() {
             // The courier has ended; what it said on the way out is in `told`, and `look` takes it.
             return;
         }
         worker.busy = true;
+        self.screens_asked = screens;
         self.keep_polling();
     }
 
@@ -948,8 +971,9 @@ impl ConfinedWindow {
     /// key its own three rows do not take ([`tabs::Strip`]).
     fn pressed(&mut self, key: gtk4::gdk::Key, modifiers: gtk4::gdk::ModifierType) -> bool {
         use gtk4::gdk::Key;
-        // A print job holds every key but the one that stops it (ADR 4351, ADR 5261).
-        if let Some(held) = self.print_holding()
+        // A print job holds every key but the one that stops it (ADR 4351, ADR 5261), and so does a
+        // synchronous movie or sound (ADRs 3343, 3853, 5357).
+        if let Some(held) = self.print_holding().or_else(|| self.clip_holding())
             && key != Key::Escape
         {
             self.say(held);
@@ -973,6 +997,9 @@ impl ConfinedWindow {
             return true;
         }
         let command = match key {
+            // A clip held at its start or paused shows again before the key turns the page, as in
+            // the in-process window (ADR 3545).
+            Key::space if self.resume_the_clip() => return true,
             Key::Right | Key::Page_Down | Key::space => Command::GoTo(PageTarget::Next),
             Key::Left | Key::Page_Up => Command::GoTo(PageTarget::Previous),
             Key::Home => Command::GoTo(PageTarget::First),
@@ -996,12 +1023,15 @@ impl ConfinedWindow {
             }
             // A page drawing for the printer is stopped first, and the worker kept (ADR 4127).
             // A sound that sounds is stopped first, as in the in-process window (ADR 3329).
+            // A clip's pictures stop with its sound, and a silent clip's take the key alone (ADR
+            // 3545, ADR 5357).
             Key::Escape => {
-                if !self.stop_the_printing() && !self.stop_the_sound() {
+                if !self.stop_the_printing() && !self.stop_the_clip() {
                     self.abort();
                 }
                 return true;
             }
+
             // `viewer_host::WindowAct::Panel`'s key (ADR 5189).
             Key::o => {
                 self.toggle_panels();
@@ -1030,14 +1060,20 @@ impl ConfinedWindow {
         if self.stopped.is_some() && action != PointerAction::Pressed {
             return;
         }
-        // A print job holds a press, said, and the rest of the pointer with it (ADR 4351).
-        if let Some(held) = self.print_holding() {
+        // A print job holds a press, said, and the rest of the pointer with it (ADR 4351), and so
+        // does a synchronous movie or sound (ADR 5357).
+        if let Some(held) = self.print_holding().or_else(|| self.clip_holding()) {
             if action == PointerAction::Pressed {
                 self.say(held);
             }
             return;
         }
         let at = self.in_device_pixels(x, y);
+        // A press on a clip's controller bar, or on the snapshot standing in its picture's place,
+        // is the bar's, as in the in-process window (ADR 3610, ADR 5357).
+        if action == PointerAction::Pressed && self.press_the_bar(at) {
+            return;
+        }
         self.pointer = Some(at);
         if self.a_note_takes(at, (x, y), action) {
             return;
@@ -1302,6 +1338,8 @@ impl ConfinedWindow {
             }
             self.take(frames);
         }
+        // Each placement carries the pictures with it, as the in-process window's does (ADR 5357).
+        self.place_the_pictures();
         self.attend(shown);
     }
 
@@ -1643,6 +1681,7 @@ impl ConfinedWindow {
     fn present(&mut self) {
         let scale = f64::from(self.viewport.map_or(1.0, |(_, _, scale)| scale));
         let mut used = 0;
+        let mut grew = false;
         for slot in &self.slots {
             let Content::Pixels(raster, offset) = &slot.content else {
                 continue;
@@ -1663,6 +1702,7 @@ impl ConfinedWindow {
                 picture.set_content_fit(gtk4::ContentFit::Fill);
                 self.fixed.put(&picture, 0.0, 0.0);
                 self.pictures.push(picture);
+                grew = true;
             }
             let picture = &self.pictures[used];
             used = used.saturating_add(1);
@@ -1679,6 +1719,10 @@ impl ConfinedWindow {
         for picture in &self.pictures[used..] {
             picture.set_visible(false);
             picture.set_paintable(None::<&gtk4::gdk::Paintable>);
+        }
+        // A page put in the layer after a clip's picture would cover it: the picture goes back up.
+        if grew {
+            self.place_the_pictures();
         }
         if used > 0 {
             self.ask_the_presentation();
@@ -1718,6 +1762,10 @@ impl ConfinedWindow {
         if let Some(sounds) = self.sounds.title() {
             title.push_str(" — ");
             title.push_str(sounds);
+        }
+        if self.clips.holds_the_reader() {
+            title.push_str(" — ");
+            title.push_str(viewer_host::video::HOLDING);
         }
         if self.strip.is_front(self.column.upcast_ref()) {
             self.window.set_title(Some(&title));
@@ -1797,6 +1845,25 @@ impl ConfinedWindow {
     }
 }
 
+/// The page area with the layers over it, bottom to top: the pages and the pictures held up over
+/// them, §12.5.6.14's windows, and the chrome's marks.
+fn stacked(
+    area: &gtk4::DrawingArea,
+    fixed: &gtk4::Fixed,
+    popups: &gtk4::Fixed,
+    chrome_layer: &gtk4::DrawingArea,
+) -> gtk4::Overlay {
+    let overlay = gtk4::Overlay::new();
+    overlay.set_overflow(gtk4::Overflow::Hidden);
+    overlay.set_child(Some(area));
+    overlay.add_overlay(fixed);
+    // §12.7's controls go between these two as they are built (`filling`), so a popup and the
+    // chrome's marks stay over them, as in the in-process window.
+    overlay.add_overlay(popups);
+    overlay.add_overlay(chrome_layer);
+    overlay
+}
+
 /// The name a tab and the title show for `path`: its file name.
 fn shown_name(path: &Path) -> String {
     path.file_name().map_or_else(
@@ -1829,7 +1896,6 @@ fn unserved(event: &Event) -> &'static str {
         Event::FreshCopyOffered { .. } | Event::FreshCopy { .. } => {
             "a copy encrypted afresh (§7.6)"
         }
-        Event::Poster { .. } => "a movie's poster (§13.4)",
         Event::Asking { .. } => "a question about a restriction",
         Event::AskingToRunScripts { .. }
         | Event::ScriptAsking { .. }
@@ -1856,6 +1922,7 @@ fn unserved(event: &Event) -> &'static str {
         | Event::OpenUri { .. }
         | Event::Media { .. }
         | Event::OperateMedia { .. }
+        | Event::Poster { .. }
         | Event::NeedsFile { .. } => "nothing — served",
     }
 }

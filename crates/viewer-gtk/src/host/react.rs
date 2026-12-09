@@ -5,6 +5,8 @@ use std::collections::VecDeque;
 use gtk4::prelude::*;
 use viewer_core::{Command, DocumentId};
 
+use super::pictures::ShowsPictures;
+
 use viewer_host::PresentationPump as _;
 use viewer_host::native_window::NativeWindow;
 use viewer_host::trace::Topic;

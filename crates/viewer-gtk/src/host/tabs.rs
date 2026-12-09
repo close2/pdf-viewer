@@ -4,6 +4,8 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 
 use gtk4::prelude::*;
+
+use super::pictures::ShowsPictures;
 use gtk4::{gio, glib};
 use viewer_core::{Command, DocumentId};
 use viewer_host::PresentationPump as _;

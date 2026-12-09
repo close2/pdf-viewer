@@ -11,6 +11,8 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+
+use super::pictures::ShowsPictures;
 use std::time::{Duration, Instant};
 
 use gtk4::glib;
@@ -22,15 +24,7 @@ use viewer_host::{ReaderWords, Scripts, Settings, trace::Trace};
 
 use super::{Host, Opening};
 
-#[path = "../../../../tools/conformance/test-support/showing.rs"]
-mod showing;
-
-#[path = "../../../pdf-media-worker/tests/support/pcm_stream.rs"]
-#[expect(
-    dead_code,
-    reason = "the fixture's other streams are `pdf-media-worker`'s own tests'"
-)]
-mod pcm_stream;
+use crate::{pcm_stream, showing};
 
 fn temporary(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!(

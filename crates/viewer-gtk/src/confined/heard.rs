@@ -79,6 +79,9 @@ pub(crate) struct Heard {
     /// §12.3.6's preview of each file whose row the batch asked about, by `/EmbeddedFiles` key,
     /// and `None` where the file states none (ADR 5301).
     previews: Vec<(String, Option<pdf_model::thumbnail::Thumbnail>)>,
+    /// [`Query::Screen`] of each annotation a clip's picture or poster is held up over, where it is
+    /// on a page now placed (ADR 5357).
+    screens: Vec<(ObjectId, [f32; 8])>,
 }
 
 /// One of §7.11.4's files as the worker listed it, which the files panel's rows read
@@ -421,6 +424,7 @@ impl Heard {
                 Ok((name.clone(), preview))
             })
             .collect::<Result<_, ConfinedError>>()?;
+        let screens = Self::screens(confined, &batch.screens)?;
         Ok(Self {
             selected,
             found,
@@ -435,7 +439,25 @@ impl Heard {
             reading,
             miniatures,
             previews,
+            screens,
         })
+    }
+
+    /// [`Query::Screen`] of each of `asked`, the annotations a picture or a poster is held up over
+    /// (ADR 5357). Every exchange while one is: a scroll, a zoom or a turn moves its rectangle or
+    /// takes its page off the screen, and the frame this exchange carries is the one the picture
+    /// goes over.
+    fn screens(
+        confined: &mut Confined,
+        asked: &[ObjectId],
+    ) -> Result<Vec<(ObjectId, [f32; 8])>, ConfinedError> {
+        let mut screens = Vec::with_capacity(asked.len());
+        for &annotation in asked {
+            if let Reply::Screen(quad) = confined.query(Query::Screen(annotation))? {
+                screens.push((annotation, quad));
+            }
+        }
+        Ok(screens)
     }
 
     /// The pages whose rows this exchange answered.
@@ -568,6 +590,13 @@ impl Answering for Heard {
                 },
                 _ => Answer::None,
             },
+            // Only the annotations the batch asked about, as the pointer's questions are: a clip
+            // started since is placed by the next exchange (ADR 5357).
+            Query::Screen(annotation) => self
+                .screens
+                .iter()
+                .find(|(asked, _)| *asked == annotation)
+                .map_or(Answer::None, |(_, quad)| Answer::Screen(*quad)),
             Query::Fields => Answer::Fields(self.fields.clone()),
             Query::Popups => Answer::Popups(self.popups.clone()),
             Query::SaveReadsTypingLanguage => {
@@ -706,6 +735,7 @@ mod tests {
             reading: None,
             miniatures: Vec::new(),
             previews: Vec::new(),
+            screens: Vec::new(),
         };
         let Answer::Selected(selected) = heard.query(Query::Selection) else {
             panic!("a held selection is answered");

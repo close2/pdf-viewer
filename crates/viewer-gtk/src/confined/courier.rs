@@ -72,6 +72,10 @@ pub(crate) struct Batch {
     /// The `/EmbeddedFiles` keys whose §12.3.6 preview the files panel asked for and has not been
     /// answered (ADR 5301).
     pub previews: Vec<String>,
+    /// The screen and movie annotations whose clip's picture or poster the window holds up, each
+    /// asked `Query::Screen` after the commands, as the in-process window asks its viewer at each
+    /// placement (ADR 5357).
+    pub screens: Vec<pdf_syntax::ObjectId>,
 }
 
 /// What the courier tells the window.

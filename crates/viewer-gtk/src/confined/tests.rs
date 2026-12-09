@@ -52,6 +52,8 @@ mod printing;
 
 /// Clause 13's sound through the worker, played by this side's player (ADR 5334).
 mod media;
+/// A clip's pictures and §13.4's poster through the worker (ADR 5357).
+mod pictures;
 
 /// §14.7's reading through the worker, and a client's click, beside the in-process viewer (ADR
 /// 5214).

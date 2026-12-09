@@ -42,6 +42,8 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 
+use pictures::ShowsPictures;
+
 use gtk4::glib;
 use pdf_model::view::WidgetAppearances;
 use viewer_core::{Command, DocumentId};
@@ -74,11 +76,11 @@ mod find;
 mod forms;
 mod fresh_copy;
 mod input;
-mod media_window;
+pub(crate) mod media_window;
 mod notes;
 mod opening;
 mod panels;
-mod pictures;
+pub(crate) mod pictures;
 #[cfg(test)]
 mod played_here;
 mod preferences;

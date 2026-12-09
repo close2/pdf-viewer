@@ -134,6 +134,7 @@ impl Strip {
                     if let Ok(mut document) = document.try_borrow_mut() {
                         document.worker = None;
                         document.sounds.end();
+                        document.clips.end();
                         lanes.push(document.lose_the_front());
                     }
                 }
@@ -349,6 +350,7 @@ impl Strip {
                 // The courier's end let go: the worker is killed and reaped as the thread ends.
                 closing.worker = None;
                 closing.sounds.end();
+                closing.clips.end();
                 (closing.name.clone(), closing.lose_the_front())
             }
             Err(_) => (String::new(), None),

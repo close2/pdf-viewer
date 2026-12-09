@@ -1,6 +1,8 @@
 //! What a person does to the window: keys, the pointer and the wheel, the selection and the clipboard, §12.9's measuring, and the window's acts.
 
 use std::cell::RefCell;
+
+use super::pictures::ShowsPictures;
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 
