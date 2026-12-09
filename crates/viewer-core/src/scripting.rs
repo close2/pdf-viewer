@@ -246,9 +246,9 @@ impl Withheld {
 }
 
 impl ScriptRunner for Withheld {
-    fn run_form_script(
+    fn run_form_script_asking(
         &self,
-        _form: &mut pdf_model::xfa::Form<'_>,
+        _form: &mut dyn pdf_model::xfa::FormAnswers,
         _node: usize,
         language: pdf_model::xfa::FormLanguage,
         script: &str,

@@ -2436,16 +2436,16 @@ impl pdf_model::view::ScriptRunner for Warning {
         result
     }
 
-    fn run_form_script(
+    fn run_form_script_asking(
         &self,
-        form: &mut pdf_model::xfa::Form<'_>,
+        form: &mut dyn pdf_model::xfa::FormAnswers,
         node: usize,
         language: pdf_model::xfa::FormLanguage,
         script: &str,
         steps_left: u64,
     ) -> pdf_model::xfa::Ran {
         self.worker
-            .run_form_script(form, node, language, script, steps_left)
+            .run_form_script_asking(form, node, language, script, steps_left)
     }
 
     fn form_runs_note(&self) -> Option<String> {

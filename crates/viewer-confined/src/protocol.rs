@@ -47,6 +47,7 @@ pub(crate) mod display_list;
 mod edit;
 mod error;
 mod event;
+pub(crate) mod form_calls;
 mod frame;
 mod marks;
 mod measurement;
@@ -87,7 +88,7 @@ pub(crate) use wire::{Reader, Writer};
 /// question — and a host would discover that at the worst moment there is, in the middle of putting
 /// a reader back after a death, as a refusal of something the reader never asked for. The greeting
 /// is the cheap place to find it out instead.
-pub(crate) const MAGIC: &[u8; 8] = b"PDFVCF24";
+pub(crate) const MAGIC: &[u8; 8] = b"PDFVCF25";
 
 /// This protocol as its greeting names it: [`MAGIC`], and the build stamp of the sources on both
 /// ends, which refuses a worker built from another tree (ADR 4123).
@@ -166,6 +167,13 @@ pub(crate) const FRAME_ANTICIPATE: u8 = 9;
 pub(crate) const FRAME_SCRIPT: u8 = 10;
 /// Frame kind: the window's answer to a [`FRAME_SCRIPT`], from the host.
 pub(crate) const FRAME_SCRIPT_ANSWER: u8 = 11;
+/// Frame kind: a question about the worker's form that a form's script asks while the window's
+/// runner runs it, from the host, inside the exchange of a [`FRAME_SCRIPT`] that asked for the
+/// run; the worker answers it from the form with [`FRAME_FORM_ANSWER`] and reads on for the run's
+/// own answer (ADR 5501). `form_calls` has the questions and their answers.
+pub(crate) const FRAME_FORM_QUESTION: u8 = 12;
+/// Frame kind: the worker's form's answer to a [`FRAME_FORM_QUESTION`], from the worker.
+pub(crate) const FRAME_FORM_ANSWER: u8 = 13;
 
 /// ISO 19005's target as `--archive` names it: `2b`, `4f`. The word rather than a byte of its own,
 /// so that the wire reads a target by the one grammar every face already reads (ADR 4444).

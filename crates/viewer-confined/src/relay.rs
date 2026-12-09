@@ -23,15 +23,26 @@
 //! whether its runner holds nothing — no script waiting on a person, no question, no finished run
 //! untaken, no withdrawal unsaid — and only a run changes that; so once a run has finished and been
 //! answered, the relay knows each poll's answer again until its next run.
+//!
+//! **A form's script is run there too, and its form stays here** (ADR 5501). An XFA form's script
+//! reaches its form through three questions, `pdf_model::xfa::FormAnswers`'; the window's runner
+//! asks them back while the run's call is out, each as a frame this relay answers from the form the
+//! worker's view state handed it, and the run's answer is the frame that ends the call.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use pdf_model::view::{Resumed, ScriptEvent, ScriptResult, ScriptRunner};
+use pdf_model::xfa::{FormAnswers, FormLanguage, Ran};
 use viewer_core::{ScriptAnswer, ScriptAsks, ScriptQuestion, ScriptRunners};
 
+use crate::protocol::form_calls::{
+    FormAnswer, FormQuestion, FormRun, decode_form_question, encode_form_answer,
+};
 use crate::protocol::script_calls::{Answered, Call, decode_answered, encode_call};
-use crate::protocol::{FRAME_REFUSAL, FRAME_SCRIPT, FRAME_SCRIPT_ANSWER};
+use crate::protocol::{
+    FRAME_FORM_ANSWER, FRAME_FORM_QUESTION, FRAME_REFUSAL, FRAME_SCRIPT, FRAME_SCRIPT_ANSWER,
+};
 
 /// Largest answer a relay reads, in bytes.
 ///
@@ -90,27 +101,47 @@ impl Relay {
     /// Asks the window `call`, and answers what the window's runner answered or the sentence
     /// saying why it could not be asked.
     fn ask(&self, call: &Call) -> Result<Answered, String> {
-        let payload = encode_call(self.number, call);
-        // The window may have written its next commands before it read this call — a batch
-        // crosses at once (ADR 5486) — so the answer is the first frame that is one, and the
-        // commands before it are held for the worker's reader.
-        let (kind, bytes, descriptors) = confined_transport::link::exchange_with_the_host_holding(
-            FRAME_SCRIPT,
-            &payload,
-            MOST_ANSWER,
-            &[FRAME_SCRIPT_ANSWER, FRAME_REFUSAL],
-        )
-        .map_err(|error| error.to_string())?;
-        // A script's answer carries no descriptor, and dropping one would kill this process:
-        // `OwnedFd::drop` asks `fcntl(F_GETFD)` first, which is off the allow-list (trap 32, ADR
-        // 0880). One a window should never have sent is leaked, bounded by `RLIMIT_NOFILE`. Off
-        // Unix nothing can arrive, and the vector is empty by construction.
-        #[cfg(unix)]
-        for arrived in descriptors {
-            std::mem::forget(arrived);
-        }
-        #[cfg(not(unix))]
-        drop(descriptors);
+        self.ask_answering(call, None)
+    }
+
+    /// [`Self::ask`], answering from `form` every question the window's runner asks about it while
+    /// the call is out (ADR 5501); a call with no form admits no question.
+    fn ask_answering(
+        &self,
+        call: &Call,
+        mut form: Option<&mut dyn FormAnswers>,
+    ) -> Result<Answered, String> {
+        let admitted: &[u8] = if form.is_some() {
+            &[FRAME_SCRIPT_ANSWER, FRAME_REFUSAL, FRAME_FORM_QUESTION]
+        } else {
+            &[FRAME_SCRIPT_ANSWER, FRAME_REFUSAL]
+        };
+        let mut sending = (FRAME_SCRIPT, encode_call(self.number, call));
+        let (kind, bytes) = loop {
+            // The window may have written its next commands before it read this call — a batch
+            // crosses at once (ADR 5486) — so the answer is the first frame that is one, and the
+            // commands before it are held for the worker's reader.
+            let (kind, bytes, descriptors) =
+                confined_transport::link::exchange_with_the_host_holding(
+                    sending.0,
+                    &sending.1,
+                    MOST_ANSWER,
+                    admitted,
+                )
+                .map_err(|error| error.to_string())?;
+            leak(descriptors);
+            match (kind, form.as_deref_mut()) {
+                (FRAME_FORM_QUESTION, Some(form)) => {
+                    let question =
+                        decode_form_question(&bytes).map_err(|error| error.to_string())?;
+                    sending = (
+                        FRAME_FORM_ANSWER,
+                        encode_form_answer(&answered_from(form, question)),
+                    );
+                }
+                _ => break (kind, bytes),
+            }
+        };
         if kind == FRAME_REFUSAL {
             return Err(String::from_utf8_lossy(&bytes).into_owned());
         }
@@ -136,6 +167,43 @@ impl Relay {
         }
         holds_nothing(self.ask(call), take)
     }
+}
+
+/// Lets go of what arrived with an answer without closing it.
+///
+/// A script's answer carries no descriptor, and dropping one would kill this process:
+/// `OwnedFd::drop` asks `fcntl(F_GETFD)` first, which is off the allow-list (trap 32, ADR 0880).
+/// One a window should never have sent is leaked, bounded by `RLIMIT_NOFILE`.
+fn leak(descriptors: Vec<confined_transport::link::ReceivedDescriptor>) {
+    // Off Unix nothing can arrive, and the vector is empty by construction.
+    #[cfg(unix)]
+    for arrived in descriptors {
+        std::mem::forget(arrived);
+    }
+    #[cfg(not(unix))]
+    drop(descriptors);
+}
+
+/// `form`'s answer to one question the window's runner asked of it: `Form`'s own (ADR 5501).
+fn answered_from(form: &mut dyn FormAnswers, question: FormQuestion) -> FormAnswer {
+    // not a repair: a container number this reader's own form issued, widened back; one past
+    // `usize` names no container, which the form says.
+    let node = |number: u64| usize::try_from(number).unwrap_or(usize::MAX);
+    match question {
+        FormQuestion::Resolve { here, path } => FormAnswer::Nodes(
+            form.resolve(node(here), &path)
+                .map(|nodes| nodes.into_iter().map(container_number).collect()),
+        ),
+        FormQuestion::Value(number) => FormAnswer::Value(form.value(node(number))),
+        FormQuestion::Set(number, value) => FormAnswer::Set(form.set(node(number), value)),
+    }
+}
+
+/// A container's number as the wire carries it.
+pub(crate) fn container_number(node: usize) -> u64 {
+    // not a repair: a count of this reader's own containers, which `MAX_FORM_NODES` bounds far
+    // below `u64`.
+    u64::try_from(node).unwrap_or(u64::MAX)
 }
 
 /// What a call that could not be asked answers with, where the call is not a run.
@@ -166,6 +234,45 @@ impl ScriptRunner for Relay {
             Ok(other) => not_run(&format!("the window answered another call: {other:?}")),
             Err(why) => not_run(&why),
         }
+    }
+
+    /// The script crosses as a [`FormRun`], and the form stays here: each question the window's
+    /// runner asks about it is answered from `form` while the call is out (ADR 5501).
+    fn run_form_script_asking(
+        &self,
+        form: &mut dyn FormAnswers,
+        node: usize,
+        language: FormLanguage,
+        script: &str,
+        steps_left: u64,
+    ) -> Ran {
+        // Before the call, as a run's is: a form's script may leave the window's runner holding.
+        self.ran.store(true, Ordering::Release);
+        let call = Call::FormRun(Box::new(FormRun {
+            node: container_number(node),
+            language,
+            steps_left,
+            script: script.to_owned(),
+        }));
+        let why = match self.ask_answering(&call, Some(form)) {
+            Ok(Answered::FormRan(ran)) => return ran,
+            Ok(other) => format!("the window answered another call: {other:?}"),
+            Err(why) => why,
+        };
+        Ran {
+            steps: 0,
+            outcome: Err(format!(
+                "not run: the window did not answer for this script: {why}"
+            )),
+        }
+    }
+
+    /// Asked whatever this relay holds: the note is the level's, not a held run's.
+    fn form_runs_note(&self) -> Option<String> {
+        holds_nothing(self.ask(&Call::FormRunsNote), |answered| match answered {
+            Answered::FormRunsNote(note) => note,
+            _ => None,
+        })
     }
 
     fn waiting(&self) -> bool {

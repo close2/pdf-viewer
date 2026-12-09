@@ -192,6 +192,51 @@ pub struct Form<'a> {
     event: Option<Event>,
 }
 
+/// The three questions a script's interpreter asks of the form it runs in — which containers a
+/// path names, what a container holds, an assignment — as a runner that runs the script away from
+/// the form puts them (ADRs 2524, 2545, 5501).
+///
+/// [`Form`] answers them itself. A host whose form is held in another process answers each by
+/// asking that process, so a form's script is run by the same runner whichever side of a boundary
+/// its form is on; the answers are [`Form`]'s, and a question that could not be put is an error
+/// the script sees.
+pub trait FormAnswers {
+    /// [`Form::resolve`]: the containers `path` names from the script container `here`.
+    ///
+    /// # Errors
+    ///
+    /// [`Form::resolve`]'s, or the sentence saying why the form could not be asked.
+    fn resolve(&mut self, here: usize, path: &[Step]) -> Result<Vec<usize>, String>;
+
+    /// [`Form::value`]: the value the container `node` holds.
+    ///
+    /// # Errors
+    ///
+    /// The sentence saying why the form could not be asked; [`Form`] itself never refuses.
+    fn value(&mut self, node: usize) -> Result<Scalar, String>;
+
+    /// [`Form::set`]: assigns `value` to the container `node`.
+    ///
+    /// # Errors
+    ///
+    /// [`Form::set`]'s, or the sentence saying why the form could not be asked.
+    fn set(&mut self, node: usize, value: Scalar) -> Result<(), String>;
+}
+
+impl FormAnswers for Form<'_> {
+    fn resolve(&mut self, here: usize, path: &[Step]) -> Result<Vec<usize>, String> {
+        Form::resolve(self, here, path)
+    }
+
+    fn value(&mut self, node: usize) -> Result<Scalar, String> {
+        Ok(Form::value(self, node))
+    }
+
+    fn set(&mut self, node: usize, value: Scalar) -> Result<(), String> {
+        Form::set(self, node, value)
+    }
+}
+
 impl Resource {
     /// The form's containers holding the values in `fields`, every field of the form by its PDF
     /// name with the value its `/V` carries; a container the list does not name holds null.

@@ -154,9 +154,12 @@ What follows is why each later addition passed the test.
   wire's own, `FRAME_SCRIPT`, which the host answers with `FRAME_SCRIPT_ANSWER` from the runner the
   reader's level made, inside the command's exchange (ADRs 5382, 5397). Each answer ends with whether
   that runner holds nothing, so the relay answers its polls itself until its next run (ADR 5447).
+  An XFA form's script is a call of the same frame whose run asks the form's three questions back
+  while it runs: `FRAME_FORM_QUESTION` from the host, answered from the worker's form with
+  `FRAME_FORM_ANSWER` (ADR 5501).
 
 Each of these crosses the confined window's wire, whose greeting moves whenever the wire's shape
-does: it is `PDFVCF24`, the `MAGIC` in `crates/viewer-confined/src/protocol.rs`, and
+does: it is `PDFVCF25`, the `MAGIC` in `crates/viewer-confined/src/protocol.rs`, and
 `tools/conformance/tests/greetings.rs` holds this sentence to it.
 
 #### Capabilities that added nothing

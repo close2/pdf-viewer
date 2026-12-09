@@ -14,9 +14,11 @@
 //! a relay told it answers its document's polls itself until its next run.
 
 use pdf_model::view::{Resumed, ScriptResult};
+use pdf_model::xfa::Ran;
 use pdf_script::wire::WireError;
 use pdf_script::{Outcome, Request};
 
+use super::form_calls::{FormRun, read_form_run, read_ran, write_form_run, write_ran};
 use super::script_dialogues::{
     read_script_answer, read_script_question, write_script_answer, write_script_question,
 };
@@ -36,6 +38,10 @@ mod tag {
     pub(super) const ANSWER: u8 = 4;
     /// `ScriptAsks::withdrawn`.
     pub(super) const WITHDRAWN: u8 = 5;
+    /// `ScriptRunner::run_form_script_asking`.
+    pub(super) const FORM_RUN: u8 = 6;
+    /// `ScriptRunner::form_runs_note`.
+    pub(super) const FORM_RUNS_NOTE: u8 = 7;
 }
 
 /// One call on the window's runner for one document.
@@ -54,6 +60,11 @@ pub(crate) enum Call {
     Answer(viewer_core::ScriptAnswer),
     /// Whether the question last taken has been withdrawn since this was last asked.
     Withdrawn,
+    /// Run one script of the document's XFA form, whose questions about the form the window asks
+    /// back while it runs (ADR 5501).
+    FormRun(Box<FormRun>),
+    /// What the runner says once about an activation in which a form's script ran.
+    FormRunsNote,
 }
 
 impl Call {
@@ -66,6 +77,8 @@ impl Call {
             Self::TakeQuestion => tag::TAKE_QUESTION,
             Self::Answer(_) => tag::ANSWER,
             Self::Withdrawn => tag::WITHDRAWN,
+            Self::FormRun(_) => tag::FORM_RUN,
+            Self::FormRunsNote => tag::FORM_RUNS_NOTE,
         }
     }
 }
@@ -85,6 +98,10 @@ pub(crate) enum Answered {
     Taken,
     /// Whether the question last taken was withdrawn.
     Withdrawn(bool),
+    /// What a form's script did.
+    FormRan(Ran),
+    /// The runner's note about a form's scripts having run, or none.
+    FormRunsNote(Option<String>),
 }
 
 impl Answered {
@@ -97,6 +114,8 @@ impl Answered {
             Self::Question(_) => tag::TAKE_QUESTION,
             Self::Taken => tag::ANSWER,
             Self::Withdrawn(_) => tag::WITHDRAWN,
+            Self::FormRan(_) => tag::FORM_RUN,
+            Self::FormRunsNote(_) => tag::FORM_RUNS_NOTE,
         }
     }
 }
@@ -110,7 +129,12 @@ pub(crate) fn encode_call(runner: u64, call: &Call) -> Vec<u8> {
             writer.bytes(&pdf_script::wire::encode_request(request));
         }
         Call::Answer(answer) => write_script_answer(&mut writer, answer),
-        Call::Waiting | Call::TakeResumed | Call::TakeQuestion | Call::Withdrawn => {}
+        Call::FormRun(run) => write_form_run(&mut writer, run),
+        Call::Waiting
+        | Call::TakeResumed
+        | Call::TakeQuestion
+        | Call::Withdrawn
+        | Call::FormRunsNote => {}
     }
     writer.finish()
 }
@@ -132,6 +156,8 @@ pub(crate) fn decode_call(bytes: &[u8]) -> Result<(u64, Call), ProtocolError> {
         tag::TAKE_QUESTION => Call::TakeQuestion,
         tag::ANSWER => Call::Answer(read_script_answer(&mut reader)?),
         tag::WITHDRAWN => Call::Withdrawn,
+        tag::FORM_RUN => Call::FormRun(Box::new(read_form_run(&mut reader)?)),
+        tag::FORM_RUNS_NOTE => Call::FormRunsNote,
         value => {
             return Err(ProtocolError::Unrecognised {
                 what: "a script call",
@@ -175,6 +201,10 @@ pub(crate) fn encode_answered(answered: &Answered, holds_nothing: bool) -> Vec<u
         Answered::Withdrawn(withdrawn) => {
             writer.bool(*withdrawn);
         }
+        Answered::FormRan(ran) => write_ran(&mut writer, ran),
+        Answered::FormRunsNote(note) => {
+            writer.option_str(note.as_deref());
+        }
     }
     writer.bool(holds_nothing);
     writer.finish()
@@ -217,6 +247,10 @@ pub(crate) fn decode_answered(
         }),
         Call::Answer(_) => Answered::Taken,
         Call::Withdrawn => Answered::Withdrawn(reader.bool("whether a question was withdrawn")?),
+        Call::FormRun(_) => Answered::FormRan(read_ran(&mut reader)?),
+        Call::FormRunsNote => {
+            Answered::FormRunsNote(reader.option_string("a note about a form's scripts")?)
+        }
     };
     let holds_nothing = reader.bool("whether the window's runner holds nothing")?;
     reader.end("a script call's answer")?;

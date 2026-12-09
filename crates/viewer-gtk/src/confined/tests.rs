@@ -49,6 +49,9 @@ mod archiving;
 /// 5446).
 mod asking;
 
+/// An XFA form's scripts, run by this side's runner against the worker's form (ADR 5501).
+mod form_scripts;
+
 /// The panels of one answer each, beside the in-process viewer's (ADR 5189).
 mod panels;
 

@@ -35,7 +35,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::xfa::{Form, FormLanguage, Ran};
+use crate::xfa::{Form, FormAnswers, FormLanguage, Ran};
 use pdf_syntax::{Dictionary, Document, Object, ObjectId};
 
 use super::script_model::{
@@ -188,15 +188,30 @@ pub trait ScriptRunner: std::fmt::Debug + Send + Sync {
     /// JavaScript — against `form` as the script of the container `node`, within `steps_left`
     /// steps (ADRs 2524, 2545).
     ///
-    /// The form is the caller's and a runner that runs the script elsewhere asks the caller for
-    /// what the script reads and tells it what the script assigns, through [`Form::resolve`],
-    /// [`Form::value`] and [`Form::set`]. **The default runs nothing**, and says so: a runner that
-    /// has no interpreter for the language is not an error, and the activation reports the
-    /// sentence for the field that carries the script (XFA 3.3 page 412 names the language a
-    /// script is in).
+    /// **The default hands the form to [`Self::run_form_script_asking`]**, which is the call a
+    /// runner implements: a runner that runs the script elsewhere asks the caller for what the
+    /// script reads and tells it what the script assigns, and a [`Form`] answers those questions
+    /// itself.
     fn run_form_script(
         &self,
         form: &mut Form<'_>,
+        node: usize,
+        language: FormLanguage,
+        script: &str,
+        steps_left: u64,
+    ) -> Ran {
+        self.run_form_script_asking(form, node, language, script, steps_left)
+    }
+
+    /// [`Self::run_form_script`] against a form answered through [`FormAnswers`]: the form held
+    /// here, or one held in another process and asked across the boundary (ADR 5501).
+    ///
+    /// **The default runs nothing**, and says so: a runner that has no interpreter for the
+    /// language is not an error, and the activation reports the sentence for the field that
+    /// carries the script (XFA 3.3 page 412 names the language a script is in).
+    fn run_form_script_asking(
+        &self,
+        form: &mut dyn FormAnswers,
         node: usize,
         language: FormLanguage,
         script: &str,

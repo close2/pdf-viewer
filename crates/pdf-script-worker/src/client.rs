@@ -51,7 +51,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use confined_transport::{Canceller, Host, TransportError};
 use pdf_model::view::{FieldState, Resumed, ScriptEvent, ScriptResult, ScriptRunner, ScriptSite};
-use pdf_model::xfa::{Form, FormLanguage, Occurrence, Ran, Scalar, Step};
+use pdf_model::xfa::{FormAnswers, FormLanguage, Occurrence, Ran, Scalar, Step};
 use pdf_script::wire::encode_answer;
 use pdf_script::{Answer, Ending, Outcome, Question, Request};
 
@@ -561,7 +561,7 @@ impl ScriptWorker {
     /// seemingly infinite loop, and a script that spends the wall clock is one).
     fn run_form(
         &self,
-        form: &mut Form<'_>,
+        form: &mut dyn FormAnswers,
         node: usize,
         language: FormLanguage,
         script: &str,
@@ -1136,7 +1136,7 @@ enum Conversed {
 /// form and one it does not hold reads as null and refuses an assignment, a list is held to
 /// [`MAX_NODES`], a text to [`MAX_VALUE_BYTES`], and the questions to [`MAX_QUESTIONS`], after
 /// which each is answered with a sentence and the script ends with the error it is.
-fn converse(host: &mut Host, form: &mut Form<'_>, run: &FormRun) -> Conversed {
+fn converse(host: &mut Host, form: &mut dyn FormAnswers, run: &FormRun) -> Conversed {
     if let Err(error) = host.send(FRAME_FORM_RUN, &encode_form_run(run), None) {
         return Conversed::Lost(error);
     }
@@ -1165,7 +1165,7 @@ fn converse(host: &mut Host, form: &mut Form<'_>, run: &FormRun) -> Conversed {
 
 /// The answer to one question about `form`, or a refusal where `exhausted`.
 fn answer_form(
-    form: &mut Form<'_>,
+    form: &mut dyn FormAnswers,
     here: usize,
     question: &FormQuestion,
     exhausted: bool,
@@ -1199,11 +1199,11 @@ fn answer_form(
             Err(too_many())
         } else {
             match form.value(usize::try_from(*node).unwrap_or(usize::MAX)) {
-                Scalar::Text(text) if text.len() > MAX_VALUE_BYTES => Err(format!(
+                Ok(Scalar::Text(text)) if text.len() > MAX_VALUE_BYTES => Err(format!(
                     "the value is {} bytes, past the {MAX_VALUE_BYTES} a script is told",
                     text.len()
                 )),
-                value => Ok(value),
+                value => value,
             }
         }),
         FormQuestion::Write(node, value) => FormAnswer::Ack(if exhausted {
@@ -1218,7 +1218,7 @@ fn answer_form(
 
 /// The containers `path` names from `from`, as the numbers a worker is told, held to
 /// [`MAX_NODES`].
-fn told(form: &Form<'_>, from: usize, path: &[Step]) -> Result<Vec<u32>, String> {
+fn told(form: &mut dyn FormAnswers, from: usize, path: &[Step]) -> Result<Vec<u32>, String> {
     let nodes = form.resolve(from, path)?;
     if nodes.len() > MAX_NODES {
         return Err(format!(
@@ -1383,9 +1383,9 @@ impl ScriptRunner for ScriptWorker {
         }
     }
 
-    fn run_form_script(
+    fn run_form_script_asking(
         &self,
-        form: &mut Form<'_>,
+        form: &mut dyn FormAnswers,
         node: usize,
         language: FormLanguage,
         script: &str,

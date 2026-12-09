@@ -14,14 +14,28 @@
 //!
 //! **Each answer says whether the runner holds nothing** (ADR 5447), so that a relay whose
 //! document's scripts have run and finished stops asking this window its polls until its next run.
+//!
+//! **A form's script asks its form back** (ADR 5501). The XFA form is the worker's view state's,
+//! and the runner reaches it through `pdf_model::xfa::FormAnswers`; so the runner is handed an
+//! [`AskedForm`], which puts each of the three questions to the worker over the link the run's call
+//! came in on, inside that call. What the script reads and assigns is therefore what it reads and
+//! assigns in process, and the runner's own bounds on the questions are applied here.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use confined_transport::Host;
 use pdf_model::view::{ScriptResult, ScriptRunner};
+use pdf_model::xfa::{FormAnswers, Ran, Scalar, Step};
 use viewer_core::{Command, ScriptAsks, ScriptRunners, Scripting};
 
+use crate::ConfinedError;
+use crate::protocol::form_calls::{
+    FormAnswer, FormQuestion, decode_form_answer, encode_form_question,
+};
 use crate::protocol::script_calls::{Answered, Call, decode_call, encode_answered};
+use crate::protocol::{FRAME_FORM_ANSWER, FRAME_FORM_QUESTION};
+use crate::relay::container_number;
 
 /// Most documents a window holds a runner for at once.
 ///
@@ -74,12 +88,13 @@ impl WindowRunners {
     /// Answers one call the worker made: the frame kind and the payload to write back.
     ///
     /// A call this window cannot read is answered with a refusal naming why, so that the relay
-    /// waiting on it says so in the run's report rather than waiting for ever.
-    pub(crate) fn answer(&mut self, payload: &[u8]) -> (u8, Vec<u8>) {
+    /// waiting on it says so in the run's report rather than waiting for ever. A form's script is
+    /// run against `form`, the worker's form asked across the link (ADR 5501).
+    pub(crate) fn answer(&mut self, payload: &[u8], form: &mut dyn FormAnswers) -> (u8, Vec<u8>) {
         self.calls = self.calls.saturating_add(1);
         match decode_call(payload) {
             Ok((number, call)) => {
-                let answered = self.answered(number, call);
+                let answered = self.answered(number, call, form);
                 (
                     crate::protocol::FRAME_SCRIPT_ANSWER,
                     encode_answered(&answered, self.holds_nothing(number)),
@@ -94,7 +109,7 @@ impl WindowRunners {
 
     /// What the runner held for `number` answers `call` with. Only a run makes a runner: every
     /// other call on a number no run has named is answered as a runner that holds nothing.
-    fn answered(&mut self, number: u64, call: Call) -> Answered {
+    fn answered(&mut self, number: u64, call: Call, form: &mut dyn FormAnswers) -> Answered {
         let asks = |runners: &Self| runners.held.get(&number).and_then(|held| held.asks.clone());
         match call {
             Call::Run(request) => Answered::Ran(match self.runner_for(number) {
@@ -121,6 +136,26 @@ impl WindowRunners {
                 Answered::Taken
             }
             Call::Withdrawn => Answered::Withdrawn(asks(self).is_some_and(|asks| asks.withdrawn())),
+            Call::FormRun(run) => Answered::FormRan(match self.runner_for(number) {
+                Ok(held) => held.runner.run_form_script_asking(
+                    form,
+                    // not a repair: the worker's own container number, widened back; one past
+                    // `usize` names no container, which the form says when asked.
+                    usize::try_from(run.node).unwrap_or(usize::MAX),
+                    run.language,
+                    &run.script,
+                    run.steps_left,
+                ),
+                Err(why) => Ran {
+                    steps: 0,
+                    outcome: Err(format!("not run: {why}")),
+                },
+            }),
+            Call::FormRunsNote => Answered::FormRunsNote(
+                self.held
+                    .get(&number)
+                    .and_then(|held| held.runner.form_runs_note()),
+            ),
         }
     }
 
@@ -153,6 +188,95 @@ impl WindowRunners {
         self.held.insert(number, held.clone());
         Ok(held)
     }
+}
+
+/// The worker's form, asked over the link a form's run came in on (ADR 5501).
+///
+/// **A question that cannot be put is a link that has failed**: the first failure is kept, every
+/// later question answers it at once, and [`Confined::receive`](crate::Confined) gives it as the
+/// exchange's error once the run has answered, so that the window starts a worker again rather than
+/// reading on from a link whose frames it no longer follows.
+pub(crate) struct AskedForm<'a> {
+    /// The link to the worker, which is waiting on its run's answer and answers questions meanwhile.
+    host: &'a mut Host,
+    /// The first question that could not be put, and why.
+    lost: Option<ConfinedError>,
+}
+
+impl<'a> AskedForm<'a> {
+    /// The worker's form, asked over `host`.
+    pub(crate) fn over(host: &'a mut Host) -> Self {
+        Self { host, lost: None }
+    }
+
+    /// Why a question could not be put, where one could not.
+    pub(crate) fn lost(self) -> Option<ConfinedError> {
+        self.lost
+    }
+
+    /// Puts `question` to the worker and reads its form's answer.
+    fn ask(&mut self, question: &FormQuestion) -> Result<FormAnswer, String> {
+        if let Some(lost) = &self.lost {
+            return Err(format!("the form could not be asked: {lost}"));
+        }
+        let asked = self.put(question);
+        asked.map_err(|error| {
+            let sentence = format!("the form could not be asked: {error}");
+            self.lost = Some(error);
+            sentence
+        })
+    }
+
+    /// One question out and its answer whole.
+    fn put(&mut self, question: &FormQuestion) -> Result<FormAnswer, ConfinedError> {
+        self.host
+            .send(FRAME_FORM_QUESTION, &encode_form_question(question), None)?;
+        let (kind, payload) = self.host.receive()?;
+        if kind != FRAME_FORM_ANSWER {
+            return Err(ConfinedError::UnrecognisedFrame);
+        }
+        Ok(decode_form_answer(question, &payload)?)
+    }
+}
+
+impl FormAnswers for AskedForm<'_> {
+    fn resolve(&mut self, here: usize, path: &[Step]) -> Result<Vec<usize>, String> {
+        let question = FormQuestion::Resolve {
+            here: container_number(here),
+            path: path.to_vec(),
+        };
+        match self.ask(&question)? {
+            FormAnswer::Nodes(nodes) => nodes.map(|nodes| {
+                nodes
+                    .into_iter()
+                    // not a repair: a number the worker's form issued, widened back; one past
+                    // `usize` names no container, which the form says when asked of it.
+                    .map(|node| usize::try_from(node).unwrap_or(usize::MAX))
+                    .collect()
+            }),
+            other => Err(other_answer(&other)),
+        }
+    }
+
+    fn value(&mut self, node: usize) -> Result<Scalar, String> {
+        match self.ask(&FormQuestion::Value(container_number(node)))? {
+            FormAnswer::Value(value) => value,
+            other => Err(other_answer(&other)),
+        }
+    }
+
+    fn set(&mut self, node: usize, value: Scalar) -> Result<(), String> {
+        match self.ask(&FormQuestion::Set(container_number(node), value))? {
+            FormAnswer::Set(set) => set,
+            other => Err(other_answer(&other)),
+        }
+    }
+}
+
+/// The sentence for an answer to another question, which `decode_form_answer` already refuses by
+/// its tag.
+fn other_answer(answer: &FormAnswer) -> String {
+    format!("the form answered another question: {answer:?}")
 }
 
 /// A run this window did not hand a runner: the field as it was, and why.

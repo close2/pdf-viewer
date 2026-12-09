@@ -190,16 +190,17 @@ copy encrypted afresh** (ADRs 5413, 5414): Shift+A, the in-process chooser and S
 worker's grant converted in `quorra-transform-worker` over this side's copy of the file, and the
 worker's refused update offered in the in-process chooser and its copy written beside the document; a
 worker's update is written only where it extends the file (ADR 5415).
-**It is off by default** because the rest of what
-the window does is not on it yet; what is left stays named, in this order (ADR 5006 has the
-messages each already has on the wire):
+**A form's scripts run in the window's runner against the worker's form** (ADR 5501): an XFA form's
+script crosses as a run on the same frame, and while it runs the window's runner asks the worker's
+form `pdf_model::xfa::FormAnswers`' three questions — the containers a path names, a container's
+value, an assignment — each answered from the form in the worker, so the form never crosses. A batch
+crosses at once whatever level is held: the worker's link holds the commands written ahead of a
+call's answer for its reader (ADR 5486).
 
-1. A form's scripts (ADR 2545) stay named until `Form`'s callbacks have a wire. A batch crosses at
-   once whatever level is held: the worker's link holds the commands written ahead of a call's
-   answer for its reader (ADR 5486).
-
-Then `--confined` becomes the default, `viewer-qt` follows on the same `viewer-host` work, and only
-when all three are confined does `doc/todo/10` §6 let the counting bounds relax.
+**It is off by default**, and nothing the window does is left off the wire (ADR 5006 has the
+messages). What follows, in this order: `--confined` becomes the default, `viewer-qt` follows on the
+same `viewer-host` work, and only when all three are confined does `doc/todo/10` §6 let the counting
+bounds relax.
 
 ## What a round taking this still owes
 

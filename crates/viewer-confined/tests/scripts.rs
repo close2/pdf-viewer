@@ -461,3 +461,218 @@ fn a_script_s_beep_and_console_cross_as_the_in_process_viewer_raises_them() {
         "the events through the worker are the events here"
     );
 }
+
+/// A hybrid form of one subform `form1` (ISO 32000-2 §12.7.9, XFA 3.3): the input `Units`; `Total`,
+/// whose `FormCalc` calculation is `Units * 2`; `Triple`, whose JavaScript calculation is
+/// `Units.rawValue * 3`; and `Mark`, whose JavaScript calculation assigns `Units`' value to `Echo`
+/// through its raw value, each with a widget down the page. A script element's content type names
+/// its language.
+fn hybrid_form() -> Vec<u8> {
+    let javascript = "contentType=\"application/x-javascript\"";
+    let field = |name: &str, calculation: &str| {
+        format!(
+            "<field name=\"{name}\"><ui><textEdit/></ui><value><text/></value>{calculation}</field>"
+        )
+    };
+    let fields = [
+        field("Units", ""),
+        field("Total", "<calculate><script>Units * 2</script></calculate>"),
+        field(
+            "Triple",
+            &format!("<calculate><script {javascript}>Units.rawValue * 3</script></calculate>"),
+        ),
+        field("Echo", ""),
+        field(
+            "Mark",
+            &format!(
+                "<calculate><script {javascript}>Echo.rawValue = Units.rawValue; 1</script>\
+                 </calculate>"
+            ),
+        ),
+    ]
+    .concat();
+    let named = ["Units", "Total", "Triple", "Echo", "Mark"];
+    let stream = |text: &str| {
+        format!(
+            "<< /Length {} >>\nstream\n{text}\nendstream",
+            text.len().saturating_add(1)
+        )
+    };
+    let template = format!(
+        "<template xmlns=\"http://www.xfa.org/schema/xfa-template/3.3/\"><subform name=\"form1\">\
+         {fields}</subform></template>"
+    );
+    let datasets = "<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\">\
+                    <xfa:data><form1><Units>1</Units></form1></xfa:data></xfa:datasets>";
+    let kids: Vec<String> = (0..named.len())
+        .map(|at| format!("{} 0 R", at.saturating_add(7)))
+        .collect();
+    let kids = kids.join(" ");
+    let mut bodies = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] \
+         /XFA [(template) 5 0 R (datasets) 6 0 R] >> >>"
+            .to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Resources << >> \
+             /Annots [{kids}] >>"
+        ),
+        format!("<< /T (form1[0]) /Kids [{kids}] >>"),
+        stream(&template),
+        stream(datasets),
+    ];
+    let mut y = 340_u32;
+    for name in named {
+        bodies.push(format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /Parent 4 0 R /T ({name}[0]) /P 3 0 R \
+             /V () /Rect [20 {y} 220 {}] /F 4 /DA (/Helv 12 Tf 0 g) >>",
+            y.saturating_add(20)
+        ));
+        y = y.saturating_sub(40);
+    }
+    let mut out = String::from("%PDF-1.7\n");
+    let mut offsets = Vec::new();
+    for (index, body) in bodies.iter().enumerate() {
+        offsets.push(out.len());
+        let _ = write!(out, "{} 0 obj\n{body}\nendobj\n", index.saturating_add(1));
+    }
+    let xref_at = out.len();
+    let size = bodies.len().saturating_add(1);
+    let _ = write!(out, "xref\n0 {size}\n0000000000 65535 f \n");
+    for offset in &offsets {
+        let _ = writeln!(out, "{offset:010} 00000 n ");
+    }
+    let _ = write!(
+        out,
+        "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n"
+    );
+    out.into_bytes()
+}
+
+/// The hybrid form presented, then Units typed as 21 and committed: the two moments a form's
+/// calculations run at (XFA 3.3 page 379), as a window sends them.
+fn presenting_and_typing() -> Vec<Command> {
+    let units: pdf_model::view::QualifiedName = "form1[0].Units[0]".into();
+    vec![
+        Command::Presented,
+        Command::Edit(Edit::SetField {
+            field: units.clone(),
+            value: pdf_model::view::Entered::Text("21".to_owned()),
+        }),
+        Command::CommitField {
+            field: units,
+            by: Committing::Enter,
+        },
+    ]
+}
+
+/// Every note `events` reported.
+fn notes_of(events: impl IntoIterator<Item = Event>) -> Vec<String> {
+    events
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Reported { notes, .. } => Some(notes),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// The hybrid form at `level` through the worker and in process: each side's fields once the
+/// commands have been handled, the notes each reported, and the calls the worker made.
+fn the_form_on_both_sides(
+    level: Scripts,
+) -> (
+    Vec<viewer_core::FormField>,
+    Vec<String>,
+    Vec<viewer_core::FormField>,
+    Vec<String>,
+    usize,
+) {
+    let bytes = hybrid_form();
+    let mut through = confined(&bytes, level);
+    let mut said_through = Vec::new();
+    for command in presenting_and_typing() {
+        said_through.extend(notes_of(
+            through.handle(&command).expect("the command crosses"),
+        ));
+    }
+    let crossed = fields_through(&mut through);
+
+    let mut here = Viewer::new(400, 400, 1.0);
+    let mut said_here = Vec::new();
+    for command in opening(&bytes, level) {
+        for _ in here.handle(command) {}
+    }
+    for command in presenting_and_typing() {
+        said_here.extend(notes_of(here.handle(command).collect::<Vec<_>>()));
+    }
+    let Answer::Fields(ours) = here.query(Query::Fields) else {
+        panic!("the page states a form here too");
+    };
+    (
+        crossed,
+        said_through,
+        ours,
+        said_here,
+        through.script_calls(),
+    )
+}
+
+/// The value of the field `form1[0].<short>[0]` as `fields` show it.
+fn xfa_value(fields: &[viewer_core::FormField], short: &str) -> String {
+    let qualified = format!("form1[0].{short}[0]");
+    let field = fields
+        .iter()
+        .find(|field| field.name.qualified == qualified)
+        .expect("the form states the field");
+    format!("{:?}", field.value)
+}
+
+/// **A form's scripts through the worker leave the form as the in-process viewer leaves it**
+/// (ADR 5501): the window's runner runs each `FormCalc` and JavaScript calculation, asking the
+/// worker's form what the script reads and telling it what the script assigns, and the fields
+/// afterwards — the calculated values, the value a script assigned to another field — are the
+/// in-process viewer's, from the same document and the same keystrokes.
+#[test]
+fn a_form_s_calculations_through_the_worker_are_the_in_process_ones() {
+    if !script_worker_is_built() {
+        return;
+    }
+    let (crossed, said_through, ours, said_here, calls) = the_form_on_both_sides(Scripts::On);
+    for (short, value) in [("Total", "42"), ("Triple", "63"), ("Echo", "21")] {
+        assert!(
+            xfa_value(&crossed, short).contains(value),
+            "{short} through the worker is {value}: {} ({said_through:?})",
+            xfa_value(&crossed, short)
+        );
+    }
+    assert_eq!(
+        crossed, ours,
+        "the form through the worker is the form here"
+    );
+    assert_eq!(said_through, said_here, "and so is what each side said");
+    assert!(calls > 0, "the runs were the window's runner's");
+}
+
+/// **At `warn` the runner's sentence about a form's scripts crosses too** (ADR 5501): the
+/// activation asks the runner once what it says of form scripts that ran, and the window's runner
+/// answers with the in-process sentence.
+#[test]
+fn at_warn_a_form_s_runs_are_said_as_in_process() {
+    if !script_worker_is_built() {
+        return;
+    }
+    let (crossed, said_through, ours, said_here, _) = the_form_on_both_sides(Scripts::Warn);
+    assert_eq!(
+        crossed, ours,
+        "the form through the worker is the form here"
+    );
+    assert!(
+        said_here
+            .iter()
+            .any(|note| note.contains("its form's calculations ran")),
+        "the in-process viewer says that the form's scripts ran: {said_here:?}"
+    );
+    assert_eq!(said_through, said_here, "and the worker says what it says");
+}

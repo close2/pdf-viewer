@@ -1136,7 +1136,11 @@ impl Confined {
             if kind != protocol::FRAME_SCRIPT {
                 return Ok((kind, payload));
             }
-            let (answer, answered) = self.scripts.answer(&payload);
+            let mut form = window_runners::AskedForm::over(&mut self.host);
+            let (answer, answered) = self.scripts.answer(&payload, &mut form);
+            if let Some(lost) = form.lost() {
+                return Err(lost);
+            }
             self.host.send(answer, &answered, None)?;
         }
     }
