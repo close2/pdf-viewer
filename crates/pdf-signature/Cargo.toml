@@ -70,6 +70,9 @@ xmlparser.workspace = true
 # `examples/signature_algorithm_census.rs` reads every corpus document; the walk is
 # embarrassingly parallel and the census is a measurement rather than a gate.
 rayon.workspace = true
+# The on-disk signature test's directory: made new under a name no other run holds and removed
+# when dropped, which a name from the process id alone is not once the kernel reuses the id.
+tempfile.workspace = true
 
 [lints]
 workspace = true

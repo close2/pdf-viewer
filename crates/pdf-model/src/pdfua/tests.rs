@@ -1071,9 +1071,12 @@ fn embedded_liberation_objects() -> Vec<String> {
 /// ADR 4989: a value a person types into a field of a document claiming part 1 is drawn, as ISO
 /// 32000-2 §12.7.4.3 builds it, in the font the producer's `/DA` names from `/DR`; where that font
 /// embeds no program and the shipped face can be given to it neither unmodified (ADRs 5118, 5149)
-/// nor fitted (ADRs 5341, 5469) — here a Times whose `/Differences` name, at the code a typed
-/// Cyrillic capital A reaches, a glyph the shipped face does not hold — the appearance breaks
-/// part 1 section 7.21.4.1, and the save removes the claim naming it. A
+/// nor fitted (ADRs 5341, 5469) — here a Times whose `/Differences` name `A` at code 97 as well as
+/// 65, whose `/ToUnicode` makes 97 mean `a`, and whose widths state the two at 400 and 500, so a
+/// typed "Aa" shows one glyph at two widths, which one program cannot state; the shipped face
+/// holds both codes' glyph, so no machine's face is asked and the answer is the same on every
+/// machine (ADR 5493) — the appearance breaks part 1 section 7.21.4.1, and the save removes the
+/// claim naming it. A
 /// `/DR` that keeps an unembedded font beside the embedded one the `/DA` names removes nothing,
 /// since only the font the text is shown in is used for rendering.
 #[test]
@@ -1088,11 +1091,14 @@ fn a_typed_field_value_in_an_unembedded_da_font_removes_the_claim_naming_it() {
             &format!(
                 "/AcroForm << /Fields [10 0 R] /DA (/{da_font} 12 Tf 0 g) /DR << /Font << /Tim << \
                  /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding << /Type /Encoding \
-                 /BaseEncoding /WinAnsiEncoding /Differences [97 /afii10017] >> /FirstChar 32 \
-                 /LastChar 126 /Widths [{}] >> /Lib 12 0 R >> >> >> ",
-                ["500"; 95].join(" ")
+                 /BaseEncoding /WinAnsiEncoding /Differences [97 /A] >> /ToUnicode 15 0 R \
+                 /FirstChar 32 /LastChar 126 /Widths [{}] >> /Lib 12 0 R >> >> >> ",
+                (32_u8..=126)
+                    .map(|code| if code == b'A' { "400" } else { "500" })
+                    .collect::<Vec<_>>()
+                    .join(" ")
             ),
-            &embedded_liberation_objects(),
+            &[embedded_liberation_objects(), vec![a_means_a()]].concat(),
         );
         let mut view = crate::view::ViewState::of(&document);
         view.set_typing_language(crate::view::LanguageTag::stated("en-GB").expect("a tag"));
@@ -1108,10 +1114,19 @@ fn a_typed_field_value_in_an_unembedded_da_font_removes_the_claim_naming_it() {
         matches!(settlement, Settlement::Removed { because, .. }
             if because.contains(&Unshown::FieldFontNotEmbedded))
     };
-    let unembedded = saved("Tim", "\u{410}");
+    let unembedded = saved("Tim", "Aa");
     assert!(font_named(&unembedded), "{unembedded:?}");
     let embedded = saved("Lib", "Jane");
     assert!(!font_named(&embedded), "{embedded:?}");
+}
+
+/// A `/ToUnicode` CMap (ISO 32000-2 §9.10.3) mapping code 97 to U+0061 and nothing else.
+fn a_means_a() -> String {
+    let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /A def \
+                /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def \
+                1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <61> <0061> \
+                endbfchar endcmap CMapName currentdict /CMap defineresource pop end end";
+    format!("<< /Length {} >>\nstream\n{cmap}\nendstream", cmap.len())
 }
 
 /// A2096, ADR 5118: a value typed into a field of a document claiming part 1, in a `/DA` font

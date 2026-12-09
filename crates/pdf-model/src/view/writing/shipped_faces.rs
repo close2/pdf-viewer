@@ -12,7 +12,9 @@
 //! it draws embedded — unmodified where the producer's widths are the face's (ADRs 5118, 5149),
 //! and otherwise a copy fitted to them and renamed as this program's own (`doc/questions/A2116`,
 //! ADR 5341). The producer's font object is not touched, so every other appearance that names it
-//! is as it was, and the producer's bytes stay in the file under §7.5.6's update.
+//! is as it was, and the producer's bytes stay in the file under §7.5.6's update. Where the
+//! viewer drew the font from a face of this machine's, that face is the one embedded, where its
+//! `OS/2` `fsType` permits (ADR 5493).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -89,21 +91,28 @@ impl Update {
     /// `stream` with each unembedded simple font it shows text in replaced, in its own
     /// resources, by a font object embedding the face the viewer drew it from.
     ///
-    /// A font [`pdf_font::shipped_program::for_an_unembedded_font`] refuses — one the viewer drew
-    /// from another face, or one whose widths are not those of a face it can fit — is left as the
-    /// producer named it, and the caller's check then names the claim's loss (ADR 4989).
-    pub(super) fn embed_shipped_faces(&mut self, document: &Document, stream: Object) -> Object {
+    /// A font [`pdf_font::shipped_program::for_an_unembedded_font`] refuses — one drawn from a
+    /// machine's face whose licence forbids embedding it, or one whose widths are not those of a
+    /// face it can fit — is left as the producer named it, and the caller's check then names the
+    /// claim's loss (ADR 4989); the answer's second half says whether a licence was the reason, so
+    /// the loss can say so (ADR 5493).
+    pub(super) fn embed_shipped_faces(
+        &mut self,
+        document: &Document,
+        stream: Object,
+    ) -> (Object, bool) {
         let Object::Stream(written) = &stream else {
-            return stream;
+            return (stream, false);
         };
         let Some(Object::Dictionary(mut resources)) = written.dict.get("Resources").cloned() else {
-            return stream;
+            return (stream, false);
         };
         let fonts_entry = resources.get("Font").cloned();
         let Some(Object::Dictionary(mut fonts)) = self.resolved(document, fonts_entry.as_ref())
         else {
-            return stream;
+            return (stream, false);
         };
+        let mut forbidden = false;
         let mut changed = false;
         for (name, codes) in shown_codes(&written.data) {
             let key = Name::new(name.as_slice());
@@ -118,10 +127,15 @@ impl Update {
                 continue;
             }
             let resource = String::from_utf8_lossy(&name).into_owned();
-            let Ok(program) = pdf_font::shipped_program::for_an_unembedded_font(
+            let program = match pdf_font::shipped_program::for_an_unembedded_font(
                 document, &font, &resource, &codes,
-            ) else {
-                continue;
+            ) {
+                Ok(program) => program,
+                Err(refused) => {
+                    forbidden |=
+                        refused == pdf_font::shipped_program::NotEmbedded::EmbeddingForbidden;
+                    continue;
+                }
             };
             let source = match entry {
                 Some(Object::Reference(id)) => Source::Object(id),
@@ -138,16 +152,17 @@ impl Update {
             changed = true;
         }
         if !changed {
-            return stream;
+            return (stream, forbidden);
         }
         resources.insert(Name::new(&b"Font"[..]), Object::Dictionary(fonts));
         let mut dict = written.dict.clone();
         dict.insert(Name::new(&b"Resources"[..]), Object::Dictionary(resources));
-        Object::Stream(std::sync::Arc::new(pdf_syntax::Stream {
+        let embedded = Object::Stream(std::sync::Arc::new(pdf_syntax::Stream {
             dict,
             data: written.data.clone(),
             decryption_failed: false,
-        }))
+        }));
+        (embedded, forbidden)
     }
 
     /// An entry of a resource dictionary as this update stands, a reference followed once.

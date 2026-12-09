@@ -1746,13 +1746,19 @@ impl Update {
         let normal = self.allocate();
         let mut stream = self.form_stream(built.normal);
         // A document claiming PDF/UA is given the face its value was drawn in as the `/DA` font's
-        // program where that font is one of the fourteen named alone (A2096, ADR 5118), and loses
-        // the claim by name where a font the text shows is still unembedded (ADR 4989).
+        // program where that font embeds none (A2096, A2116, ADRs 5118, 5341, 5493), and loses
+        // the claim by name where a font the text shows is still unembedded (ADR 4989) — by the
+        // licence's name where a machine's face forbade embedding, since that is the reason.
         let claims = self.claims_accessibility(document);
         if claims {
-            stream = self.embed_shipped_faces(document, stream);
+            let forbidden;
+            (stream, forbidden) = self.embed_shipped_faces(document, stream);
             if shows_an_unembedded_font(document, self, &stream) {
-                self.unshown(crate::pdfua::Unshown::FieldFontNotEmbedded);
+                self.unshown(if forbidden {
+                    crate::pdfua::Unshown::FieldFontEmbeddingForbidden
+                } else {
+                    crate::pdfua::Unshown::FieldFontNotEmbedded
+                });
             }
         }
         self.put(normal, stream);
@@ -1773,7 +1779,8 @@ impl Update {
                     let id = self.allocate();
                     let mut stream = self.form_stream(rebuilt);
                     if claims {
-                        stream = self.embed_shipped_faces(document, stream);
+                        // The `/N` appearance above is the one whose fonts settle the claim.
+                        (stream, _) = self.embed_shipped_faces(document, stream);
                     }
                     self.put(id, stream);
                     appearances.insert(Name::new(key.as_bytes()), Object::Reference(id));

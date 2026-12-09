@@ -21,6 +21,14 @@
 //! widths the text is laid out at, renamed as this program's own font where the face's licence
 //! reserves its name ([`crate::fitted::face`], `doc/questions/A2116`, ADRs 5341, 5469).
 //!
+//! Where the window draws such a font from **a face of this machine's** rather than the shipped one
+//! (ADR 0270), that face is the program, by the same construction (ADR 5493): its own bytes, taken
+//! from the font as the window loaded it, embedded where its `OS/2` `fsType` permits embedding
+//! (ADR 2773's reading) — unmodified at its own widths, and otherwise fitted, with every identity
+//! record the copy's licence might reserve stated as this program's own
+//! ([`crate::fitted::machine_face`]). A face whose `fsType` forbids it is refused by that name,
+//! [`NotEmbedded::EmbeddingForbidden`].
+//!
 //! This is `pdf-font`'s because every input is: the face, the code table it is reached by, the
 //! advances and the glyph names are what this crate reads a font dictionary into, and the writers
 //! above it number the objects and judge what a conversion may lose (ADR 5117).
@@ -93,10 +101,15 @@ pub enum NotEmbedded {
     /// No shipped face covers the font, or the font could not be read.
     #[error("no face this program ships draws the font")]
     NoShippedFace,
-    /// The viewer draws the font from another face than the shipped one (a machine's, ADR 0270),
-    /// so embedding the shipped face would change the shapes.
-    #[error("the viewer draws the font from another face than the one this program ships")]
-    AnotherFaceIsDrawn,
+    /// The viewer draws the font from a face of this machine's (ADR 0270) whose `OS/2` `fsType`
+    /// forbids embedding it — restricted-licence embedding, or its bitmaps alone
+    /// ([`crate::embed::Permission`], ADR 2773). The face's vendor's licence and not the document's
+    /// restriction, so no reader's level turns it off, and embedding the shipped face instead would
+    /// change the shapes the window drew.
+    #[error(
+        "the viewer draws the font from a face of this machine's whose licence (its OS/2 fsType) forbids embedding it"
+    )]
+    EmbeddingForbidden,
     /// A code the content shows reaches no glyph of the shipped face.
     #[error("a shown code reaches no glyph of the shipped face")]
     ShownCodeNotDrawn,
@@ -133,8 +146,10 @@ pub enum NotEmbedded {
 ///   124's keys) — given the face under its own descriptor, its `/Widths` kept, as the archive's
 ///   ADR 2147 does.
 ///
-/// In every shape the face is the one the viewer draws the font from, refused where the viewer
-/// draws another ([`LoadedFont::substitute_program`]); every shown code must reach a glyph of it.
+/// In every shape the face is the one the viewer draws the font from
+/// ([`LoadedFont::substitute_program`]): the shipped one, or a face of this machine's where the
+/// window drew that (ADR 0270), refused where its `OS/2` `fsType` forbids embedding it
+/// ([`NotEmbedded::EmbeddingForbidden`]). Every shown code must reach a glyph of it.
 /// ISO 14289-1 section 7.21.5 requires the glyph widths of every embedded font used for
 /// rendering to be consistent between the font dictionary and the font program, within 1/1000
 /// unit (ADR 5341 quotes it).
@@ -144,7 +159,9 @@ pub enum NotEmbedded {
 /// file's widths ([`LoadedFont::stretch`]), or lays it out at advances that are not its own — the
 /// program is the face with that fitting written into its outlines and every shown glyph's
 /// advance restated to the width it is laid out at, renamed because the face's licence reserves
-/// its name for the unmodified program ([`crate::fitted::face`], `doc/questions/A2116`). The
+/// its name for the unmodified program ([`crate::fitted::face`], `doc/questions/A2116`), or — a
+/// machine's face, whose licence states no names — with every identity record this program's own
+/// ([`crate::fitted::machine_face`], ADR 5493). The
 /// font as it would be written is then read back by [`LoadedFont`] and held to the viewer's
 /// drawing, code by code: the same glyph index at the same advance, bit for bit, no substitute
 /// and no scale, and a fitted program's outline within the rounding its writer states of the
@@ -178,17 +195,17 @@ pub fn for_an_unembedded_font(
     let face = crate::standard::shipped_face(document, dict, name)
         .map_err(|_| NotEmbedded::NoShippedFace)?;
     let source = LoadedFont::load(document, dict, name).map_err(|_| NotEmbedded::NoShippedFace)?;
-    if source.substitute_program() != Some(face.program) {
-        return Err(NotEmbedded::AnotherFaceIsDrawn);
-    }
+    let (program, format, machine) = drawn(&source, &face)?;
     // A face fitted to the file's widths is drawn narrower than its program, and a face laid out
     // at advances not its own disagrees with the widths; either way the unmodified program would
     // not be what the window drew (the archive names that loss, ADR 2262), and a fitted copy is.
-    let (faces_own, laid_out) = laid_out(&source, &face, shown)?;
-    let (bytes, within) = if faces_own {
+    let (faces_own, laid_out) = laid_out(&source, program, format, shown)?;
+    let (bytes, within) = if faces_own && !machine {
         (Cow::Borrowed(face.program), None)
+    } else if faces_own {
+        (Cow::Owned(program.to_vec()), None)
     } else {
-        let fitted = fitted_copy(&face, source.stretch(), &laid_out)?;
+        let fitted = fitted_copy(program, format, machine, source.stretch(), &laid_out)?;
         (Cow::Owned(fitted.program), Some(fitted.within))
     };
     let symbolic = matches!(face.request.family, Family::Symbol | Family::ZapfDingbats);
@@ -196,18 +213,17 @@ pub fn for_an_unembedded_font(
     // own, would take the program's built-in table once embedded (§9.6.5.1) and lose the names
     // the viewer drew by, so they are stated (ADR 2147).
     let loses_names = stated_kind != b"Type1" && document.get_key(dict, "Encoding").is_null();
-    // Table 124's rows for the two formats the faces ship in: a bare Compact Font Format
-    // program is "/FontFile3 ... Type1C" under a `Type1` dictionary, and a `glyf` sfnt is
-    // `/FontFile2` under a `TrueType` one.
-    let (kind, key, stream_subtype, encoding) = match face.format {
-        Format::BareCff => (
-            "Type1",
-            "FontFile3",
-            Some("Type1C"),
-            (symbolic || loses_names).then(|| restated_encoding(&source, None, &BTreeMap::new())),
-        ),
+    // Table 124's rows for the formats the faces come in: a bare Compact Font Format program is
+    // "/FontFile3 ... Type1C" under a `Type1` dictionary, a `glyf` sfnt is `/FontFile2` under a
+    // `TrueType` one, and an OpenType program whose "CFF " table has no CIDFont operators — a
+    // machine's face, the shipped ones being neither — is `/FontFile3` `/OpenType` under a
+    // `Type1` one, with its `cmap`.
+    let names =
+        (symbolic || loses_names).then(|| restated_encoding(&source, None, &BTreeMap::new()));
+    let (kind, key, stream_subtype, encoding) = match format {
+        Format::BareCff => ("Type1", "FontFile3", Some("Type1C"), names),
         Format::Sfnt
-            if crate::embedding::sfnt_tables(face.program)
+            if crate::embedding::sfnt_tables(program)
                 .is_some_and(|tables| tables.carries(b"glyf")) =>
         {
             (
@@ -217,6 +233,9 @@ pub fn for_an_unembedded_font(
                 truetype_encoding(document, dict, &source),
             )
         }
+        Format::Sfnt if machine && name_keyed_cff(program) => {
+            ("Type1", "FontFile3", Some("OpenType"), names)
+        }
         _ => return Err(NotEmbedded::NotDescribed),
     };
     let descriptor = if described {
@@ -225,7 +244,7 @@ pub fn for_an_unembedded_font(
         // A fitted copy is measured as written: its box is the narrowed outlines'.
         let measured = match &bytes {
             Cow::Borrowed(_) => Measured::of(&face),
-            Cow::Owned(program) if face.format == Format::BareCff => {
+            Cow::Owned(program) if format == Format::BareCff => {
                 Measured::of_cff(program, !symbolic)
             }
             Cow::Owned(program) => Measured::of_sfnt(program, !symbolic),
@@ -251,7 +270,11 @@ pub fn for_an_unembedded_font(
     }
     let program = ShippedProgram {
         program: bytes,
-        face: face.describe(),
+        face: if machine {
+            "a face of this machine's"
+        } else {
+            face.describe()
+        },
         key,
         stream_subtype,
         length1: key == "FontFile2",
@@ -265,6 +288,31 @@ pub fn for_an_unembedded_font(
     Ok(program)
 }
 
+/// The face the window drew `source` from, by its bytes, its format, and whether it is a machine's
+/// rather than the shipped `face` (ADR 2773: taken from the font as loaded, never from a second
+/// search of the machine).
+///
+/// # Errors
+///
+/// [`NotEmbedded::EmbeddingForbidden`] where a machine's face's `OS/2` `fsType` forbids embedding
+/// it, and [`NotEmbedded::NotAnUnembeddedSimpleFont`] where nothing stands in at all.
+fn drawn<'a>(
+    source: &'a LoadedFont,
+    face: &ShippedFace,
+) -> Result<(&'a [u8], Format, bool), NotEmbedded> {
+    let drawn = source
+        .substitute_program()
+        .ok_or(NotEmbedded::NotAnUnembeddedSimpleFont)?;
+    if drawn == face.program {
+        return Ok((face.program, face.format, false));
+    }
+    let permitted = crate::embed::permission(drawn);
+    if permitted.licence == crate::embed::Licence::Restricted || permitted.bitmaps_only {
+        return Err(NotEmbedded::EmbeddingForbidden);
+    }
+    Ok((drawn, Format::Sfnt, true))
+}
+
 /// The glyph and laid-out width of every shown code, and whether the face is drawn as it is: at
 /// no horizontal scale, every width its own advance within ISO 14289-1 section 7.21.5's unit.
 ///
@@ -273,7 +321,8 @@ pub fn for_an_unembedded_font(
 /// [`NotEmbedded::ShownCodeNotDrawn`] where a shown code reaches no glyph of the face.
 fn laid_out(
     source: &LoadedFont,
-    face: &ShippedFace,
+    program: &[u8],
+    format: Format,
     shown: &BTreeSet<u8>,
 ) -> Result<(bool, Vec<(u16, f32)>), NotEmbedded> {
     let mut faces_own = source.stretch().to_bits() == 1.0_f32.to_bits();
@@ -284,7 +333,7 @@ fn laid_out(
             .glyph_index(code)
             .filter(|glyph| *glyph != crate::NOTDEF_GLYPH)
             .ok_or(NotEmbedded::ShownCodeNotDrawn)?;
-        let own = crate::restate::advance(face.program, face.format, glyph)
+        let own = crate::restate::advance(program, format, glyph)
             .ok_or(NotEmbedded::ShownCodeNotDrawn)?;
         faces_own &= consistent(source.advance(code), own);
         laid_out.push((glyph, source.advance(code)));
@@ -293,21 +342,26 @@ fn laid_out(
 }
 
 /// The face fitted to the widths `laid_out` states for each shown glyph, and to the window's
-/// scale, renamed as this program's own ([`crate::fitted::face`]).
+/// scale, renamed as this program's own: [`crate::fitted::face`] for a shipped face, and
+/// [`crate::fitted::machine_face`] for a `machine`'s (ADR 5493).
 ///
-/// The two formats the faces ship in are fitted: a `glyf` face's points, and a bare Compact Font
-/// Format face's charstrings (`doc/adr/5469`), each under the Table 124 row
-/// [`for_an_unembedded_font`] states it by. One program states one advance per glyph, so two
-/// shown codes reaching one glyph at two widths are refused.
+/// The formats the faces come in are fitted: a `glyf` face's points, a bare Compact Font Format
+/// face's charstrings (`doc/adr/5469`), and a machine's OpenType face's `CFF ` charstrings
+/// (`doc/adr/2789`), each under the Table 124 row [`for_an_unembedded_font`] states it by. One
+/// program states one advance per glyph, so two shown codes reaching one glyph at two widths are
+/// refused.
 fn fitted_copy(
-    face: &ShippedFace,
+    program: &[u8],
+    format: Format,
+    machine: bool,
     stretch: f32,
     laid_out: &[(u16, f32)],
 ) -> Result<crate::fitted::Fitted, NotEmbedded> {
-    let fittable = face.format == Format::BareCff
-        || (face.format == Format::Sfnt
-            && crate::embedding::sfnt_tables(face.program)
-                .is_some_and(|tables| tables.carries(b"glyf")));
+    let fittable = format == Format::BareCff
+        || (format == Format::Sfnt
+            && crate::embedding::sfnt_tables(program).is_some_and(|tables| {
+                tables.carries(b"glyf") || (machine && name_keyed_cff(program))
+            }));
     if !fittable {
         return Err(NotEmbedded::WidthsNotTheFaces);
     }
@@ -320,8 +374,26 @@ fn fitted_copy(
             return Err(NotEmbedded::WidthsNotTheFaces);
         }
     }
-    crate::fitted::face(face.program, face.format, stretch, &widths)
-        .map_err(|_| NotEmbedded::WidthsNotTheFaces)
+    if machine {
+        crate::fitted::machine_face(program, stretch, &widths)
+    } else {
+        crate::fitted::face(program, format, stretch, &widths)
+    }
+    .map_err(|_| NotEmbedded::WidthsNotTheFaces)
+}
+
+/// Whether an OpenType program carries a `cmap` and a `CFF ` table whose Top DICT uses no
+/// `CIDFont` operators, which is what Table 124's `/OpenType` row asks of a program under a
+/// `Type1` dictionary.
+fn name_keyed_cff(program: &[u8]) -> bool {
+    let Some(tables) = crate::sfnt::sfnt_tables(program) else {
+        return false;
+    };
+    tables.contains_key(b"cmap".as_slice())
+        && tables
+            .get(b"CFF ".as_slice())
+            .and_then(|&(at, length)| program.get(at..at.checked_add(length)?))
+            .is_some_and(|cff| matches!(crate::cff::uses_cid_operators(cff), Ok(false)))
 }
 
 /// The file's own descriptor, as the copy the face is embedded into: its references resolved,

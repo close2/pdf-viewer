@@ -14,7 +14,10 @@
 //! a Modified Version to use a Reserved Font Name without the copyright holder's written
 //! permission, and its header reserves the name Liberation (ADR 5341 quotes both), so the identity
 //! records of every modified `sfnt` are renamed ([`crate::modified_name::liberation`], `doc/questions/A550`) and its copyright and
-//! licence records kept. The Foxit faces' licence (`LICENSE_FOXIT`) reserves no name.
+//! licence records kept. The Foxit faces' licence (`LICENSE_FOXIT`) reserves no name. A face this
+//! program does not ship — the machine's face the window drew a font from — carries no record of
+//! the names its licence reserves, so [`machine_face`] states every identity record of the copy as
+//! this program's own ([`crate::modified_name::own`], ADR 5493).
 //!
 //! **What the window drew is proved, not assumed.** [`draws_as_written`] holds one outline the
 //! modified program draws to the one the viewer drew from the shipped face fitted, within the
@@ -54,10 +57,10 @@ pub enum NotFitted {
     /// The advances could not be restated to the widths the text is laid out at.
     #[error(transparent)]
     Advances(#[from] RestateError),
-    /// The modified program's `name` table could not be read or rewritten to remove a reserved
-    /// font name, so the program may not be written.
+    /// The modified program's `name` table could not be read or rewritten to remove the names its
+    /// licence reserves, so the program may not be written.
     #[error(
-        "a modified font's name table cannot be read or rewritten safely to remove Liberation's reserved font name, so the program is not written"
+        "a modified font's name table cannot be read or rewritten safely to remove the names its licence reserves, so the program is not written"
     )]
     NotRenamed,
     /// The modified program states no units per em to measure its rounding by.
@@ -116,6 +119,39 @@ pub fn face(
     stretch: f32,
     widths: &BTreeMap<u16, f32>,
 ) -> Result<Fitted, NotFitted> {
+    fitted_and(program, format, stretch, widths, |modified| {
+        renamed(modified, format)
+    })
+}
+
+/// [`face`] for a face this program does not ship — the `sfnt` of the machine's face the window
+/// drew a font from, `glyf` or `CFF ` — with every identity record stated as this program's own
+/// ([`crate::modified_name::own`]): no record says which names the face's licence reserves, so the
+/// copy keeps none (ADR 5493). Whether the face may be embedded at all is its `OS/2` `fsType`'s
+/// to say, and the caller's to ask before this ([`crate::embed::may_be_embedded`]).
+///
+/// # Errors
+///
+/// [`NotFitted`], naming which step refused.
+pub fn machine_face(
+    program: &[u8],
+    stretch: f32,
+    widths: &BTreeMap<u16, f32>,
+) -> Result<Fitted, NotFitted> {
+    fitted_and(program, Format::Sfnt, stretch, widths, |modified| {
+        crate::modified_name::own(modified).ok_or(NotFitted::NotRenamed)
+    })
+}
+
+/// Scale, restate, then `rename`, and measure the rounding: [`face`]'s order, its renaming the
+/// caller's.
+fn fitted_and(
+    program: &[u8],
+    format: Format,
+    stretch: f32,
+    widths: &BTreeMap<u16, f32>,
+    rename: impl FnOnce(&[u8]) -> Result<Vec<u8>, NotFitted>,
+) -> Result<Fitted, NotFitted> {
     let mut modified = if stretch.to_bits() == 1.0_f32.to_bits() {
         program.to_vec()
     } else {
@@ -124,7 +160,7 @@ pub fn face(
     if !widths.is_empty() {
         modified = crate::restate::with_widths(&modified, format, widths)?;
     }
-    let program = renamed(&modified, format)?;
+    let program = rename(&modified)?;
     let within = crate::stretch::within_in_ems(&program).ok_or(NotFitted::NotMeasured)?;
     Ok(Fitted {
         program,

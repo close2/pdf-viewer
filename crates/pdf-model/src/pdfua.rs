@@ -210,6 +210,16 @@ pub enum Unshown {
          (ISO 14289-1 7.21.4.1, ISO 14289-2 8.4.5.5.1)"
     )]
     FieldFontNotEmbedded,
+    /// A field's value was written in its default appearance's font, which the viewer draws from a
+    /// face of this machine's whose licence — its `OS/2` `fsType` — forbids embedding it, so no
+    /// program for it can go into the file (part 1 section 7.21.4.1, part 2 section 8.4.5.5.1;
+    /// ADR 5493). The face's vendor's restriction, not the document's.
+    #[error(
+        "a field's value was written in its default appearance's font, drawn from a face of this \
+         machine's whose licence (its OS/2 fsType) forbids embedding it (ISO 14289-1 7.21.4.1, \
+         ISO 14289-2 8.4.5.5.1)"
+    )]
+    FieldFontEmbeddingForbidden,
     /// Pages were carried in whose marked content the structure tree does not hold (part 1 section 7.1,
     /// part 2 section 8.2.2).
     #[error(

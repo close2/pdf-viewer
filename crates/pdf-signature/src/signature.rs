@@ -5155,12 +5155,13 @@ mod tests {
             fixtures::detached,
         );
         assert!(bytes.len() > 3 * super::SIGNED_WINDOW);
-        let directory = std::env::temp_dir().join(format!(
-            "pdf-model-signature-{}-on-disk",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&directory).expect("a temporary directory");
-        let path = directory.join("signed.pdf");
+        // A directory of this run's own, removed when dropped: a name from the process id alone
+        // would be a dead run's directory once the kernel hands its id to this one (record 2618).
+        let directory = tempfile::Builder::new()
+            .prefix("pdf-signature-on-disk-")
+            .tempdir()
+            .expect("a temporary directory");
+        let path = directory.path().join("signed.pdf");
         std::fs::write(&path, &bytes).expect("the fixture is written");
 
         let (in_memory, signature) = only_signature(&bytes);
@@ -5225,7 +5226,6 @@ mod tests {
             altered_signature.signed_digests(shrunk.bytes(), &[Digest::Sha1]),
             Err(super::RangeProblem::NotReadable)
         );
-        std::fs::remove_dir_all(&directory).expect("the temporary directory is removable");
     }
 
     /// What the digest window costs, printed: the committed 19 MB document's whole extent as a
