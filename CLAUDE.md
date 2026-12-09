@@ -24,10 +24,10 @@ describes this VM: the agent user, the display, the walks, the locks, `sccache` 
 section is the short form of its machine facts; where the two disagree about the machine, **this
 section is the machine**, and the disagreement is a defect in that file.
 
-- **Repository**: `github.com/close2/pdf-viewer`, checked out at `~/pdf-viewer`, user `quorra`. Push
+- **Repository**: `github.com/close2/quorra`, checked out at `~/pdf-viewer`, user `quorra`. Push
   is over the SSH deploy key `~/.ssh/id_ed25519`; GitHub rejects force-pushes on protected history.
   Commits and tags are **unsigned** (`commit.gpgsign = false`) — never enable signing. CI:
-  `gh run list -R close2/pdf-viewer`, `gh run view <id> -R close2/pdf-viewer --log-failed`.
+  `gh run list -R close2/quorra`, `gh run view <id> -R close2/quorra --log-failed`.
 - **The GPU is shared, and the code that uses it holds the lock — for the device work only.** A
   physical AMD Radeon RX 580 (Polaris, RADV, `/dev/dri/renderD128`) is shared with a second agent
   user (`spacescuffle`), serialised on an exclusive `flock` of `/run/lock/gpu.lock` behind a ticket
