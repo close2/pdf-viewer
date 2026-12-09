@@ -53,10 +53,84 @@ pub unsafe extern "C" fn quorra_print_job_open(
     let (Ok(Some(name)), Ok(password)) = (owned_text(name), owned_text(password)) else {
         return Status::NotUtf8.code();
     };
-    let file = core::slice::from_raw_parts(bytes, len).to_vec();
+    let file = core::slice::from_raw_parts(bytes, len);
     let password = password.map(viewer_core::Secret::from);
-    *job = Box::into_raw(Box::new(PrintJob::open(&name, file, password.as_ref())));
+    *job = Box::into_raw(Box::new(crate::printing::open_as_default(
+        &name,
+        file,
+        password.as_ref(),
+    )));
     Status::Ok.code()
+}
+
+/// `quorra_print_job_open` with the place the document is read named (ADR 5254): `worker`, a path
+/// to `quorra-print-worker`, holds the job in that program, confined as `quorra-print` confines its
+/// own; a null `worker` reads the document in this process, which
+/// `quorra_print_job_confinement` then says.
+///
+/// # Safety
+///
+/// See the module documentation. As `quorra_print_job_open`; `worker` is null or NUL-terminated
+/// UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_open_in(
+    bytes: *const u8,
+    len: usize,
+    name: *const c_char,
+    password: *const c_char,
+    worker: *const c_char,
+    job: *mut *mut PrintJob,
+) -> c_int {
+    let Some(job) = job.as_mut() else {
+        return Status::NullArgument.code();
+    };
+    if bytes.is_null() || name.is_null() {
+        return Status::NullArgument.code();
+    }
+    let (Ok(Some(name)), Ok(password), Ok(worker)) =
+        (owned_text(name), owned_text(password), owned_text(worker))
+    else {
+        return Status::NotUtf8.code();
+    };
+    let file = core::slice::from_raw_parts(bytes, len);
+    let password = password.map(viewer_core::Secret::from);
+    let opened = match worker {
+        Some(worker) => PrintJob::open_confined(
+            &name,
+            file,
+            password.as_ref(),
+            Some(std::path::Path::new(&worker)),
+        ),
+        None => PrintJob::open(&name, file.to_vec(), password.as_ref()),
+    };
+    *job = Box::into_raw(Box::new(opened));
+    Status::Ok.code()
+}
+
+/// Where the job's document is read, as UTF-8 with a trailing NUL: the confined worker's line,
+/// each layer that holds and each that does not, or the sentence for a document read in this
+/// process (RFC 0017 section 4.4's stated loss).
+///
+/// # Safety
+///
+/// See the module documentation. `out` is writable for `cap` bytes, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn quorra_print_job_confinement(
+    job: *const PrintJob,
+    out: *mut c_char,
+    cap: usize,
+    needed: *mut usize,
+) -> c_int {
+    let Some(job) = job.as_ref() else {
+        return Status::NullArgument.code();
+    };
+    copy_out(
+        job.confinement()
+            .unwrap_or(crate::printing::READ_IN_THIS_PROCESS),
+        out,
+        cap,
+        needed,
+    )
 }
 
 /// Releases a job. A null pointer is ignored.

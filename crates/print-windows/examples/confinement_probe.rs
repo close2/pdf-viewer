@@ -162,6 +162,7 @@ fn probed(probe: &str) -> Result<Finished, String> {
         arguments: Vec::new(),
         password: None,
         confinement,
+        steps: false,
     };
     worker
         .serve(&start, b"", &mut print_windows::system::ThisProcess)
@@ -203,6 +204,10 @@ fn administrators_only() -> Result<std::path::PathBuf, String> {
             .join("powershell.exe"),
     )
     .args(["-NoProfile", "-NonInteractive", "-Command", script])
+    // Windows PowerShell builds its own module path where none is inherited (ADR 5255). Started
+    // from PowerShell 7, as CI's `pwsh` steps start this probe, it would inherit 7's, and its own
+    // `Microsoft.PowerShell.Security` — `Set-Acl` and `Get-Acl` — would not load.
+    .env_remove("PSModulePath")
     .env("QUORRA_PROBE_FILE", &file)
     .env("QUORRA_PROBE_LIST", ONLY_THE_TWO)
     .output()

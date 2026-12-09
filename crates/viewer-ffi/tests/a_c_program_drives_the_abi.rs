@@ -1115,6 +1115,22 @@ fn a_queues_own_tray_is_answered(said: &str) {
     }
 }
 
+/// Where the C program's jobs read the document (ADR 5254): off Windows the default job reads it
+/// in this process, as `quorra-print` does there, and says so; a job opened with no worker reads it
+/// here too; and a worker that is not there stops the job at `QUORRA_PRINT_UNOPENED`.
+fn where_the_document_is_read(said: &str) {
+    for expected in [
+        "default confinement: the document is read in this process: ",
+        "in this process: the document is read in this process: ",
+        "no worker: exit 3, stage 5",
+    ] {
+        assert!(
+            said.contains(expected),
+            "the C program did not say {expected:?}"
+        );
+    }
+}
+
 /// RFC 0017 section 4.1's `quorra_print_*` from C (ADR 4586), as far as this system reaches: the
 /// settings, a silent job's refusal with its loss read from the owned batch, an interactive job's
 /// one question answered and its package handed over, a run in one call, a queue that is not
@@ -1222,6 +1238,7 @@ fn a_c_program_prepares_a_print_job_reads_its_losses_and_takes_its_package() {
         );
     }
     a_queues_own_tray_is_answered(&said);
+    where_the_document_is_read(&said);
     the_route_is_the_executables_word(&said);
     let package = std::fs::read(&out).expect("the C program wrote the package");
     let pages = print_job::xps::read_pages(&package, &print_job::xps::Limits::default())

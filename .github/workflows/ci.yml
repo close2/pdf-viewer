@@ -738,7 +738,7 @@ jobs:
       # print-windows` resolves other features and relinks the whole graph (ADR 5222).
       - name: Build quorra-print and the check
         id: build
-        run: cargo build --release -p pdf-sandbox --bin pdf-sandbox-worker -p print-windows --bin quorra-print --bin quorra-print-worker --example print_fixtures --example printed_check --example printed_sheet --example glyph_run_probe --example tiled_run_probe --example printed_colour --example printed_rules --example confinement_probe --example confinement_worker --example tiled_path_probe --example start_band
+        run: cargo build --release -p pdf-sandbox --bin pdf-sandbox-worker -p print-windows --bin quorra-print --bin quorra-print-worker --example print_fixtures --example printed_check --example printed_sheet --example glyph_run_probe --example tiled_run_probe --example printed_colour --example printed_rules --example confinement_probe --example confinement_worker --example tiled_path_probe --example start_band --test confined_worker --test the_job_in_a_worker
 
       # `quorra-print` reads each document in its confined worker unless told otherwise (ADR 5199),
       # and Windows starts that worker in an AppContainer, which runs only a program ALL APPLICATION
@@ -751,6 +751,17 @@ jobs:
         run: |
           & target/release/quorra-print.exe --install
           if ($LASTEXITCODE -ne 0) { throw "quorra-print --install exited $LASTEXITCODE" }
+
+      # `tests/confined_worker.rs` and `tests/the_job_in_a_worker.rs` where their code runs (ADRs
+      # 5253 and 5254): the broker starts each worker in the AppContainer the step above granted,
+      # and every test holds here as it holds off Windows. None prints to a queue, and each run of
+      # the program inside a test is bounded, so a test that would wait on a queue or a dialog fails
+      # by name. The same package set and profile as the first build, which compiled both, so
+      # nothing is rebuilt (ADR 5222).
+      - name: The confined worker's tests, run on Windows
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 10
+        run: cargo test --release -p pdf-sandbox -p print-windows --test confined_worker --test the_job_in_a_worker
 
       # The library a C program links: `viewer_ffi.dll` and its import library.
       - name: Build the C ABI's library
@@ -1142,13 +1153,15 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $bin = 'target/release'
           $work = Join-Path $env:RUNNER_TEMP 'print-check'
-          $program = Join-Path $work 'print_a_job.exe'
+          # The program goes beside the library and `quorra-print-worker`, in the directory the
+          # install step granted, as a host ships them: its default job is held in that worker
+          # (ADR 5254).
+          $program = Join-Path $bin 'print_a_job.exe'
           # The runner image's LLVM, which finds the Visual Studio linker and Windows SDK itself.
           $clang = (Get-Command clang -ErrorAction SilentlyContinue).Source
           if (-not $clang) { $clang = 'C:\Program Files\LLVM\bin\clang.exe' }
           & $clang -std=c11 -Wall -Wextra -Werror -O2 -D_CRT_SECURE_NO_WARNINGS -I crates/viewer-ffi/include crates/viewer-ffi/c/print_a_job.c "$bin/viewer_ffi.dll.lib" -o $program
           if ($LASTEXITCODE -ne 0) { throw "clang refused the header or the program ($LASTEXITCODE)" }
-          Copy-Item "$bin/viewer_ffi.dll" $work
           $out = Join-Path $work 'c-program.printed.pdf'
           $printer = 'Quorra print check C program'
           $driver = Get-PrinterDriver | Where-Object { $_.Name -like 'Microsoft Print To PDF' }
@@ -1164,7 +1177,7 @@ jobs:
           if ($code -eq -1073741511 -or $code -eq -1073741515) {
             $checker = Join-Path $work 'missing-imports.exe'
             & $clang -std=c11 -Wall -O2 tools/missing-imports.c -o $checker
-            if ($LASTEXITCODE -eq 0) { & $checker $program (Join-Path $work 'viewer_ffi.dll') }
+            if ($LASTEXITCODE -eq 0) { & $checker $program (Join-Path $bin 'viewer_ffi.dll') }
             throw "the C program did not start: the loader's status $('0x{0:X8}' -f $code)"
           }
           if ($code -ne 0) { throw "the C program exited $code" }
@@ -1172,7 +1185,10 @@ jobs:
                                   'delivered: exit 1, stage 4', 'clean: exit 0, stage 4',
                                   'queued: exit 0', 'asks for 2', 'broken: exit 3, stage 5', 'null: 1', 'trays: status 0, exit 0',
                                   'drawer: exit 2', 'raster: exit 0', 'no fallback: exit 0',
-                                  'raster and no fallback: exit 2, stage 5', 'raster null: 1 1')) {
+                                  'raster and no fallback: exit 2, stage 5', 'raster null: 1 1',
+                                  'default confinement: the document is read in a confined worker: ',
+                                  'in this process: the document is read in this process: ',
+                                  'no worker: exit 3, stage 5')) {
             if (-not $said.Contains($expected)) { throw "the C program did not say '$expected'" }
           }
           $waited = 0

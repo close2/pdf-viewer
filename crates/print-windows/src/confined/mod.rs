@@ -14,6 +14,9 @@
 //!                    ◄──────────────────────────────── done { lines, status, report } + package
 //! ```
 //!
+//! A C caller's job is held in the same worker and driven a step at a time rather than run whole
+//! ([`stepped`], ADR 5254).
+//!
 //! **What crosses to the broker is what crossed into `abi` before**: names, settings, a ticket, a
 //! package or a band stream this tree wrote, a PNG sample — and now the document's bytes, which
 //! the broker reads from the file and writes to the worker without reading them itself. The broker
@@ -27,6 +30,7 @@
 //! (ADR 5221), each named as open where it is not.
 
 pub mod band;
+pub mod stepped;
 pub mod wire;
 
 use std::io::{PipeReader, PipeWriter, Read, Write};
@@ -402,6 +406,9 @@ pub struct Start {
     pub password: Option<String>,
     /// [`Installed::sentence`] for this worker.
     pub confinement: String,
+    /// Whether the broker drives the job one step at a time ([`stepped`], the C ABI's job, ADR
+    /// 5254) rather than the worker running it whole from [`Self::arguments`].
+    pub steps: bool,
 }
 
 /// What a worker reports when its job is done: the report, its status and, where the caller takes
@@ -602,18 +609,7 @@ impl Confined {
         document: &[u8],
         system: &mut dyn PrintSystem,
     ) -> Result<Finished, ConfinedError> {
-        let header = json!({
-            "start": {
-                "path": start.path,
-                "name": start.name,
-                "arguments": start.arguments,
-                "password": start.password,
-                "confinement": start.confinement,
-            }
-        });
-        if let Err(error) = wire::write(&mut self.input, &header, document) {
-            return Err(self.ended(&error.to_string()));
-        }
+        self.send_start(start, document)?;
         loop {
             let frame = self.next(PACKAGE_LIMIT)?;
             if let Some(done) = frame.header.get("done") {
@@ -631,6 +627,22 @@ impl Confined {
                 return Err(self.ended(&error.to_string()));
             }
         }
+    }
+
+    /// `start` and `document` written to the worker; a failed pipe is its death, read as such.
+    fn send_start(&mut self, start: &Start, document: &[u8]) -> Result<(), ConfinedError> {
+        let header = json!({
+            "start": {
+                "path": start.path,
+                "name": start.name,
+                "arguments": start.arguments,
+                "password": start.password,
+                "confinement": start.confinement,
+                "steps": start.steps,
+            }
+        });
+        wire::write(&mut self.input, &header, document)
+            .map_err(|error| self.ended(&error.to_string()))
     }
 
     /// The worker's next frame; its end or a failed pipe is its death, read as such.
@@ -881,6 +893,9 @@ impl Brokered {
             arguments: wire::texts(&start["arguments"], "the arguments")?,
             password: wire::text_or_null(start, "password")?,
             confinement: wire::text(start, "confinement")?.to_owned(),
+            steps: start["steps"]
+                .as_bool()
+                .ok_or_else(|| wire::shape("the start's steps"))?,
         };
         Ok((Self { input, output }, start, frame.payload))
     }
