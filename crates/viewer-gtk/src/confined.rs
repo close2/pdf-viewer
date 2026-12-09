@@ -64,12 +64,16 @@
 //! through the same player, and a clip's pictures and §13.4's posters are held up by the same
 //! functions, over the rectangle the courier asks the worker for with each frame.
 //!
-//! What the in-process window does beyond that — scripts, the archival conversion and a copy
-//! encrypted afresh — is **not** served here yet, and each is said by name on standard error when
-//! the worker's viewer asks for it rather than dropped; `doc/todo/15` lists each in order (ADR
-//! 5006), and ADR 5382 decides where a script will run: in this side's runner, asked from inside
-//! the worker's command, since the worker can start no process. That is why the switch is off by default: a default window that could no longer run a
-//! document's scripts would be a regression wearing a security fix.
+//! **A document's scripts run in the in-process window's runner** ([`scripts`], ADRs 5382, 5397,
+//! 5398): the reader's level crosses as a command, the worker's viewer is handed a relay per
+//! document, and each run is a call the courier answers with the runner
+//! `viewer_host::scripting` made while it waits on the command, since the worker can start no
+//! process. *Ask*'s question and a script's own are put in the in-process window's dialogues.
+//!
+//! What the in-process window does beyond that — a script's console and its beep, the archival
+//! conversion and a copy encrypted afresh — is **not** served here yet, and each is said by name on
+//! standard error when the worker's viewer asks for it rather than dropped; `doc/todo/15` lists
+//! each in order (ADR 5006). That is why the switch is off by default.
 //!
 //! # What the boundary costs the launch
 //!
@@ -110,6 +114,7 @@ mod media;
 mod panels;
 mod printing;
 mod saving;
+mod scripts;
 mod speaking;
 mod tabs;
 #[cfg(test)]
@@ -387,6 +392,8 @@ pub struct ConfinedWindow {
     at: Option<(usize, Option<String>, usize)>,
     /// What the worker's viewer asked for that this window does not yet serve, each said once.
     unserved: BTreeSet<&'static str>,
+    /// The dialogue of the question a document's script is waiting on, where one is up (ADR 5398).
+    script_dialogue: scripts::ScriptDialogue,
     /// What the worker answered with the last exchange: the viewer this window asks (ADR 5069).
     heard: Heard,
     /// §7.6.4.1's attempts, counted as every window counts them (ADR 5103).
@@ -563,6 +570,7 @@ impl ConfinedWindow {
                 viewport: None,
                 at: None,
                 unserved: BTreeSet::new(),
+                script_dialogue: None,
                 fetches: None,
                 heard: Heard::default(),
                 asking: viewer_host::password::Asking::new(),
@@ -1386,6 +1394,11 @@ impl ConfinedWindow {
                     of_the_worker(viewer_host::policy::warned(&notes))
                 );
             }
+            // A document's scripts run in this side's runner, and their questions are put here in
+            // the in-process window's dialogues (ADRs 5382, 5398).
+            asked @ (Event::AskingToRunScripts { .. }
+            | Event::ScriptAsking { .. }
+            | Event::ScriptQuestionWithdrawn { .. }) => self.scripts_asked(asked),
             // The report is in this window's charter, printed as every window prints it.
             Event::Reported { page, notes, .. } => {
                 for note in notes {
@@ -1898,10 +1911,7 @@ fn unserved(event: &Event) -> &'static str {
             "a copy encrypted afresh (§7.6)"
         }
         Event::Asking { .. } => "a question about a restriction",
-        Event::AskingToRunScripts { .. }
-        | Event::ScriptAsking { .. }
-        | Event::ScriptQuestionWithdrawn { .. }
-        | Event::Console { .. } => "a script's question",
+        Event::Console { .. } => "a script's console",
         Event::Beep { .. } => "a script's beep",
         Event::Archiving { .. } => "an archival conversion",
         Event::Opened { .. }
@@ -1924,6 +1934,9 @@ fn unserved(event: &Event) -> &'static str {
         | Event::Media { .. }
         | Event::OperateMedia { .. }
         | Event::Poster { .. }
+        | Event::AskingToRunScripts { .. }
+        | Event::ScriptAsking { .. }
+        | Event::ScriptQuestionWithdrawn { .. }
         | Event::NeedsFile { .. } => "nothing — served",
     }
 }

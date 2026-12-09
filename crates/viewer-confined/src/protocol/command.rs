@@ -108,9 +108,10 @@ pub(super) mod command_kind {
     // because the confined worker holds the view and the scripts, and only the window knows when it
     // presented (ADR 1602).
     pub(in crate::protocol) const PRESENTED: u8 = 37;
-    // RFC 0008 section 6.3's level, at the one value a confined window may send: `off`. A runner
-    // is a process the host starts, so it cannot cross, and the confined window is pinned to `off`
-    // for it (ADR 1616).
+    // RFC 0008 section 6.3's level, `off`: the worker's viewer is handed no runner. `ask` and the
+    // two that run cross as `SCRIPTS_ASK` and `SCRIPTS_RUN`, as the level and never as a runner: a
+    // runner is a process, so it stays the window's, and the worker's viewer is handed one that
+    // asks it (ADRs 5382, 5397).
     pub(in crate::protocol) const SCRIPTS_OFF: u8 = 38;
     // The person's answer to `Event::AskingToRunScripts`, which crosses for `ANSWER`'s reason.
     pub(in crate::protocol) const ANSWER_SCRIPTS: u8 = 39;
@@ -196,6 +197,12 @@ pub(super) mod command_kind {
     // ISO 14289-1 section 7.2's language for what the reader types: crosses for `AUTHOR`'s
     // reason, the worker writing the update and the host holding the preference (ADR 4957).
     pub(in crate::protocol) const TYPING_LANGUAGE: u8 = 66;
+    // RFC 0008 section 6.3's `ask`: the worker's viewer puts the one question per document, and a
+    // `yes` hands the document a runner that asks the window's (ADRs 1616, 5397).
+    pub(in crate::protocol) const SCRIPTS_ASK: u8 = 67;
+    // `on` and `warn`: every document is handed a runner that asks the window's; what `warn` says
+    // is the window's runner's to say (ADR 5397).
+    pub(in crate::protocol) const SCRIPTS_RUN: u8 = 68;
 }
 
 /// How [`Command::Open`]'s document is held, on the wire.
@@ -704,12 +711,11 @@ pub(crate) fn encode_command(command: &Command) -> Result<Vec<u8>, Uncarried> {
                 viewer_core::Oversize::Listed => 1,
             });
         }
-        Command::Scripts(viewer_core::Scripting::Ask(_) | viewer_core::Scripting::Run(_)) => {
-            return Err(Uncarried {
-                message: "Command::Scripts",
-                reason: "a runner is a process the window starts and holds, and the confined \
-                         window runs no document script: its level is pinned to off (ADR 1616)",
-            });
+        Command::Scripts(viewer_core::Scripting::Ask(_)) => {
+            writer.u8(k::SCRIPTS_ASK);
+        }
+        Command::Scripts(viewer_core::Scripting::Run(_)) => {
+            writer.u8(k::SCRIPTS_RUN);
         }
         Command::AnswerScripts { document, proceed } => {
             writer
@@ -1419,6 +1425,12 @@ pub(crate) fn decode_command_holding(
         },
         k::PRESENTED => Command::Presented,
         k::SCRIPTS_OFF => Command::Scripts(viewer_core::Scripting::Off),
+        k::SCRIPTS_ASK => {
+            Command::Scripts(viewer_core::Scripting::Ask(crate::relay::Relays::new()))
+        }
+        k::SCRIPTS_RUN => {
+            Command::Scripts(viewer_core::Scripting::Run(crate::relay::Relays::new()))
+        }
         k::OVERSIZE => Command::Oversize(match reader.u8("what a page past the bound is")? {
             0 => viewer_core::Oversize::Refused,
             1 => viewer_core::Oversize::Listed,

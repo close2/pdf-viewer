@@ -23,6 +23,10 @@ pdf-model.workspace = true
 pdf-archive.workspace = true
 pdf-render.workspace = true
 pdf-sandbox.workspace = true
+# A script's event and its result cross to the window's runner in the bytes the script worker is
+# sent and answers with (ADR 5397). Without its `engine` feature this is the request, the outcome
+# and their wire, and no interpreter: the worker's viewer relays a run and never runs one.
+pdf-script.workspace = true
 # RFC 5280 section 6.1.1's inputs (d) and (b) cross this boundary as `Supply` and `Acceptance`:
 # the party that reads certificates off a disk is outside the confinement and the party that
 # validates a path is inside it (ADR 1076).
@@ -54,6 +58,9 @@ print-job.workspace = true
 # links no host crate (ADR 1871); its tests hold the two statements equal (ADR 2016). A test may
 # link what the worker may not.
 viewer-host.workspace = true
+# `tests/scripts.rs` asks whether the script worker is built before it runs a document's scripts
+# through the window's runner, and says so where it is not (ADR 5397).
+pdf-script-worker.workspace = true
 
 [lints]
 workspace = true

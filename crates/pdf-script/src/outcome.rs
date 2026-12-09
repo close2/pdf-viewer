@@ -50,6 +50,27 @@ impl Outcome {
         }
     }
 
+    /// The outcome a view state's result is where it crosses a process boundary again: a run that
+    /// finished, with the result's report as its notes, so that [`Self::result`] gives back exactly
+    /// `result` (ADR 5397).
+    ///
+    /// A confined viewer's runner asks the window's for a run, and what the window's runner answered
+    /// is already a result: its refusals, ending and log are sentences by then, and carried as notes
+    /// they are read back in the same order.
+    #[must_use]
+    pub fn finished_as(result: &ScriptResult) -> Self {
+        Self {
+            rc: result.rc,
+            value: result.value.clone(),
+            change: result.change.clone(),
+            edits: result.edits.clone(),
+            ending: Ending::Finished,
+            refusals: Vec::new(),
+            log: Vec::new(),
+            notes: result.report.clone(),
+        }
+    }
+
     /// What a view state takes from this outcome: the event as the script left it, its edits, and
     /// every sentence it owes a report.
     #[must_use]

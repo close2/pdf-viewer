@@ -109,7 +109,9 @@
 mod answering;
 mod notice;
 mod protocol;
+mod relay;
 mod resume;
+mod window_runners;
 mod worker;
 
 pub use protocol::display_list::{Crossing, RasterReason, Uncodable};
@@ -890,6 +892,9 @@ pub struct Confined {
     /// same `Arc` on the next one — what makes [`Payload::List`]'s sharing promise true across
     /// two [`Query::Frame`]s rather than only inside one (ADR 0725).
     held: protocol::HeldLists,
+    /// The runners the reader's level made, which answer the worker's relays inside the exchange
+    /// of the command whose trigger called them (ADRs 5382, 5397).
+    scripts: window_runners::WindowRunners,
 }
 
 impl Confined {
@@ -926,6 +931,7 @@ impl Confined {
         Ok(Self {
             host: Host::start(&program, &protocol::IDENTITY, canceller)?,
             held: protocol::HeldLists::default(),
+            scripts: window_runners::WindowRunners::default(),
         })
     }
 
@@ -1002,7 +1008,8 @@ impl Confined {
     pub fn handle(&mut self, command: &Command) -> Result<Vec<Event>, ConfinedError> {
         let payload = protocol::encode_command(command)?;
         self.held.told(command);
-        let (kind, payload) = self.host.exchange(
+        self.scripts.told(command);
+        let (kind, payload) = self.exchange(
             protocol::FRAME_COMMAND,
             &payload,
             protocol::command_descriptor(command),
@@ -1037,6 +1044,12 @@ impl Confined {
     ///
     /// See [`Self::handle`]. A command that cannot be encoded is refused before any is sent.
     pub fn handle_all(&mut self, commands: &[Command]) -> Result<Vec<Event>, ConfinedError> {
+        // **One at a time where a script may call this window** (ADR 5397): a relay's call is
+        // answered on the socket the commands went down, so an answer written behind commands
+        // already sent would be read by the relay as the next command's bytes.
+        if self.scripts.may_be_called() || commands.iter().any(runs_scripts) {
+            return self.handle_each(commands);
+        }
         let encoded = commands
             .iter()
             .map(protocol::encode_command)
@@ -1052,7 +1065,7 @@ impl Confined {
         let mut events = Vec::new();
         let mut first_error = None;
         for _ in commands {
-            let (kind, payload) = self.host.receive()?;
+            let (kind, payload) = self.receive()?;
             let answered = match kind {
                 protocol::FRAME_EVENTS => protocol::decode_events(&payload).map_err(Into::into),
                 protocol::FRAME_REFUSAL => Err(refusal(&payload)),
@@ -1068,6 +1081,55 @@ impl Confined {
         first_error.map_or(Ok(events), Err)
     }
 
+    /// [`Self::handle`] for each of `commands` in turn, with [`Self::handle_all`]'s answer: every
+    /// command performed, the events they caused, and the first refusal the error.
+    fn handle_each(&mut self, commands: &[Command]) -> Result<Vec<Event>, ConfinedError> {
+        let mut events = Vec::new();
+        let mut first_error = None;
+        for command in commands {
+            match self.handle(command) {
+                Ok(caused) => events.extend(caused),
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        first_error.map_or(Ok(events), Err)
+    }
+
+    /// How many calls the worker's script runners have made of this window's (ADR 5397): what a
+    /// test reads to know that a level that runs nothing relayed nothing.
+    #[must_use]
+    pub fn script_calls(&self) -> usize {
+        self.scripts.calls()
+    }
+
+    /// Writes one frame and reads the worker's answer to it, answering first every call the
+    /// worker's script runners make inside the exchange.
+    fn exchange(
+        &mut self,
+        kind: u8,
+        payload: &[u8],
+        descriptor: Option<confined_transport::SentDescriptor<'_>>,
+    ) -> Result<(u8, Vec<u8>), ConfinedError> {
+        self.host.send(kind, payload, descriptor)?;
+        self.receive()
+    }
+
+    /// Reads the worker's next frame that answers this side, answering on the way every call its
+    /// script runners make (ADR 5382): the worker is blocked on each such answer, inside the
+    /// command, so this side answers it on the thread already waiting on the worker and reads on.
+    fn receive(&mut self) -> Result<(u8, Vec<u8>), ConfinedError> {
+        loop {
+            let (kind, payload) = self.host.receive()?;
+            if kind != protocol::FRAME_SCRIPT {
+                return Ok((kind, payload));
+            }
+            let (answer, answered) = self.scripts.answer(&payload);
+            self.host.send(answer, &answered, None)?;
+        }
+    }
+
     /// Asks the confined process to send `page` as `route` from now on: as its windows from the
     /// next command, or as its marks again from its next render (ADR 2017). It records the
     /// asking and draws nothing, so it answers at once whatever the page costs; a page that is
@@ -1078,7 +1140,7 @@ impl Confined {
     /// See [`ConfinedError`].
     pub fn route(&mut self, page: usize, route: Route) -> Result<(), ConfinedError> {
         let payload = protocol::encode_route(page, route);
-        let (kind, payload) = self.host.exchange(protocol::FRAME_ROUTE, &payload, None)?;
+        let (kind, payload) = self.exchange(protocol::FRAME_ROUTE, &payload, None)?;
         match kind {
             protocol::FRAME_EVENTS => protocol::decode_events(&payload)
                 .map(drop)
@@ -1100,7 +1162,7 @@ impl Confined {
     ///
     /// See [`ConfinedError`].
     pub fn read_ahead(&mut self) -> Result<Ahead, ConfinedError> {
-        let (kind, payload) = self.host.exchange(protocol::FRAME_READ_AHEAD, &[], None)?;
+        let (kind, payload) = self.exchange(protocol::FRAME_READ_AHEAD, &[], None)?;
         match kind {
             protocol::FRAME_READ_AHEAD => Ok(protocol::decode_ahead_state(&payload)?),
             protocol::FRAME_REFUSAL => Err(refusal(&payload)),
@@ -1121,7 +1183,7 @@ impl Confined {
     ///
     /// See [`ConfinedError`].
     pub fn anticipate(&mut self) -> Result<Vec<Event>, ConfinedError> {
-        let (kind, payload) = self.host.exchange(protocol::FRAME_ANTICIPATE, &[], None)?;
+        let (kind, payload) = self.exchange(protocol::FRAME_ANTICIPATE, &[], None)?;
         match kind {
             protocol::FRAME_EVENTS => Ok(protocol::decode_events(&payload)?),
             protocol::FRAME_REFUSAL => Err(refusal(&payload)),
@@ -1136,9 +1198,7 @@ impl Confined {
     ///
     /// See [`ConfinedError`].
     pub fn cancel_read_ahead(&mut self) -> Result<(), ConfinedError> {
-        let (kind, payload) = self
-            .host
-            .exchange(protocol::FRAME_CANCEL_READ_AHEAD, &[], None)?;
+        let (kind, payload) = self.exchange(protocol::FRAME_CANCEL_READ_AHEAD, &[], None)?;
         match kind {
             protocol::FRAME_EVENTS => protocol::decode_events(&payload)
                 .map(drop)
@@ -1158,7 +1218,7 @@ impl Confined {
     /// kinds, or a metadata failure `pdf_model::xmp` grew after this build. Each says which.
     pub fn query(&mut self, query: Query<'_>) -> Result<Reply, ConfinedError> {
         let payload = protocol::encode_query(query)?;
-        let (kind, payload) = self.host.exchange(protocol::FRAME_QUERY, &payload, None)?;
+        let (kind, payload) = self.exchange(protocol::FRAME_QUERY, &payload, None)?;
         match kind {
             protocol::FRAME_ANSWER => {
                 let reply = protocol::decode_answer_reusing(&payload, &mut self.held)?;
@@ -1177,6 +1237,14 @@ impl Confined {
             _ => Err(ConfinedError::UnrecognisedFrame),
         }
     }
+}
+
+/// Whether `command` sends a level at which the worker's viewer may call this window's runners.
+fn runs_scripts(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Scripts(viewer_core::Scripting::Ask(_) | viewer_core::Scripting::Run(_))
+    )
 }
 
 /// Reads a refusal frame into an error: the worker's sentence escaped and bounded, because a host

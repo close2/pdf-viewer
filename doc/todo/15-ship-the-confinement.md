@@ -177,20 +177,20 @@ clip's pictures and §13.4's poster** (ADR 5357) by the in-process window's own 
 `pdf-media-worker`'s confinement, the picture, its controller bar, the posters and the floating or
 full-screen media window are held up as in process, and the rectangle `Query::Screen` answers is asked
 by the courier in the same exchange as the frame for each annotation a picture or poster is over.
+**A document's scripts run in the in-process window's runner** (ADRs 5382, 5397, 5398): the level
+crosses as a command, the worker's viewer holds a relay per document, each run and each question call is
+a frame the courier answers with the runner `viewer_host::scripting` made, and *ask*'s question and a
+script's `app.alert` and `app.response` are put in the in-process window's dialogues.
 **It is off by default** because the rest of what
 the window does is not on it yet; each stays in process, by name, in this order (ADR 5006 has the
 messages each already has on the wire):
 
-1. **Scripts, by ADR 5382's shape**: the runner `viewer_host::scripting` makes stays on this side,
-   and the worker's viewer is handed a relaying runner per document whose run is an exchange inside
-   the command. In this order: the level crossing as `Command::Scripts` (`MAGIC` moves once for the
-   three); the run and its `ScriptResult` as a frame `viewer_confined::Confined` answers where it
-   reads a reply; `waiting`, `take_resumed` and the `ScriptAsks` desk the same way; then the tests
-   through the worker at `on` against the in-process value, with a looping script killed at
-   `DEADLINE`, a worker killed `MAX_DEATHS` times and `off` starting no process planted. A form's
-   scripts (ADR 2545) stay named until `Form`'s callbacks have a wire.
-2. The archival conversion, which `quorra-confined` serves and this window names.
-3. A copy encrypted afresh, which `quorra-confined` serves and this window names.
+1. The archival conversion, which `quorra-confined` serves and this window names.
+2. A copy encrypted afresh, which `quorra-confined` serves and this window names.
+3. A script's console (`Event::Console`) and its beep (`Event::Beep`), which this window names. A
+   form's scripts (ADR 2545) stay named until `Form`'s callbacks have a wire.
+4. The relay's cost, measured: at a level that runs, every command makes three calls per scripted
+   document and the courier's batches go one command at a time (ADR 5397).
 
 Then `--confined` becomes the default, `viewer-qt` follows on the same `viewer-host` work, and only
 when all three are confined does `doc/todo/10` §6 let the counting bounds relax.

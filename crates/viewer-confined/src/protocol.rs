@@ -39,6 +39,7 @@
 //! | `marks`, `payload` | what a page crosses as, and the lists a host holds |
 //! | `measurement` | §12.9's measurement and a located point |
 //! | `panels`, `display_list`, `windowed`, `script_dialogues`, `published_policy` | the larger payloads |
+//! | `script_calls` | a call on the window's script runner, and its answer |
 
 mod answer;
 mod command;
@@ -53,6 +54,7 @@ mod panels;
 mod payload;
 mod published_policy;
 mod query;
+pub(crate) mod script_calls;
 mod script_dialogues;
 #[cfg(test)]
 mod tests;
@@ -85,7 +87,7 @@ pub(crate) use wire::{Reader, Writer};
 /// question — and a host would discover that at the worst moment there is, in the middle of putting
 /// a reader back after a death, as a refusal of something the reader never asked for. The greeting
 /// is the cheap place to find it out instead.
-pub(crate) const MAGIC: &[u8; 8] = b"PDFVCF22";
+pub(crate) const MAGIC: &[u8; 8] = b"PDFVCF23";
 
 /// This protocol as its greeting names it: [`MAGIC`], and the build stamp of the sources on both
 /// ends, which refuses a worker built from another tree (ADR 4123).
@@ -155,6 +157,15 @@ pub(crate) const FRAME_CANCEL_READ_AHEAD: u8 = 8;
 /// document is, and so that a face the page asks the host for is asked inside an exchange the
 /// host is waiting on.
 pub(crate) const FRAME_ANTICIPATE: u8 = 9;
+/// Frame kind: a call on the window's script runner for one of the worker's documents, from the
+/// worker, inside the exchange of the command whose trigger made it; the window answers it with
+/// [`FRAME_SCRIPT_ANSWER`] and goes on reading for the command's own answer (ADRs 5382, 5397).
+///
+/// The worker can start no process, so the runner a reader's level makes is the window's, and the
+/// worker's viewer holds one that asks it: `script_calls` has the calls and their answers.
+pub(crate) const FRAME_SCRIPT: u8 = 10;
+/// Frame kind: the window's answer to a [`FRAME_SCRIPT`], from the host.
+pub(crate) const FRAME_SCRIPT_ANSWER: u8 = 11;
 
 /// ISO 19005's target as `--archive` names it: `2b`, `4f`. The word rather than a byte of its own,
 /// so that the wire reads a target by the one grammar every face already reads (ADR 4444).

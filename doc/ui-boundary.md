@@ -149,9 +149,13 @@ What follows is why each later addition passed the test.
 - Page one's interpretation before a viewport, `Viewer::anticipate`, crosses as a frame kind of the
   same sort, `FRAME_ANTICIPATE`, asked for after the open so that the open's answer does not wait
   for the page and the page asks its host for anything inside an exchange (ADR 4271).
+- `Command::Scripts` crosses as its arm, never as the runner maker it holds: the worker's viewer is
+  handed a relay per document, and each run and each question call is a frame kind of the confined
+  wire's own, `FRAME_SCRIPT`, which the host answers with `FRAME_SCRIPT_ANSWER` from the runner the
+  reader's level made, inside the command's exchange (ADRs 5382, 5397).
 
 Each of these crosses the confined window's wire, whose greeting moves whenever the wire's shape
-does: it is `PDFVCF22`, the `MAGIC` in `crates/viewer-confined/src/protocol.rs`, and
+does: it is `PDFVCF23`, the `MAGIC` in `crates/viewer-confined/src/protocol.rs`, and
 `tools/conformance/tests/greetings.rs` holds this sentence to it.
 
 #### Capabilities that added nothing

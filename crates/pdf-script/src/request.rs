@@ -84,6 +84,50 @@ impl Request {
             utc_offset_seconds,
         }
     }
+
+    /// The event this request was built from, as far as a runner reads it: [`Self::of`]'s inverse,
+    /// so that `Request::of(&request.event(), moment, offset)` is `request` again at that moment
+    /// and offset (ADR 5397).
+    ///
+    /// For a runner in another process than the view state that raised the event — a confined
+    /// viewer's, which asks the window's runner — so that the window's runner is handed an event
+    /// and builds its own request from it, as it does for its own window. The selection's offsets
+    /// go back from UTF-16 units to bytes by [`byte_offset`], and the arrows stand where `keyDown`
+    /// does, since [`Self::of`] reads them nowhere else.
+    #[must_use]
+    pub fn event(&self) -> ScriptEvent<'_> {
+        ScriptEvent {
+            site: self.site,
+            field: &self.field,
+            label: &self.label,
+            script: &self.script,
+            value: &self.event.value,
+            change: &self.event.change,
+            selection: (
+                byte_offset(&self.event.value, self.event.selection_start),
+                byte_offset(&self.event.value, self.event.selection_end),
+            ),
+            will_commit: self.event.will_commit,
+            commit_key: pdf_model::view::CommitKey::ALL
+                .into_iter()
+                .find(|key| key.number() == self.event.commit_key),
+            field_full: self.event.field_full,
+            change_ex: &self.event.change_ex,
+            source: &self.event.source,
+            fields: &self.fields,
+            page: usize::try_from(self.page).unwrap_or(usize::MAX),
+            pages: usize::try_from(self.pages).unwrap_or(usize::MAX),
+            dirty: self.dirty,
+            document: self.document.as_ref(),
+            view: self.view,
+            keys: pdf_model::view::Keys {
+                shift: self.event.shift,
+                modifier: self.event.modifier,
+                arrows: self.event.key_down,
+            },
+            rich_value: &self.event.rich_value,
+        }
+    }
 }
 
 /// Adobe's `event` properties a request carries.
@@ -192,8 +236,8 @@ pub fn utf16_offset(text: &str, at: usize) -> u32 {
 
 /// The byte offset of UTF-16 offset `at` in `text`: the start of the character holding that unit,
 /// or the end.
-#[cfg(feature = "engine")]
-pub(crate) fn byte_offset(text: &str, at: u32) -> usize {
+#[must_use]
+pub fn byte_offset(text: &str, at: u32) -> usize {
     let mut units = 0_u64;
     for (index, character) in text.char_indices() {
         let next = units.saturating_add(u64::try_from(character.len_utf16()).unwrap_or(2));

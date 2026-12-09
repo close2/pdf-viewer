@@ -3060,6 +3060,7 @@ dependencies = [
  "pdf-model",
  "pdf-render",
  "pdf-sandbox",
+ "pdf-script",
  "pdf-signature",
  "pdf-syntax",
  "rayon",

@@ -28,69 +28,20 @@ impl Host {
         use viewer_host::script_asks;
         let name = self.state.documents.label_of(document);
         self.say(&script_asks::put(&name, question));
-        let dialog = gtk4::Window::new();
-        dialog.set_title(Some(&script_asks::title(&name, question)));
-        dialog.set_modal(true);
-        dialog.set_transient_for(Some(&self.ui.window));
-        dialog.set_default_size(420, -1);
-        let column = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-        column.set_margin_top(12);
-        column.set_margin_bottom(12);
-        column.set_margin_start(12);
-        column.set_margin_end(12);
-        let text = gtk4::Label::new(Some(script_asks::text(question)));
-        text.set_xalign(0.0);
-        text.set_wrap(true);
-        column.append(&text);
         let password = matches!(question, ScriptQuestion::Response { password: true, .. });
-        // Whether it was answered lives beside the dialogue, for `put_a_question`'s reason.
-        let answered = Rc::new(Cell::new(false));
-        let answered_flag = Rc::clone(&answered);
-        let answer: ScriptAnswered = Rc::new(move |host: &mut Self, answer: ScriptAnswer| {
-            host.script_dialogue = None;
-            host.say(&script_asks::answered(&answer, password));
-            host.dispatch(Command::AnswerScript { document, answer });
-        });
-        let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        buttons.set_halign(gtk4::Align::End);
-        let (choices, entered) = script_choices(&column, question, password);
-        let last = choices.len().saturating_sub(1);
-        for (index, (label, chosen)) in choices.into_iter().enumerate() {
-            let button = gtk4::Button::with_label(&label);
-            if index == last {
-                button.add_css_class("suggested-action");
-                dialog.set_default_widget(Some(&button));
-            }
-            let me = self.me.clone();
-            let dialogue = dialog.clone();
-            let done = Rc::clone(&answered);
-            let said = Rc::clone(&answer);
-            button.connect_clicked(move |_| {
-                done.set(true);
-                dialogue.close();
-                let given = chosen();
-                with(&me, |host| said(host, given));
-            });
-            buttons.append(&button);
-        }
-        column.append(&buttons);
-        dialog.set_child(Some(&column));
-        // A dialogue closed without a press is the closed dialogue's answer, never silence: the
-        // script is waiting on it (trap 5).
         let me = self.me.clone();
-        let closed = ScriptAnswer::dismissed(question);
-        dialog.connect_close_request(move |_| {
-            if !answered.get() {
-                let closed = closed.clone();
-                with(&me, |host| answer(host, closed));
-            }
-            glib::Propagation::Proceed
-        });
-        closes_on_escape(&dialog);
-        dialog.present();
-        if let Some(entry) = entered {
-            entry.grab_focus();
-        }
+        let (dialog, answered) = script_window(
+            &self.ui.window,
+            &name,
+            question,
+            Rc::new(move |answer: ScriptAnswer| {
+                with(&me, |host| {
+                    host.script_dialogue = None;
+                    host.say(&script_asks::answered(&answer, password));
+                    host.dispatch(Command::AnswerScript { document, answer });
+                });
+            }),
+        );
         // A tick of no time when the wait runs out is the command after which the viewer asks
         // whether the question was withdrawn, so a dialogue nobody answers comes down on time
         // rather than at the person's next action (ADR 1643).
@@ -102,7 +53,7 @@ impl Host {
                 }
             });
         });
-        self.script_dialogue = Some((document, dialog, Rc::clone(&answered_flag)));
+        self.script_dialogue = Some((document, dialog, answered));
     }
 
     /// [`Event::Beep`](viewer_core::Event::Beep): the display's one system sound, and the line that says which of the
@@ -228,6 +179,80 @@ pub(super) fn closes_on_escape(dialog: &gtk4::Window) {
     dialog.add_controller(keys);
 }
 
+/// A script's question in a dialogue titled with the document that asks, presented: the script's
+/// text, the buttons its alert asked for or an entry holding its response's default, and a close
+/// answered as [`viewer_core::ScriptAnswer::dismissed`] (ADR 1628). `answer` is called once, with
+/// whatever the person gave; the flag answered beside the window is what a withdrawal sets before
+/// it closes the window, so that the close does not answer again (ADR 1643).
+///
+/// A free function rather than [`Host`]'s, because the confined window puts a script's question
+/// that its worker's viewer raised (ADR 5398): one dialogue, whichever window asks.
+pub(crate) fn script_window(
+    parent: &impl IsA<gtk4::Window>,
+    name: &str,
+    question: &viewer_core::ScriptQuestion,
+    answer: Rc<dyn Fn(viewer_core::ScriptAnswer)>,
+) -> (gtk4::Window, Rc<Cell<bool>>) {
+    use viewer_core::{ScriptAnswer, ScriptQuestion};
+    use viewer_host::script_asks;
+    let dialog = gtk4::Window::new();
+    dialog.set_title(Some(&script_asks::title(name, question)));
+    dialog.set_modal(true);
+    dialog.set_transient_for(Some(parent));
+    dialog.set_default_size(420, -1);
+    let column = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    column.set_margin_top(12);
+    column.set_margin_bottom(12);
+    column.set_margin_start(12);
+    column.set_margin_end(12);
+    let text = gtk4::Label::new(Some(script_asks::text(question)));
+    text.set_xalign(0.0);
+    text.set_wrap(true);
+    column.append(&text);
+    let password = matches!(question, ScriptQuestion::Response { password: true, .. });
+    // Whether it was answered lives beside the dialogue, for `put_a_question`'s reason.
+    let answered = Rc::new(Cell::new(false));
+    let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    buttons.set_halign(gtk4::Align::End);
+    let (choices, entered) = script_choices(&column, question, password);
+    let last = choices.len().saturating_sub(1);
+    for (index, (label, chosen)) in choices.into_iter().enumerate() {
+        let button = gtk4::Button::with_label(&label);
+        if index == last {
+            button.add_css_class("suggested-action");
+            dialog.set_default_widget(Some(&button));
+        }
+        let dialogue = dialog.clone();
+        let done = Rc::clone(&answered);
+        let said = Rc::clone(&answer);
+        button.connect_clicked(move |_| {
+            done.set(true);
+            dialogue.close();
+            said(chosen());
+        });
+        buttons.append(&button);
+    }
+    column.append(&buttons);
+    dialog.set_child(Some(&column));
+    // A dialogue closed without a press is the closed dialogue's answer, never silence: the
+    // script is waiting on it (trap 5).
+    let closed: ScriptAnswer = ScriptAnswer::dismissed(question);
+    let done = Rc::clone(&answered);
+    dialog.connect_close_request(move |_| {
+        if !done.get() {
+            done.set(true);
+            answer(closed.clone());
+        }
+        glib::Propagation::Proceed
+    });
+    closes_on_escape(&dialog);
+    dialog.present();
+    if let Some(entry) = entered {
+        entry.grab_focus();
+    }
+    (dialog, answered)
+}
+
 /// One button of a script's dialogue: its label, and the answer it gives when pressed.
 type Choice = (String, Rc<dyn Fn() -> viewer_core::ScriptAnswer>);
 
@@ -284,9 +309,6 @@ fn script_choices(
         }
     }
 }
-
-/// What a script's dialogue does with the person's answer, once (ADR 1628).
-type ScriptAnswered = Rc<dyn Fn(&mut Host, viewer_core::ScriptAnswer)>;
 
 /// One question, two buttons, and whatever the person pressed handed to `answer`.
 ///

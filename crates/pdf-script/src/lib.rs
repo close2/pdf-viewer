@@ -72,7 +72,7 @@ mod engine;
 
 pub use outcome::{Ending, Exceeded, Outcome, Refusal, RefusalKind};
 pub use question::{Answer, Asker, Button, Buttons, Icon, Nobody, Question};
-pub use request::{Budget, Event, Request, utf16_offset};
+pub use request::{Budget, Event, Request, byte_offset, utf16_offset};
 
 #[cfg(feature = "engine")]
 pub use engine::xfa;

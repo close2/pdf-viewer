@@ -139,4 +139,12 @@ pub enum ProtocolError {
         /// Why it is not one.
         why: &'static str,
     },
+    /// A script's event or result that `pdf_script`'s own decoder refused (ADR 5397).
+    #[error("{what} is not one a script's wire reads: {why}")]
+    Script {
+        /// What was being read.
+        what: &'static str,
+        /// `pdf_script::wire::WireError`'s sentence.
+        why: String,
+    },
 }

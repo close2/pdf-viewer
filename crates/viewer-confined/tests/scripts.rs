@@ -1,0 +1,278 @@
+//! A document's scripts through the confined worker, run by the window's own runner (ADRs 5382,
+//! 5397).
+//!
+//! The worker's viewer is handed a relay per document, and each run is a call the window answers
+//! with the runner `viewer_host::scripting` made for the reader's level — the in-process window's.
+//! So what is asked here is whether the relay changes anything: a calculation through the worker
+//! equals the in-process viewer's, a script that never ends is killed at `pdf_script_worker`'s
+//! deadline on this side, a document whose scripts kill their worker `MAX_DEATHS` times stops
+//! running scripts with the in-process sentence, and at `off` the worker calls nothing.
+//!
+//! The runs need `pdf-script-worker`, which only its `engine` feature builds:
+//! `cargo build -p pdf-script-worker --features engine --bins` puts it where the window's runner
+//! looks. Where it is not built, a test that needs it says so and stops, as a corpus test does
+//! without its corpus.
+
+#![expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a fixture that cannot exercise the rule must fail loudly rather than \
+              pass by doing nothing"
+)]
+
+use std::fmt::Write as _;
+use std::time::{Duration, Instant};
+
+use viewer_confined::{Confined, Reply};
+use viewer_core::{Answer, Command, Committing, DocumentId, Edit, Event, Query, Viewer};
+use viewer_host::Scripts;
+
+/// The document every test opens.
+const DOCUMENT: DocumentId = DocumentId(1);
+
+/// A calculation no budget of the engine's own sees: a native call whose callback loops just under
+/// the per-frame limit, a hundred thousand times. Only the window's deadline ends it.
+const ENDLESS: &str = "var a = new Array(100000).fill(0); \
+                       a.map(function () { for (var i = 0; i < 99999; i++) {} return 0; }); \
+                       event.value = 'finished';";
+
+/// A one-page form: `A`, a text field holding `1`, and `Total`, whose §12.6.3 calculation script
+/// is `calculation` and which §12.7.3's `/CO` names.
+fn form(calculation: &str) -> Vec<u8> {
+    let bodies = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] /CO [5 0 R] >> >>"
+            .to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Annots [4 0 R 5 0 R] >>".to_owned(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (A) /V (1) /Rect [10 10 210 40] \
+         /DA (/Helv 10 Tf 0 g) >>"
+            .to_owned(),
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Total) /V (0) /Rect [10 50 210 80] \
+             /DA (/Helv 10 Tf 0 g) /AA << /C << /S /JavaScript /JS ({calculation}) >> >> >>"
+        ),
+    ];
+    let mut out = String::from("%PDF-1.7\n");
+    let mut offsets = Vec::new();
+    for (index, body) in bodies.iter().enumerate() {
+        offsets.push(out.len());
+        let _ = write!(out, "{} 0 obj\n{body}\nendobj\n", index.saturating_add(1));
+    }
+    let xref_at = out.len();
+    let size = bodies.len().saturating_add(1);
+    let _ = write!(out, "xref\n0 {size}\n0000000000 65535 f \n");
+    for offset in &offsets {
+        let _ = writeln!(out, "{offset:010} 00000 n ");
+    }
+    let _ = write!(
+        out,
+        "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n"
+    );
+    out.into_bytes()
+}
+
+/// A calculation that is not one `AF*` call, so that Tier 0 does not run it and the runner does.
+const DOUBLED: &str = "event.value = String\\(Number\\(this.getField\\('A'\\).value\\) * 2\\);";
+
+/// Whether `pdf-script-worker` is where the window's runner looks: the variable that names it, or
+/// beside this binary and one directory up. Says so where it is not.
+fn script_worker_is_built() -> bool {
+    let here = if let Some(named) = std::env::var_os(pdf_script_worker::WORKER_PATH_VARIABLE) {
+        std::path::Path::new(&named).is_file()
+    } else {
+        let name = format!(
+            "{}{}",
+            pdf_script_worker::WORKER_PROGRAM,
+            std::env::consts::EXE_SUFFIX
+        );
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| pdf_sandbox::beside::program(&exe, &name))
+            .is_some()
+    };
+    if !here {
+        eprintln!(
+            "skipped: `{}` is not built; `cargo build -p pdf-script-worker --features engine \
+             --bins` builds it",
+            pdf_script_worker::WORKER_PROGRAM
+        );
+    }
+    here
+}
+
+/// The commands that open `bytes` at the reader's `level`, as the window sends them.
+fn opening(bytes: &[u8], level: Scripts) -> Vec<Command> {
+    vec![
+        Command::Resize {
+            width: 400,
+            height: 400,
+            scale: 1.0,
+        },
+        Command::Scripts(viewer_host::scripting(level)),
+        Command::Open {
+            id: DOCUMENT,
+            bytes: bytes.to_vec().into(),
+            password: None,
+            fragment: None,
+        },
+    ]
+}
+
+/// `A` typed as `typed` and committed, as a window sends a person's entry.
+fn filling(typed: &str) -> [Command; 2] {
+    [
+        Command::Edit(Edit::SetField {
+            field: "A".into(),
+            value: pdf_model::view::Entered::Text(typed.to_owned()),
+        }),
+        Command::CommitField {
+            field: "A".into(),
+            by: Committing::Enter,
+        },
+    ]
+}
+
+/// A confined viewer with `bytes` open at `level`.
+fn confined(bytes: &[u8], level: Scripts) -> Confined {
+    let mut confined = Confined::start().expect("a confined viewer starts");
+    confined
+        .handle_all(&opening(bytes, level))
+        .expect("the opening crosses");
+    confined
+}
+
+/// Fills `A` through the worker, and answers every sentence a report said on the way.
+fn fill_through(confined: &mut Confined, typed: &str) -> Vec<String> {
+    let mut said = Vec::new();
+    for command in filling(typed) {
+        for event in confined.handle(&command).expect("the entry crosses") {
+            if let Event::Reported { notes, .. } = event {
+                said.extend(notes);
+            }
+        }
+    }
+    said
+}
+
+/// The form's fields as the worker's viewer holds them.
+fn fields_through(confined: &mut Confined) -> Vec<viewer_core::FormField> {
+    let Reply::Fields(fields) = confined.query(Query::Fields).expect("the form crosses") else {
+        panic!("the page states a form");
+    };
+    fields
+}
+
+/// `Total`'s value as `fields` show it.
+fn total(fields: &[viewer_core::FormField]) -> String {
+    let total = fields
+        .iter()
+        .find(|field| field.name.qualified == "Total")
+        .expect("the form states Total");
+    format!("{:?}", total.value)
+}
+
+/// A calculation through the worker leaves the form as the in-process viewer leaves it: the same
+/// runner, asked from the other side of the boundary, assigned the same value.
+#[test]
+fn a_calculation_through_the_worker_is_the_in_process_one() {
+    if !script_worker_is_built() {
+        return;
+    }
+    let bytes = form(DOUBLED);
+    let mut through = confined(&bytes, Scripts::On);
+    let said = fill_through(&mut through, "21");
+    let crossed = fields_through(&mut through);
+
+    let mut here = Viewer::new(400, 400, 1.0);
+    for command in opening(&bytes, Scripts::On)
+        .into_iter()
+        .chain(filling("21"))
+    {
+        for _ in here.handle(command) {}
+    }
+    let Answer::Fields(ours) = here.query(Query::Fields) else {
+        panic!("the page states a form here too");
+    };
+
+    assert!(
+        total(&crossed).contains("42"),
+        "the calculation ran through the worker: {} ({said:?})",
+        total(&crossed)
+    );
+    assert_eq!(
+        crossed, ours,
+        "the form through the worker is the form here"
+    );
+    assert!(
+        through.script_calls() > 0,
+        "the run was the window's runner's"
+    );
+}
+
+/// A calculation that never ends is killed at the deadline by the window's runner, and the field
+/// keeps its value: the worker added no budget, and its command answered.
+#[test]
+fn a_looping_script_is_killed_at_the_deadline_on_this_side() {
+    if !script_worker_is_built() {
+        return;
+    }
+    let mut through = confined(&form(ENDLESS), Scripts::On);
+    let started = Instant::now();
+    let said = fill_through(&mut through, "21");
+    let spent = started.elapsed();
+
+    assert!(
+        total(&fields_through(&mut through)).contains("\"0\""),
+        "Total keeps its value: {}",
+        total(&fields_through(&mut through))
+    );
+    let deadline = pdf_script_worker::DEADLINE.as_millis();
+    assert!(
+        said.iter().any(
+            |sentence| sentence.contains("the calculate script of Total")
+                && sentence.contains(&format!("not answered after {deadline} ms"))
+        ),
+        "the in-process sentence for a run past the deadline: {said:?}"
+    );
+    // Slow machines start workers slowly; a minute is what no deadline could be mistaken for.
+    assert!(
+        spent < Duration::from_mins(1),
+        "the command answered after the kill, in {spent:?}"
+    );
+}
+
+/// After `MAX_DEATHS` losses the window's runner starts no further worker, and the next trigger is
+/// told so in the sentence an in-process window reads.
+#[test]
+fn a_document_whose_scripts_kill_their_worker_stops_running_scripts() {
+    if !script_worker_is_built() {
+        return;
+    }
+    let mut through = confined(&form(ENDLESS), Scripts::On);
+    let mut said = Vec::new();
+    for entry in 0..=pdf_script_worker::MAX_DEATHS {
+        said = fill_through(&mut through, &entry.to_string());
+    }
+    assert!(
+        said.iter()
+            .any(|sentence| sentence.contains("scripts stopped running for this document")),
+        "the trigger after the last loss: {said:?}"
+    );
+}
+
+/// At `off` the worker's viewer is handed no runner, so it calls the window for nothing and no
+/// script worker is started for it; the calculation is reported as not run.
+#[test]
+fn at_off_the_worker_calls_nothing() {
+    let mut through = confined(&form(DOUBLED), Scripts::Off);
+    let said = fill_through(&mut through, "21");
+    assert_eq!(
+        through.script_calls(),
+        0,
+        "nothing relayed at off: {said:?}"
+    );
+    assert!(
+        total(&fields_through(&mut through)).contains("\"0\""),
+        "nothing calculated"
+    );
+}

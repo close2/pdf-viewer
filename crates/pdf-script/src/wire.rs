@@ -17,7 +17,7 @@ use pdf_model::form::Choice;
 use pdf_model::view::{
     Alignment, AnnotationChange, AnnotationReach, AnnotationState, BookmarkState, BorderStyle,
     Colour, ConsoleCommand, Display, DocumentState, DocumentTrigger, Face, FieldState, FieldType,
-    FontName, Glyph, InfoEntry, Layer, PageState, Property, ScriptEdit, ScriptSite, Sound,
+    FontName, Glyph, InfoEntry, Layer, PageState, Property, Resumed, ScriptEdit, ScriptSite, Sound,
     TextFlag, ViewChange, WidgetState, WindowView, ZoomType,
 };
 use pdf_model::viewer_preferences::PageLayout;
@@ -194,60 +194,94 @@ pub fn decode_request(bytes: &[u8]) -> Result<Request, WireError> {
 #[must_use]
 pub fn encode_outcome(outcome: &Outcome) -> Vec<u8> {
     let mut out = vec![VERSION];
-    put_bool(&mut out, outcome.rc);
-    put_optional(&mut out, outcome.value.as_deref());
-    put_optional(&mut out, outcome.change.as_deref());
-    put_len(&mut out, outcome.edits.len());
+    put_outcome(&mut out, outcome);
+    out
+}
+
+/// A run that waited on a person and has since finished, as bytes: its site, its field, and its
+/// result as the outcome [`Outcome::finished_as`] makes of it (ADR 5397).
+#[must_use]
+pub fn encode_resumed(resumed: &Resumed) -> Vec<u8> {
+    let mut out = vec![VERSION];
+    put_site(&mut out, resumed.site);
+    put_str(&mut out, &resumed.field);
+    put_outcome(&mut out, &Outcome::finished_as(&resumed.result));
+    out
+}
+
+/// Decodes what [`encode_resumed`] wrote.
+///
+/// # Errors
+///
+/// [`WireError`] for bytes that are not exactly one finished run of this version.
+pub fn decode_resumed(bytes: &[u8]) -> Result<Resumed, WireError> {
+    let mut reader = Reader::new(bytes)?;
+    let site = reader.site()?;
+    let field = reader.string()?;
+    let result = reader.outcome()?.result();
+    reader.finish()?;
+    Ok(Resumed {
+        site,
+        field,
+        result,
+    })
+}
+
+/// An outcome's fields, after the version byte.
+fn put_outcome(out: &mut Vec<u8>, outcome: &Outcome) {
+    put_bool(out, outcome.rc);
+    put_optional(out, outcome.value.as_deref());
+    put_optional(out, outcome.change.as_deref());
+    put_len(out, outcome.edits.len());
     for edit in &outcome.edits {
-        put_edit(&mut out, edit);
+        put_edit(out, edit);
     }
     match &outcome.ending {
-        Ending::Finished => put_u8(&mut out, 0),
+        Ending::Finished => put_u8(out, 0),
         Ending::Exceeded(exceeded) => {
-            put_u8(&mut out, 1);
-            put_exceeded(&mut out, *exceeded);
+            put_u8(out, 1);
+            put_exceeded(out, *exceeded);
         }
         Ending::Threw(text) => {
-            put_u8(&mut out, 2);
-            put_str(&mut out, text);
+            put_u8(out, 2);
+            put_str(out, text);
         }
         Ending::Unparsed(text) => {
-            put_u8(&mut out, 3);
-            put_str(&mut out, text);
+            put_u8(out, 3);
+            put_str(out, text);
         }
         Ending::Declined(text) => {
-            put_u8(&mut out, 4);
-            put_str(&mut out, text);
+            put_u8(out, 4);
+            put_str(out, text);
         }
     }
-    put_len(&mut out, outcome.refusals.len());
+    put_len(out, outcome.refusals.len());
     for refusal in &outcome.refusals {
-        put_str(&mut out, &refusal.member);
+        put_str(out, &refusal.member);
         match &refusal.kind {
             RefusalKind::Excluded(reason) => {
-                put_u8(&mut out, 0);
-                put_str(&mut out, reason);
+                put_u8(out, 0);
+                put_str(out, reason);
             }
-            RefusalKind::NotBridged => put_u8(&mut out, 1),
+            RefusalKind::NotBridged => put_u8(out, 1),
             RefusalKind::Unreachable(why) => {
-                put_u8(&mut out, 2);
-                put_str(&mut out, why);
+                put_u8(out, 2);
+                put_str(out, why);
             }
             RefusalKind::Library(why) => {
-                put_u8(&mut out, 3);
-                put_str(&mut out, why);
+                put_u8(out, 3);
+                put_str(out, why);
             }
         }
     }
-    put_len(&mut out, outcome.log.len());
+    put_len(out, outcome.log.len());
     for line in &outcome.log {
-        put_str(&mut out, line);
+        put_str(out, line);
     }
-    put_len(&mut out, outcome.notes.len());
+    put_len(out, outcome.notes.len());
     for note in &outcome.notes {
-        put_str(&mut out, note);
+        put_str(out, note);
     }
-    out
 }
 
 /// Encodes a question.
@@ -354,56 +388,9 @@ pub fn decode_answer(bytes: &[u8]) -> Result<Answer, WireError> {
 /// [`WireError`] for bytes that are not exactly one outcome of this version.
 pub fn decode_outcome(bytes: &[u8]) -> Result<Outcome, WireError> {
     let mut reader = Reader::new(bytes)?;
-    let rc = reader.boolean()?;
-    let value = reader.optional()?;
-    let change = reader.optional()?;
-    let count = reader.count()?;
-    let mut edits = Vec::new();
-    for _ in 0..count {
-        edits.push(reader.edit()?);
-    }
-    let ending = match reader.u8()? {
-        0 => Ending::Finished,
-        1 => Ending::Exceeded(reader.exceeded()?),
-        2 => Ending::Threw(reader.string()?),
-        3 => Ending::Unparsed(reader.string()?),
-        4 => Ending::Declined(reader.string()?),
-        _ => return Err(WireError::Invalid("ending")),
-    };
-    let count = reader.count()?;
-    let mut refusals = Vec::new();
-    for _ in 0..count {
-        let member = reader.string()?;
-        let kind = match reader.u8()? {
-            0 => RefusalKind::Excluded(reader.string()?),
-            1 => RefusalKind::NotBridged,
-            2 => RefusalKind::Unreachable(reader.string()?),
-            3 => RefusalKind::Library(reader.string()?),
-            _ => return Err(WireError::Invalid("refusal")),
-        };
-        refusals.push(Refusal { member, kind });
-    }
-    let count = reader.count()?;
-    let mut log = Vec::new();
-    for _ in 0..count {
-        log.push(reader.string()?);
-    }
-    let count = reader.count()?;
-    let mut notes = Vec::new();
-    for _ in 0..count {
-        notes.push(reader.string()?);
-    }
+    let outcome = reader.outcome()?;
     reader.finish()?;
-    Ok(Outcome {
-        rc,
-        value,
-        change,
-        edits,
-        ending,
-        refusals,
-        log,
-        notes,
-    })
+    Ok(outcome)
 }
 
 /// Table 199's four triggers, in tag order.
@@ -1671,6 +1658,60 @@ impl<'a> Reader<'a> {
                 ceiling: self.u64()?,
             },
             _ => return Err(WireError::Invalid("budget")),
+        })
+    }
+
+    /// An outcome's fields, as [`put_outcome`] wrote them.
+    fn outcome(&mut self) -> Result<Outcome, WireError> {
+        let reader = self;
+        let rc = reader.boolean()?;
+        let value = reader.optional()?;
+        let change = reader.optional()?;
+        let count = reader.count()?;
+        let mut edits = Vec::new();
+        for _ in 0..count {
+            edits.push(reader.edit()?);
+        }
+        let ending = match reader.u8()? {
+            0 => Ending::Finished,
+            1 => Ending::Exceeded(reader.exceeded()?),
+            2 => Ending::Threw(reader.string()?),
+            3 => Ending::Unparsed(reader.string()?),
+            4 => Ending::Declined(reader.string()?),
+            _ => return Err(WireError::Invalid("ending")),
+        };
+        let count = reader.count()?;
+        let mut refusals = Vec::new();
+        for _ in 0..count {
+            let member = reader.string()?;
+            let kind = match reader.u8()? {
+                0 => RefusalKind::Excluded(reader.string()?),
+                1 => RefusalKind::NotBridged,
+                2 => RefusalKind::Unreachable(reader.string()?),
+                3 => RefusalKind::Library(reader.string()?),
+                _ => return Err(WireError::Invalid("refusal")),
+            };
+            refusals.push(Refusal { member, kind });
+        }
+        let count = reader.count()?;
+        let mut log = Vec::new();
+        for _ in 0..count {
+            log.push(reader.string()?);
+        }
+        let count = reader.count()?;
+        let mut notes = Vec::new();
+        for _ in 0..count {
+            notes.push(reader.string()?);
+        }
+        Ok(Outcome {
+            rc,
+            value,
+            change,
+            edits,
+            ending,
+            refusals,
+            log,
+            notes,
         })
     }
 
