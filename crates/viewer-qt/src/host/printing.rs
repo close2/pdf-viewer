@@ -23,6 +23,12 @@ pub(super) struct PrintJob {
     /// The last sheet a page chose by its size and the core was told of, so that a run of pages
     /// of one size states it once (ADR 2919).
     paper_by_page: Option<(f32, f32)>,
+    /// The last sheet a page's own cell stated to the core, so that a run of pages of one size
+    /// states it once (ADR 5559).
+    sheet_by_cell: Option<viewer_core::Sheet>,
+    /// The paper and the arrangement the dialogue settled on, as [`Host::print_paper`] was
+    /// told them, which every page's own cell is placed on.
+    arrangement: Option<Arrangement>,
     /// Whether a page of this job has been drawn, which is what makes its end a job that was sent.
     drawn_any: bool,
     /// One sentence for each page that did not print, kept for the job's last word: each page's
@@ -36,6 +42,19 @@ pub(super) struct PrintJob {
     held_back: Option<String>,
     /// Whether the job's losses stopped it before any page was drawn.
     refused: bool,
+}
+
+/// The paper and the arrangement a person chose in the print dialogue.
+#[derive(Debug, Clone, Copy)]
+struct Arrangement {
+    /// The sheet's extent, in points.
+    paper: (f32, f32),
+    /// The printer's resolution, in dots per inch.
+    dpi: f32,
+    /// How a page meets its cell.
+    scaling: viewer_host::printing::Scaling,
+    /// How many pages share a sheet.
+    per_sheet: viewer_host::printing::PagesPerSheet,
 }
 
 /// The page of the job drawing on a thread of its own, until [`Host::print_page_wait`] finds its
@@ -91,6 +110,8 @@ impl Host {
             defaults,
             scaling_held,
             paper_by_page: None,
+            sheet_by_cell: None,
+            arrangement: None,
             drawn_any: false,
             unprinted: Vec::new(),
             stopped: None,
@@ -162,9 +183,15 @@ impl Host {
         scaling: u8,
         per_sheet: u8,
     ) {
-        let Some(job) = self.print.as_ref() else {
+        let Some(job) = self.print.as_mut() else {
             return;
         };
+        job.arrangement = Some(Arrangement {
+            paper: (paper_width, paper_height),
+            dpi,
+            scaling: scale_mode(scaling),
+            per_sheet: pages_per_sheet(per_sheet),
+        });
         let sheet = viewer_host::printing::placed(
             (paper_width, paper_height),
             job.page,
@@ -217,6 +244,59 @@ impl Host {
             long_side: paper.long,
             landscape: paper.landscape,
         }
+    }
+
+    /// Where page `page` (zero-based) is painted as the `index`th page of its sheet, on the paper
+    /// and in the arrangement [`Self::print_paper`] was given, placed by **that page's own** print
+    /// extent; its §12.5.6.22 sheet is stated to the core before it is drawn where it changed
+    /// (review 2372-R01, ADR 5559).
+    ///
+    /// ISO 32000-2 §7.7.3.3's Table 31 gives every page its own `/MediaBox` and `/Rotate`, so a
+    /// landscape page in a portrait document, or an A3 insert among A4 pages, has a cell of its
+    /// own shape; a cell computed once for the first page would stretch it. The extent is
+    /// `Query::PrintSize`, the page's print boundary, rather than the geometry of the page as it
+    /// is shown. An empty cell (`width` zero) is a page with no extent, or a job no paper was
+    /// chosen for, and draws nothing.
+    pub(crate) fn print_page_cell(&mut self, page: usize, index: usize) -> QtPrintCell {
+        let empty = QtPrintCell {
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+        };
+        let Answer::PrintSize(size) = self.state.viewer.query(Query::PrintSize(page)) else {
+            return empty;
+        };
+        let Some(job) = self.print.as_mut() else {
+            return empty;
+        };
+        let Some(arrangement) = job.arrangement else {
+            return empty;
+        };
+        let extent = (size.width, size.height);
+        let sheet = viewer_host::printing::placed(
+            arrangement.paper,
+            extent,
+            arrangement.scaling,
+            arrangement.per_sheet,
+            viewer_host::printing::scale_at(job.fidelity, Some(arrangement.dpi)),
+        );
+        if job.sheet_by_cell.replace(sheet) != Some(sheet) {
+            self.dispatch(Command::Print(Printing::Paper(sheet)));
+        }
+        viewer_host::printing::cell(
+            arrangement.paper,
+            extent,
+            arrangement.scaling,
+            arrangement.per_sheet,
+            index,
+        )
+        .map_or(empty, |cell| QtPrintCell {
+            x: cell.origin.0,
+            y: cell.origin.1,
+            width: cell.extent.0,
+            height: cell.extent.1,
+        })
     }
 
     /// Where each page of one sheet is painted, for the arrangement `print_paper` was given.

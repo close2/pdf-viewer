@@ -11,14 +11,8 @@ a *claim* rests on which population it is (ADR 0405), never as bookkeeping. **"T
 windows"** are `quorra`, `quorra-gtk` and `quorra-qt`; `quorra-confined` is named where it does the
 same, and "all four windows" counts it among them.
 
-**The project owner's current target, stated on 2026-10-14, is code improvement**: "switch to code
-improvements/refactoring (bug fixes are ok as well) rounds until I say otherwise", with PDF/A
-remedies continued beside it ("[p]lease continue with pdf/a remedies in parallel future rounds",
-2026-10-15). The performance target before it (2026-10-10: loading and display time, zooming
-especially, on the processor and on the device) keeps what is chosen and not yet built in
-[todo 69](todo/69-a-mark-sized-before-it-becomes-geometry.md) (ADR 1817), and what was built toward
-it is said below where it was built. This paragraph is the one in this file that is not a
-capability.
+The owner's direction is not written here: it is in a round's brief and in the answers under
+`doc/questions/A*`.
 
 What the program still owes is
 [`doc/todo/README.md`](todo/README.md), one file per item.

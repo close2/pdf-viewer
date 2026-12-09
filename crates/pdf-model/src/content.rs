@@ -3452,7 +3452,8 @@ struct Interpreter<'a> {
     /// page while it is read (ADR 1855) — claimed by the page's own run on the device's
     /// components ([`crate::progress::Parts::during`]), and `None` for every other run.
     hand_over: Option<crate::progress::Parts>,
-    /// Where the last glyph ended, used to decide where a space belongs.
+    /// Where the last glyph of the page's ended, in the space the page's transform maps to,
+    /// used to decide where a space belongs (ADR 5558).
     text_cursor: Option<(f32, f32)>,
     /// Where each shown code's readback sits on the page; see [`Interpretation::text_layer`].
     text_layer: Vec<Placed>,

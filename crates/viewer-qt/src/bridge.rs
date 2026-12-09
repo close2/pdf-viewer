@@ -1018,6 +1018,11 @@ pub mod ffi {
         /// Asked before the page is drawn, and it states that page's sheet to the core where it
         /// changed, so the page that follows is drawn against it (ADR 2919).
         fn print_page_paper(self: &mut Host, page: usize, dpi: f32) -> QtPagePaper;
+        /// Where page `page` (zero-based) is painted as the `index`th of its sheet, on the paper
+        /// `print_paper` was given and placed by that page's own print extent; asked before the
+        /// page is drawn, it states the page's sheet to the core where it changed (ADR 5559).
+        /// `width` zero is a page with no extent.
+        fn print_page_cell(self: &mut Host, page: usize, index: usize) -> QtPrintCell;
         /// Where each page of one sheet is painted, for the arrangement `print_paper` was given.
         fn print_cells(
             self: &Host,

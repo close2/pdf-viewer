@@ -521,6 +521,8 @@ impl ViewState {
                 Name::new(&b"Contents"[..]),
                 super::writing::contents_string(text),
             );
+            // An import's `/RC` says what the person just replaced (ADR 5560).
+            added.dict.remove("RC");
             return true;
         }
         let Some(dict) = document.get(annotation).as_dict().cloned() else {

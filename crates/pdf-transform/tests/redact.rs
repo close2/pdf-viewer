@@ -676,6 +676,57 @@ fn text_inside_a_quadpoints_region_is_removed_and_outside_it_is_byte_identical()
     assert_eq!(glyphs, 6, "the six glyphs of SECRET were removed");
 }
 
+/// Text on an optional-content layer the default configuration turns off is still in the file,
+/// and a layer is a reader's setting: the removal takes it as it takes drawn text. §8.11.3.1 hides
+/// a section's marks and not its codes, so the interpreter places every code it shows and the
+/// walk's count of codes holds across the hidden section (ADR 5557).
+#[test]
+fn text_on_a_layer_that_is_off_is_removed_as_drawn_text_is() {
+    let content = "BT /F1 12 Tf 20 150 Td (KEEP) Tj ET\n\
+                   /OC /Hidden BDC BT /F1 12 Tf 20 50 Td (SECRET) Tj ET EMC\n\
+                   BT /F1 12 Tf 20 100 Td (AFTER) Tj ET";
+    let bytes = assemble(&[
+        "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> \
+         >> >>"
+            .to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 5 0 R \
+         >> /Properties << /Hidden 6 0 R >> >> /Contents 4 0 R /Annots [7 0 R] >>"
+            .to_owned(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len() + 1
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        "<< /Type /OCG /Name (hidden) >>".to_owned(),
+        "<< /Type /Annot /Subtype /Redact /Rect [10 40 130 66] >>".to_owned(),
+    ]);
+    assert!(contains(&bytes, b"SECRET"), "the fixture holds the secret");
+
+    let (report, out) = redact(&bytes);
+
+    assert!(
+        report.refused.is_empty(),
+        "nothing was refused: {:?}",
+        report.refused
+    );
+    assert!(
+        !contains(&out, b"SECRET"),
+        "the hidden text is gone from the file"
+    );
+    let text = page_text(&out);
+    assert!(
+        text.contains("KEEP") && text.contains("AFTER"),
+        "the text on either side of the hidden section survives: {text:?}"
+    );
+    let Some(Origin::Redacted { glyphs, .. }) =
+        report.outputs.first().map(|output| output.origin.clone())
+    else {
+        panic!("the report states a redacted origin");
+    };
+    assert_eq!(glyphs, 6, "the six glyphs of SECRET were removed");
+}
+
 /// Per-glyph removal inside one show operator: `[(A) -5000 (B)] TJ` places B far to the right,
 /// where a narrow region catches it and leaves A. The advance restoration (§9.4.4's `w0`, read
 /// from the placed quad) keeps A where it was.

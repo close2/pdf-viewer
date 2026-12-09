@@ -172,7 +172,11 @@ reads the code back, `place_in_text_layer` builds the text rendering matrix and 
    of the readback and that quadrilateral become one `Placed` in `Interpretation::text_layer`
    (`crates/pdf-model/src/content/report.rs::Placed`, ADR 0118). Text in rendering modes 3 and 7 is
    included — the OCR layer under a scanned page is invisible and is what a person most wants to
-   select — and text on an optional-content layer that is off is not.
+   select — and so is text on an optional-content layer that is off: §8.11.3.1 hides a section's
+   marks and not its codes, and the redaction (`crates/pdf-transform/src/redact.rs`) holds its own
+   walk of the content to one entry here per code shown, so a hidden code left out would be one it
+   could not remove (ADR 5557; `crates/pdf-model/tests/text_layer.rs` and
+   `text_on_a_layer_that_is_off_is_removed_as_drawn_text_is` pin both halves).
 5. **Which provisional spaces stay is decided when the page is finished.**
    `crates/pdf-model/src/content/text/readback.rs::settle_word_gaps` reads each font's own threshold off
    every step it showed on the page (`own_threshold`, once a font shows `STEPS_TO_DECIDE` steps;

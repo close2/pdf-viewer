@@ -216,10 +216,19 @@ impl Interpreter<'_> {
     /// than [`LEAST_WORD_GAP_SHARE`] of a space — the least that share can be — leaves a
     /// provisional space, and every gap is recorded in [`Self::word_gaps`] for
     /// [`Self::settle_word_gaps`] to keep or take back.
+    ///
+    /// **The pen is followed through the current transform as well as the text matrix** (ADR
+    /// 5558). `to_page` is §9.4.4's `Tm × CTM`, the map from text space to the page, and the
+    /// cursor is where the last glyph left the pen on the page; the step is taken there and
+    /// brought back to text space through `to_page`'s linear part. Where the CTM is the one the
+    /// last show ran under that is the step `Tm` alone states, and where a `cm`, a form
+    /// `XObject`'s `/Matrix` or an annotation's placement changed it the step is still between two
+    /// points of one space — two runs that each start their own `BT` at `Tm`'s identity, side by
+    /// side on the page, are side by side here too.
     pub(super) fn separate_text(
         &mut self,
         font: &Font,
-        matrix: Transform,
+        to_page: Transform,
         size: f32,
         scale: f32,
         space: f32,
@@ -235,12 +244,12 @@ impl Interpreter<'_> {
         // Taken whatever this step turns out to be: the replacement that asked for it ended a
         // line only if the very next show operation starts another.
         let joins_line = std::mem::take(&mut self.word_gaps.joins_next_line);
-        // The text-space origin under the matrix is simply its translation.
-        let here = (matrix.e, matrix.f);
+        // The text-space origin under the map is simply its translation.
+        let here = (to_page.e, to_page.f);
         let Some((last_x, last_y)) = self.text_cursor else {
             return;
         };
-        let (x, y) = Self::text_space_step(matrix, scale, (here.0 - last_x, here.1 - last_y));
+        let (x, y) = Self::text_space_step(to_page, scale, (here.0 - last_x, here.1 - last_y));
         // §9.4.4's `tx` and `ty` both carry `Tfs` as a factor, so a negative size — which §9.3.1's
         // NOTE permits — advances the other way, and "along" is measured in that direction. In
         // vertical writing §9.7.4.3's `w1` is negative for a column running down the page, which
@@ -411,15 +420,16 @@ impl Interpreter<'_> {
     }
 
     /// Leaves the readback's cursor where a glyph of the page's left the pen, which is where
-    /// [`Self::separate_text`] measures the next show's gap from.
+    /// [`Self::separate_text`] measures the next show's gap from: `to_page` is `Tm × CTM`, so
+    /// the cursor is on the page rather than in a text space the next show may not share.
     ///
     /// Not from inside a Type 3 glyph description: §9.4.4 advances the page's `Tm` by the glyph's
     /// width alone, and a pen the description's own text object moved is in the glyph's space
     /// rather than the page's — read as the page's, it put a word break between two glyphs the
     /// page set side by side (ADR 3356).
-    pub(super) fn move_text_cursor(&mut self, matrix: Transform) {
+    pub(super) fn move_text_cursor(&mut self, to_page: Transform) {
         if self.glyph_depth == 0 {
-            self.text_cursor = Some((matrix.e, matrix.f));
+            self.text_cursor = Some((to_page.e, to_page.f));
         }
     }
 }

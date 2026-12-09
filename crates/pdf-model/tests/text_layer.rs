@@ -6,7 +6,7 @@
 //! standard describes — so what can be checked is not a clause but a set of invariants, and the
 //! invariants are what a defect in this would break.
 //!
-//! Four things are asserted here, and each of them fails against a different mistake:
+//! Five things are asserted here, and each of them fails against a different mistake:
 //!
 //! - **the spans tile the readback in order**, which fails if a code's text is recorded against
 //!   the wrong code, or if §14.8.2.5.3's reversal pairs a piece with another glyph's box;
@@ -15,7 +15,10 @@
 //! - **a line of horizontal text advances along x and shares its y**, which fails if the box is
 //!   built in the wrong space — glyph space rather than text space, most obviously;
 //! - **the invisible text of an OCR layer is placed too**, which is the case the layer exists
-//!   for and the one a "draw it and remember where" implementation would miss.
+//!   for and the one a "draw it and remember where" implementation would miss;
+//! - **text on an optional-content layer that is off is placed too**, which fails if hiding a
+//!   section is taken to remove its codes rather than its marks — and the redaction, which counts
+//!   this layer's entries against its own walk of the content, would then miss them.
 
 #![expect(
     clippy::panic,
@@ -46,13 +49,35 @@ fn committed(name: &str) -> Document {
 /// Table 104's mode 3, "Neither fill nor stroke text (invisible)", which is what an OCR layer under
 /// a scanned page is.
 fn invisible_text_page() -> Vec<u8> {
-    let content = "BT /F1 12 Tf 3 Tr 72 700 Td (Scanned words) Tj ET";
-    let objects = [
-        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+    text_page(
+        "",
+        "",
+        "BT /F1 12 Tf 3 Tr 72 700 Td (Scanned words) Tj ET",
+        &[],
+    )
+}
+
+/// One letter-size page showing a line of text inside a §8.11.3.2 marked-content section whose
+/// optional content group the default configuration turns off (Table 101's `/OFF`).
+fn off_layer_text_page() -> Vec<u8> {
+    text_page(
+        "/OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >>",
+        "/Properties << /Hidden 6 0 R >>",
+        "/OC /Hidden BDC BT /F1 12 Tf 72 700 Td (Hidden words) Tj ET EMC",
+        &["<< /Type /OCG /Name (hidden) >>".to_owned()],
+    )
+}
+
+/// A one-page document over the standard 14 Helvetica as `/F1`: `catalog` and `resources` are
+/// added to the catalog and the page's resources, and `extra` are objects 6 onwards.
+fn text_page(catalog: &str, resources: &str, content: &str, extra: &[String]) -> Vec<u8> {
+    let mut objects = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
-         /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"
-            .to_owned(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+             /Resources << /Font << /F1 5 0 R >> {resources} >> /Contents 4 0 R >>"
+        ),
         format!(
             "<< /Length {} >>\nstream\n{content}\nendstream",
             content.len()
@@ -60,6 +85,7 @@ fn invisible_text_page() -> Vec<u8> {
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
             .to_owned(),
     ];
+    objects.extend_from_slice(extra);
     let mut pdf = String::from("%PDF-1.7\n");
     let mut offsets = Vec::new();
     for (number, object) in (1..).zip(&objects) {
@@ -242,4 +268,30 @@ fn invisible_text_is_placed_too() {
             centre(placed)
         );
     }
+}
+
+#[test]
+fn text_on_a_layer_that_is_off_is_read_back_and_placed_but_not_drawn() {
+    // §8.11.3.1 hides what a section *draws* and nothing else, and every code the page shows has
+    // a placement: the redaction (`pdf-transform`'s `redact`) reads this layer one entry per code
+    // and holds its own walk of the content to the same count, so a code left out here would be
+    // a code the redaction cannot find — and text on a layer that is off is text a redaction must
+    // remove (A834). ADR 5557 has the argument, and what it leaves a window to decide.
+    let document = Document::open(off_layer_text_page()).expect("the fixture opens");
+    assert!(!document.was_recovered(), "the fixture's offsets are exact");
+    let interpretation = page(&document, 0);
+    assert_eq!(
+        interpretation.glyphs, 0,
+        "the layer is off, so nothing is drawn"
+    );
+    assert!(
+        interpretation.text.contains("Hidden words"),
+        "the codes still read back: {:?}",
+        interpretation.text
+    );
+    assert_eq!(
+        interpretation.text_layer.len(),
+        "Hidden words".len(),
+        "and every code the page showed is placed"
+    );
 }

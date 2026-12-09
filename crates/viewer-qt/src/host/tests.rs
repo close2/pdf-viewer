@@ -935,6 +935,51 @@ fn the_print_path_answers_a_dialogue_without_one_being_on_the_screen() {
     );
 }
 
+/// A landscape page in a portrait document is placed in a cell of its own shape (review 2372-R01,
+/// ADR 5559): ISO 32000-2 §7.7.3.3's Table 31 gives each page its own `/MediaBox`, and a cell
+/// computed once from the first page's extent would stretch the second across a portrait cell.
+#[test]
+fn each_printed_page_is_placed_by_its_own_extent() {
+    let directory =
+        std::env::temp_dir().join(format!("quorra-qt-print-cells-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("a temporary directory");
+    let path = directory.join("portrait-then-landscape.pdf");
+    std::fs::write(
+        &path,
+        written(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] >>",
+        ]),
+    )
+    .expect("the document is written");
+    let mut host = opened_under(&path, viewer_core::RestrictionLevel::Off);
+    host.key(0x50, true, false);
+    assert!(
+        host.take_update().print_dialogue,
+        "the grant asks for a dialogue"
+    );
+    // A4 portrait, shrink to fit, one page to a sheet.
+    host.print_paper(595.0, 842.0, 300.0, 1, 1);
+    let portrait = host.print_page_cell(0, 0);
+    let landscape = host.print_page_cell(1, 0);
+    let _ = std::fs::remove_dir_all(&directory);
+    let ratio = |cell: &crate::bridge::ffi::QtPrintCell| cell.width / cell.height;
+    assert!(
+        (ratio(&portrait) - 595.0 / 842.0).abs() < 0.01,
+        "page one keeps its portrait shape: {portrait:?}"
+    );
+    assert!(
+        (ratio(&landscape) - 842.0 / 595.0).abs() < 0.01,
+        "page two keeps its landscape shape rather than page one's: {landscape:?}"
+    );
+    assert!(
+        landscape.width <= 595.0 + 0.01 && landscape.height <= 842.0 + 0.01,
+        "and is shrunk onto the sheet: {landscape:?}"
+    );
+}
+
 /// One page of the job drawn as the window's print loop draws it: started, then waited for on
 /// the window's poll until its draw is over (ADR 4127). Bounded, for `drawn`'s reason.
 fn printed_page(host: &mut Host, page: usize) -> Vec<u32> {

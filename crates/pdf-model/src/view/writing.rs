@@ -904,6 +904,12 @@ impl ViewState {
                 continue;
             }
             dict.insert(Name::new(&b"Contents"[..]), contents_string(text));
+            // Tables 172 and 177 make `/RC` the text a popup shows and a free text appearance is
+            // generated from, and §12.5.6.2's NOTE 1 expects it to say what `/Contents` says; the
+            // producer's rich text says what the person just replaced, so it goes, and its
+            // formatting with it (review 2379-N01, ADR 5560). `/DS` stays: it is the style the
+            // plain text was drawn in.
+            dict.remove("RC");
             update.stamp(&mut dict);
             // The person's language where the note's text inherits another (ADR 4958): on the
             // producer's element where it holds this note alone, and around the text its new

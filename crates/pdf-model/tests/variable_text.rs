@@ -2533,6 +2533,64 @@ fn a_free_text_annotation_the_file_states_is_retyped_redrawn_and_written_back() 
     );
 }
 
+/// A retyped note's saved file states one text, not two (review 2379-N01, ADR 5560).
+///
+/// Table 172's `/RC` is "\[a] rich text string … that shall be displayed in the popup window when
+/// the annotation is opened", Table 177's is the one that "shall be used to generate the
+/// appearance", and §12.5.6.2's NOTE 1 expects either to say what `/Contents` says. A retyping
+/// that wrote `/Contents` and left the producer's `/RC` handed the next reader the text the person
+/// replaced. Both kinds of note are retyped and saved here, and each reopened dictionary states no
+/// `/RC`; the free text keeps its `/DS`, the style its new appearance was drawn in.
+#[test]
+fn a_retyped_note_leaves_no_rich_text_saying_the_old_words() {
+    let rich = "/RC (<?xml version=\"1.0\"?><body xmlns=\"http://www.w3.org/1999/xhtml\"><p>old</p></body>)";
+    for (subtype, extra) in [
+        (
+            "FreeText",
+            "/DA (/Helv 12 Tf 0 g) /DS (font: Helvetica 12pt)",
+        ),
+        ("Text", ""),
+    ] {
+        let bytes = standalone_annotation_pdf_with_appearance(
+            "",
+            &format!(
+                "<< /Type /Annot /Subtype /{subtype} /Rect [20 40 180 70] /F 4 /Contents (old) \
+                 {rich} {extra} /Border [0 0 0] /AP << /N 6 0 R >> >>"
+            ),
+            "0 0 0 rg 0 0 10 10 re f",
+        );
+        let document = Document::open(bytes).expect("the fixture is a valid PDF");
+        let annotation = pdf_syntax::ObjectId::new(5, 0);
+        let mut view = pdf_model::view::ViewState::of(&document);
+        let took = if subtype == "FreeText" {
+            view.set_free_text(&document, annotation, "new")
+        } else {
+            view.set_note_text(&document, annotation, "new")
+        };
+        assert!(took, "the {subtype} annotation takes the text");
+        let written = view.save(&document).expect("the fixture can be written");
+        let reopened = Document::open(written.bytes).expect("what was written is a PDF");
+        let dict = reopened
+            .get(annotation)
+            .as_dict()
+            .cloned()
+            .expect("the annotation was replaced rather than removed");
+        assert_eq!(
+            contents_of(&reopened, &dict).as_deref(),
+            Some("new"),
+            "{subtype}: Table 166's /Contents is what the person typed"
+        );
+        assert!(
+            dict.get("RC").is_none(),
+            "{subtype}: no rich text still says the replaced words: {:?}",
+            dict.get("RC")
+        );
+        if subtype == "FreeText" {
+            assert!(dict.get("DS").is_some(), "the default style stays");
+        }
+    }
+}
+
 /// The same edit on a **producer's** annotation rather than on a fixture (§12.5.6.6, §7.5.6).
 ///
 /// Trap 4, one clause over: the fixture above is written by the test that reads it, and

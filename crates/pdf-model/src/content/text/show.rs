@@ -221,7 +221,8 @@ impl Interpreter<'_> {
         // `Td`, `T*` and `Tm` land.
         let codes = font.decode(bytes);
         if !codes.is_empty() {
-            self.separate_text(&font, text.matrix, size, scale, space, codes.len());
+            let to_page = text.matrix.then(state.transform);
+            self.separate_text(&font, to_page, size, scale, space, codes.len());
         }
 
         for &code in &codes {
@@ -789,7 +790,7 @@ impl Interpreter<'_> {
             vertical,
         )
         .then(text.matrix);
-        self.move_text_cursor(text.matrix);
+        self.move_text_cursor(text.matrix.then(state.transform));
     }
 
     /// Moves the pen across a string whose font has no program, drawing and reading nothing.
@@ -845,7 +846,7 @@ impl Interpreter<'_> {
                 vertical,
             )
             .then(text.matrix);
-            self.move_text_cursor(text.matrix);
+            self.move_text_cursor(text.matrix.then(state.transform));
         }
     }
 }

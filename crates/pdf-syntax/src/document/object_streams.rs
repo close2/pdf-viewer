@@ -145,14 +145,25 @@ impl Document {
         let pair_count = pairs.len();
         let mut objects = BTreeMap::new();
         let mut lost = BTreeSet::new();
+        let mut members_at: BTreeSet<usize> = BTreeSet::new();
         for (object_number, relative) in pairs {
+            // §7.5.7's offsets "shall be in increasing order", so a second pair at an offset
+            // already read names the same bytes under another number: one member, stated twice,
+            // which the header's damage flag has already said. The first pair keeps the member
+            // and the others are lost to damage rather than parsed again — a header of 2²³ pairs
+            // at one offset would otherwise parse one member 2²³ times and hold every copy
+            // (review 2490-N03, ADR 5561).
+            if !members_at.insert(relative) {
+                lost.insert(object_number);
+                continue;
+            }
             let start = first.saturating_add(relative);
             // The end this file states for this object: the next offset in increasing order, or
             // — for the last one — the end of the stream, which is only known where the decode
-            // reached it. ADR 0366.
+            // reached it. ADR 0366. Found by binary search in the sorted offsets, so a header of
+            // N pairs costs N log N comparisons rather than N² (ADR 5561).
             let stated_end = ends
-                .iter()
-                .find(|&&other| other > relative)
+                .get(ends.partition_point(|&other| other <= relative))
                 .map(|&next| first.saturating_add(next))
                 // §7.4.2's error is met on the way to the end-of-data rather than in front of
                 // it, so the end is known there and the parser judges the bytes (ADR 2438); a

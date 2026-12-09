@@ -2676,6 +2676,11 @@ void MainWindow::runThePrintDialogue()
         begun = true;
         progress.setLabelText(QStringLiteral("Drawing page %1 (%2 of %3) to print")
                                   .arg(page).arg(done + 1).arg(toPrint));
+        // Each page's cell is its own shape, from its own print extent, and the sheet it states
+        // reaches the core before the page is drawn (ISO 32000-2 Table 31; ADR 5559).
+        const QtPrintCell cell = byPageSize
+            ? QtPrintCell{0.0F, 0.0F, 0.0F, 0.0F}
+            : host_->print_page_cell(static_cast<std::size_t>(page - 1), onSheet);
         // The page's reports are said by `print_page_wait` itself, and each that did not print is
         // kept for the job's last word (ADR 4045).
         host_->print_page_start(static_cast<std::size_t>(page - 1));
@@ -2706,14 +2711,15 @@ void MainWindow::runThePrintDialogue()
                 const QImage borrowed(pixels.data(), static_cast<int>(width),
                                       static_cast<int>(height), static_cast<int>(stride),
                                       QImage::Format_RGBA8888);
-                const QtPrintCell& cell = cells[onSheet];
                 const QRectF into = byPageSize
                     ? QRectF(0.0, 0.0, ownPaper.width() * perPoint, ownPaper.height() * perPoint)
                     : QRectF(static_cast<qreal>(cell.x) * perPoint,
                              static_cast<qreal>(paperHeight - cell.y - cell.height) * perPoint,
                              static_cast<qreal>(cell.width) * perPoint,
                              static_cast<qreal>(cell.height) * perPoint);
-                painter.drawImage(into, borrowed);
+                if (!into.isEmpty()) {
+                    painter.drawImage(into, borrowed);
+                }
             }
         }
         onSheet = (onSheet + 1) % cells.size();

@@ -1053,7 +1053,10 @@ pub struct Interpretation {
     ///
     /// Includes text in rendering modes 3 and 7 — the invisible ones — because that is exactly
     /// the OCR layer under a scanned page, and it is the text a person most wants to select.
-    /// Excludes text on an optional-content layer that is switched off, which is not on the page.
+    /// Includes text on an optional-content layer that is switched off as well: ISO 32000-2
+    /// §8.11.3.1 hides a section's marks and not its codes, and `pdf-transform`'s redaction holds
+    /// its own walk of the content to one entry here per code shown, so it can remove hidden text
+    /// too (ADR 5557).
     pub text_layer: Vec<Placed>,
     /// Which of [`Self::text_layer`]'s entries each drawn annotation's appearance placed, in the
     /// order §12.5.5 painted them.
