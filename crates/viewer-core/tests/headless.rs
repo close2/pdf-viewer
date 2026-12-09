@@ -7964,6 +7964,48 @@ fn a_note_is_retyped_through_its_window_and_saved_as_its_contents() {
     );
 }
 
+/// §12.5.6.2 as Issue #90 corrects it, *When providing the Contents key, if separating text into
+/// paragraphs, a CARRIAGE RETURN (0Dh) shall be used and not, for example, a LINE FEED character
+/// (0Ah).* Whatever a window's editor hands back — a line feed, or a carriage return and line feed — the
+/// note is held, shown, and written by §7.5.6's update with a carriage return between its
+/// paragraphs, and a reader that never saw this session reads the same paragraphs; an undo across
+/// the break takes the note back to what the producer wrote (ADR 5533).
+#[test]
+fn a_retyped_note_s_paragraphs_are_separated_by_carriage_returns_through_save_and_reopen() {
+    let mut viewer = viewer_of(with_a_note_its_reply_and_a_square());
+    let note = pdf_syntax::ObjectId::new(5, 0);
+    viewer
+        .handle(Command::Edit(Edit::SetNoteText {
+            annotation: note,
+            text: "one\ntwo\r\nthree".to_owned(),
+        }))
+        .for_each(drop);
+    assert_eq!(
+        popup_windows(&viewer)[0].text.as_deref(),
+        Some("one\rtwo\rthree")
+    );
+    let events: Vec<_> = viewer.handle(Command::Save).collect();
+    let Some(Event::Saved { bytes, .. }) = events
+        .iter()
+        .find(|event| matches!(event, Event::Saved { .. }))
+    else {
+        panic!("{events:?}")
+    };
+    // The text string as the file states it: §7.3.4.2 reads an unescaped end of line in a literal
+    // string as a line feed, so the carriage return has to reach the reader as a carriage return.
+    let again = viewer_of(bytes.clone());
+    assert_eq!(
+        popup_windows(&again)[0].text.as_deref(),
+        Some("one\rtwo\rthree"),
+        "the saved /Contents separates its paragraphs with carriage returns"
+    );
+    viewer.handle(Command::Undo).for_each(drop);
+    assert_eq!(
+        popup_windows(&viewer)[0].text.as_deref(),
+        Some("a note of its own")
+    );
+}
+
 #[test]
 fn a_window_whose_text_is_not_a_note_s_offers_no_retyping_and_refuses_one() {
     // The square's popup shows the square's `/Contents`, which this program does not retype

@@ -776,6 +776,52 @@ pub fn retypable(document: &Document, annotation: ObjectId) -> bool {
     })
 }
 
+/// A note's text as this program writes it into Table 166's `/Contents`: every paragraph break a
+/// carriage return.
+///
+/// ISO 32000-2 §12.5.6.2 names the separator, and Issue #90 (published on pdf-issues.pdfa.org)
+/// inserts `providing the Contents key, if`, so the sentence reads *When providing the Contents
+/// key, if separating text into paragraphs, a CARRIAGE RETURN (0Dh) shall be used and not, for
+/// example, a LINE FEED character (0Ah).* The sentence is addressed to whoever provides the key, and a retyped note's `/Contents` is
+/// provided by this program. A line feed is a paragraph break to every window that reads one
+/// (`viewer_host::popup::paragraphs`), so it becomes a carriage return here; a carriage return
+/// followed by a line feed is one break there (ADR 1798) and becomes one carriage return, so a
+/// note's paragraphs are the same paragraphs before and after it is written (ADR 5533).
+#[must_use]
+pub fn as_written(text: &str) -> String {
+    let mut written = String::with_capacity(text.len());
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        match character {
+            '\r' => {
+                written.push('\r');
+                characters.next_if_eq(&'\n');
+            }
+            '\n' => written.push('\r'),
+            _ => written.push(character),
+        }
+    }
+    written
+}
+
+/// Where byte `byte` of `text` stands in [`as_written`]'s text: a caret kept across the writing.
+///
+/// A place between a carriage return and the line feed after it stands before the pair, as a
+/// caret in every window does (ADR 1798); a place inside a character stands before it.
+#[must_use]
+pub fn as_written_offset(text: &str, byte: usize) -> usize {
+    let mut at = byte.min(text.len());
+    while !text.is_char_boundary(at) {
+        at = at.saturating_sub(1);
+    }
+    let (head, tail) = text.split_at(at);
+    let head = match head.strip_suffix('\r') {
+        Some(before_the_pair) if tail.starts_with('\n') => before_the_pair,
+        _ => head,
+    };
+    as_written(head).len()
+}
+
 /// Whether a dictionary states `/Open true`, which both tables spell the same way.
 fn is_open(document: &Document, dict: &Dictionary) -> bool {
     document.get_key(dict, "Open") == pdf_syntax::Object::Boolean(true)
@@ -1747,5 +1793,36 @@ mod tests {
         let page = page(&document);
         let view = crate::view::ViewState::of(&document);
         assert_eq!(popups(&document, &page, &view).len(), 1);
+    }
+
+    /// §12.5.6.2 as Issue #90 corrects it: "a CARRIAGE RETURN (0Dh) shall be used and not, for
+    /// example, a LINE FEED character (0Ah)" between paragraphs a writer provides. A line feed, and
+    /// §3.23's two-character marker that ADR 1798 reads as one break, are each one carriage return;
+    /// a line feed then a carriage return is two breaks, as every window reads it.
+    #[test]
+    fn a_note_s_paragraphs_are_written_with_carriage_returns() {
+        assert_eq!(super::as_written("one\ntwo"), "one\rtwo");
+        assert_eq!(super::as_written("one\r\ntwo\r\n"), "one\rtwo\r");
+        assert_eq!(super::as_written("one\n\rtwo"), "one\r\rtwo");
+        assert_eq!(super::as_written("one\rtwo"), "one\rtwo");
+        assert_eq!(super::as_written("é\n"), "é\r");
+    }
+
+    /// A caret kept across the writing stands between the same two characters, and one between a
+    /// carriage return and its line feed stands before the break (ADR 1798).
+    #[test]
+    fn a_caret_stands_between_the_same_characters_once_the_note_is_written() {
+        let text = "ab\r\ncd\ne";
+        assert_eq!(super::as_written_offset(text, 0), 0);
+        assert_eq!(super::as_written_offset(text, 2), 2);
+        assert_eq!(
+            super::as_written_offset(text, 3),
+            2,
+            "between the pair's halves"
+        );
+        assert_eq!(super::as_written_offset(text, 4), 3, "after the pair");
+        assert_eq!(super::as_written_offset(text, 7), 6, "after the line feed");
+        assert_eq!(super::as_written_offset(text, text.len()), 7);
+        assert_eq!(super::as_written_offset("é", 1), 0, "inside a character");
     }
 }

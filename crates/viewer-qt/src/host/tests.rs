@@ -55,6 +55,40 @@ fn a_note_s_bytes_and_its_editor_s_positions_are_one_place() {
     assert_eq!(super::notes::contents_byte(contents, 99), contents.len());
 }
 
+/// §12.5.6.2 as Issue #90 corrects it: "When providing the Contents key, if separating text into
+/// paragraphs, a CARRIAGE RETURN (0Dh) shall be used and not, for example, a LINE FEED character
+/// (0Ah)." The plain text Qt's editor hands back spells every break a line feed
+/// (`QTextDocument::toPlainText`), and the note the window then shows, and a save writes, has a
+/// carriage return in each place (ADR 5533).
+#[test]
+fn a_note_typed_into_the_qt_editor_separates_its_paragraphs_with_carriage_returns() {
+    let path = std::env::temp_dir().join(format!(
+        "pdf-viewer-qt-note-paragraphs-{}.pdf",
+        std::process::id()
+    ));
+    std::fs::write(
+        &path,
+        written(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Annots [4 0 R] >>",
+            "<< /Type /Annot /Subtype /Text /Rect [10 260 30 280] /Contents (a note) /Open true >>",
+        ]),
+    )
+    .expect("write the document");
+    let mut host = opened_under(&path, viewer_core::RestrictionLevel::Off);
+    host.set_note(4, 0, "one\ntwo");
+    let shown = match host.state.viewer.query(viewer_core::Query::Popups) {
+        viewer_core::Answer::Popups(windows) => windows
+            .into_iter()
+            .find(|window| window.note == Some(ObjectId::new(4, 0)))
+            .and_then(|window| window.text),
+        _ => None,
+    };
+    assert_eq!(shown.as_deref(), Some("one\rtwo"));
+    let _ = std::fs::remove_file(&path);
+}
+
 /// Every panel the shared list states has a widget in this toolkit, and one is not a tree.
 ///
 /// **The instrument `doc/todo/30`'s "all three hosts stay level" never had for a *panel***, and

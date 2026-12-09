@@ -142,12 +142,6 @@ impl App {
         // The note's text is the core's and a script may have retyped it since the last key, so
         // the caret is clamped to the text this press starts from.
         let caret = caret_boundary(current, typing.caret);
-        let inserted = |text: &str| {
-            (
-                Some(spliced(current, caret, caret, text)),
-                caret.saturating_add(text.len()),
-            )
-        };
         let (next, moved) = match *key {
             Key::Named(NamedKey::Escape) => {
                 self.typing = None;
@@ -166,20 +160,12 @@ impl App {
             }
             Key::Named(NamedKey::Home) => (None, 0),
             Key::Named(NamedKey::End) => (None, current.len()),
-            Key::Named(NamedKey::Backspace) => {
-                let from = before(current, caret);
-                (Some(spliced(current, from, caret, "")), from)
-            }
-            Key::Named(NamedKey::Delete) => (
-                Some(spliced(current, caret, after(current, caret), "")),
-                caret,
-            ),
-            Key::Named(NamedKey::Enter) => inserted("\n"),
-            Key::Named(NamedKey::Space) => inserted(" "),
-            Key::Character(text) if !text.is_empty() => inserted(text),
-            _ => return true,
+            _ => match note_typed(current, caret, key) {
+                Some(typed) => typed,
+                None => return true,
+            },
         };
-        if let Some(next) = next.filter(|next| next != current) {
+        if let Some(next) = next {
             self.dispatch(Command::Edit(Edit::SetNoteText {
                 annotation: note,
                 text: next,
@@ -192,5 +178,81 @@ impl App {
         });
         self.redraw();
         true
+    }
+}
+
+/// A key that types into a note: the text the core is given, `None` where the key changed
+/// nothing, and the caret after it; `None` for a key that does not type.
+///
+/// A character, a space or a return goes in at `caret`, and Backspace and Delete take out the
+/// character before or after it. The text sent is as it will be written
+/// (`pdf_model::popup::as_written`), each paragraph break §12.5.6.2's carriage return — Enter's
+/// own, and a line feed the note came with — and the caret is placed in that text: a line feed is
+/// one byte as its carriage return is, and a carriage return with its line feed is one byte fewer
+/// (ADR 5533).
+fn note_typed(current: &str, caret: usize, key: &Key<&str>) -> Option<(Option<String>, usize)> {
+    let inserted = |text: &str| {
+        (
+            spliced(current, caret, caret, text),
+            caret.saturating_add(text.len()),
+        )
+    };
+    let (next, moved) = match *key {
+        Key::Named(NamedKey::Backspace) => {
+            let from = before(current, caret);
+            (spliced(current, from, caret, ""), from)
+        }
+        Key::Named(NamedKey::Delete) => (spliced(current, caret, after(current, caret), ""), caret),
+        // §12.5.6.2: "a CARRIAGE RETURN (0Dh) shall be used" between paragraphs.
+        Key::Named(NamedKey::Enter) => inserted("\r"),
+        Key::Named(NamedKey::Space) => inserted(" "),
+        Key::Character(text) if !text.is_empty() => inserted(text),
+        _ => return None,
+    };
+    // A key that changed nothing sends nothing, even where the writing would respell a break, and
+    // leaves the caret in the text the core still holds.
+    if next == current {
+        return Some((None, moved));
+    }
+    Some((
+        Some(pdf_model::popup::as_written(&next)),
+        pdf_model::popup::as_written_offset(&next, moved),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use winit::keyboard::{Key, NamedKey};
+
+    use super::note_typed;
+
+    /// §12.5.6.2 as Issue #90 corrects it: "When providing the Contents key, if separating text
+    /// into paragraphs, a CARRIAGE RETURN (0Dh) shall be used and not, for example, a LINE FEED
+    /// character (0Ah)." Enter in a note's window is a carriage return in what the core is given.
+    #[test]
+    fn a_return_typed_into_a_note_is_a_carriage_return() {
+        let enter = Key::Named(NamedKey::Enter);
+        assert_eq!(
+            note_typed("onetwo", 3, &enter),
+            Some((Some("one\rtwo".to_owned()), 4))
+        );
+    }
+
+    /// A note that came with a carriage return and line feed between its paragraphs is sent with
+    /// one carriage return there once anything is typed, and the caret stays between the same two
+    /// characters (ADR 1798 section 3's arithmetic); a key that changes nothing sends nothing.
+    #[test]
+    fn a_caret_after_a_break_stays_between_the_same_characters_once_the_note_is_written() {
+        let typed = note_typed("ab\r\ncd", 5, &Key::Character("X"));
+        assert_eq!(typed, Some((Some("ab\rcXd".to_owned()), 5)));
+        let undone_break = note_typed("ab\r\ncd", 4, &Key::Named(NamedKey::Backspace));
+        assert_eq!(undone_break, Some((Some("abcd".to_owned()), 2)));
+        let fed = note_typed("ab\ncd", 3, &Key::Named(NamedKey::Delete));
+        assert_eq!(fed, Some((Some("ab\rd".to_owned()), 3)));
+        assert_eq!(
+            note_typed("ab\r\ncd", 0, &Key::Named(NamedKey::Backspace)),
+            Some((None, 0))
+        );
+        assert_eq!(note_typed("ab", 0, &Key::Named(NamedKey::ArrowLeft)), None);
     }
 }

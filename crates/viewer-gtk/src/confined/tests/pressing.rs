@@ -115,7 +115,7 @@ fn a_press_on_a_control_runs_the_widget_s_down_action_through_the_worker() {
 /// the note's §12.5.6.14 window open, a press on it gives the in-process window's editor in its
 /// place, holding Table 166's `/Contents`; the text typed is sent as `Edit::SetNoteText`, the
 /// in-process viewer is given the same edit, and both answer the same open window, with the
-/// typed text, while the editor keeps the keyboard.
+/// typed text, while the editor keeps the keyboard; a return typed is a carriage return in both.
 #[gtk4::test]
 fn a_note_s_text_typed_through_the_worker_is_the_note_s_text_as_in_process() {
     let path = written("noted", &a_form());
@@ -194,5 +194,24 @@ fn a_note_s_text_typed_through_the_worker_is_the_note_s_text_as_in_process() {
             .is_some_and(|editor| editor.note == note),
         "the editor stays over the window it is typing into"
     );
+    // §12.5.6.2 as Issue #90 corrects it: "When providing the Contents key, if separating text
+    // into paragraphs, a CARRIAGE RETURN (0Dh) shall be used". A return typed into the editor is
+    // its own line feed, and the note both viewers then hold has a carriage return there (ADR
+    // 5533).
+    buffer.set_text("one\ntwo");
+    give(
+        &mut viewer,
+        vec![Command::Edit(Edit::SetNoteText {
+            annotation: note,
+            text: "one\ntwo".to_owned(),
+        })],
+    );
+    let in_process = viewer_host::popup::open(&viewer);
+    assert_eq!(in_process[0].text.as_deref(), Some("one\rtwo"));
+    turn_until(&window, "heard the note's paragraphs written", |window| {
+        viewer_host::popup::open(&window.heard)
+            .first()
+            .is_some_and(|open| open.text.as_deref() == Some("one\rtwo"))
+    });
     let _ = std::fs::remove_file(&path);
 }

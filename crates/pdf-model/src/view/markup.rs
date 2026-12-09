@@ -555,6 +555,11 @@ impl ViewState {
     /// ignored": a retyping the window could never show is not an edit a person could make.
     /// Table 167's `LockedContents` is the document's assertion and is read by
     /// [`crate::restriction::asserted`], as for a free text annotation, not here.
+    ///
+    /// **The text is held as it will be written**, every paragraph break §12.5.6.2's carriage
+    /// return ([`crate::popup::as_written`]): whatever spelling a window's editor or a C caller
+    /// hands over, the `/Contents` this program provides separates paragraphs as the clause asks
+    /// (ADR 5533).
     pub fn set_note_text(&mut self, document: &Document, annotation: ObjectId, text: &str) -> bool {
         let Some(dict) = document.get(annotation).as_dict().cloned() else {
             return false;
@@ -570,7 +575,8 @@ impl ViewState {
         ) {
             return false;
         }
-        self.retyped.insert(annotation, text.to_owned());
+        self.retyped
+            .insert(annotation, crate::popup::as_written(text));
         true
     }
 
