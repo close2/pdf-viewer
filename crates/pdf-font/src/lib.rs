@@ -32,6 +32,7 @@ mod composite;
 pub mod embed;
 pub mod embedding;
 pub mod encoding;
+pub mod fitted;
 #[cfg(test)]
 mod fixture;
 mod glyph_class;

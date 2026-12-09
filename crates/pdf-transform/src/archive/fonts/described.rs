@@ -1041,14 +1041,14 @@ pub(super) fn losses_of(drawn: Drawn, source: &LoadedFont) -> (Losses, Option<su
 /// written, where the conversion is to keep the fitting (`doc/adr/2769`).
 ///
 /// **What the window drew, written into the face.** ADR 0358 draws a shipped face fitted to the
-/// file's widths by scaling each outline's x about the glyph's origin; [`pdf_font::stretch`]
-/// writes the same scale into a `glyf` program, so the output draws that shape and the loss
-/// `substitute-stretch` is not incurred; [`pdf_font::stretch::cff_outlines`] does the same for a
-/// face whose outlines are CFF charstrings, a machine's URW face among them (`doc/adr/2789`).
-/// Asked only where `wanted`: a profile that authorises the loss embeds the face unmodified, the
-/// construction `doc/questions/A566` chose for it. `None` where the viewer drew no fitting or
-/// where the writer refuses the program — and then the face goes in unmodified and the loss is
-/// named as before.
+/// file's widths by scaling each outline's x about the glyph's origin; [`pdf_font::fitted`]
+/// writes the same scale into the program, a `glyf` face's points or a CFF face's charstrings, a
+/// machine's URW face among them (`doc/adr/2789`), so the output draws that shape and the loss
+/// `substitute-stretch` is not incurred. It is the construction the field writer shares
+/// (`doc/adr/5341`). Asked only where `wanted`: a profile that authorises the loss embeds the face
+/// unmodified, the construction `doc/questions/A566` chose for it. `None` where the viewer drew no
+/// fitting or where the writer refuses the program — and then the face goes in unmodified and the
+/// loss is named as before.
 pub(super) fn with_the_fitting(
     program: &[u8],
     format: Format,
@@ -1056,18 +1056,19 @@ pub(super) fn with_the_fitting(
     source: &LoadedFont,
     wanted: bool,
 ) -> Option<(Vec<u8>, f32)> {
-    if !wanted || drawn != Some(Drawn::FromTheShippedFace) || !fitted(source) {
+    if !keeps_the_fitting(drawn, source, wanted) {
         return None;
     }
     let stretch = source.stretch();
-    // Each outline format has its writer: a `glyf` face's points (ADR 2769), and an OpenType CFF
-    // face's charstrings, run and stated again (ADR 2789), which refuses a bare CFF program.
-    let scaled = if format == Format::BareCff || pdf_font::embed::has_cff_outlines(program) {
-        pdf_font::stretch::cff_outlines(program, stretch)
-    } else {
-        pdf_font::stretch::sfnt_outlines(program, stretch)
-    };
-    scaled.ok().map(|scaled| (scaled, stretch))
+    pdf_font::fitted::outlines(program, format, stretch)
+        .ok()
+        .map(|scaled| (scaled, stretch))
+}
+
+/// Whether the conversion writes the viewer's fitting into the face: the profile keeps it, the
+/// viewer drew the shipped face, and drew it at a scale.
+fn keeps_the_fitting(drawn: Option<Drawn>, source: &LoadedFont, wanted: bool) -> bool {
+    wanted && drawn == Some(Drawn::FromTheShippedFace) && fitted(source)
 }
 
 /// A program, and the scale written into it with the distance a point may stand from the viewer's.
@@ -1076,7 +1077,9 @@ type FittingKept<'face> = (std::borrow::Cow<'face, [u8]>, Option<(f32, f32)>);
 /// The program [`describe`] writes, with the viewer's fitting written into it where the profile
 /// keeps it (`doc/adr/2769`), and the scale written with the distance [`proved`] holds a point to.
 ///
-/// A modified program, renamed as A550 asks of a modified Liberation face, and this font's own.
+/// A modified program, renamed as A550 asks of a modified Liberation face, and this font's own:
+/// [`pdf_font::fitted::face`], where a writer that refuses the outlines leaves the face unmodified
+/// and the loss named, as [`with_the_fitting`] does.
 fn fitting_kept<'face>(
     program: std::borrow::Cow<'face, [u8]>,
     face: &ShippedFace,
@@ -1084,15 +1087,21 @@ fn fitting_kept<'face>(
     source: &LoadedFont,
     wanted: bool,
 ) -> Result<FittingKept<'face>, Because> {
-    let Some((scaled, stretch)) =
-        with_the_fitting(&program, face.format, Some(drawn), source, wanted)
-    else {
+    if !keeps_the_fitting(Some(drawn), source, wanted) {
         return Ok((program, None));
-    };
-    let renamed = super::renamed_modified(&scaled, face.format)?;
-    let within = pdf_font::stretch::within_in_ems(&renamed)
-        .ok_or(Because::NotBuiltYet(PROGRAM_NOT_MEASURED))?;
-    Ok((std::borrow::Cow::Owned(renamed), Some((stretch, within))))
+    }
+    let advances_unchanged = BTreeMap::new();
+    match pdf_font::fitted::face(&program, face.format, source.stretch(), &advances_unchanged) {
+        Ok(fitted) => Ok((
+            std::borrow::Cow::Owned(fitted.program),
+            Some((fitted.stretch, fitted.within)),
+        )),
+        Err(pdf_font::fitted::NotFitted::Outlines(_)) => Ok((program, None)),
+        Err(pdf_font::fitted::NotFitted::NotRenamed) => {
+            Err(Because::NotBuiltYet(super::NOT_RENAMED))
+        }
+        Err(_) => Err(Because::NotBuiltYet(PROGRAM_NOT_MEASURED)),
+    }
 }
 
 /// Whether the viewer draws this substitute's outlines at a horizontal scale (ADR 0358).
@@ -1433,7 +1442,9 @@ fn same_glyph(held_to: &HeldTo<'_>, converted: &LoadedFont, code: Code) -> bool 
         // (`super::empty`), whatever fitting the face was drawn at.
         (Drawn::FromTheShippedFace, Some((_, within))) => {
             match (&source.outline(code), &converted.outline(code)) {
-                (Some(before), Some(after)) => same_once_written(before, after, within),
+                (Some(before), Some(after)) => {
+                    pdf_font::fitted::draws_as_written(before, after, within)
+                }
                 (None, None) => true,
                 (None, Some(after)) => after.commands().is_empty(),
                 _ => false,
@@ -1514,59 +1525,6 @@ pub(super) fn same_once_wound(substituted: &pdf_render::Path, embedded: &pdf_ren
     }
 }
 
-/// Whether an embedded program whose outlines carry the viewer's fitting draws the substitute's
-/// outline: the same commands, every y the same and every x within `within` ems.
-///
-/// The program states each scaled x as the integer nearest it, so a point stands up to half a unit
-/// of the program's em from the viewer's, and a component's or an accent's point up to one (its
-/// offset is rounded too); [`pdf_font::stretch::sfnt_outlines`] and
-/// [`pdf_font::stretch::cff_outlines`] have already held every glyph of the program to that, and
-/// this holds the glyphs the page shows to it as the converted font draws them. A CFF program
-/// does not state a line whose two ends round to one point, which a reader would drop (ADR 2789),
-/// so a line of the substitute no longer than `within` that does not move y may be missing.
-/// Winding is undone as [`same_once_wound`] does.
-fn same_once_written(
-    substituted: &pdf_render::Path,
-    embedded: &pdf_render::Path,
-    within: f32,
-) -> bool {
-    use pdf_render::PathCommand;
-    let embedded = if embedded.signed_area() < 0.0 {
-        embedded.reversed()
-    } else {
-        embedded.clone()
-    };
-    let near = |source: pdf_render::Point, point: pdf_render::Point| {
-        (source.x - point.x).abs() <= within && (source.y - point.y).abs() <= ELEVATION_ROUNDING
-    };
-    let mut after = embedded.commands().iter().peekable();
-    let mut pen: Option<pdf_render::Point> = None;
-    for command in substituted.commands() {
-        let alike = after.peek().is_some_and(|stated| match (command, stated) {
-            (PathCommand::MoveTo(a), PathCommand::MoveTo(b))
-            | (PathCommand::LineTo(a), PathCommand::LineTo(b)) => near(*a, *b),
-            (PathCommand::CurveTo(a1, a2, a), PathCommand::CurveTo(b1, b2, b)) => {
-                near(*a1, *b1) && near(*a2, *b2) && near(*a, *b)
-            }
-            (PathCommand::Close, PathCommand::Close) => true,
-            _ => false,
-        });
-        if alike {
-            after.next();
-        } else if !matches!(command, PathCommand::LineTo(to) if pen.is_some_and(|from| near(from, *to)))
-        {
-            return false;
-        }
-        pen = match command {
-            PathCommand::MoveTo(to) | PathCommand::LineTo(to) | PathCommand::CurveTo(_, _, to) => {
-                Some(*to)
-            }
-            PathCommand::Close => None,
-        };
-    }
-    after.next().is_none()
-}
-
 /// Whether an embedded program's outline, drawn at the horizontal scale the viewer fitted the
 /// substitute at, is the substitute's outline.
 ///
@@ -1611,10 +1569,8 @@ fn same_once_fitted(
         })
 }
 
-/// The rounding two orders of one quadratic-to-cubic elevation can differ by, in ems: a few
-/// units in the last place of a coordinate within a glyph's few ems, 2⁻²⁰ — a millionth of the
-/// em, a thousandth of a pixel on a glyph a thousand pixels tall.
-const ELEVATION_ROUNDING: f32 = 1.0 / 1_048_576.0;
+/// The rounding two orders of one quadratic-to-cubic elevation can differ by, in ems.
+const ELEVATION_ROUNDING: f32 = pdf_font::fitted::ELEVATION_ROUNDING;
 
 /// A value with every reference in it replaced by what it names, to a depth.
 ///

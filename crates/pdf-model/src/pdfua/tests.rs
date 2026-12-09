@@ -1070,8 +1070,9 @@ fn embedded_liberation_objects() -> Vec<String> {
 
 /// ADR 4989: a value a person types into a field of a document claiming part 1 is drawn, as ISO
 /// 32000-2 §12.7.4.3 builds it, in the font the producer's `/DA` names from `/DR`; where that font
-/// embeds no program and the shipped face cannot be given to it unmodified (ADRs 5118, 5149) —
-/// here a described font whose widths are not the face's — the appearance breaks part 1 section
+/// embeds no program and the shipped face can be given to it neither unmodified (ADRs 5118, 5149)
+/// nor fitted (ADR 5341) — here a Times at widths that are not the face's, which ships as a bare
+/// Compact Font Format program no fitting is written into — the appearance breaks part 1 section
 /// 7.21.4.1, and the save removes the claim naming it. A
 /// `/DR` that keeps an unembedded font beside the embedded one the `/DA` names removes nothing,
 /// since only the font the text is shown in is used for rendering.
@@ -1085,14 +1086,12 @@ fn a_typed_field_value_in_an_unembedded_da_font_removes_the_claim_naming_it() {
             "Form",
             "",
             &format!(
-                "/AcroForm << /Fields [10 0 R] /DA (/{da_font} 12 Tf 0 g) /DR << /Font << /Ari << \
-                 /Type /Font /Subtype /TrueType /BaseFont /Arial /Encoding /WinAnsiEncoding \
-                 /FirstChar 32 /LastChar 126 /Widths [{}] /FontDescriptor << /Type \
-                 /FontDescriptor /FontName /Arial /Flags 32 /FontBBox [-665 -325 2000 1006] \
-                 /ItalicAngle 0 /Ascent 905 /Descent -212 /CapHeight 716 /StemV 80 >> >> \
-                 /Lib 12 0 R >> >> >> ",
+                "/AcroForm << /Fields [10 0 R] /DA (/{da_font} 12 Tf 0 g) /DR << /Font << /Tim << \
+                 /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding \
+                 /FirstChar 32 /LastChar 126 /Widths [{}] >> /Lib 12 0 R >> >> >> ",
                 // Every code as wide as every other: not the face's advances, so the viewer
-                // fits the face to them and the save cannot embed it unmodified (Q2116).
+                // fits the face to them, and the save can neither embed it unmodified nor
+                // write the fitting into its program.
                 ["500"; 95].join(" ")
             ),
             &embedded_liberation_objects(),
@@ -1115,7 +1114,7 @@ fn a_typed_field_value_in_an_unembedded_da_font_removes_the_claim_naming_it() {
         matches!(settlement, Settlement::Removed { because, .. }
             if because.contains(&Unshown::FieldFontNotEmbedded))
     };
-    let unembedded = saved("Ari");
+    let unembedded = saved("Tim");
     assert!(font_named(&unembedded), "{unembedded:?}");
     let embedded = saved("Lib");
     assert!(!font_named(&embedded), "{embedded:?}");
@@ -1196,6 +1195,39 @@ fn a_typed_value_in_a_described_da_font_at_the_faces_widths_keeps_the_claim() {
     );
 }
 
+/// A2116, ADR 5341: a font the producer describes without a program, at widths that are not the
+/// shipped face's — every code 500 wide, which the viewer draws Liberation Sans fitted to — is
+/// given a copy of the face with that fitting written into it and the typed glyphs' advances
+/// restated to the widths, so ISO 14289-1 section 7.21.5's consistency holds and the claim is
+/// kept. The copy is not the face; `pdf-font`'s own test reads its renamed identity records.
+#[test]
+fn a_typed_value_in_a_da_font_at_widths_not_the_faces_embeds_a_fitted_copy_and_keeps_the_claim() {
+    let (document, saved) = jane_typed_in(&format!(
+        "<< /Type /Font /Subtype /TrueType /BaseFont /Arial /Encoding /WinAnsiEncoding \
+         /FirstChar 32 /LastChar 126 /Widths [{}] /FontDescriptor << /Type /FontDescriptor \
+         /FontName /Arial /Flags 32 /FontBBox [-665 -325 2000 1006] /ItalicAngle 0 /Ascent 905 \
+         /Descent -212 /CapHeight 716 /StemV 80 >> >>",
+        ["500"; 95].join(" ")
+    ));
+    let (font, program) = written_beside_the_producers(&document, &saved);
+    let producers = document.get(ObjectId::new(12, 0));
+    let producers = producers.as_dict().expect("the producer's font");
+    let shipped =
+        pdf_font::standard::shipped_face(&document, producers, "Helv").expect("the shipped face");
+    assert_ne!(&program[..], shipped.program, "a copy, not the face");
+    let embedded = pdf_font::LoadedFont::load(&saved, &font, "Helv").expect("the embedded font");
+    for byte in *b"Jane" {
+        let code = pdf_font::Code::single_byte(byte);
+        let own = embedded
+            .program_advance(code)
+            .expect("the program advances the glyph");
+        assert!(
+            (own - 0.5).abs() <= 0.001 && embedded.advance(code).to_bits() == 0.5_f32.to_bits(),
+            "code {byte}: the program's {own} against the stated 500"
+        );
+    }
+}
+
 /// The advances, in thousandths of an em, the viewer lays codes 32 to 126 out at in the shipped
 /// Liberation Sans face — Helvetica's published metrics, which the face matches.
 fn the_shipped_sans_widths() -> String {
@@ -1257,6 +1289,26 @@ fn jane_typed_in(font: &str) -> (Document, Document) {
 /// (object 12, left as it was), embedding the shipped face unmodified, and drawing the typed codes
 /// as the viewer drew the producer's.
 fn embedded_beside_the_producers(document: &Document, saved: &Document) -> pdf_syntax::Dictionary {
+    let (font, program) = written_beside_the_producers(document, saved);
+    let producers = document.get(ObjectId::new(12, 0));
+    let producers = producers.as_dict().expect("the producer's font");
+    let shipped =
+        pdf_font::standard::shipped_face(document, producers, "Helv").expect("the shipped face");
+    assert_eq!(
+        &program[..],
+        shipped.program,
+        "the face is embedded unmodified"
+    );
+    font
+}
+
+/// The font the saved field appearance names under `/Helv`, a new object beside the producer's
+/// (object 12, left as it was) and embedded, with its program decoded; held to drawing the typed
+/// codes as the viewer drew the producer's.
+fn written_beside_the_producers(
+    document: &Document,
+    saved: &Document,
+) -> (pdf_syntax::Dictionary, Vec<u8>) {
     let producers = saved.get(ObjectId::new(12, 0));
     let producers = producers.as_dict().expect("the producer's font");
     let original = document.get(ObjectId::new(12, 0));
@@ -1304,15 +1356,8 @@ fn embedded_beside_the_producers(document: &Document, saved: &Document) -> pdf_s
     let program = saved
         .decoded_stream_data(&file)
         .expect("the program decodes");
-    let shipped =
-        pdf_font::standard::shipped_face(document, producers, "Helv").expect("the shipped face");
-    assert_eq!(
-        &program[..],
-        shipped.program,
-        "the face is embedded unmodified"
-    );
     read_back_as_drawn(document, producers, saved, &font);
-    font
+    (font, program.to_vec())
 }
 
 /// Whether the font `saved` holds as `font` draws, with no substitute, the glyphs and advances the

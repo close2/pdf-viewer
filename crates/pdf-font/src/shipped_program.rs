@@ -9,14 +9,17 @@
 //! file never wrote. Two writers owe it: the PDF/A conversion (`doc/questions/A47`, ADR 2146), and
 //! a save that fills a field of a document claiming PDF/UA, whose `/DA` font from `/DR` is drawn
 //! by the value it writes (ISO 14289-1 section 7.21.4.1, `doc/questions/A2096`). Both embed **the
-//! face the viewer already draws, unmodified**, and state **the advances it is already laid out
-//! at** as `/Widths`, so a reader draws the same outlines at the same positions.
+//! face the viewer already draws** and state **the advances it is already laid out at** as
+//! `/Widths`, so a reader draws the same outlines at the same positions.
 //!
 //! The save's construction, [`for_an_unembedded_font`], takes the same face to two more shapes
 //! the viewer draws from it: a simple font outside the fourteen that the file states with no
 //! descriptor, and one whose descriptor names no program, which keeps its own descriptor and
-//! widths (ADR 5149). Where the file's widths are not the face's, the face is not embedded:
-//! that would need the program or the layout changed, which `doc/questions/Q2116` asks.
+//! widths (ADR 5149). Where the file's widths are not the face's — the viewer draws the face fitted
+//! to them, or at its own shapes at the file's advances — the program embedded is a copy of the
+//! face with the window's fitting written into its outlines and its advances restated to the
+//! widths the text is laid out at, renamed as this program's own font
+//! ([`crate::fitted::face`], `doc/questions/A2116`, ADR 5341).
 //!
 //! This is `pdf-font`'s because every input is: the face, the code table it is reached by, the
 //! advances and the glyph names are what this crate reads a font dictionary into, and the writers
@@ -31,6 +34,7 @@
 //! `/FontFile2` — whose encoding [`truetype_encoding`] restates where it is not of the kind ISO
 //! 19005-2 section 6.2.11.6 and ISO 14289-1 section 7.21.6 admit for a non-symbolic TrueType font.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use pdf_syntax::object::{Dictionary, Name, Object, ObjectId};
@@ -56,9 +60,12 @@ use crate::{Code, LoadedFont};
 /// written over them and `/FontDescriptor` naming the descriptor.
 #[derive(Debug, Clone)]
 pub struct ShippedProgram {
-    /// The face's bytes, compiled into this binary and embedded unmodified.
-    pub program: &'static [u8],
-    /// The face, described for a person; one document shares one program stream per face.
+    /// The program's bytes: the face compiled into this binary, borrowed where it is embedded
+    /// unmodified, or owned where it is a copy fitted to this font's widths and renamed
+    /// ([`crate::fitted::face`]), which is this font's alone.
+    pub program: Cow<'static, [u8]>,
+    /// The face, described for a person; one document shares one program stream per face it
+    /// embeds unmodified.
     pub face: &'static str,
     /// Table 124's key the program goes under: `FontFile2` or `FontFile3`.
     pub key: &'static str,
@@ -94,9 +101,13 @@ pub enum NotEmbedded {
     #[error("a shown code reaches no glyph of the shipped face")]
     ShownCodeNotDrawn,
     /// The width a shown code is laid out by is not the face's advance for it, or the viewer
-    /// fits the face to the file's widths: embedding the face unmodified would make the
-    /// dictionary and the program disagree (`doc/questions/Q2116`).
-    #[error("the shipped face's advance for a shown code is not the width it is laid out by")]
+    /// fits the face to the file's widths, and no copy of the face fitted to them can be written:
+    /// a face whose outlines [`crate::fitted::outlines`] does not rewrite (the bare Compact Font
+    /// Format faces), two shown codes reaching one glyph at two widths, or a program the fitting,
+    /// the restatement or the rename refuses (ADR 5341).
+    #[error(
+        "the shipped face's advance for a shown code is not the width it is laid out by, and no copy fitted to the widths can be written"
+    )]
     WidthsNotTheFaces,
     /// The face's program could not be measured for the descriptor, or is of a format no row of
     /// Table 124 opens under the dictionary this would write.
@@ -123,13 +134,21 @@ pub enum NotEmbedded {
 ///   ADR 2147 does.
 ///
 /// In every shape the face is the one the viewer draws the font from, refused where the viewer
-/// draws another ([`LoadedFont::substitute_program`]) or fits the face to the file's widths
-/// ([`LoadedFont::stretch`]); every shown code must reach a glyph of it, whose advance agrees with
-/// the width the code is laid out at — ISO 14289-1 section 7.21.5 and ISO 19005-2 section
-/// 6.2.11.5 want the dictionary and the program consistent, and the face's licence reserves its
-/// name for an unmodified program, so neither is restated. The font as it would be written is
-/// then read back by [`LoadedFont`] and held to the viewer's drawing, code by code: the same
-/// glyph of the same program at the same advance, and no substitute.
+/// draws another ([`LoadedFont::substitute_program`]); every shown code must reach a glyph of it.
+/// ISO 14289-1 section 7.21.5 requires the glyph widths of every embedded font used for
+/// rendering to be consistent between the font dictionary and the font program, within 1/1000
+/// unit (ADR 5341 quotes it).
+///
+/// Where every shown code's width is the face's own advance and the viewer draws the face at no
+/// horizontal scale, the face goes in unmodified. Otherwise — the viewer fits the face to the
+/// file's widths ([`LoadedFont::stretch`]), or lays it out at advances that are not its own — the
+/// program is the face with that fitting written into its outlines and every shown glyph's
+/// advance restated to the width it is laid out at, renamed because the face's licence reserves
+/// its name for the unmodified program ([`crate::fitted::face`], `doc/questions/A2116`). The
+/// font as it would be written is then read back by [`LoadedFont`] and held to the viewer's
+/// drawing, code by code: the same glyph index at the same advance, bit for bit, no substitute
+/// and no scale, and a fitted program's outline within the rounding its writer states of the
+/// one the window drew ([`crate::fitted::draws_as_written`]).
 ///
 /// # Errors
 ///
@@ -162,23 +181,16 @@ pub fn for_an_unembedded_font(
     if source.substitute_program() != Some(face.program) {
         return Err(NotEmbedded::AnotherFaceIsDrawn);
     }
-    // A face fitted to the file's widths is drawn narrower or wider than its program; the
-    // program embedded unmodified would not be (the archive names that loss, ADR 2262).
-    if source.stretch().to_bits() != 1.0_f32.to_bits() {
-        return Err(NotEmbedded::WidthsNotTheFaces);
-    }
-    for &byte in shown {
-        let code = Code::single_byte(byte);
-        let glyph = source
-            .glyph_index(code)
-            .filter(|glyph| *glyph != crate::NOTDEF_GLYPH)
-            .ok_or(NotEmbedded::ShownCodeNotDrawn)?;
-        let own = crate::restate::advance(face.program, face.format, glyph)
-            .ok_or(NotEmbedded::ShownCodeNotDrawn)?;
-        if !consistent(source.advance(code), own) {
-            return Err(NotEmbedded::WidthsNotTheFaces);
-        }
-    }
+    // A face fitted to the file's widths is drawn narrower than its program, and a face laid out
+    // at advances not its own disagrees with the widths; either way the unmodified program would
+    // not be what the window drew (the archive names that loss, ADR 2262), and a fitted copy is.
+    let (faces_own, laid_out) = laid_out(&source, &face, shown)?;
+    let (bytes, within) = if faces_own {
+        (Cow::Borrowed(face.program), None)
+    } else {
+        let fitted = fitted_copy(&face, source.stretch(), &laid_out)?;
+        (Cow::Owned(fitted.program), Some(fitted.within))
+    };
     let symbolic = matches!(face.request.family, Family::Symbol | Family::ZapfDingbats);
     // A dictionary that is not `Type1`, given a Compact Font Format face with no encoding of its
     // own, would take the program's built-in table once embedded (§9.6.5.1) and lose the names
@@ -210,7 +222,12 @@ pub fn for_an_unembedded_font(
     let descriptor = if described {
         held_descriptor(document, dict, kind)
     } else {
-        Measured::of(&face)
+        // A fitted copy is measured as written: its box is the narrowed outlines'.
+        let measured = match &bytes {
+            Cow::Borrowed(_) => Measured::of(&face),
+            Cow::Owned(program) => Measured::of_sfnt(program, !symbolic),
+        };
+        measured
             .ok_or(NotEmbedded::NotDescribed)?
             .descriptor(&base_font, face.request, None)
     };
@@ -230,7 +247,7 @@ pub fn for_an_unembedded_font(
         state_widths(&mut entries, &|code| source.advance(code));
     }
     let program = ShippedProgram {
-        program: face.program,
+        program: bytes,
         face: face.describe(),
         key,
         stream_subtype,
@@ -239,10 +256,68 @@ pub fn for_an_unembedded_font(
         entries,
     };
     let written = loaded_as_written(document, dict, name, &program)?;
-    if !drawn_alike(&source, &written, shown) {
+    if !drawn_alike(&source, &written, shown, within) {
         return Err(NotEmbedded::DrawnDifferently);
     }
     Ok(program)
+}
+
+/// The glyph and laid-out width of every shown code, and whether the face is drawn as it is: at
+/// no horizontal scale, every width its own advance within ISO 14289-1 section 7.21.5's unit.
+///
+/// # Errors
+///
+/// [`NotEmbedded::ShownCodeNotDrawn`] where a shown code reaches no glyph of the face.
+fn laid_out(
+    source: &LoadedFont,
+    face: &ShippedFace,
+    shown: &BTreeSet<u8>,
+) -> Result<(bool, Vec<(u16, f32)>), NotEmbedded> {
+    let mut faces_own = source.stretch().to_bits() == 1.0_f32.to_bits();
+    let mut laid_out: Vec<(u16, f32)> = Vec::with_capacity(shown.len());
+    for &byte in shown {
+        let code = Code::single_byte(byte);
+        let glyph = source
+            .glyph_index(code)
+            .filter(|glyph| *glyph != crate::NOTDEF_GLYPH)
+            .ok_or(NotEmbedded::ShownCodeNotDrawn)?;
+        let own = crate::restate::advance(face.program, face.format, glyph)
+            .ok_or(NotEmbedded::ShownCodeNotDrawn)?;
+        faces_own &= consistent(source.advance(code), own);
+        laid_out.push((glyph, source.advance(code)));
+    }
+    Ok((faces_own, laid_out))
+}
+
+/// The face fitted to the widths `laid_out` states for each shown glyph, and to the window's
+/// scale, renamed as this program's own ([`crate::fitted::face`]).
+///
+/// Only a `glyf` face is fitted: [`crate::fitted::outlines`] refuses a bare Compact Font Format
+/// program, and the restatement of such a face's advances alone would leave its outlines wider
+/// than the window drew them wherever the window narrowed them. One program states one advance
+/// per glyph, so two shown codes reaching one glyph at two widths are refused.
+fn fitted_copy(
+    face: &ShippedFace,
+    stretch: f32,
+    laid_out: &[(u16, f32)],
+) -> Result<crate::fitted::Fitted, NotEmbedded> {
+    let glyf = face.format == Format::Sfnt
+        && crate::embedding::sfnt_tables(face.program)
+            .is_some_and(|tables| tables.carries(b"glyf"));
+    if !glyf {
+        return Err(NotEmbedded::WidthsNotTheFaces);
+    }
+    let mut widths: BTreeMap<u16, f32> = BTreeMap::new();
+    for &(glyph, advance) in laid_out {
+        if widths
+            .insert(glyph, advance)
+            .is_some_and(|other| other.to_bits() != advance.to_bits())
+        {
+            return Err(NotEmbedded::WidthsNotTheFaces);
+        }
+    }
+    crate::fitted::face(face.program, face.format, stretch, &widths)
+        .map_err(|_| NotEmbedded::WidthsNotTheFaces)
 }
 
 /// The file's own descriptor, as the copy the face is embedded into: its references resolved,
@@ -406,18 +481,41 @@ fn loaded_as_written(
 }
 
 /// Whether `written` draws every shown code as the viewer draws `source`: from its own program,
-/// at no horizontal scale, and code by code the same glyph — the embedded program being the very
-/// face the source is drawn from, a glyph index names the same outline in both — at the same
-/// advance, bit for bit, since each is one reading of one statement and any difference is a
-/// difference in what is drawn.
-fn drawn_alike(source: &LoadedFont, written: &LoadedFont, shown: &BTreeSet<u8>) -> bool {
+/// at no horizontal scale, and code by code the same glyph at the same advance, bit for bit, since
+/// each is one reading of one statement and any difference is a difference in what is drawn.
+///
+/// The unmodified face is the very program the source is drawn from, so a glyph index names the
+/// same outline in both. A fitted copy (`within`, the distance its writer holds a point to) is
+/// held outline by outline as well: the written glyph drawn at no scale against the window's
+/// fitted one ([`crate::fitted::draws_as_written`]), and its program's own advance consistent
+/// with the width, which is ISO 14289-1 section 7.21.5's requirement read back.
+fn drawn_alike(
+    source: &LoadedFont,
+    written: &LoadedFont,
+    shown: &BTreeSet<u8>,
+    within: Option<f32>,
+) -> bool {
     written.substitute_program().is_none()
         && written.stretch().to_bits() == 1.0_f32.to_bits()
         && shown.iter().all(|&byte| {
             let code = Code::single_byte(byte);
             written.glyph_index(code) == source.glyph_index(code)
                 && written.advance(code).to_bits() == source.advance(code).to_bits()
+                && within.is_none_or(|within| fitted_alike(source, written, code, within))
         })
+}
+
+/// Whether a fitted copy draws `code` as the window drew it and states the width as its advance.
+fn fitted_alike(source: &LoadedFont, written: &LoadedFont, code: Code, within: f32) -> bool {
+    let outlines = match (source.outline(code), written.outline(code)) {
+        (Some(before), Some(after)) => crate::fitted::draws_as_written(&before, &after, within),
+        (None, None) => true,
+        _ => false,
+    };
+    outlines
+        && written
+            .program_advance(code)
+            .is_some_and(|own| consistent(written.advance(code), own))
 }
 
 /// Whether a stated width and a program's advance, in ems, are consistent: no more than one
@@ -1073,19 +1171,22 @@ mod tests {
         );
     }
 
-    /// A described font whose widths are not the face's own, which the viewer draws fitted to
-    /// them, is refused by name: the unmodified face would disagree with the widths.
+    /// A described font whose widths are not the face's own, drawn from a face whose outlines
+    /// this program does not rewrite — Times, a bare Compact Font Format program — is refused by
+    /// name: the unmodified face would disagree with the widths, and no fitted copy is written
+    /// (ADR 5341).
     #[test]
-    fn a_font_whose_widths_are_not_the_faces_is_refused() {
+    fn a_font_whose_widths_are_not_a_fittable_faces_is_refused() {
         let shown = BTreeSet::from(*b"A");
-        let (document, dict) = font_dictionary(
-            "/BaseFont /Arial /FirstChar 65 /LastChar 65 /Widths [500] /FontDescriptor << \
-             /Type /FontDescriptor /FontName /Arial /Flags 32 /FontBBox [-665 -325 2000 1006] \
-             /ItalicAngle 0 /Ascent 905 /Descent -212 /CapHeight 716 /StemV 80 >>",
-        );
+        let (document, dict) =
+            font_dictionary("/BaseFont /Times-Roman /FirstChar 65 /LastChar 65 /Widths [500]");
         assert_eq!(
             for_an_unembedded_font(&document, &dict, "F1", &shown).err(),
             Some(NotEmbedded::WidthsNotTheFaces)
         );
     }
 }
+
+#[cfg(test)]
+#[path = "shipped_program_fitted_tests.rs"]
+mod fitted_tests;

@@ -350,6 +350,21 @@ fn lzw_literals(data: &[u8]) -> Vec<u8> {
 
 /// Converts `bytes` to `target`, answering the report and the output where one was written.
 fn convert(bytes: &[u8], target: Target, authorised: Authorisations) -> (Report, Option<Vec<u8>>) {
+    convert_at(
+        bytes,
+        target,
+        authorised,
+        pdf_transform::archive::Clock::System,
+    )
+}
+
+/// [`convert`], its recorded actions stated at `clock`'s instant.
+fn convert_at(
+    bytes: &[u8],
+    target: Target,
+    authorised: Authorisations,
+    clock: pdf_transform::archive::Clock,
+) -> (Report, Option<Vec<u8>>) {
     let sinks = MemorySinks::new();
     let report = apply(
         &Plan::Archive(ArchivePlan {
@@ -373,7 +388,7 @@ fn convert(bytes: &[u8], target: Target, authorised: Authorisations) -> (Report,
             resolutions: Vec::new(),
             tool_outputs: ToolOutputs::new(),
             external_data: std::collections::BTreeMap::new(),
-            clock: pdf_transform::archive::Clock::System,
+            clock,
         }),
         &[Source::new(bytes.to_vec())],
         &sinks,
@@ -17733,6 +17748,58 @@ fn a_shipped_face_fitted_horizontally_is_embedded_with_its_fitting() {
         &h_outline(&written(&report, output)),
         within
     ));
+}
+
+/// ADR 5341: the fitting written into a shipped face is `pdf_font::stretch`'s one construction,
+/// which the archive and the field writer share; moving it out of this crate moved no byte of
+/// what the archive writes. Each digest is SHA-256 of the output
+/// [`a_shipped_face_fitted_horizontally_is_embedded_with_its_fitting`] converts, at a stated
+/// instant, taken from the tree before the move.
+#[test]
+fn the_fitting_written_into_a_face_writes_the_bytes_it_wrote_before_it_moved() {
+    use sha2::Digest as _;
+    let pinned = [
+        (
+            "721.9",
+            false,
+            "31eab25761607349bca7e1cde360f1b4b088688b7a02df82c270e412336e6151",
+        ),
+        (
+            "721.9",
+            true,
+            "00c622e7d4c37401e3b6f4d66fad7e3b1093927c572a71739be75ed0e3b16125",
+        ),
+        (
+            "650",
+            true,
+            "63248a03bb42c9fa2462ddae55415fe1ebada8b4bd9e6f99b4e75ca2c6282912",
+        ),
+    ];
+    let digests: Vec<(&str, bool, String)> = pinned
+        .iter()
+        .map(|&(width, descriptor, _)| {
+            let source = a_helvetica_fitted_to(width, descriptor);
+            let (report, output) = convert_at(
+                &source,
+                Target::Two(Level::B),
+                Authorisations::default(),
+                a_stated_instant(),
+            );
+            let output = written(&report, output);
+            let hex = sha2::Sha256::digest(&output)
+                .iter()
+                .fold(String::new(), |mut hex, byte| {
+                    let _ = write!(hex, "{byte:02x}");
+                    hex
+                });
+            (width, descriptor, hex)
+        })
+        .collect();
+    let expected: Vec<(&str, bool, String)> = pinned
+        .iter()
+        .map(|&(width, descriptor, digest)| (width, descriptor, digest.to_owned()))
+        .collect();
+    assert_eq!(digests, expected);
 }
 
 /// `doc/questions/A566`: where the profile authorises `substitute-stretch`, the shipped face goes

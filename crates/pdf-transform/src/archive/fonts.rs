@@ -2955,13 +2955,11 @@ pub(super) fn program_stream(
 
 /// Owner A550: a metric-modified Liberation face cannot retain its reserved identity.
 fn renamed_modified(program: &[u8], format: Format) -> Result<Vec<u8>, Because> {
-    if format != Format::Sfnt {
-        return Ok(program.to_vec());
-    }
-    pdf_font::modified_name::liberation(program).ok_or(Because::NotBuiltYet(
-        "a modified font's name table cannot be read or rewritten safely to remove Liberation's reserved font name, so the program is not written",
-    ))
+    pdf_font::fitted::renamed(program, format).map_err(|_| Because::NotBuiltYet(NOT_RENAMED))
 }
+
+/// Why a modified program is not written: its face's reserved name could not be taken out.
+const NOT_RENAMED: &str = "a modified font's name table cannot be read or rewritten safely to remove Liberation's reserved font name, so the program is not written";
 
 /// A composite font's one descendant `CIDFont`, which §9.7.6.2 makes the array's only entry.
 fn descendant(document: &Document, dict: &Dictionary) -> Option<Dictionary> {

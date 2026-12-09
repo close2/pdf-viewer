@@ -9,7 +9,9 @@
 //! 7.21.4.1 wants every font used for rendering embedded. So the appearance's own resources name a
 //! **new font object beside the producer's**: the producer's dictionary, with the descriptor,
 //! widths and encoding [`pdf_font::shipped_program::for_an_unembedded_font`] states, and the face
-//! it draws embedded unmodified (ADRs 5118, 5149). The producer's font object is not touched, so every other appearance that names it
+//! it draws embedded — unmodified where the producer's widths are the face's (ADRs 5118, 5149),
+//! and otherwise a copy fitted to them and renamed as this program's own (`doc/questions/A2116`,
+//! ADR 5341). The producer's font object is not touched, so every other appearance that names it
 //! is as it was, and the producer's bytes stay in the file under §7.5.6's update.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,7 +28,8 @@ pub(super) struct ShippedFaces {
     /// The font object written for a producer's font, by the producer's object, or for a font
     /// held directly in a resource dictionary by its dictionary as `Debug` prints it.
     fonts: BTreeMap<Source, ObjectId>,
-    /// The program stream written for each face, by the face's description.
+    /// The program stream written for each face embedded unmodified, by the face's description;
+    /// a fitted copy is its one font's own and is written with it.
     programs: BTreeMap<&'static str, ObjectId>,
 }
 
@@ -86,9 +89,9 @@ impl Update {
     /// `stream` with each unembedded simple font it shows text in replaced, in its own
     /// resources, by a font object embedding the face the viewer drew it from.
     ///
-    /// A font [`pdf_font::shipped_program::for_an_unembedded_font`] refuses — one whose widths
-    /// are not the face's, or one the viewer drew from another face — is left as the producer
-    /// named it, and the caller's check then names the claim's loss (ADR 4989).
+    /// A font [`pdf_font::shipped_program::for_an_unembedded_font`] refuses — one the viewer drew
+    /// from another face, or one whose widths are not those of a face it can fit — is left as the
+    /// producer named it, and the caller's check then names the claim's loss (ADR 4989).
     pub(super) fn embed_shipped_faces(&mut self, document: &Document, stream: Object) -> Object {
         let Object::Stream(written) = &stream else {
             return stream;
@@ -162,13 +165,19 @@ impl Update {
         producers: &Dictionary,
         program: pdf_font::shipped_program::ShippedProgram,
     ) -> ObjectId {
-        let program_at = if let Some(id) = self.shipped.programs.get(program.face) {
+        let shared = matches!(program.program, std::borrow::Cow::Borrowed(_));
+        let program_at = if let Some(id) = shared
+            .then(|| self.shipped.programs.get(program.face))
+            .flatten()
+        {
             *id
         } else {
             let id = self.allocate();
             let stream = program_stream(&program);
             self.put(id, stream);
-            self.shipped.programs.insert(program.face, id);
+            if shared {
+                self.shipped.programs.insert(program.face, id);
+            }
             id
         };
         let descriptor_at = self.allocate();
@@ -209,7 +218,7 @@ fn program_stream(program: &pdf_font::shipped_program::ShippedProgram) -> Object
             Object::Integer(i64::try_from(program.program.len()).unwrap_or(i64::MAX)),
         );
     }
-    let data: Vec<u8> = match pdf_syntax::serialize::flate_encode(program.program, 9) {
+    let data: Vec<u8> = match pdf_syntax::serialize::flate_encode(&program.program, 9) {
         Some(encoded) => {
             dict.insert(
                 Name::new(&b"Filter"[..]),
