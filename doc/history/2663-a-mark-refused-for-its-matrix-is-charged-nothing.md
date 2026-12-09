@@ -28,8 +28,10 @@ and 29 reverse dependents 8851 of 8916, the 65 others `pdf-media-worker` and `pd
 built beside them (trap 10); built, the 65 pass 65 of 65; audit difference 0 against 0. After the
 last edits render-cpu `--lib` 100 of 100, `composited_demand` 3 of 3 (`zip-19` demand 19.67 M, spent
 20.41 M; `zip-37` demand 22.14 G); rustdoc 0; conformance 0 after this record; `fuzz` not owed (no
-public type changed). Not run: `launch_path` and `turn_path` (load 66-196 of 32 for the round's
-last hour; their release binaries built, then stopped at the wall budget; handed over).
+public type changed). The walks, with 2657's, on the branch rebased onto main `5a6a697ba` (round
+2667): `turn_path` 36 of 36 judged, 0 outside; `launch_path` 83 banded, 0 not judged, 0 outside
+(bring-up 55.3 ms). Four turn rows and one launch row first read outside at load 22-37 were load:
+an alternated A/B against main put the two arms together (record 2667).
 
 **Ledger**: §8.3.4 `implemented` before and after (`encode.rs` and the test added); §C.1 is
 informative. **Left**, in order: record 2657's left 2 (a surface's first row and column cut as the
