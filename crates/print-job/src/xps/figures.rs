@@ -98,7 +98,7 @@ pub(crate) fn mitred_outline(
         a, b, c, d, e, f,
     ));
     if !stroke.dash_array.is_empty() {
-        return dashed_outline(path, stroke, &mitred, scale).map(|outline| from_skia(&outline));
+        return dashed_outline(path, stroke, &mitred, scale);
     }
     let source = to_skia(path)?;
     if let Some(pieces) = render_cpu::folding_stroke_outline(&source, &mitred, scale) {
@@ -117,13 +117,16 @@ pub(crate) fn mitred_outline(
 }
 
 /// A dashed stroke's outline as the oracle builds it: the pattern cut by its dasher at `scale`,
-/// then stroked under `mitred`, or the folding pieces where a dash's curve may fold (ADR 4966).
+/// then the folding pieces where a dash's curve may fold (ADR 4966), and otherwise the dashes'
+/// bevelled outline with the wedges of every mitre the limit keeps at the dashes' own joins, in one
+/// path — §8.4.3.6 treats "corners within dashes" with the join style, and the oracle's
+/// `draw_long_mitres` walks the same dashes.
 fn dashed_outline(
     path: &Path,
     stroke: &pdf_render::Stroke,
     mitred: &tiny_skia::Stroke,
     scale: f32,
-) -> Option<tiny_skia::Path> {
+) -> Option<Path> {
     if stroke.dash_array.contains(&0.0)
         || pdf_render::dashing(path, stroke, stroke.width, None) != pdf_render::Dashing::AsStated
     {
@@ -137,8 +140,31 @@ fn dashed_outline(
     let source = to_skia(opened.as_ref().unwrap_or(path))?;
     let pattern = tiny_skia::StrokeDash::new(stroke.dash_array.clone(), stroke.dash_phase)?;
     let dashed = source.dash(&pattern, scale)?;
-    render_cpu::folding_stroke_outline(&dashed, mitred, scale)
-        .or_else(|| dashed.stroke(mitred, scale))
+    if let Some(pieces) = render_cpu::folding_stroke_outline(&dashed, mitred, scale) {
+        return Some(from_skia(&pieces));
+    }
+    let spent = pdf_render::Stroke {
+        dash_array: Vec::new(),
+        dash_phase: 0.0,
+        ..stroke.clone()
+    };
+    let walked = from_skia(&dashed);
+    // Every kept mitre as its wedge, as for an undashed stroke above: a dash's mitre past the
+    // stroker's ratio of 90.51 would otherwise be bevelled whatever the limit says.
+    let Some(wedges) = pdf_render::mitre_wedges(&walked, &spent, stroke.width / 2.0, 1.0) else {
+        return dashed
+            .stroke(mitred, scale)
+            .map(|outline| from_skia(&outline));
+    };
+    let bevelled = tiny_skia::Stroke {
+        line_join: tiny_skia::LineJoin::Bevel,
+        ..mitred.clone()
+    };
+    let mut out = from_skia(&dashed.stroke(&bevelled, scale)?);
+    for command in wedges.commands() {
+        out.push(*command);
+    }
+    Some(out)
 }
 
 /// `path` as the oracle's library holds it.

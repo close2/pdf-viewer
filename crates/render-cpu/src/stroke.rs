@@ -830,8 +830,9 @@ const BEVELLED_BY_THE_STROKER: f32 = 90.51;
 /// Returns `false` — leaving the caller's ordinary stroke to run — for every path that has no such
 /// join, which is every path in the corpus bar the ones `long_mitre_census` counts. The condition
 /// costs one comparison for an ordinary stroke: a join sharper than the ratio above is only drawn
-/// where the file's own limit admits it, so a stroke whose `M` is under that ratio cannot have one
-/// and `pdf_render::mitre_wedges` says so without walking the path.
+/// where the file's own limit admits it, so a stroke whose `M` is under that ratio cannot have one,
+/// and the comparison says so before any path is dashed or walked. Under a dash pattern the joins
+/// walked are the dashes' (§8.4.3.6), cut by the dasher [`draw_stroked_outline`] uses.
 ///
 /// # Why the two shapes are drawn as one path
 ///
@@ -859,26 +860,50 @@ fn draw_long_mitres(
 ) -> bool {
     let at = placed.at;
     // Asked first, and it answers a stroke whose stated limit cannot admit such a join without
-    // walking the path — which is every stroke in the corpus bar eight. The width is the stroke's
-    // in the path's own space, which is where §8.4.3.2 states it and where the stroker offsets;
-    // `convert::stroke` puts the same number in `style.width`.
-    let Some(wedges) = pdf_render::mitre_wedges(
-        geometry.0,
-        stroke,
-        style.width / 2.0,
-        BEVELLED_BY_THE_STROKER,
-    ) else {
+    // walking or dashing the path — which is every stroke in the corpus bar eight: a join sharper
+    // than the stroker's own boundary is only drawn where the file's limit admits it.
+    if stroke.join != pdf_render::LineJoin::Miter || stroke.miter_limit <= BEVELLED_BY_THE_STROKER {
         return false;
-    };
+    }
     // The same boundary [`draw_stroked_outline`] takes: under one level of the raster the mark is
     // §10.7.4's substitution and has no joins to draw, and above it the stroker builds the same
     // joins for a sub-pixel stroke as for any other (ADR 1102).
     if pdf_render::unmeasurable_width(at).is_some_and(|floor| style.width <= floor) {
         return false;
     }
+    // §8.4.3.6: "corners within dashes shall be treated with the current line join style", and a
+    // corner no dash contains is not painted. So under a pattern the joins are the dashes' own: the
+    // pattern is cut first, by the dasher and at the resolution [`draw_stroked_outline`] cuts it
+    // with, and the walk is over the dashes with the pattern spent. A path whose dashes were
+    // already dispensed (`marks.dashed`) arrives here with `style.dash` withdrawn and is walked as
+    // it is.
+    let scale = tiny_skia::PathStroker::compute_resolution_scale(&convert::transform(at));
+    let cut;
+    let (walked, source) = match style.dash.as_ref() {
+        None => (std::borrow::Cow::Borrowed(geometry.0), geometry.1),
+        Some(dash) => {
+            let Some(dashes) = geometry.1.dash(dash, scale) else {
+                return false;
+            };
+            cut = dashes;
+            (std::borrow::Cow::Owned(convert::from_skia_path(&cut)), &cut)
+        }
+    };
+    let spent = Stroke {
+        dash_array: Vec::new(),
+        dash_phase: 0.0,
+        ..stroke.clone()
+    };
+    // The width is the stroke's in the path's own space, which is where §8.4.3.2 states it and
+    // where the stroker offsets; `convert::stroke` puts the same number in `style.width`.
+    let Some(wedges) =
+        pdf_render::mitre_wedges(&walked, &spent, style.width / 2.0, BEVELLED_BY_THE_STROKER)
+    else {
+        return false;
+    };
     // A curve bending more tightly than the half-width is [`draw_stroked_outline`]'s, whose
     // pieces state §8.4.3.5's mitre themselves and have no stroker's bevel to make good.
-    if curves_may_fold(geometry.1, style.width / 2.0) {
+    if curves_may_fold(source, style.width / 2.0) {
         return false;
     }
     let Some(wedges) = convert::path(&wedges) else {
@@ -886,8 +911,8 @@ fn draw_long_mitres(
     };
     let mut bevelled = style.clone();
     bevelled.line_join = tiny_skia::LineJoin::Bevel;
-    let scale = tiny_skia::PathStroker::compute_resolution_scale(&convert::transform(at));
-    let Some(outline) = geometry.1.stroke(&bevelled, scale) else {
+    bevelled.dash = None;
+    let Some(outline) = source.stroke(&bevelled, scale) else {
         return false;
     };
     let mut builder = tiny_skia::PathBuilder::new();

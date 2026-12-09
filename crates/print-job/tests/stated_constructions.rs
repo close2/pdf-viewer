@@ -335,6 +335,40 @@ fn dashed_mixed_mitres_are_the_dashes_outline_filled() {
     assert!(ink(&drawn, cell(&list, at(79.2, 90.0))) < 0.05);
 }
 
+/// ISO 32000-2 §8.4.3.6, "corners within dashes shall be treated with the current line join
+/// style", at a mitre sharper than the oracle's stroker draws. Width 1 under `200 M` along
+/// `195 50.05 m 110 50.5 l 195 50.95 l 110 51.25 l` and `[100 10] 0 d`: the join at (110, 50.5),
+/// 85 units along and inside the first dash, turns through φ = 2·atan(0.45/85) = 0.6067°, a ratio
+/// of 1/sin(φ/2) = 188.9 that the limit keeps, so its tip lies 94.4 units to the left; the join at
+/// (195, 50.95), 170 units along and inside the second dash, has a ratio of 226.7 and is bevelled,
+/// which makes the stroke's mitres mixed. Ten units short of the vertex the spike is
+/// `84.4 × tan(φ/2)` either side of y = 50.5, 0.89 units wide, which holds the job pixel there.
+/// `tiny-skia`'s stroker bevels every ratio past 90.51, which left that pixel paper.
+#[test]
+fn a_kept_mitre_inside_a_dash_is_drawn_past_the_stroker_s_own_ratio() {
+    let mut list = page();
+    let mut command = stroke(
+        path(&[
+            PathCommand::MoveTo(at(195.0, 50.05)),
+            PathCommand::LineTo(at(110.0, 50.5)),
+            PathCommand::LineTo(at(195.0, 50.95)),
+            PathCommand::LineTo(at(110.0, 51.25)),
+        ]),
+        Transform::IDENTITY,
+        1.0,
+        solid(0.0, 0.0, 0.0, 1.0),
+    );
+    if let Command::Stroke { stroke, .. } = &mut command {
+        stroke.miter_limit = 200.0;
+        stroke.dash_array = vec![100.0, 10.0];
+    }
+    list.push(command);
+    let (_, markup, drawn) = written_and_drawn(&list);
+    one_filled_outline(&markup);
+    let held = ink(&drawn, cell(&list, at(100.0, 50.5)));
+    assert!(held > 0.9, "{held}");
+}
+
 /// ADR 4966: a curve between the two joins. From (80, 20) the Bézier through the controls (80,
 /// 40) and (85, 60) to (80, 80) leaves vertically, so the right angle at (80, 20) keeps its mitre
 /// as before; it arrives along (−5, 20), and the line on to (90, 20) leaves along (10, −60), so the

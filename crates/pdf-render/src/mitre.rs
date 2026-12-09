@@ -78,9 +78,9 @@
 //! - **A join style that is not §8.4.3.4's mitre.** Nothing is owed for a round or bevel join.
 //! - **A line width of zero.** §8.4.3.5: "When the line width is zero, the miter length is zero."
 //! - **A dash pattern.** A dash decides where a stroke has ends and where it still has joins, and
-//!   this walks the *undashed* path, so a wedge could be added at a vertex the dash has cut away.
-//!   The caller dashes after asking, so the honest answer here is to decline; `long_mitre_census`
-//!   is what says how many documents that costs, and the answer at the time of writing is none.
+//!   this walks the path it is given, so a wedge could be added at a vertex the dash has cut away.
+//!   A caller with a pattern cuts it first and asks of the dashes with the pattern spent, because
+//!   §8.4.3.6 treats "corners within dashes" with the join style (ADR 5325).
 //! - **A join that doubles back exactly.** `sin(φ/2)` is zero, the ratio is unbounded, and every
 //!   finite limit is therefore exceeded — the clause's own answer is a bevel.
 //! - **A vertex whose two segments are collinear and continue in the same direction.** §8.4.3.4:

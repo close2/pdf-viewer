@@ -741,14 +741,20 @@ The population is the number nobody had: `pdf-model/examples/long_mitre_census` 
 first pages across every corpus on this disk, both of them the witness, and none of them dashed or
 under a device pixel — the two cases the construction declines.
 
-### What is left of it: two declines with no witness
+### What is left of it: one decline with no witness
 
-- **A dashed stroke.** A dash decides where a stroke still has a join and the walk is over the
-  undashed path, so `pdf-render` declines rather than putting a wedge at a vertex the dasher removed.
+- ~~**A dashed stroke.** A dash decides where a stroke still has a join and the walk is over the
+  undashed path, so `pdf-render` declines rather than putting a wedge at a vertex the dasher removed.~~
+  **Paid (ADR 5325)**: §8.4.3.6 says "corners within dashes shall be treated with the current line
+  join style", so the walk is over the dashes. `render-cpu`'s `draw_long_mitres` cuts the pattern
+  with the dasher `draw_stroked_outline` strokes with and asks `pdf_render::mitre_wedges` of the
+  dashes with the pattern spent, and `print-job`'s dashed mixed-mitre outline does the same.
+  `render-raster/tests/mitre_limit.rs` draws the witness's join under two patterns that keep it
+  (the processor read 0.16 of the wedge's 4166.97 pixels before) and one whose gap removes it.
 - **A stroke at or under one device pixel.** There the library draws a hairline, which has no joins
   at all, and items 1, 3 and the cap above own that geometry.
 
-Neither is reported, and ADR 0398 §3 argues why: the condition would be a prediction about a
+It is not reported, and ADR 0398 §3 argues why: the condition would be a prediction about a
 library's stroker made in the layer above it, and a report with no members costs gated pages (trap
 11). What watches them is `render-raster/tests/corpus.rs` — the two backends agree about a long mitre
 now, so a page where a decline mattered becomes a differing page rather than a silence.

@@ -89,6 +89,15 @@ const LIMIT: f32 = 333.0;
 /// descend from the vertex, which is what makes "ink above the vertex" the wedge's own area with
 /// nothing of the stroke's body in it.
 fn witness(limit: f32, alpha: f32) -> DisplayList {
+    dashed_witness(limit, alpha, &[], 0.0)
+}
+
+/// [`witness`] under a dash pattern of §8.4.3.6, which decides whether the join is still a join.
+///
+/// Measured along the path the vertex sits 85.36 units in — `25√2` along the first segment and 50
+/// along the second — so a pattern that has a dash over that length keeps the join and its mitre,
+/// and one with a gap there leaves two dash ends and no join at all.
+fn dashed_witness(limit: f32, alpha: f32, dash_array: &[f32], dash_phase: f32) -> DisplayList {
     let mut path = Path::new();
     path.push(PathCommand::MoveTo(Point::new(75.0, VERTEX.y - 75.0)));
     path.push(PathCommand::LineTo(Point::new(100.0, VERTEX.y - 50.0)));
@@ -104,6 +113,8 @@ fn witness(limit: f32, alpha: f32) -> DisplayList {
             cap: LineCap::Round,
             join: LineJoin::Miter,
             miter_limit: limit,
+            dash_array: dash_array.to_vec(),
+            dash_phase,
             ..Stroke::default()
         },
         paint: Paint::Solid(Color {
@@ -286,6 +297,75 @@ fn every_backend_bevels_a_ratio_over_the_limit() {
         assert!(
             ink < 1.0,
             "{name} draws {ink:.4} device pixels above a join §8.4.3.5 converts to a bevel"
+        );
+    }
+}
+
+/// The patterns that keep the join: a dash from 70 to 120 runs over the vertex at 85.36 under
+/// both, and the second states a zero-length dash besides, whose round cap §8.5.3.2 draws as a dot
+/// — which is a separate route through the processor's dasher. Neither dot nor dash end reaches
+/// above the vertex, so the ink there is still the wedge's own.
+const PATTERNS_OVER_THE_JOIN: [&[f32]; 2] = [&[60.0, 10.0], &[50.0, 10.0, 0.0, 10.0]];
+
+/// A dash that runs over a join keeps it, and §8.4.3.5 draws its mitre as it does on a solid line.
+///
+/// ISO 32000-2 §8.4.3.6:
+///
+/// > The ends of each dash shall be treated with the current line cap style, and corners within
+/// > dashes shall be treated with the current line join style.
+///
+/// So a corner a dash spans is §8.4.3.5's mitre exactly as on a solid line, and its 166.676 ratio
+/// is inside `333 M`. A construction that declines the mitre under any pattern leaves `tiny-skia`'s
+/// stroker to bevel it, as it bevels every ratio past 90.51.
+#[test]
+fn every_backend_draws_the_mitre_inside_a_dash() {
+    let (phi, _, reach) = closed_form();
+    let area = reach * reach * (phi / 2.0).tan();
+    for pattern in PATTERNS_OVER_THE_JOIN {
+        for scale in [1.0_f32, 2.5] {
+            let list = dashed_witness(LIMIT, 1.0, pattern, 0.0);
+            let target = TargetSpec::for_page(&list, scale, 1 << 30).expect("a valid target");
+            for (name, draw) in &mut backends() {
+                let raster = draw(&list, target);
+                let ink = ink_above(&raster, VERTEX.y, scale);
+                let reached = reaches(&raster, scale) - f64::from(VERTEX.y);
+                println!(
+                    "  {pattern:?} scale {scale} {name:>9}: ink {ink:9.2} of {area:9.2} ({:+.2}%), \
+                     reaches {reached:8.2} of {reach:.2}",
+                    (ink / area - 1.0) * 100.0
+                );
+                assert!(
+                    (ink / area - 1.0).abs() < TOLERANCE,
+                    "{name} under {pattern:?} at scale {scale}: {ink:.2} of the wedge's own \
+                     {area:.2} device pixels"
+                );
+                assert!(
+                    reached > reach - TIP_SHORTFALL,
+                    "{name} under {pattern:?} at scale {scale}: the mitre reaches {reached:.2} \
+                     where §8.4.3.5 puts its tip at {reach:.2}"
+                );
+            }
+        }
+    }
+}
+
+/// A gap over the vertex leaves two dash ends and no join, so nothing is drawn above it.
+///
+/// The discrimination the test above needs, from the same clause's NOTE — "\[i]f a corner is not
+/// contained within any dashed segment the corner is not painted" — since a construction that
+/// walked the undashed path would put the same mitre here, at a vertex the pattern removed.
+#[test]
+fn no_backend_draws_a_mitre_where_a_gap_removes_the_join() {
+    // The dash from 0 to 80 ends 5.36 units short of the vertex and the next begins 4.64 past it.
+    let list = dashed_witness(LIMIT, 1.0, &[80.0, 10.0], 0.0);
+    let target = TargetSpec::for_page(&list, 1.0, 1 << 30).expect("a valid target");
+    for (name, draw) in &mut backends() {
+        let raster = draw(&list, target);
+        let ink = ink_above(&raster, VERTEX.y + 1.0, 1.0);
+        println!("  {name:>9}: {ink:.4} device pixels above a vertex the pattern cut away");
+        assert!(
+            ink < 1.0,
+            "{name} draws {ink:.4} device pixels above a vertex §8.4.3.6's gap removed"
         );
     }
 }
