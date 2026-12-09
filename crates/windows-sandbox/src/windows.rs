@@ -123,6 +123,10 @@ use windows::core::{PCWSTR, PWSTR, s, w};
 
 use crate::CallError as Error;
 
+mod section;
+
+pub use section::{SharedSection, SharedView};
+
 /// `DisallowWin32kSystemCalls`, the policy's first bit.
 const DISALLOW_WIN32K: u32 = 1;
 
@@ -403,26 +407,47 @@ unsafe fn created(
     started
 }
 
+/// Profiles are found and made one at a time in this process (ADR 5391).
+static MAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The container's SID: found where its profile exists, else its profile made with no capability.
 ///
 /// Found first (ADR 5198): `CreateAppContainerProfile` asked of a profile that exists answers
 /// `ERROR_ALREADY_EXISTS` only after about 16 ms on a two-core Windows 11 notebook, every job,
 /// while the SID is a hash of the name and the profile's folder is one lookup.
+///
+/// **Found and made one at a time, and found again after a failure** (ADR 5391). Two calls making
+/// the same profile at once do not both answer success or `ERROR_ALREADY_EXISTS`, and a profile
+/// found while another call is still making it is not yet one a process can be created in: on CI's
+/// fresh runner, where no profile exists, probes started in parallel were refused by
+/// `CreateAppContainerProfile` with `E_UNEXPECTED` and by `CreateProcessAsUserW` with "The system
+/// cannot find the file specified". Within this process the lock makes both races impossible, and a
+/// later caller finds what the first made; a profile another process is making at the same moment is
+/// found once this make fails, and only a profile that still does not exist then is a failure.
 unsafe fn container_sid(container: &[u16]) -> Result<PSID, Error> {
     let name = PCWSTR(container.as_ptr());
-    let derived = DeriveAppContainerSidFromAppContainerName(name)
-        .map_err(failed("DeriveAppContainerSidFromAppContainerName"))?;
-    if profile_exists(derived) {
-        return Ok(derived);
+    let found = || -> Result<Option<PSID>, Error> {
+        let derived = DeriveAppContainerSidFromAppContainerName(name)
+            .map_err(failed("DeriveAppContainerSidFromAppContainerName"))?;
+        if profile_exists(derived) {
+            return Ok(Some(derived));
+        }
+        FreeSid(derived);
+        Ok(None)
+    };
+    let _making = MAKING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(sid) = found()? {
+        return Ok(sid);
     }
-    FreeSid(derived);
     match CreateAppContainerProfile(name, name, name, None) {
         Ok(sid) => Ok(sid),
         Err(error) if error.code().0.cast_unsigned() == ALREADY_EXISTS => {
             DeriveAppContainerSidFromAppContainerName(name)
                 .map_err(failed("DeriveAppContainerSidFromAppContainerName"))
         }
-        Err(error) => Err(failed("CreateAppContainerProfile")(error)),
+        Err(error) => found()?.ok_or_else(|| failed("CreateAppContainerProfile")(error)),
     }
 }
 

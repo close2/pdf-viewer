@@ -1,9 +1,9 @@
 //! The window's conversion in the worker: run in a child, stopped by a kill, one at a time, and run
 //! in this process only on a yes (ADRs 4441 to 4443).
 //!
-//! Unix's alone: every conversion here is `quorra-transform-worker`'s, which has no Windows half
-//! yet (`doc/todo/35`), and the stand-in workers are shell scripts.
-#![cfg(unix)]
+//! The conversions in the real worker run on every platform, Windows' under the interpreter's
+//! layers (ADR 5389); the tests whose stand-in workers are shell scripts, or that read a process's
+//! state under `/proc`, are Unix's.
 
 use std::time::Instant;
 
@@ -36,6 +36,7 @@ fn until_done(converter: &mut Converter) -> Vec<Arrived> {
     panic!("the conversion did not end in 300 s: {all:#?}");
 }
 
+#[cfg(unix)]
 /// A program that never greets: started as the worker, it is a conversion that is still running
 /// whenever the test looks, which is what a stop is tested against.
 fn a_worker_that_never_answers(test: &str) -> PathBuf {
@@ -47,6 +48,7 @@ fn a_worker_that_never_answers(test: &str) -> PathBuf {
     program
 }
 
+#[cfg(unix)]
 /// The worker's process, once it has been spawned.
 fn spawned(converter: &Converter) -> u32 {
     let began = Instant::now();
@@ -59,6 +61,7 @@ fn spawned(converter: &Converter) -> u32 {
     panic!("no worker was spawned in 30 s");
 }
 
+#[cfg(unix)]
 /// Whether `process` is still running: gone, or a zombie nobody has reaped yet, is not.
 fn still_running(process: u32) -> bool {
     std::fs::read_to_string(format!("/proc/{process}/stat")).is_ok_and(|stat| {
@@ -113,6 +116,7 @@ fn a_conversion_runs_in_the_worker_and_its_file_comes_back() {
 
 /// A stop kills the worker, says so, and nothing is written.
 #[test]
+#[cfg(unix)]
 fn a_stop_ends_the_worker_and_writes_nothing() {
     let mut converter = Converter::with_worker(a_worker_that_never_answers("stop"));
     converter
@@ -150,6 +154,7 @@ fn a_stop_ends_the_worker_and_writes_nothing() {
 /// A second conversion while one runs is refused, and the sentence names the one running and the
 /// key that stops it.
 #[test]
+#[cfg(unix)]
 fn a_second_conversion_while_one_runs_is_refused_and_said() {
     let mut converter = Converter::with_worker(a_worker_that_never_answers("second"));
     let start = |converter: &mut Converter| {
@@ -275,6 +280,7 @@ fn a_pass_reaches_the_window_only_at_its_commit() {
     );
 }
 
+#[cfg(unix)]
 /// The worker as the command line finds it, behind a script that leaves a mark before it becomes
 /// the worker: the mark is the proof that the conversion started the program, and the `exec`
 /// keeps the transport's descriptors, so what runs after it is the worker itself.
@@ -301,6 +307,7 @@ fn a_worker_that_leaves_a_mark(test: &str) -> (PathBuf, PathBuf) {
 /// ADR 4553: the C library's session call converts in the worker too, waited for on the calling
 /// thread, and hands back the file, the report's lines and the JSON with its `profile` field.
 #[test]
+#[cfg(unix)]
 fn a_waited_conversion_runs_in_the_worker_and_hands_back_the_file_lines_and_json() {
     let (program, mark) = a_worker_that_leaves_a_mark("waited");
     let worker = Converter::with_worker(program);

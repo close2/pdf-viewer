@@ -29,5 +29,10 @@ rustix = { workspace = true, features = ["net", "fs"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 inherited-descriptors.workspace = true
 
+# A stream's ring on Windows (ADR 5390): the section and its two views are `windows-sandbox`'s, the
+# crate that holds this tree's Windows calls, so that this crate keeps `forbid(unsafe_code)`.
+[target.'cfg(windows)'.dependencies]
+windows-sandbox.workspace = true
+
 [lints]
 workspace = true

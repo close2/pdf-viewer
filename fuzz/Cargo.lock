@@ -445,6 +445,7 @@ dependencies = [
  "pdf-sandbox",
  "rustix",
  "thiserror",
+ "windows-sandbox",
 ]
 
 [[package]]

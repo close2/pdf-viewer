@@ -200,8 +200,10 @@ impl Source for Link {
 /// thread would wait for a lock the answering thread does not release until the answer is written.
 /// The request is therefore written with `write` on the descriptor itself, which takes no lock of
 /// the standard library's, and serialised by `resources::ASKING` instead — a request is a whole exchange
-/// and two of them may not interleave on one socket.
-#[cfg(unix)]
+/// and two of them may not interleave on one socket. On Windows the descriptor is standard
+/// output's handle, duplicated when the port is armed, and the socket is the pipe the starter made
+/// (ADR 5389).
+#[cfg(any(unix, windows))]
 mod resources {
     use std::sync::{Condvar, Mutex, MutexGuard};
 
@@ -215,6 +217,7 @@ mod resources {
     /// port something a worker opts into rather than something the transport does behind it.
     static ASKING: Mutex<Port> = Mutex::new(Port {
         link: None,
+        out: None,
         exchange: Exchange::Unmarked,
         at_the_gate: 0,
     });
@@ -227,6 +230,8 @@ mod resources {
     struct Port {
         /// The link, once armed.
         link: Option<Link>,
+        /// Where its frames are written, armed with it.
+        out: Option<Out>,
         /// Whether the host is waiting on this process.
         exchange: Exchange,
         /// How many threads are waiting for an exchange to open.
@@ -310,8 +315,10 @@ mod resources {
     pub fn requests_go_to_the_host(program: &'static str) {
         if let Ok(mut held) = ASKING.lock()
             && held.link.is_none()
+            && let Some(out) = Out::arm()
         {
             held.link = Some(Link::stdin(program));
+            held.out = Some(out);
         }
     }
 
@@ -326,10 +333,9 @@ mod resources {
     /// resource is. `pdf_font::provider` writes the description and reads the identity.
     #[must_use]
     pub fn ask_the_host(request: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
-        use std::os::fd::AsFd as _;
-
         let mut held = held()?;
-        let link = held.link.as_mut()?;
+        let Port { link, out, .. } = &mut *held;
+        let (link, out) = (link.as_mut()?, out.as_mut()?);
         if request.len() > frame::MAX_RESOURCE_REQUEST {
             return None;
         }
@@ -338,13 +344,9 @@ mod resources {
         // comment. `write` is on the confinement's allow-list and so is the `recvmsg` the answer
         // arrives by — **the port adds no system call at all**, which is what makes it a port and
         // not a permission.
-        let stdout = std::io::stdout();
-        write_all(
-            stdout.as_fd(),
-            &frame::header(frame::RESOURCE_REQUEST, request.len()),
-        )
-        .ok()?;
-        write_all(stdout.as_fd(), request).ok()?;
+        out.write_all(&frame::header(frame::RESOURCE_REQUEST, request.len()))
+            .ok()?;
+        out.write_all(request).ok()?;
 
         let mut header = [0u8; frame::HEADER_LEN];
         let mut descriptors = Vec::new();
@@ -370,7 +372,9 @@ mod resources {
         // defect — but **dropping it here would kill this process**, because `OwnedFd::drop` asks
         // `fcntl(F_GETFD)` first and `fcntl` is off the allow-list (trap 32, ADR 0880). Leaking a
         // descriptor a host should never have sent is the lesser of the two, and it is bounded by
-        // `RLIMIT_NOFILE` refusing the next one rather than by anything this process does.
+        // `RLIMIT_NOFILE` refusing the next one rather than by anything this process does. Off
+        // Unix nothing can arrive, and the vector is empty by construction.
+        #[cfg(unix)]
         for arrived in descriptors.drain(..) {
             std::mem::forget(arrived);
         }
@@ -397,18 +401,20 @@ mod resources {
     ///
     /// Where nothing is armed, or the write failed.
     pub fn send_to_the_host(kind: u8, payload: &[u8]) -> std::io::Result<()> {
-        use std::os::fd::AsFd as _;
-
-        let held =
+        let mut held =
             held().ok_or_else(|| std::io::Error::other("the link to the host was poisoned"))?;
-        if held.link.is_none() {
+        let Port {
+            link: Some(_),
+            out: Some(out),
+            ..
+        } = &mut *held
+        else {
             return Err(std::io::Error::other(
                 "this process has not armed its link to the host",
             ));
-        }
-        let stdout = std::io::stdout();
-        write_all(stdout.as_fd(), &frame::header(kind, payload.len()))?;
-        write_all(stdout.as_fd(), payload)?;
+        };
+        out.write_all(&frame::header(kind, payload.len()))?;
+        out.write_all(payload)?;
         Ok(())
     }
 
@@ -426,18 +432,20 @@ mod resources {
         payload: &[u8],
         most: usize,
     ) -> std::io::Result<(u8, Vec<u8>, Vec<super::ReceivedDescriptor>)> {
-        use std::os::fd::AsFd as _;
-
         let mut held =
             held().ok_or_else(|| std::io::Error::other("the link to the host was poisoned"))?;
-        let Some(link) = held.link.as_mut() else {
+        let Port {
+            link: Some(link),
+            out: Some(out),
+            ..
+        } = &mut *held
+        else {
             return Err(std::io::Error::other(
                 "this process has not armed its link to the host",
             ));
         };
-        let stdout = std::io::stdout();
-        write_all(stdout.as_fd(), &frame::header(kind, payload.len()))?;
-        write_all(stdout.as_fd(), payload)?;
+        out.write_all(&frame::header(kind, payload.len()))?;
+        out.write_all(payload)?;
 
         let mut header = [0u8; frame::HEADER_LEN];
         let mut descriptors = Vec::new();
@@ -469,41 +477,87 @@ mod resources {
     /// three the same way, as a figure nobody saw.
     #[must_use]
     pub fn tell_the_host(notice: &[u8]) -> bool {
-        use std::os::fd::AsFd as _;
-
-        let Some(held) = held() else {
+        let Some(mut held) = held() else {
             return false;
         };
-        if held.link.is_none() || notice.len() > frame::MAX_NOTICE {
+        let Port {
+            link: Some(_),
+            out: Some(out),
+            ..
+        } = &mut *held
+        else {
             return false;
-        }
-        let stdout = std::io::stdout();
-        write_all(stdout.as_fd(), &frame::header(frame::NOTICE, notice.len())).is_ok()
-            && write_all(stdout.as_fd(), notice).is_ok()
+        };
+        notice.len() <= frame::MAX_NOTICE
+            && out
+                .write_all(&frame::header(frame::NOTICE, notice.len()))
+                .is_ok()
+            && out.write_all(notice).is_ok()
     }
 
-    /// Writes a whole buffer to a descriptor, retrying a short write.
-    fn write_all(
-        descriptor: std::os::fd::BorrowedFd<'_>,
-        mut bytes: &[u8],
-    ) -> Result<(), rustix::io::Errno> {
-        while !bytes.is_empty() {
-            match rustix::io::write(descriptor, bytes) {
-                Ok(0) => return Err(rustix::io::Errno::IO),
-                Ok(written) => bytes = bytes.get(written..).unwrap_or_default(),
-                Err(rustix::io::Errno::INTR) => {}
-                Err(errno) => return Err(errno),
-            }
+    /// Where this process's frames to its host are written: standard output, without the
+    /// standard library's lock on it (the module's comment says why).
+    #[cfg(unix)]
+    struct Out;
+
+    #[cfg(unix)]
+    impl Out {
+        /// Standard output is the descriptor itself, so there is nothing to make.
+        #[expect(
+            clippy::unnecessary_wraps,
+            reason = "Windows' arming can fail, and both are one signature"
+        )]
+        fn arm() -> Option<Self> {
+            Some(Self)
         }
-        Ok(())
+
+        /// Writes a whole buffer with `write` on the descriptor, retrying a short write: `write` is
+        /// on every confinement's allow-list, so the port adds no system call.
+        #[expect(
+            clippy::unused_self,
+            reason = "Windows' writes through the handle it holds, and both are one signature"
+        )]
+        fn write_all(&mut self, mut bytes: &[u8]) -> std::io::Result<()> {
+            use std::os::fd::AsFd as _;
+            let stdout = std::io::stdout();
+            while !bytes.is_empty() {
+                match rustix::io::write(stdout.as_fd(), bytes) {
+                    Ok(0) => return Err(rustix::io::Errno::IO.into()),
+                    Ok(written) => bytes = bytes.get(written..).unwrap_or_default(),
+                    Err(rustix::io::Errno::INTR) => {}
+                    Err(errno) => return Err(errno.into()),
+                }
+            }
+            Ok(())
+        }
+    }
+
+    /// Standard output's handle, duplicated into a file of its own: a `File`'s write is
+    /// `WriteFile` on the handle and takes none of the standard library's locks (ADR 5389).
+    #[cfg(windows)]
+    struct Out(std::fs::File);
+
+    #[cfg(windows)]
+    impl Out {
+        /// `None` where standard output's handle cannot be duplicated, which leaves the port
+        /// unarmed and says so to the first frame sent.
+        fn arm() -> Option<Self> {
+            use std::os::windows::io::AsHandle as _;
+            let handle = std::io::stdout().as_handle().try_clone_to_owned().ok()?;
+            Some(Self(std::fs::File::from(handle)))
+        }
+
+        fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+            std::io::Write::write_all(&mut self.0, bytes)
+        }
     }
 }
 
-/// The port where there is no socket to ask over: armed by nobody, offering nothing.
+/// The port where there is no channel to ask over: armed by nobody, offering nothing.
 ///
 /// The two functions exist so that a worker's confinement paragraph reads the same everywhere and
 /// compiles everywhere; what they answer is the default this whole layer has — nothing.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 mod resources {
     /// Arms nothing, because there is nothing to arm.
     pub fn requests_go_to_the_host(_program: &'static str) {}

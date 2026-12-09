@@ -156,6 +156,21 @@ impl Canceller {
         self.adopt_worker(program, Worker::Layered(process), Some(errors));
     }
 
+    /// Writes a handle to `section` into the worker's handle table and answers its value there, for
+    /// a stream's ring (ADR 5390); `None` where no worker is held.
+    #[cfg(windows)]
+    pub(crate) fn give_section(
+        &self,
+        section: &windows_sandbox::SharedSection,
+    ) -> Option<Result<u64, windows_sandbox::CallError>> {
+        use std::os::windows::io::AsHandle as _;
+        let worker = self.0.worker();
+        Some(match worker.as_ref()? {
+            Worker::Spawned(child) => section.give_to(child.as_handle()),
+            Worker::Layered(process) => section.give_to(process.as_handle()),
+        })
+    }
+
     fn adopt_worker(
         &self,
         program: &str,

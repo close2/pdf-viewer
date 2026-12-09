@@ -56,13 +56,22 @@
 //! racing write can do is change the pixels of the frame being copied, which the worker could have
 //! sent anyway.
 //!
+//! # Windows
+//!
+//! The object is an unnamed section backed by the paging file, whose size no call shrinks and
+//! which only a handle holding `SECTION_EXTEND_SIZE` grows (ADR 5390). The channel is a pipe and
+//! carries no handle, so the host, which holds the worker's process, writes a handle to the section
+//! into the worker's table itself with the rights to map it for reading and writing and no other,
+//! and the [`RING`] frame's payload is the [`Shape`] followed by that handle's value, eight bytes
+//! big-endian ([`WINDOWS_PAYLOAD_LEN`]). The worker maps it and closes the handle; nothing limits
+//! its handles as `Profile::Media`'s descriptor ceiling limits Linux's, so the one-ring rule is the
+//! host's [`RingError::Attached`] alone. The calls are `windows-sandbox`'s
+//! (`SharedSection`, `SharedView`), with Linux's soundness argument.
+//!
 //! # Other platforms
 //!
-//! `memfd` and its seals are Linux's. Elsewhere [`crate::Host::attach_ring`] answers
-//! [`RingError::Unsupported`] and every item crosses inline, as the transport's platform code
-//! already chooses for descriptors: Windows has no `SCM_RIGHTS` here (its channel is a pipe), and a
-//! ring there would be its own shared section passed its own way, argued when that platform's
-//! confinement is (`doc/todo/35`).
+//! Elsewhere — macOS — [`crate::Host::attach_ring`] answers [`RingError::Unsupported`] and every
+//! item crosses inline.
 
 use std::num::NonZeroU32;
 
@@ -76,6 +85,10 @@ pub const RING: u8 = 0xF8;
 
 /// Length of a ring frame's payload: the slot length and the slot count, four bytes each.
 pub const SHAPE_LEN: usize = 8;
+
+/// Length of a ring frame's payload on Windows: the shape, then the value of the section's handle
+/// in the worker's table (ADR 5390).
+pub const WINDOWS_PAYLOAD_LEN: usize = SHAPE_LEN + 8;
 
 /// Most slots a ring may have.
 ///
@@ -240,9 +253,14 @@ pub(crate) use linux::HostRing;
 #[cfg(target_os = "linux")]
 pub use linux::RingWriter;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+pub(crate) use windows::HostRing;
+#[cfg(windows)]
+pub use windows::RingWriter;
+
+#[cfg(not(any(target_os = "linux", windows)))]
 pub(crate) use elsewhere::HostRing;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub use elsewhere::RingWriter;
 
 #[cfg(target_os = "linux")]
@@ -365,7 +383,124 @@ mod linux {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+mod windows {
+    use windows_sandbox::{SharedSection, SharedView};
+
+    use super::{RingError, SHAPE_LEN, Shape, WINDOWS_PAYLOAD_LEN};
+    use crate::link::ReceivedDescriptor;
+
+    /// The host's ring: the section, and its read-only view.
+    #[derive(Debug)]
+    pub(crate) struct HostRing {
+        section: SharedSection,
+        shape: Shape,
+    }
+
+    impl HostRing {
+        /// Creates and maps the section; the module says what stands for Linux's seals.
+        pub(crate) fn create(shape: Shape) -> Result<Self, RingError> {
+            let section = SharedSection::create(shape.total())
+                .map_err(|error| RingError::System(std::io::Error::other(error)))?;
+            Ok(Self { section, shape })
+        }
+
+        pub(crate) fn shape(&self) -> Shape {
+            self.shape
+        }
+
+        /// The [`RING`](super::RING) frame's payload for a worker the section was given to as
+        /// handle `given`.
+        pub(crate) fn payload(&self, given: u64) -> [u8; WINDOWS_PAYLOAD_LEN] {
+            let mut out = [0u8; WINDOWS_PAYLOAD_LEN];
+            out[..SHAPE_LEN].copy_from_slice(&self.shape.encode());
+            out[SHAPE_LEN..].copy_from_slice(&given.to_be_bytes());
+            out
+        }
+
+        /// The section, for the worker to be given.
+        pub(crate) fn section(&self) -> &SharedSection {
+            &self.section
+        }
+
+        /// The first `length` bytes of `slot`, copied out, or `None` for a slot or a length the
+        /// ring does not have.
+        pub(crate) fn copy_slot(&self, slot: u32, length: usize) -> Option<Vec<u8>> {
+            if length > self.shape.slot_len() {
+                return None;
+            }
+            let offset = self.shape.offset(slot)?;
+            let mut out = vec![0u8; length];
+            self.section.copy_out(offset, &mut out).then_some(out)
+        }
+    }
+
+    /// The worker's ring: the section's view, written a slot at a time.
+    #[derive(Debug)]
+    pub struct RingWriter {
+        shape: Shape,
+        view: SharedView,
+    }
+
+    impl RingWriter {
+        /// Maps the ring a [`RING`](super::RING) frame announced, from its payload: the shape and
+        /// the value of the handle the host wrote into this process's table.
+        ///
+        /// # Errors
+        ///
+        /// A payload that is not a shape and a handle, a frame with a descriptor beside it — which
+        /// no Windows channel carries — and the system's refusal to map, which is what a handle
+        /// that names no section of the ring's length gets.
+        #[expect(
+            clippy::ptr_arg,
+            reason = "the signature is Linux's, whose ring takes its descriptor out of the vector"
+        )]
+        pub fn attach(
+            payload: &[u8],
+            descriptors: &mut Vec<ReceivedDescriptor>,
+        ) -> std::io::Result<Self> {
+            if !descriptors.is_empty() {
+                return Err(std::io::Error::other(
+                    "a ring frame with a descriptor beside it, where Windows' carries a handle's value",
+                ));
+            }
+            let (Some(shape), Some(handle), WINDOWS_PAYLOAD_LEN) = (
+                payload.get(..SHAPE_LEN),
+                payload
+                    .get(SHAPE_LEN..)
+                    .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok()),
+                payload.len(),
+            ) else {
+                return Err(std::io::Error::other(format!(
+                    "a ring of {} bytes, which on Windows is {WINDOWS_PAYLOAD_LEN}",
+                    payload.len()
+                )));
+            };
+            let shape = Shape::decode(shape).map_err(std::io::Error::other)?;
+            let view = SharedView::map_given(u64::from_be_bytes(handle), shape.total())
+                .map_err(std::io::Error::other)?;
+            Ok(Self { shape, view })
+        }
+
+        /// The ring's shape.
+        #[must_use]
+        pub fn shape(&self) -> Shape {
+            self.shape
+        }
+
+        /// The slot item `sequence` is written into, whole.
+        pub(crate) fn slot_mut(&mut self, sequence: u32) -> Option<(u32, &mut [u8])> {
+            let slot = self.shape.slot_of(sequence);
+            let offset = self.shape.offset(slot)?;
+            let length = self.shape.slot_len();
+            self.view
+                .region_mut(offset, length)
+                .map(|region| (slot, region))
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 mod elsewhere {
     use super::{RingError, Shape};
     use crate::link::ReceivedDescriptor;

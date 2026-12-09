@@ -34,8 +34,9 @@
 // wall time; it prints readings a person compares with RFC 0015's budgets, and asserts only that
 // every sound reached the device.
 
-// ALSA's plugins and a named pipe are a Unix machine's, and so is this instrument.
-#![cfg(unix)]
+// ALSA's plugins are Linux's, and so are the pipe's `F_SETPIPE_SZ` and `mknodat` as `rustix` offers
+// them, so this instrument is Linux's.
+#![cfg(target_os = "linux")]
 #![expect(
     clippy::expect_used,
     clippy::panic,

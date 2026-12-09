@@ -8,7 +8,6 @@
 //! each verb's output to its oracle *through* the split; this file holds the split to the route it
 //! replaced.
 
-#![cfg(unix)]
 #![expect(
     clippy::expect_used,
     clippy::print_stdout,
@@ -117,6 +116,24 @@ fn the_worker_greets_its_broker_confined() {
         );
         assert!(confinement.address_space_limit > 0, "{confinement:?}");
     }
+    #[cfg(windows)]
+    {
+        assert_eq!(
+            confinement.system_calls,
+            pdf_sandbox::lockdown::SystemCalls::Windows(pdf_sandbox::lockdown::WindowsLayers {
+                app_container: true,
+                win32k_refused: true,
+                restricted_token: true,
+            }),
+            "every layer, the container where this build directory grants it (ADR 5197)"
+        );
+        assert_eq!(
+            confinement.address_space_limit,
+            4 << 30,
+            "the interpreter's ceiling, held by the job (ADR 5350)"
+        );
+        assert_eq!(confinement.shortfall(), None);
+    }
 }
 
 /// Every verb writes the same files, the same report and the same exit status through the worker
@@ -214,7 +231,7 @@ fn every_verb_writes_what_the_in_process_route_writes() {
 }
 
 /// A merge of more documents than the confinement has descriptors for still reads each one: the
-/// fifth on arrives as its bytes (`confined::DOCUMENT_DESCRIPTORS`).
+/// fifth on arrives as its bytes (`confined::DOCUMENT_DESCRIPTORS`); on Windows every one does.
 #[test]
 fn a_merge_past_the_descriptor_ceiling_reads_every_input() {
     let bpc = committed("PDF20_AN001-BPC.pdf");
