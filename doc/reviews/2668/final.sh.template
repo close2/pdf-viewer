@@ -1,0 +1,18 @@
+# final.sh — the round's one gate run on its final source, and the merge's recheck (ADR 5551).
+# The orchestrator writes it into the brief with W, T, O and the -p set filled; the round may add a
+# stage (and says why in its record), never remove one. Stages print `name=exit`; logs go to $O.
+set -u
+W=<worktree>; T=<target dir>; O=~/scratch/agent/rN/final; mkdir -p $O; cd $W
+export CARGO_TARGET_DIR=$T CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+stamp() { echo "stamp=$(git rev-parse HEAD) $( (git diff HEAD --binary; git ls-files -o --exclude-standard -z | xargs -0 -r sha256sum) | sha256sum | cut -c1-16)"; }
+stamp
+P="<-p set>"
+cargo fmt --all --check > $O/fmt.log 2>&1; echo fmt=$?
+cargo clippy $P --all-targets -- -D warnings > $O/clippy.log 2>&1; echo clippy=$?
+cargo build -p pdf-sandbox --bins > $O/bins.log 2>&1; echo bins=$?          # trap 10; plus each worker the -p set spawns
+xvfb-run -a cargo nextest run $P --lib --bins --tests --no-fail-fast > $O/nextest.log 2>&1; echo nextest=$?
+RUSTDOCFLAGS="-D warnings" CARGO_TARGET_DIR=$T-doc cargo doc --no-deps --document-private-items $P > $O/doc.log 2>&1; echo doc=$?
+cargo nextest run -p conformance --no-fail-fast > $O/conf.log 2>&1; echo conf=$?
+# (cd fuzz && cargo check --bins > $O/fuzz.log 2>&1); echo fuzz=$?     # when a public type changed
+stamp
+echo DONE

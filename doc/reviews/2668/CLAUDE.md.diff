@@ -1,0 +1,97 @@
+--- CLAUDE.md	2026-12-09 20:45:17.331423310 +0000
++++ /home/quorra/scratch/agent/proposed/CLAUDE.md	2026-12-09 20:49:42.056237884 +0000
+@@ -19,66 +19,17 @@
+ 
+ ## The machine: the server VM (`quorra@agents`)
+ 
+-Development moved from the owner's notebook to this VM on 2026-11-03, and `doc/environment.md`
+-describes this VM: the agent user, the display, the walks, the locks, `sccache` and measuring. This
+-section is the short form of its machine facts; where the two disagree about the machine, **this
+-section is the machine**, and the disagreement is a defect in that file.
+-
+-- **Repository**: `github.com/close2/quorra`, checked out at `~/pdf-viewer`, user `quorra`. Push
+-  is over the SSH deploy key `~/.ssh/id_ed25519`; GitHub rejects force-pushes on protected history.
+-  Commits and tags are **unsigned** (`commit.gpgsign = false`) — never enable signing. CI:
+-  `gh run list -R close2/quorra`, `gh run view <id> -R close2/quorra --log-failed`.
+-- **The GPU is shared, and the code that uses it holds the lock — for the device work only.** A
+-  physical AMD Radeon RX 580 (Polaris, RADV, `/dev/dri/renderD128`) is shared with a second agent
+-  user (`spacescuffle`), serialised on an exclusive `flock` of `/run/lock/gpu.lock` behind a ticket
+-  queue in `/run/lock/gpu.queue`: `with-gpu-lock` and the code's own lock (`gpu_lock.rs`, ADR 3093)
+-  each write a ticket there and take the `flock` only once theirs is the earliest live one, so
+-  waiters are served in arrival order — and a bare `flock` of the file jumps that queue, which is
+-  why nothing here takes one. The device is
+-  selected with `WGPU_BACKEND=vulkan VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/radeon_icd.json`, and
+-  software Vulkan with `WGPU_BACKEND=vulkan VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`.
+-  **Both halves are needed** (ADR 2663): an ICD path naming no file leaves Vulkan without a driver,
+-  and wgpu then falls back to OpenGL on the hardware card without a word — so a "software" run
+-  without `WGPU_BACKEND=vulkan` is a hardware run, and the adapter a gate prints is the record of
+-  which device it drew on, never the environment it was given.
+-  wgpu picks the hardware adapter when none is pinned, so an unpinned GPU run counts as hardware.
+-  **Use the device, and hold it briefly.** Stated by the project owner on 2026-11-03: "please use
+-  the GPU, do not try to avoid it! All other processes on this server need it maybe a few percent
+-  of the time. Just give other processes a chance to get a short slot between you tasks. (I.e.
+-  don't block the GPU for hours). the other processes do the same. So it is possible (but probably
+-  even unlikely) that you might have to wait a few seconds for a GPU task, but do not avoid using
+-  the GPU."
+-  And, of rounds that held the lock for an hour and more around builds, gates and suites, on the same
+-  day: "yes! fix this. the other process was starved and only locked the GPU when it really needed
+-  it!" So **the code locks the device section**: `raster_gpu`'s section hook, which the tests and
+-  the clock gates install (`tools/conformance/test-support/gpu_lock_hook.rs`), takes the lock for a
+-  hardware device's life, from bring-up to drop — on this card another process's allocation while a
+-  job is in flight corrupts the job and can reset the card, so a device's allocations are device work
+-  too (ADR 2675) — and a clock gate holds it around a child's device section and
+-  starts its clock inside it (ADR 2664); the file is `PDF_VIEWER_GPU_LOCK` in `tools/places.sh`.
+-  **A shell never wraps a build, a gate or a suite** in `with-gpu-lock`; `with-gpu-lock <command>`
+-  is for a one-off command that is itself only device work and holds no lock of its own (a
+-  `vulkaninfo`, an example that brings the device up). A run that waited seconds for the lock is
+-  still a reading, and nothing moves to the software adapter to avoid the device;
+-  `PDF_VIEWER_GPU_LOCK_LOG=<file>` makes every hold a line, and `tools/gpu-holds.sh <file>` sums them.
+-- **Processor and memory**: CPUs `0-31` of one EPYC socket, NUMA node 0, in slice
+-  `user-1001.slice`; the slice itself is `Delegate=no`, and the delegation is the user manager's
+-  (`user@1001.service`, `Delegate=yes` over the `cpu`, `memory` and `pids` controllers). Memory is
+-  a hard `memory.max` of 70 GiB with no `memory.high` below it (`MemoryHigh=infinity`), and swap is
+-  allowed up to 16 GiB (`memory.swap.max`) on a 32 GiB zram device — so a walk past the cap first
+-  slows into compressed swap, which takes memory to hold, and is then killed. Read them, never
+-  remember them: `systemctl show user-1001.slice -p Delegate -p MemoryHigh -p MemoryMax -p
+-  MemorySwapMax`, `systemctl show user@1001.service -p Delegate -p DelegateControllers`,
+-  `cat /proc/swaps` and `cat /sys/block/zram0/disksize`.
+-- **Storage — hot builds on the fast disk, everything large and cold under `~/scratch`.** Both disks
+-  carry a per-user quota (`quota -s` is the check; `df` shows the whole filesystem). `/` is NVMe, and
+-  this user's share of it (350 GiB hard) holds the checkout, the worktrees and the build directories
+-  (`tools/places.sh`'s `PDF_VIEWER_FAST`, default `~/fast`), and `sccache` (`~/.cache/sccache`, 50 GiB
+-  cap): a build is many small random writes, which the slow disk serves worst. `~/scratch`
+-  (`/scratch/quorra`, a single rotating SMR disk, 1.2 TiB hard) holds corpora and the corpus cache, fuzz
+-  corpora, census and conversion outputs, logs, arms exports, the orchestration's files
+-  (`~/scratch/agent`) and `~/scratch/handover`. A build directory past 100 GiB is pruned between rounds.
+-  Linking is `clang` + `mold` (`~/.cargo/config.toml`).
++`doc/environment.md` § *The machine, the account and the display* is the long form of this section —
++the repository and CI, the shared GPU and its ticket queue, processor and memory, storage — and it is
++read before running anything heavy. What every session needs without opening it:
++
++- **Repository** `github.com/close2/quorra` at `~/pdf-viewer`; commits and tags are **unsigned**.
++- **The GPU is shared and the code holds its lock** (`gpu_lock.rs`, ADR 3093; ADR 2675). **Use the
++  device, and hold it briefly** (the owner, 2026-11-03). **A shell never wraps a build, a gate or a
++  suite in `with-gpu-lock`**, and nothing takes a bare `flock` of `/run/lock/gpu.lock`. A software
++  run needs **both** `WGPU_BACKEND=vulkan` and the `lvp` ICD path (ADR 2663).
++- **Memory and disk are capped**: read them, never remember them (the commands are in
++  `doc/environment.md`). Hot builds on `~/fast`, everything large and cold under `~/scratch`.
+ 
+ ## Non-negotiable principles
+ 
+@@ -312,11 +263,11 @@
+   taking them later must be its own argued amendment, not scope creep. Variable-text field
+   appearances (`crates/pdf-model/src/variable_text.rs`) sit on this line, sanctioned by
+   §12.7.4.3's own requirement. Four amendments, each ratified by the owner, place four
+-  constructions on the near side:
+-  - **A page composed solely of content the document already holds.** An archival conversion may *append a page* to carry what its target will not otherwise admit, where the alternative is losing that content outright; nothing may be put on it whose content did not come from the file. A page may also state what an archival conversion removed, in facts computed from the file and a fixed vocabulary naming the requirement and the loss; it carries no other text.
+-  - **A producer's own marks written onto a page the producer wrote** — **clause-driven relocation of producer-written appearance streams**: a clause requires the move and fixes the position, so the operators that place the marks decide nothing a reader sees; it **stops where the marks become this program's invention**, and the watermark, the redaction's overlay text (`/OverlayText`) and its fill (`/IC`) stay on the far side, while the producer's own `/RO` form is drawn over the region once its content is removed.
+-  - **A page photographed as this reader draws it, where no reader could read its text.** An archival conversion may replace a page's content with one image of the window's own rendering of it where an unembedded `Adobe-Identity` font left text that nothing in the file names, and only there, last in the owner's order and refused by name under the conditions the ratification document lists; it chooses no font and composes nothing, and it is carried as the named loss `text-as-image`.
+-  - **A page laid out by a producer's own XFA template.** Where a form's XFA template is not XFAF — Table 29's `/NeedsRendering` is true, or the template states grammar XFA 3.3 excludes from XFAF — the pages it generates, laid out by XFA 3.3's own layout and binding rules from the template and the document's own data, are on the near side: every mark is one the template names, a normative reference's layout algorithm stands where a clause's position would, nothing the template and its data do not state is placed, and a page so laid out is said to be generated. It is built after the ISO 32000-2 ledger rows reach their final states, in `doc/todo/78`'s order; until then a `/NeedsRendering` document shows the page its producer wrote for processors that decline, and says so. **XFA's static half is in scope** as it was, every mark still the AcroForm widget's, because the AcroForm of a conforming hybrid file *is* the form.
++  constructions on the near side — **a page composed solely of content the document already holds**,
++  **clause-driven relocation of producer-written appearance streams**, **a page photographed as this
++  reader draws it where no reader could read its text**, and **a page laid out by a producer's own XFA
++  template** (XFA's static half stays in scope as it was). Each construction's exact boundary is in
++  [`doc/scope-ratifications.md`](doc/scope-ratifications.md), read before work touches one.
+ 
+   What a *user* does to a document already open — an annotation added, a field filled — is not authoring, and it is written back by §7.5.6's incremental update: the new objects and a new cross-reference section appended, never a rewrite of what was there. The producer's bytes stay in the file, byte for byte, under whatever the user added.
+ 
