@@ -259,7 +259,7 @@ mod tests {
             .join(file)
     }
 
-    /// A text `doc/specifications.zip` carries, as `doc/md/` holds it after the unpacking.
+    /// A text the `doc/specs` submodule carries, read through its link in `doc/md/`.
     ///
     /// **Fails rather than skips where it is absent**, which is what the owner decided for
     /// `doc/md/` (`doc/habits/reading-the-specification.md`): the file is gitignored and unpacked
@@ -269,7 +269,7 @@ mod tests {
         let path = in_doc_md(file);
         std::fs::read_to_string(&path).unwrap_or_else(|error| {
             panic!(
-                "{} is not readable ({error}); unpack doc/specifications.zip",
+                "{} is not readable ({error}); check out the doc/specs submodule",
                 path.display()
             )
         })
@@ -465,9 +465,9 @@ mod tests {
     /// needed, so a corrected conversion of either text, or a citation that stopped being made,
     /// fails here rather than leaving a stale entry to mislead the next reader.
     ///
-    /// Both directions need ISO 32000-1:2008, which `doc/specifications.zip` carries since the
+    /// Both directions need ISO 32000-1:2008, which the specifications carry since the
     /// archive was rebuilt with it (ADR 1152 section 1); a machine without it is one
-    /// that skipped the unpacking, and [`markdown`] fails loudly for it as for the other texts.
+    /// that has not checked out `doc/specs`, and [`markdown`] fails loudly for it as for the other texts.
     #[test]
     fn every_citation_resolves_in_the_edition_a_part_two_file_adheres_to() {
         // The half that reads no specification runs first, so that a machine without the 2008

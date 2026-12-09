@@ -28,7 +28,7 @@ use pdf_transform::{
     Budget, Exit, Listed, MemorySinks, Origin, Output, Plan, Policy, Source, apply,
 };
 
-/// A committed document, which every checkout has once `doc/specifications.zip` is unpacked.
+/// A specification, which every checkout has once the `doc/specs` submodule is checked out.
 fn committed(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../doc")

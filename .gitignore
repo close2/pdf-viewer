@@ -36,15 +36,18 @@ __pycache__/
 
 # The specifications this project is written against, and the Markdown conversion of them
 # that the citation checker reads. Free to obtain from the PDF Association, not free to
-# redistribute — so the repository carries them only inside doc/specifications.zip, which is
-# encrypted and is tracked (ADR 0187, NOTICE section 3). What `unzip` puts here is ignored.
+# redistribute — so they live in the private repository close2/quorra-pdf-specs, checked out as
+# the submodule doc/specs (ADR 5429, NOTICE section 3). What this repository tracks of them is
+# one symlink per document, `doc/<name>.pdf -> specs/<name>.pdf` and
+# `doc/md/<name>.md -> ../specs/md/<name>.md`, so every path the code and the checker read is
+# where it always was; a tracked path is never ignored, so these links win over the two patterns.
 #
-# `/doc/md` carries no trailing slash deliberately: a worktree round symlinks it to the main
-# checkout's copy rather than unzipping a second one, and a pattern ending in `/` matches a
-# directory but not a symlink to one — so the specifications showed up as untracked, which is
-# exactly the state this rule exists to prevent.
+# What the patterns do ignore is every *other* document in doc/ and its conversion in doc/md/:
+# standards bought or otherwise not redistributable, held on the owner's machine only. Whether
+# any of them may join the private repository is a licence question, and the owner's (A16, A51).
+# `/doc/md/*` names the directory's entries rather than the directory, which holds tracked links.
 /doc/*.pdf
-/doc/md
+/doc/md/*
 
 # What `tools/spec-errata` emits from those PDFs: the annotations the conversion dropped, which
 # are the errata themselves. Derived from the same documents under the same licence, so it goes

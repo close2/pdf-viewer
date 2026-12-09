@@ -1007,7 +1007,7 @@ fn places_without_the_grid(nodes: &[AccessibilityNode]) -> Vec<Option<[f32; 4]>>
 /// Every document this instrument counts: the pdf.js corpus, and the specifications in `doc/`.
 ///
 /// `None` when neither is on disk, which is a fresh clone that has run neither
-/// `git submodule update --init` nor `doc/environment.md`'s one `unzip`.
+/// `git submodule update --init` nor its `--checkout doc/specs`.
 fn population() -> Option<Vec<PathBuf>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../doc");
     let mut files: Vec<PathBuf> = Vec::new();

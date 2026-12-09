@@ -1031,7 +1031,7 @@ fn what_a_drag_selects_agrees_with_poppler_and_with_the_page() {
 fn the_census_judges_a_committed_document_rather_than_refusing_it() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../doc/PDF20_AN001-BPC.pdf");
     if !path.exists() {
-        println!("skipped: doc/'s specifications are not unpacked");
+        println!("skipped: the doc/specs submodule is not checked out");
         return;
     }
     if !Extractor::PopplerBoxes.is_available() {

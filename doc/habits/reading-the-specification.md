@@ -128,8 +128,8 @@ reading in this project goes through them:
 
 - **`doc/md/` is the specification in a form code can read** — markdown conversions of the 14
   PDFs. **This entry said "committed" and had been false since the three-hundred-and-eleventh
-  session**: `.gitignore` covers `/doc/md/` and `/doc/*.pdf`, and what is tracked is the encrypted
-  `doc/specifications.zip` (ADR 0187). A test may still depend on them without a skip path, but for
+  session**: `.gitignore` covers `/doc/md/*` and `/doc/*.pdf`, and what is tracked is one link per
+  document into the private submodule `doc/specs` (ADR 0187, ADR 5429). A test may still depend on them without a skip path, but for
   the other reason — a test that cannot find them **fails loudly** rather than skipping, which is
   what the owner decided in that session.
   `ISO_32000-2_sponsored_EC3.md` is 24 MB and its `##` headings give a clause number, title and

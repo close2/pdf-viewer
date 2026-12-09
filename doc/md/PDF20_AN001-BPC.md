@@ -1,0 +1,1 @@
+../specs/md/PDF20_AN001-BPC.md

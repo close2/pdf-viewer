@@ -383,38 +383,44 @@ both are read off the machine with the commands below rather than remembered: `c
 
 ## The specifications, and the one command a fresh clone needs
 
-**The specifications are in this tree encrypted, and that was not engineering.** The ISO and PDF
-Association documents in `doc/` and their Markdown conversions under `doc/md/` were once **tracked
-in the clear, and the project owner is not licensed to redistribute them** — free to obtain is not
-the same permission, and a repository carrying them passes them on to everyone who clones it. They
-left the tree, the index and the whole history, and came back **encrypted** (ADR 0187):
-`doc/specifications.zip`, ZipCrypto, every specification PDF the gates open and its conversion
-(`unzip -l doc/specifications.zip` lists them; ISO 32000-1:2008 joined on 2026-09-21, ADR 1152),
-with `.gitignore` covering what `unzip` puts back. `git log --all --name-only` finds no path under
-`doc/md/` and no `doc/*.pdf` in any commit, which is the only check worth trusting on this. **This
-tree may be published**; nothing else here had to be true first.
+**The specifications are a private submodule, and that was not engineering.** The ISO and PDF
+Association documents this project is written against, and their Markdown conversions, were once
+**tracked in the clear, and the project owner is not licensed to redistribute them** — free to
+obtain is not the same permission, and a repository carrying them passes them on to everyone who
+clones it. They left the tree, the index and the whole history (ADR 0187), and now live in the
+private repository `close2/quorra-pdf-specs`, checked out as the submodule **`doc/specs`**
+(ADR 5429): the PDFs at its root, the conversions under `md/`. What this tree tracks of them is one
+symlink per document — `doc/<name>.pdf -> specs/<name>.pdf` and
+`doc/md/<name>.md -> ../specs/md/<name>.md` (`git ls-files -s doc | awk '$1 == "120000"'` lists
+them) — so every path the code reads is where it always was. **This tree may be published**: a
+clone carries the links and the submodule's URL and commit, never the bytes.
 
-**Run this once in a fresh clone, and every gate and example in this tree works:**
+**Run this once in a fresh clone, with a credential that can read the private repository, and
+every gate and example in this tree works:**
 
 ```sh
-unzip -P "$(cat doc/specifications.password)" doc/specifications.zip    # from the workspace root
+git submodule update --init --checkout doc/specs    # from the workspace root
 ```
 
-**The password is `doc/specifications.password`**, one line, gitignored
-(`/doc/specifications.password`), readable by its owner and group only (mode `0660`), in the main
-checkout on this machine and nowhere in the tree or its history; a fresh clone gets it from the owner. It is the same
-value the `SPEC_ZIP_PASSWORD` repository secret holds, and when the archive is rebuilt the file and
-the secret change together: `7z a -tzip -mem=ZipCrypto -p"$(cat doc/specifications.password)"
-doc/specifications.zip <the entries>` (Info-ZIP's `zip` is not on this machine; `unzip` reads only
-ZipCrypto, so AES is not an option), then a round trip into a scratch directory compared by hash
-before the archive is committed.
+`--checkout` is needed because `.gitmodules` gives `doc/specs` `update = none`: a plain `git
+submodule update --init`, and CI's `submodules: true`, skip it rather than ask for it without a
+credential. On this machine the main checkout's `gh` login answers HTTPS
+(`git -c credential.helper= -c credential.helper='!gh auth git-credential' submodule update --init
+--checkout doc/specs`). A lane worktree links `doc/specs` to the main checkout's, as it does every
+submodule (`tools/worktree.sh`, `tools/batch.sh`), and the tracked links resolve through it.
+
+**Every other document in `doc/` and conversion in `doc/md/` is local-only**: bought, or
+otherwise not redistributable, and ignored (`/doc/*.pdf`, `/doc/md/*`). Whether one may join the
+private repository is the owner's licence question (A16, A51), not a tidiness one; a lane worktree
+links each of them from the main checkout one by one.
 
 **Every reference to the documents stays as it was**, decided by the owner: the tests and
 measurement examples that open `doc/ISO_32000-2_sponsored_EC3.pdf` or `doc/PDF20_AN001-BPC.pdf`
-(`grep -rl` over `crates/*/tests crates/*/examples` finds them) fail loudly until you have, and
-`cargo test -p conformance` checks no citation without `doc/md/ISO_32000-2_sponsored_EC3.md`. **CI
-is a developer like any other here** and unpacks the archive from the `SPEC_ZIP_PASSWORD`
-repository secret before its tests; a pull request from a fork gets no secret, and the step says
+(`grep -rl` over `crates/*/tests crates/*/examples` finds them) fail loudly until the submodule is
+checked out, and `cargo test -p conformance` checks no citation without
+`doc/md/ISO_32000-2_sponsored_EC3.md`. **CI is a developer like any other here** and checks out
+`doc/specs` at the pinned commit with a read-only deploy key whose private half is the
+`SPECS_DEPLOY_KEY` repository secret; a pull request from a fork gets no secret, and the step says
 so rather than failing obscurely.
 
 ## After a merge: the commands the owner runs in the main checkout

@@ -73,7 +73,8 @@ of work (ADR 0983); a habit cited by number is a `## <n>.` heading of
 ISO 32000-2's sentences are quoted verbatim and the conformance gate checks every one of them
 against `doc/md/`. **Every other specification text on this disk is held as licensed to a single
 reader: cite the clause or the section and paraphrase, never quote, and nothing of it is
-committed** (`/doc/*.pdf` and `/doc/md` are ignored; what is tracked is the encrypted
-`doc/specifications.zip`). ADR 0187 is the position; ISO 19444-1 and the XFDF 3.0 text are held
+committed** (`/doc/*.pdf` and `/doc/md/*` are ignored; what is tracked of the specifications ISO 32000-2
+travels with is one link each into the private submodule `doc/specs`, ADR 5429). ADR 0187 is the
+position; ISO 19444-1 and the XFDF 3.0 text are held
 under it (ADR 1297), and the three ETSI texts permit no reproduction in any form (ADR 1085).
 [`doc/third-party-data.md`](third-party-data.md) states it per text.

@@ -531,8 +531,8 @@ running because a dependency did not. That module accepts a documented subset an
 the rest by line — valid TOML outside the subset fails to read rather than being misread,
 which is the property that makes a restricted reader safe to build. It reads
 `doc/md/ISO_32000-2_sponsored_EC3.md`, which is **not tracked in the clear** — ISO's text is free
-to obtain and not free to redistribute, so it lives inside `doc/specifications.zip` and a developer
-unpacks it (ADR 0187). It has no skip path all the same,
+to obtain and not free to redistribute, so it lives in the private submodule `doc/specs`, behind a
+tracked link, and a developer checks it out (ADR 0187, ADR 5429). It has no skip path all the same,
 and unlike the pdf.js submodule that is deliberate: a missing corpus costs a ratchet, and a
 missing standard costs every citation in the tree its only check. It:
 
@@ -623,8 +623,8 @@ row may not raise it: such a row keeps its status, because a requirement execute
 is executed, and owes a fixture whose expected value is the clause's (ADR 1497). The classifier reads a
 function's code and not its comments, so a corpus root a comment names makes nothing a witness.
 
-On quoting the standard: `doc/md/` is **not** committed — `/doc/*.pdf` and `/doc/md` are ignored
-and only the encrypted `doc/specifications.zip` is tracked (ADR 0187) — so a quotation in a source
+On quoting the standard: `doc/md/` is **not** committed — what is tracked of the specifications is
+one link each into the private submodule `doc/specs` (ADR 0187, ADR 5429) — so a quotation in a source
 file is the one copy of ISO's words this repository carries in the clear, and it travels with any
 code later published or excerpted. Keep them to the load-bearing sentence, which is also the right
 length for readability. **And this permission is ISO 32000-2's alone**: every other specification

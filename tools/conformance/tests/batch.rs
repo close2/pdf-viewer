@@ -17,6 +17,8 @@
 //!
 //! - `close` refuses a worktree with anything uncommitted outside `scratchpad/`, names what is
 //!   there, and removes nothing; a spelling of `--force` is refused rather than read as a branch.
+//! - `open` links the main checkout's local-only documents into `doc/` and `doc/md/` and leaves
+//!   the tracked links into `doc/specs` as committed, so a fresh batch's status is empty.
 //! - `commit` stages by name the same population `close` refuses on, counts it against the index,
 //!   and commits the incident's own shape — a staged deletion beside new and modified files —
 //!   whole, leaving `scratchpad/` out.
@@ -84,25 +86,32 @@ impl Sandbox {
 
     /// As [`Sandbox::new`], with `files` committed on `main` before the batch opens.
     fn with_files(name: &str, files: &[(&str, &str)]) -> Self {
-        Self::build(name, files, None, false)
+        Self::build(name, files, &[], None, false)
+    }
+
+    /// As [`Sandbox::with_files`], with each `(path, target)` of `links` committed as a symlink,
+    /// forced past `.gitignore` the way the tree's specification links are.
+    fn with_links(name: &str, files: &[(&str, &str)], links: &[(&str, &str)]) -> Self {
+        Self::build(name, files, links, None, false)
     }
 
     /// As [`Sandbox::new`], on a branch that names its first session, with a workspace manifest
     /// committed, so that `open` starts the warm build and the arms export; both run the stand-in
     /// `cargo`, which sleeps for [`STAND_IN_SECONDS`].
     fn detaching(name: &str) -> Self {
-        Self::build(name, &[("Cargo.toml", "[workspace]\n")], None, true)
+        Self::build(name, &[("Cargo.toml", "[workspace]\n")], &[], None, true)
     }
 
     /// As [`Sandbox::new`], with `planted_kib` of real bytes in the build directory's `debug`
     /// before the batch opens and `rule_kib` as the rule it is read against.
     fn with_debug_tree(name: &str, planted_kib: usize, rule_kib: u64) -> Self {
-        Self::build(name, &[], Some((planted_kib, rule_kib)), false)
+        Self::build(name, &[], &[], Some((planted_kib, rule_kib)), false)
     }
 
     fn build(
         name: &str,
         files: &[(&str, &str)],
+        links: &[(&str, &str)],
         debug: Option<(usize, u64)>,
         detaching: bool,
     ) -> Self {
@@ -162,8 +171,18 @@ impl Sandbox {
             }
             std::fs::write(path, contents).expect("a file in the repository");
         }
+        for (relative, target) in links {
+            let path = sandbox.repo().join(relative);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("a directory in the repository");
+            }
+            std::os::unix::fs::symlink(target, path).expect("a link in the repository");
+        }
         sandbox.git(&sandbox.repo(), &["init", "-q", "-b", "main"]);
         sandbox.git(&sandbox.repo(), &["add", "-A"]);
+        for (relative, _) in links {
+            sandbox.git(&sandbox.repo(), &["add", "-f", relative]);
+        }
         sandbox.git(&sandbox.repo(), &["commit", "-q", "-m", "base"]);
         let branch = if detaching {
             "batch-9001-9006"
@@ -402,6 +421,60 @@ fn open_and_close_print_the_prune_once_debug_is_over_the_rule_and_prune_nothing(
         assert!(
             !said.contains("rm -rf"),
             "a debug tree under the rule printed a prune: {said}"
+        );
+    }
+}
+
+/// The tree tracks one link per specification into the submodule `doc/specs`, under a
+/// `.gitignore` that ignores every other document in `doc/` and `doc/md/` (ADR 5429). `open` links
+/// those others from the main checkout one by one and leaves each tracked link as committed: a
+/// link to the main checkout's copy in its place would be a changed tracked file in every round.
+#[test]
+fn open_links_the_local_only_documents_and_leaves_the_tracked_links_as_committed() {
+    let sandbox = Sandbox::with_links(
+        "links",
+        &[
+            (".gitignore", "/doc/*.pdf\n/doc/md/*\n"),
+            ("doc/specs/spec.pdf", "%PDF-2.0\n"),
+            ("doc/specs/md/spec.md", "# spec\n"),
+            ("doc/local.pdf", "%PDF-1.7\n"),
+            ("doc/md/local.md", "# local\n"),
+        ],
+        &[
+            ("doc/spec.pdf", "specs/spec.pdf"),
+            ("doc/md/spec.md", "../specs/md/spec.md"),
+        ],
+    );
+    assert!(
+        sandbox.opened.contains("(status: 0 changed"),
+        "open left the worktree changed: {}",
+        sandbox.opened
+    );
+    let worktree = sandbox.worktree();
+    for (tracked, target) in [
+        ("doc/spec.pdf", "specs/spec.pdf"),
+        ("doc/md/spec.md", "../specs/md/spec.md"),
+    ] {
+        let link = std::fs::read_link(worktree.join(tracked));
+        assert!(
+            link.as_deref().is_ok_and(|link| link == Path::new(target)),
+            "{tracked} is not the committed link to {target}: {link:?}"
+        );
+        assert!(
+            std::fs::metadata(worktree.join(tracked)).is_ok(),
+            "{tracked} does not resolve in the worktree"
+        );
+    }
+    assert!(
+        !worktree.join("doc/md").is_symlink(),
+        "doc/md was replaced by a link, which hides the tracked links in it"
+    );
+    for local in ["doc/local.pdf", "doc/md/local.md"] {
+        let link = std::fs::read_link(worktree.join(local));
+        assert!(
+            link.as_deref()
+                .is_ok_and(|link| link == sandbox.repo().join(local)),
+            "{local} is not linked to the main checkout's copy: {link:?}"
         );
     }
 }

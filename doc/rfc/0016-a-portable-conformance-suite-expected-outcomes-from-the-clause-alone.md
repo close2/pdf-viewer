@@ -142,7 +142,7 @@ never holds a binary without its source. Not built: the slice needed none.
 - **The quotations are ISO's.** Each is a sentence or two, attributed to its clause of ISO
   32000-2:2020, quoted as citation in the same way as the sentences in this tree's source comments.
   The standard itself is held as ADR 0187 holds it: `doc/md/` is ignored, so the text is not in any
-  clone, and is encrypted in `doc/specifications.zip` for the gates. The suite neither ships the text
+  clone, and is in the private submodule `doc/specs` for the gates (ADR 5429). The suite neither ships the text
   nor needs it to run. The conformance gate checks every quotation against `doc/md/` here (ADR 3208).
   It found one on its first run: a §7.3.10 manifest quoting §7.3.7's sentence.
 

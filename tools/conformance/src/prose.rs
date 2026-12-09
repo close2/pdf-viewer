@@ -199,7 +199,7 @@ pub enum Error {
         source: std::io::Error,
     },
     /// The conversion directory held no specification at all.
-    #[error("{path} holds no Markdown conversion; the specifications are not unpacked")]
+    #[error("{path} holds no Markdown conversion; the doc/specs submodule is not checked out")]
     NoConversion {
         /// The directory that was read.
         path: PathBuf,
@@ -335,7 +335,7 @@ impl Conversion {
     ///
     /// [`Error::Unreadable`] where the directory or one of its files cannot be read, and
     /// [`Error::NoConversion`] where it holds no `.md` file at all — which means the
-    /// specifications are not unpacked, and every verdict below would otherwise be `Unrelated`
+    /// `doc/specs` submodule is not checked out, and every verdict below would otherwise be `Unrelated`
     /// for the wrong reason.
     pub fn read(directory: &Path) -> Result<Self, Error> {
         let entries = std::fs::read_dir(directory).map_err(|source| Error::Unreadable {

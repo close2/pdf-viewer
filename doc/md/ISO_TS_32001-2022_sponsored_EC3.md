@@ -1,0 +1,1 @@
+../specs/md/ISO_TS_32001-2022_sponsored_EC3.md

@@ -69,7 +69,7 @@ fn main() {
     };
     assert!(
         !documents.is_empty(),
-        "no document to measure: unpack doc/specifications.zip or name one"
+        "no document to measure: check out the doc/specs submodule or name one"
     );
 
     for document in &documents {

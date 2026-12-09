@@ -1,0 +1,1 @@
+../specs/md/PDF20_AN003-ObjectMetadataLocations.md

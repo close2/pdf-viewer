@@ -9,7 +9,7 @@
 //! §K.2 names XFA 3.3 as the format of an interactive form's XFA resource, and this tree cites it
 //! by page hundreds of times: the static half's behaviours, `FormCalc`, rich text, and the barcode
 //! symbologies `crates/xfa-barcode` encodes. `doc/questions/A840` put the text into
-//! `doc/specifications.zip` with the first test that derives an expected value from it, and asked
+//! the specifications (now the `doc/specs` submodule) with the first test that derives an expected value from it, and asked
 //! that the conformance checker read it. It cannot read it the way it reads ISO 32000-2, by
 //! clause and quotation, for two reasons the text itself gives:
 //!
@@ -40,7 +40,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The conversion of XFA 3.3 the checker reads, unpacked from `doc/specifications.zip`.
+/// The conversion of XFA 3.3 the checker reads, a link into the `doc/specs` submodule.
 const XFA: &str = "doc/md/XFA-3_3.md";
 
 /// How far after `XFA 3.3`, in bytes, a page number is still that citation's page: a chapter and
@@ -53,7 +53,7 @@ struct Pages(BTreeMap<u32, String>);
 impl Pages {
     fn read(root: &Path) -> Self {
         let text = fs::read_to_string(root.join(XFA)).expect(
-            "doc/md/XFA-3_3.md is in doc/specifications.zip; unpack it as doc/environment.md says",
+            "doc/md/XFA-3_3.md links into doc/specs; check it out as doc/environment.md says",
         );
         Self::parse(&text)
     }

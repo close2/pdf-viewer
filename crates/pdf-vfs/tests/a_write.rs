@@ -28,7 +28,7 @@ use std::sync::Arc;
 use pdf_vfs::worker::InProcessWorkers;
 use pdf_vfs::{Config, Errno, MemoryBacking, Provenance, Vfs, VfsError};
 
-/// A committed document, which every checkout has once `doc/specifications.zip` is unpacked.
+/// A specification, which every checkout has once the `doc/specs` submodule is checked out.
 fn committed(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../doc")

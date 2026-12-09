@@ -44,8 +44,8 @@
 //! `pdf-model`'s), a **form** rather than a citation ([`Reach::Placeholder`] —
 //! `doc/todo/NN`, `crates/foo.rs`, a glob, a template such as `scratchpad/r<round>/`), a path the
 //! tree deliberately does not **carry** ([`Reach::NotCarried`] — a submodule nobody checked out, a
-//! fuzz corpus a run builds, a round's scratch directory, the specifications unpacked from
-//! `doc/specifications.zip`), an **owner's answer** to a question this tree holds
+//! fuzz corpus a run builds, a round's scratch directory, the specifications behind the
+//! links into the private `doc/specs` submodule), an **owner's answer** to a question this tree holds
 //! ([`Reach::AnswerNotHere`] — `doc/questions/`'s own gate owns that directory), and the unrooted
 //! fragment above.
 //! What is left is [`Reach::Absent`], and it is classified once more by

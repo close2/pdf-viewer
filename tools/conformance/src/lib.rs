@@ -88,8 +88,8 @@ use citation::{Citation, Scan};
 /// The standard, in the form code can read.
 ///
 /// **Not tracked in the clear** — ISO's text is free to obtain and not free to redistribute, so
-/// the repository carries it inside `doc/specifications.zip` and a developer unpacks it (ADR
-/// 0187, `NOTICE` section 3). Without that step every check below fails rather than skipping,
+/// it lives in the private submodule `doc/specs`, which a developer checks out, and the tree
+/// holds a link to each file (ADR 5429, `NOTICE` section 3). Without that step every check below fails rather than skipping,
 /// which is the cost that decision names and accepts.
 pub const STANDARD: &str = "doc/md/ISO_32000-2_sponsored_EC3.md";
 

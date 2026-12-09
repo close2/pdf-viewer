@@ -761,7 +761,7 @@ copying the grammar and the example code as far as those purposes need, on condi
 copyright notice goes with what is copied. It grants no right to reproduce the specification's
 prose. So it is held the way XFDF 3.0 is (ADR 0187): **cited by chapter, section heading and page,
 paraphrased, never quoted** — *XFA 3.3 section 27, Supported Character Formatting, page 1198* —
-never with a `§`, never in a `>` blockquote, and nothing of it committed in the clear: since `doc/questions/A840` the PDF and its conversion travel inside the encrypted `doc/specifications.zip` beside the ISO texts (ADR 0187), and `tools/conformance/tests/xfa_citations.rs` reads the conversion to hold every citation's page and title and to refuse a blockquote of it (ADR 2877). The fixtures under
+never with a `§`, never in a `>` blockquote, and nothing of it committed in the clear: since `doc/questions/A840` the PDF and its conversion travel in the private submodule `doc/specs` beside the ISO texts, each behind a tracked link (ADR 0187, ADR 5429), and `tools/conformance/tests/xfa_citations.rs` reads the conversion to hold every citation's page and title and to refuse a blockquote of it (ADR 2877). The fixtures under
 `crates/pdf-model/tests/rich_text.rs` and `crates/pdf-model/src/rich_text/` are written for the
 tests, in XHTML's and CSS's own grammar with words and values of their own, each naming the example
 of chapter 27 whose rule it holds; none copies an example's text, so the notice's condition is

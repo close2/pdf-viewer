@@ -10,8 +10,8 @@
 //! page objects; and §12.7.4.2's fully qualified field name, which is why a page carrying a
 //! widget is not duplicated at all.
 //!
-//! The documents are the committed ones — every checkout has them once `doc/specifications.zip`
-//! is unpacked (trap 4: a fixture built here would only exercise what this tree already writes).
+//! The documents are the committed ones — every checkout has them once the `doc/specs`
+//! submodule is checked out (trap 4: a fixture built here would only exercise what this tree already writes).
 //!
 //! `qpdf --check`, where it is installed, is **evidence about the reading and never its
 //! definition** (principle 5).
@@ -122,7 +122,7 @@ fn qpdf_accepts(bytes: &[u8]) -> Option<bool> {
     Some(output?.status.success())
 }
 
-/// One committed document read, or the test skipped where the archive is not unpacked.
+/// One committed document read, or the test skipped where `doc/specs` is not checked out.
 fn source(name: &str) -> Option<(Vec<u8>, Document)> {
     let bytes = std::fs::read(committed(name)).ok()?;
     let document = Document::open_with_limits(bytes.clone(), Limits::DEFAULT).ok()?;
@@ -132,7 +132,7 @@ fn source(name: &str) -> Option<(Vec<u8>, Document)> {
 #[test]
 fn a_deleted_page_is_gone_and_the_others_draw_as_they_did() {
     let Some((bytes, before)) = source(FIVE_PAGES) else {
-        eprintln!("skipped: {FIVE_PAGES} is not unpacked");
+        eprintln!("skipped: {FIVE_PAGES} is not checked out");
         return;
     };
     let count = Pages::new(&before).len();
@@ -159,7 +159,7 @@ fn a_deleted_page_is_gone_and_the_others_draw_as_they_did() {
 #[test]
 fn a_rotation_is_the_clauses_multiple_of_90_and_the_others_are_untouched() {
     let Some((bytes, before)) = source(FIVE_PAGES) else {
-        eprintln!("skipped: {FIVE_PAGES} is not unpacked");
+        eprintln!("skipped: {FIVE_PAGES} is not checked out");
         return;
     };
     let was = rotation(&before, 0);
@@ -189,7 +189,7 @@ fn a_rotation_is_the_clauses_multiple_of_90_and_the_others_are_untouched() {
 #[test]
 fn an_absolute_rotation_replaces_what_the_page_states() {
     let Some((bytes, _)) = source(FIVE_PAGES) else {
-        eprintln!("skipped: {FIVE_PAGES} is not unpacked");
+        eprintln!("skipped: {FIVE_PAGES} is not checked out");
         return;
     };
     // Two rotations of the same page: the second is absolute and says what the page is, not
@@ -215,7 +215,7 @@ fn an_absolute_rotation_replaces_what_the_page_states() {
 #[test]
 fn a_relative_rotation_composes_with_the_one_before_it() {
     let Some((bytes, before)) = source(FIVE_PAGES) else {
-        eprintln!("skipped: {FIVE_PAGES} is not unpacked");
+        eprintln!("skipped: {FIVE_PAGES} is not checked out");
         return;
     };
     let was = rotation(&before, 0);
@@ -240,7 +240,7 @@ fn a_relative_rotation_composes_with_the_one_before_it() {
 #[test]
 fn a_negative_rotation_is_reduced_into_one_turn() {
     let Some((bytes, before)) = source(FIVE_PAGES) else {
-        eprintln!("skipped: {FIVE_PAGES} is not unpacked");
+        eprintln!("skipped: {FIVE_PAGES} is not checked out");
         return;
     };
     let was = rotation(&before, 0);
@@ -264,7 +264,7 @@ fn a_negative_rotation_is_reduced_into_one_turn() {
 #[test]
 fn an_angle_that_is_not_a_multiple_of_90_is_refused_by_name() {
     let Some((bytes, _)) = source(FIVE_PAGES) else {
-        eprintln!("skipped: {FIVE_PAGES} is not unpacked");
+        eprintln!("skipped: {FIVE_PAGES} is not checked out");
         return;
     };
     let refusal = edit(
@@ -284,7 +284,7 @@ fn an_angle_that_is_not_a_multiple_of_90_is_refused_by_name() {
 #[test]
 fn a_reorder_keeps_each_pages_own_label() {
     let Some((bytes, before)) = source(FIVE_PAGES) else {
-        eprintln!("skipped: {FIVE_PAGES} is not unpacked");
+        eprintln!("skipped: {FIVE_PAGES} is not checked out");
         return;
     };
     let labels = PageLabels::read(&before);
@@ -318,7 +318,7 @@ fn a_reorder_keeps_each_pages_own_label() {
 #[test]
 fn a_moved_page_leaves_the_others_in_order() {
     let Some((bytes, before)) = source(FOURTEEN_PAGES) else {
-        eprintln!("skipped: {FOURTEEN_PAGES} is not unpacked");
+        eprintln!("skipped: {FOURTEEN_PAGES} is not checked out");
         return;
     };
     let count = Pages::new(&before).len();
@@ -341,7 +341,7 @@ fn a_moved_page_leaves_the_others_in_order() {
 #[test]
 fn an_inserted_page_is_a_second_page_object_that_draws_the_same() {
     let Some((bytes, before)) = source(FOURTEEN_PAGES) else {
-        eprintln!("skipped: {FOURTEEN_PAGES} is not unpacked");
+        eprintln!("skipped: {FOURTEEN_PAGES} is not checked out");
         return;
     };
     let count = Pages::new(&before).len();
@@ -435,7 +435,7 @@ fn has_widget(document: &Document, pages: &Pages<'_>, index: usize) -> bool {
 #[test]
 fn a_position_the_list_does_not_have_is_a_usage_refusal() {
     let Some((bytes, before)) = source(FIVE_PAGES) else {
-        eprintln!("skipped: {FIVE_PAGES} is not unpacked");
+        eprintln!("skipped: {FIVE_PAGES} is not checked out");
         return;
     };
     let count = Pages::new(&before).len();
@@ -462,7 +462,7 @@ fn a_position_the_list_does_not_have_is_a_usage_refusal() {
 #[test]
 fn deleting_every_page_is_refused_rather_than_written() {
     let Some((bytes, _)) = source(FIVE_PAGES) else {
-        eprintln!("skipped: {FIVE_PAGES} is not unpacked");
+        eprintln!("skipped: {FIVE_PAGES} is not checked out");
         return;
     };
     let refusal = edit(&bytes, vec![Edit::Delete(range("1-end"))])
@@ -473,7 +473,7 @@ fn deleting_every_page_is_refused_rather_than_written() {
 #[test]
 fn the_edits_compose_left_to_right_over_the_running_list() {
     let Some((bytes, before)) = source(FOURTEEN_PAGES) else {
-        eprintln!("skipped: {FOURTEEN_PAGES} is not unpacked");
+        eprintln!("skipped: {FOURTEEN_PAGES} is not checked out");
         return;
     };
     let count = Pages::new(&before).len();
@@ -496,7 +496,7 @@ fn the_edits_compose_left_to_right_over_the_running_list() {
 #[test]
 fn a_structure_tree_is_carried_and_names_only_pages_the_output_holds() {
     let Some((bytes, document)) = source("Well-Tagged-PDF-WTPDF-1.0.pdf") else {
-        eprintln!("skipped: the tagged fixture is not unpacked");
+        eprintln!("skipped: the tagged fixture is not checked out");
         return;
     };
     let catalog = document.catalog().expect("a catalog");
@@ -552,7 +552,7 @@ fn a_structure_tree_is_carried_and_names_only_pages_the_output_holds() {
 #[test]
 fn the_same_edit_twice_writes_the_same_bytes() {
     let Some((bytes, _)) = source(FIVE_PAGES) else {
-        eprintln!("skipped: {FIVE_PAGES} is not unpacked");
+        eprintln!("skipped: {FIVE_PAGES} is not checked out");
         return;
     };
     let edits = || {
@@ -572,7 +572,7 @@ fn the_same_edit_twice_writes_the_same_bytes() {
 #[test]
 fn qpdf_accepts_what_this_verb_writes() {
     let Some((bytes, _)) = source(FIVE_PAGES) else {
-        eprintln!("skipped: {FIVE_PAGES} is not unpacked");
+        eprintln!("skipped: {FIVE_PAGES} is not checked out");
         return;
     };
     let (_, out) = edit(
@@ -596,7 +596,7 @@ fn qpdf_accepts_what_this_verb_writes() {
 #[test]
 fn a_destination_to_a_deleted_page_is_the_clauses_null() {
     let Some((bytes, before)) = source(FOURTEEN_PAGES) else {
-        eprintln!("skipped: {FOURTEEN_PAGES} is not unpacked");
+        eprintln!("skipped: {FOURTEEN_PAGES} is not checked out");
         return;
     };
     let count = Pages::new(&before).len();
@@ -634,7 +634,7 @@ fn a_carried_page_states_the_key_of_its_own_entry_in_the_output_s_parent_tree() 
     // *output's*, so the producer's number does not cross — what crosses is the property that
     // the number resolves.
     let Some((bytes, document)) = source("Well-Tagged-PDF-WTPDF-1.0.pdf") else {
-        eprintln!("skipped: the tagged fixture is not unpacked");
+        eprintln!("skipped: the tagged fixture is not checked out");
         return;
     };
     let pages = Pages::new(&document);

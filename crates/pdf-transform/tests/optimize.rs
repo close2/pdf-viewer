@@ -1,7 +1,7 @@
 //! `optimize`: RFC 0002 section 6.5's verb, held to the clauses it writes against.
 //!
 //! The committed documents are the population — every checkout has them once
-//! `doc/specifications.zip` is unpacked — and each test states one property of a rewritten
+//! the `doc/specs` submodule is checked out — and each test states one property of a rewritten
 //! file: §7.5.5's closure with nothing unreachable in it, §7.5.7's Table 16 and its
 //! prohibitions, §7.5.8's form forced by Table 18, the producer's *decoded* content unchanged
 //! where the encoding was not, the file smaller, RFC 0002 section 9's byte determinism, and its

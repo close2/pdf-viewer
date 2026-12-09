@@ -2,7 +2,7 @@
 //! derived from.
 //!
 //! The committed documents are the population — every checkout has them once
-//! `doc/specifications.zip` is unpacked — and each test states one property of the merged
+//! the `doc/specs` submodule is checked out — and each test states one property of the merged
 //! document: the pages are the sources' in order and draw as they did, §7.9.6's colliding
 //! destination names are renamed and their references rewritten, §12.3.3's outlines are one
 //! spliced chain, §12.4.2's labels are the ones the pages had, §14.11.5's array lands where the

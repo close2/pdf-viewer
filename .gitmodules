@@ -24,3 +24,10 @@
 	path = doc/veraPDF-corpus
 	url = https://github.com/veraPDF/veraPDF-corpus.git
 	shallow = true
+# The specifications, in a private repository (ADR 5429). `update = none` keeps a plain
+# `git submodule update --init`, and CI's `submodules: true`, from asking for it without a
+# credential; `git submodule update --init --checkout doc/specs` fetches it where one is held.
+[submodule "doc/specs"]
+	path = doc/specs
+	url = https://github.com/close2/quorra-pdf-specs.git
+	update = none

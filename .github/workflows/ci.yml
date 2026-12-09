@@ -102,27 +102,43 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y xvfb x11-utils coreutils libxkbcommon-x11-0
 
-      # The fourteen specification documents this project is written against. They are
-      # free to obtain from the PDF Association and not free to redistribute, so the
-      # repository carries them encrypted rather than in the clear: doc/specifications.zip,
-      # opened with a repository secret (ADR 0187, NOTICE section 3). CI is a developer
-      # like any other here -- it has to put the documents in doc/ before the gates that
-      # read them will run. Without them `cargo test --workspace` fails: the conformance
-      # gate checks 4033 citations against doc/md/, and four tests open a PDF.
+      # The specification documents this project is written against. They are free to obtain
+      # from the PDF Association and not free to redistribute, so they live in a private
+      # repository, close2/quorra-pdf-specs, which is the submodule doc/specs; the tree holds
+      # one symlink per document into it (ADR 5429, NOTICE section 3). CI is a developer like
+      # any other here -- it has to put the documents behind those links before the gates that
+      # read them will run: the conformance gate checks its citations against doc/md/, and
+      # tests open a PDF.
       #
-      # The secret is passed through the environment rather than interpolated into the
-      # command, so that a password containing shell metacharacters cannot become one.
-      - name: Unpack the specifications
+      # `submodules: true` above skips doc/specs, because `.gitmodules` says `update = none`:
+      # the job's token cannot read another private repository. A read-only deploy key can,
+      # and its private half is the secret SPECS_DEPLOY_KEY. The first step reads it through
+      # the environment, so that its absence is one sentence rather than a checkout's
+      # authentication error, and names the commit this tree pins; the second checks out
+      # exactly that commit with the key.
+      - name: The specifications' pinned commit
+        id: specs
         env:
-          SPEC_ZIP_PASSWORD: ${{ secrets.SPEC_ZIP_PASSWORD }}
+          SPECS_DEPLOY_KEY: ${{ secrets.SPECS_DEPLOY_KEY }}
         run: |
-          if [ -z "$SPEC_ZIP_PASSWORD" ]; then
-            echo "SPEC_ZIP_PASSWORD is unset. It is a repository secret, and a pull" >&2
+          if [ -z "$SPECS_DEPLOY_KEY" ]; then
+            echo "SPECS_DEPLOY_KEY is unset. It is a repository secret, and a pull" >&2
             echo "request from a fork does not receive it -- see NOTICE section 3." >&2
             exit 1
           fi
-          unzip -q -o -P "$SPEC_ZIP_PASSWORD" doc/specifications.zip
+          echo "commit=$(git rev-parse HEAD:doc/specs)" >> "$GITHUB_OUTPUT"
+      - name: Check out the specifications
+        uses: actions/checkout@v5
+        with:
+          repository: close2/quorra-pdf-specs
+          ref: ${{ steps.specs.outputs.commit }}
+          ssh-key: ${{ secrets.SPECS_DEPLOY_KEY }}
+          persist-credentials: false
+          path: doc/specs
+      - name: The links into the specifications resolve
+        run: |
           test -s doc/md/ISO_32000-2_sponsored_EC3.md
+          test -s doc/ISO_32000-2_sponsored_EC3.pdf
 
       # GitHub runners have no GPU and no display. lavapipe is Mesa's software
       # Vulkan implementation, which lets the GPU backend run its full pipeline --

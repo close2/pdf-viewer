@@ -1,7 +1,7 @@
 //! `split`: RFC 0002 section 6.1's verb over its section 10's serializer, held to the clauses it writes against.
 //!
 //! The committed documents are the population — every checkout has them once
-//! `doc/specifications.zip` is unpacked — and each test states one property of a piece:
+//! the `doc/specs` submodule is checked out — and each test states one property of a piece:
 //! §7.7.3.4's inheritance flattened onto the page, the producer's content stream carried byte
 //! for byte, a reference out of the piece written as §7.3.10's null and reported,
 //! determinism, and the page drawn bit-identically to the source's (RFC 0002 section 9 layer 3).

@@ -159,18 +159,22 @@ the PDF. They are ISO's and the PDF Association's, free to obtain from the PDF A
 https://pdfa.org/ and NOT free to pass on — a repository carrying them in the clear would be
 passing them on to everyone who clones it.
 
-So they are not carried in the clear. doc/specifications.zip holds all twenty-eight files
-encrypted; .gitignore keeps the unpacked copies untracked. Open it with
+So they are not carried in the clear. They live in a private repository,
+close2/quorra-pdf-specs, which this one names as the submodule doc/specs: a clone records its URL
+and a commit identifier and receives none of its bytes. What this repository tracks of them is one
+symbolic link per document into that submodule (doc/<name>.pdf and doc/md/<name>.md), so that
+the code finds them where it always has. With read access to the private repository,
 
-    unzip -P <password> doc/specifications.zip
+    git submodule update --init --checkout doc/specs
 
-from the workspace root, which puts them where the code looks. The password is not a security
-measure and is not treated as one: it is what keeps a clone of this repository from being a
-redistribution of ISO's text. Ask the project owner for it, or download your own copies from the
-PDF Association under the file names the archive uses. CI reads it from a repository secret.
+from the workspace root puts them behind those links. Ask the project owner for access, or
+download your own copies from the PDF Association and put them in doc/specs/ under the file names
+the links use. CI reads them with a read-only deploy key held as a repository secret, which a pull
+request from a fork does not receive.
 
 doc/md/ is docling's conversion of those PDFs (doc/README-script.txt), regenerable from them and
-a derived work of the same documents, which is why it is inside the archive rather than beside it.
+a derived work of the same documents, which is why it is in the private repository beside them.
+Every other document in doc/ and doc/md/ is a local copy that is not tracked at all.
 
 doc/pdf.js is a submodule holding Mozilla's pdf.js test corpus, Apache-2.0. It is used by the
 gates and by nothing that ships.

@@ -66,9 +66,9 @@ fn the_sidebar_does_not_depend_on_the_pages_magnification() {
         .join("../..")
         .join(DOCUMENT);
     let Ok(bytes) = std::fs::read(&path) else {
-        // The specification archive is unpacked by hand (`doc/specifications.zip`), so a fresh
-        // clone has no document to zoom. Skipping loudly is what every other gate here does.
-        println!("skipped: {DOCUMENT} is not unpacked");
+        // The specifications are a private submodule (`doc/specs`) checked out by hand, so a
+        // fresh clone has no document to zoom. Skipping loudly is what every other gate here does.
+        println!("skipped: {DOCUMENT} is not checked out");
         return;
     };
     let mut gpu = match QuorraRasterizer::new_headless_software() {

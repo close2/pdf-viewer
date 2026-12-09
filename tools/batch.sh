@@ -90,11 +90,17 @@ open_batch() {
         printf '[build]\ntarget-dir = "%s"\n' \
             "$BATCH_TARGET_DIR" > "$wt/.cargo/config.toml"
     fi
-    for r in doc/md doc/pdfa corpus-cache tmp fuzz/corpus fuzz/artifacts; do
+    for r in doc/pdfa corpus-cache tmp fuzz/corpus fuzz/artifacts; do
         [ -e "$root/$r" ] || continue
         rm -rf "${wt:?}/$r"; ln -sfn "$root/$r" "$wt/$r"
     done
-    for f in "$root"/doc/*.pdf; do [ -e "$f" ] && ln -sfn "$f" "$wt/doc/$(basename "$f")"; done
+    # The local-only documents and conversions, ignored. A path the checkout brought is a tracked
+    # link into the submodule `doc/specs` (ADR 5429), and stays as it was committed.
+    for f in "$root"/doc/*.pdf "$root"/doc/md/*; do
+        local here="$wt/${f#"$root"/}"
+        [ -e "$f" ] && [ ! -e "$here" ] && [ ! -L "$here" ] || continue
+        mkdir -p "$(dirname "$here")"; ln -s "$f" "$here"
+    done
     # Submodules: link the content, keep the gitlink, pin it. Population derived from the index.
     while read -r sha path; do
         rm -rf "${wt:?}/$path"; ln -sfn "$root/$path" "$wt/$path"
@@ -998,8 +1004,8 @@ stamp_sources() {
 #     archive's files carry the commit's time, older than the artefacts of the export's last build,
 #     so a rebuild over a re-export would hand back a binary of the previous one (trap 114).
 #   - **Every path `git status --ignored` names in the worktree is linked in, and every submodule**:
-#     the corpora, `doc/md`, the untracked specifications a gate opens (`doc/PDF20_AN001-BPC.pdf`
-#     is `turn_path`'s) — an archive leaves all of them out and a gate run there skips their pages
+#     the corpora, `doc/specs` behind the tracked specification links (`doc/PDF20_AN001-BPC.pdf`
+#     is `turn_path`'s), the local-only documents in `doc/` and `doc/md/` — an archive leaves all of them out and a gate run there skips their pages
 #     or measures nothing (traps 150, 162). The population is the worktree's, never a list (trap
 #     25). Three kinds are not linked, each for its trap: `.cargo/`, whose `target-dir` is the
 #     batch's shared build directory (trap 129); a `target` directory; and `__pycache__` (trap 114).

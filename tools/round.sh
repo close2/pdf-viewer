@@ -320,6 +320,14 @@ if [ -n "$(ls -A doc/arlington-pdf-model 2>/dev/null)" ]; then
 else
     fail "doc/arlington-pdf-model is empty — git submodule update --init, or pdf-spec will not build"
 fi
+#    And the specifications: `doc/md/` and `doc/*.pdf` hold links into the private submodule
+#    `doc/specs`, which a plain `git submodule update --init` skips (`update = none`, ADR 5429), so
+#    an unchecked-out one is dangling links and a citation gate that fails on every row.
+if [ -s doc/specs/md/ISO_32000-2_sponsored_EC3.md ]; then
+    pass "doc/specs is checked out (the citation gate and the tests that open a specification need it)"
+else
+    fail "doc/specs is empty — git submodule update --init --checkout doc/specs (doc/environment.md)"
+fi
 
 # 2. A build script's env!("CARGO_MANIFEST_DIR") is baked at *its* compile time, and the shared
 #    build directory outlives a checkout — so a build-script binary can name a manifest directory

@@ -27,8 +27,9 @@ root=$(dirname "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --path-forma
 . "$(dirname "${BASH_SOURCE[0]}")/places.sh"
 builds=$PDF_VIEWER_BUILDS
 
-# The gitignored data every gate reads. Symlinked rather than copied: `doc/md` alone is large, the
-# corpora are submodules, and a round has no business writing to any of them.
+# The gitignored data every gate reads, and the private submodule the tracked specification links
+# point into. Symlinked rather than copied: `doc/specs` alone is large, the corpora are submodules,
+# and a round has no business writing to any of them.
 #
 # `fuzz/corpus` and `fuzz/artifacts` joined the list in the eight-hundred-and-tenth session, and
 # what they cost by being absent is the point of ADR 0742: they are gitignored, so a fresh worktree
@@ -43,7 +44,7 @@ builds=$PDF_VIEWER_BUILDS
 # appends the units it finds, and two rounds appending to one corpus is what `-jobs` does inside
 # one. A crasher found in a worktree lands where the next round will see it, which is the behaviour
 # principle 3 asks for and the opposite of what a per-worktree copy would give.
-linked=(doc/md doc/pdf.js doc/arlington-pdf-model corpus-cache fuzz/corpus fuzz/artifacts)
+linked=(doc/specs doc/pdf.js doc/arlington-pdf-model corpus-cache fuzz/corpus fuzz/artifacts)
 
 # Every gitlink this script has replaced by a symlink, listed by git rather than by hand.
 #
@@ -79,9 +80,15 @@ open_one() {
     # `fuzz/Cargo.lock` is tracked, so the checkout above brought it; it is not copied from the
     # main checkout, whose working copy may be behind the commit (ADR 1439).
 
-    for p in "$root"/doc/*.pdf; do
-        [ -e "$p" ] || continue
-        ln -sf "$p" "$wt/doc/$(basename "$p")"
+    # The documents in `doc/` and their conversions in `doc/md/` that the checkout did not bring:
+    # the local-only ones, ignored. A path the checkout did bring is a tracked link into
+    # `doc/specs` (ADR 5429) and resolves through the link above; replacing it with a link to the
+    # main checkout's would be a change to a tracked file in every round's status.
+    for p in "$root"/doc/*.pdf "$root"/doc/md/*; do
+        local here="$wt/${p#"$root"/}"
+        [ -e "$p" ] && [ ! -e "$here" ] && [ ! -L "$here" ] || continue
+        mkdir -p "$(dirname "$here")"
+        ln -s "$p" "$here"
     done
     # The corpora are submodules, and a fresh worktree gets them empty. Linking them to the main
     # checkout costs nothing and saves 424 MB a round — but a symlink where git expects a gitlink is

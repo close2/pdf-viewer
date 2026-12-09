@@ -1,0 +1,1 @@
+../specs/md/ISO-TS-32005-2023-sponsored.md

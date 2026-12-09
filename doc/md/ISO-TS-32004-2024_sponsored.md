@@ -1,0 +1,1 @@
+../specs/md/ISO-TS-32004-2024_sponsored.md

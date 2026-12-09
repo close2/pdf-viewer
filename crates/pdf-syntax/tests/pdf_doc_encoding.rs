@@ -9,8 +9,8 @@
 //!
 //! The other side of the comparison is `doc/md/`, the Markdown conversion the citation gate
 //! already reads — **not tracked in the clear**, because ISO's text is free to obtain and not
-//! free to redistribute, so a developer unpacks `doc/specifications.zip` first (ADR 0187,
-//! `NOTICE` section 3). This test fails rather than skipping when it is absent, which is the
+//! free to redistribute, so a developer checks out the private submodule `doc/specs` first
+//! (ADR 5429, `NOTICE` section 3). This test fails rather than skipping when it is absent, which is the
 //! cost that decision names, and which `tests/real_documents.rs` already pays for `doc/*.pdf`.
 //!
 //! Three errata of Errata Collection 3 land on this table — Issue #285, Issue #461 and Issue
@@ -50,9 +50,8 @@ const UNDEFINED: char = '\u{FFFD}';
 fn table_d3() -> Vec<Option<char>> {
     let markdown =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../doc/md/ISO_32000-2_sponsored_EC3.md");
-    let text = std::fs::read_to_string(&markdown).expect(
-        "doc/md/ is unpacked from doc/specifications.zip; see ADR 0187 and NOTICE section 3",
-    );
+    let text = std::fs::read_to_string(&markdown)
+        .expect("doc/md/ links into the doc/specs submodule; see ADR 5429 and NOTICE section 3");
 
     let mut rows: Vec<Option<Option<char>>> = vec![None; 256];
     let mut inside = false;

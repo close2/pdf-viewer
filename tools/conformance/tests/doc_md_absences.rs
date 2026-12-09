@@ -119,7 +119,7 @@ struct Markdown {
 impl Markdown {
     fn read(root: &Path) -> Self {
         let mut paths: Vec<PathBuf> = fs::read_dir(root.join("doc").join("md"))
-            .expect("doc/md/ is unpacked from doc/specifications.zip (ADR 0187)")
+            .expect("doc/md/ holds the links into doc/specs (ADR 5429)")
             .map(|entry| entry.expect("a directory entry is readable").path())
             .filter(|path| path.extension().is_some_and(|extension| extension == "md"))
             .collect();
