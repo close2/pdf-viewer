@@ -261,3 +261,74 @@ fn composite_selection(cmap: &CMap, glyphs: &CidToGlyph, code: Code) -> Option<(
         .or_else(|| cmap.notdef_cid(code).and_then(with_glyph))
         .or_else(|| with_glyph(0))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::composite_selection;
+    use crate::cmap::CMap;
+    use crate::composite::CidToGlyph;
+
+    /// One-byte codes; `<41>` maps to CID 5, and a notdef range sends every code to CID 7.
+    const CMAP: &[u8] = b"
+        /CIDInit /ProcSet findresource begin
+        12 dict begin begincmap
+        1 begincodespacerange
+        <00> <FF>
+        endcodespacerange
+        1 begincidchar
+        <41> 5
+        endcidchar
+        1 beginnotdefrange
+        <00> <FF> 7
+        endnotdefrange
+        endcmap
+        end end
+    ";
+
+    /// A `CIDFont` holding a glyph for each CID listed, its glyph index the CID plus 100.
+    fn holding(cids: &[u16]) -> CidToGlyph {
+        CidToGlyph::Charset(
+            cids.iter()
+                .map(|&cid| (cid, cid.saturating_add(100)))
+                .collect::<BTreeMap<_, _>>(),
+        )
+    }
+
+    /// ISO 32000-2 §9.7.6.3's two fallbacks, in its order:
+    ///
+    /// > If a code maps to a CID for which no such glyph exists in the descendant CIDFont, the
+    /// > notdef mappings in the CMap shall be consulted to obtain a substitute character selector.
+    ///
+    /// > If no glyph exists for that CID, the glyph for CID 0 (which shall be present) shall be
+    /// > substituted.
+    ///
+    /// and the NOTE's case of a code with no character mapping at all, which reaches the notdef
+    /// mapping the same way. Each assertion takes away the glyph the one before it found.
+    #[test]
+    fn a_missing_glyph_falls_to_the_notdef_mapping_and_then_to_cid_0() {
+        let cmap = CMap::parse(CMAP, None);
+        let mapped = cmap.next_code(b"A");
+        assert_eq!(
+            composite_selection(&cmap, &holding(&[0, 5, 7]), mapped),
+            Some((5, 105)),
+            "a code whose CID has a glyph selects it"
+        );
+        assert_eq!(
+            composite_selection(&cmap, &holding(&[0, 7]), mapped),
+            Some((7, 107)),
+            "a CID with no glyph sends the code to its notdef mapping"
+        );
+        assert_eq!(
+            composite_selection(&cmap, &holding(&[0]), mapped),
+            Some((0, 100)),
+            "and a notdef CID with no glyph either to CID 0"
+        );
+        assert_eq!(
+            composite_selection(&cmap, &holding(&[0, 5, 7]), cmap.next_code(b"B")),
+            Some((7, 107)),
+            "a code with no character mapping goes to its notdef mapping"
+        );
+    }
+}

@@ -43,7 +43,7 @@ fn placed(image: Image, left: f32) -> Command {
     let (width, height) = (image.width as f32 * CELL, image.height as f32 * CELL);
     Command::Image {
         image: ImageSource::Decoded(image),
-        // §8.9.5.2: the unit square, scaled to the image's extent, its top edge on the page's, the
+        // §8.9.4: the unit square, scaled to the image's extent, its top edge on the page's, the
         // first row of samples at the unit square's top.
         transform: Transform::new(width, 0.0, 0.0, height, left, 30.0 - height),
         alpha: 1.0,

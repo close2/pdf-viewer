@@ -670,8 +670,8 @@ clause = "7.6.4.4.6"
 title = "Algorithm 7: Authenticating the owner password (Security handlers of revision 4 and earlier)"
 status = "implemented"
 code = ["crates/pdf-syntax/src/crypt.rs"]
-test = ["crates/pdf-syntax/tests/encryption.rs::a_document_with_a_password_opens_with_it_and_not_without", "crates/pdf-syntax/tests/encryption_fixtures.rs::a_revision_2_document_opens_on_either_password_and_decrypts", "crates/pdf-syntax/tests/encryption_fixtures.rs::a_revision_3_document_opens_on_either_password_and_decrypts"]
-note = "All three steps, including the twenty decryptions under keys XORed with a counter running from 19 down to 0 — the reverse of Algorithm 3's 1 to 19. No corpus document is known to be opened by its owner password at revision 4 or earlier, so this path is exercised only by files where both passwords are the same; the reverse counter order is stated by the clause and is not otherwise pinned."
+test = ["crates/pdf-syntax/tests/encryption.rs::a_document_with_a_password_opens_with_it_and_not_without", "crates/pdf-syntax/tests/encryption_fixtures.rs::a_revision_2_document_opens_on_either_password_and_decrypts", "crates/pdf-syntax/tests/encryption_fixtures.rs::a_revision_3_document_opens_on_either_password_and_decrypts", "crates/pdf-syntax/tests/encryption_fixtures.rs::a_revision_4_aes_document_opens_on_either_password_and_decrypts", "crates/pdf-syntax/src/crypt.rs::an_owner_entry_unwraps_to_the_padded_user_password"]
+note = "All three steps, in `unwrap_owner_entry`: Algorithm 3's steps (a) to (d) for the key, then at revision 2 one RC4 decryption of `/O` and at revisions 3 and 4 twenty, under the key XORed with a counter running from 19 down to 0 — the reverse of Algorithm 3's 1 to 19 — and the result is authenticated as a user password. The fixtures in `encryption_fixtures.rs` build a document at each of revisions 2, 3 and 4 with a user and an owner password that differ, and each opens on its owner password as the owner. **The counter's order is the one thing no test can pin**: RC4 XORs a keystream into the data, so twenty decryptions in either order give the same bytes; the code follows the order the clause states (`an_owner_entry_unwraps_to_the_padded_user_password` says why)."
 
 [[clause]]
 clause = "7.6.4.4.7"
@@ -703,7 +703,7 @@ title = "Algorithm 11: Authenticating the user password (Security handlers of re
 status = "implemented"
 code = ["crates/pdf-syntax/src/crypt.rs"]
 test = ["crates/pdf-syntax/tests/encryption.rs::a_document_with_a_password_opens_with_it_and_not_without", "crates/pdf-syntax/tests/encryption_fixtures.rs::a_revision_6_document_opens_on_either_password_and_decrypts"]
-note = "One step, and it is §7.6.4.3.3 step (e)'s validation half."
+note = "One step, in `authenticate_aes256`: Algorithm 2.B over the UTF-8 password and the user Validation Salt, compared with the first 32 bytes of /U, after the owner test of §7.6.4.3.3 step (c) has failed. Algorithm 2.A itself tests only the owner password — its step (e) derives the key from the user Key Salt and states no comparison — so this is the check that stands before step (e), and a password that passes neither is refused rather than given a key no test validated."
 
 [[clause]]
 clause = "7.6.4.4.11"
@@ -717,9 +717,9 @@ note = "One step, and it is §7.6.4.3.3 step (c). `pr6531_2.pdf` is opened by it
 clause = "7.6.4.4.12"
 title = "Algorithm 13: Validating the permissions (Security handlers of revision 6)"
 status = "implemented"
-code = ["crates/pdf-syntax/src/crypt.rs"]
-test = ["crates/pdf-syntax/src/crypt.rs::a_perms_block_yields_the_permissions_algorithm_10_stored"]
-note = "Decrypts the 16-byte /Perms block with AES-256 over a single block, checks the \"adb\" marker, and takes the permissions and the metadata flag from it. The clause says they \"should match\" /P and §7.6.4.3.3 step (f) says they \"shall\"; where they disagree this tree follows the encrypted copy, because step (f) says the decrypted bytes *are* the user permissions and the encrypted copy is the one a file cannot be edited to change."
+code = ["crates/pdf-syntax/src/crypt.rs", "crates/pdf-syntax/src/document/encryption.rs"]
+test = ["crates/pdf-syntax/src/crypt.rs::a_perms_block_yields_the_permissions_algorithm_10_stored", "crates/pdf-syntax/tests/serialize_encrypted.rs::a_tampered_p_loses_to_the_perms_block_this_writer_wrote", "crates/pdf-syntax/tests/serialize_encrypted.rs::a_revision_6_perms_block_that_does_not_verify_opens_under_p_as_written"]
+note = "Decrypts the 16-byte /Perms block with AES-256 over a single block (`perms_block`), checks the \"adb\" marker, and takes the permissions and the metadata flag from it. The clause says they \"should match\" /P and §7.6.4.3.3 step (f) says they \"shall\", so a file whose two copies disagree is one the standard does not describe, and neither clause says which copy then wins: following the block is this reader's recovery policy, chosen because the block is the copy under the key (ADR 2962). Where a revision 6 block is absent, short, or decrypts without the marker, the document opens under /P as written and says so through `Document::unbound_permissions` (ADR 3309, the owner's A953)."
 
 [[clause]]
 clause = "7.6.5"
@@ -1667,9 +1667,9 @@ note = "Introductory: \"Special colour spaces add features or properties to an u
 clause = "8.6.6.2"
 title = "Pattern colour spaces"
 status = "implemented"
-code = ["crates/pdf-colour/src/colour.rs", "crates/pdf-model/src/content.rs"]
+code = ["crates/pdf-colour/src/colour.rs", "crates/pdf-model/src/content.rs", "crates/pdf-model/src/content/pattern.rs"]
 test = ["crates/pdf-model/tests/tiling.rs::an_uncoloured_pattern_takes_its_colour_from_the_operator", "crates/pdf-model/tests/shadings.rs::a_shading_pattern_fills_only_the_path_it_paints"]
-note = "Three sentences: an area is painted with a pattern rather than a colour, the pattern is a tiling (Type 1) or a shading (Type 2) one, and §8.7 has the detail. Both types are implemented on both backends. `ColourSpace::Pattern` carries the *underlying* space this clause's second form names, because an uncoloured tiling pattern takes its colour there rather than in any of its own — which is §8.7.3.3's requirement reaching this clause's array."
+note = "Three sentences: an area is painted with a pattern rather than a colour, the pattern \"shall be either a tiling pattern (Type 1) or a shading pattern (Type 2)\", and §8.7 has the detail. Both types are implemented on every backend, and a `/PatternType` that is neither is refused by name. `ColourSpace::Pattern` also carries the optional underlying space, which this clause does not state: it is §8.7.3.3's parameter (\"[/Pattern /DeviceRGB]\" is its example), read here because an uncoloured tiling pattern takes its colour there rather than in any space of its own."
 
 [[clause]]
 clause = "8.6.6.3"
@@ -1939,9 +1939,9 @@ note = "The layout is implemented as stated: a continuous bit stream, high-order
 clause = "8.9.4"
 title = "Image coordinate system"
 status = "implemented"
-code = ["crates/render-cpu/src/image.rs", "crates/render-gpu/src/scene.rs"]
-test = ["crates/render-cpu/tests/all/image_placement.rs::the_first_row_of_an_image_lands_at_the_top_of_the_unit_square", "crates/render-cpu/tests/all/image_placement.rs::an_image_lands_where_its_transform_puts_it", "crates/render-cpu/tests/all/image_placement.rs::an_image_turns_with_its_transform"]
-note = "Both backends map image space to the unit square with the clause's own matrix, `[1/w 0 0 1/h 0 1]` composed with the y flip that puts row 0 at the *top* — the coordinate (0,0) of user space corresponds to (0,h) of image space. Pinned at three scales in `image_placement.rs`, because a mirrored mapping is invisible at one scale and in one axis; see trap 2 in doc/HANDOVER.md."
+code = ["crates/render-cpu/src/image.rs", "crates/render-cpu/src/image/centres.rs", "crates/render-raster/src/scene/images.rs", "crates/render-gpu/src/scene.rs"]
+test = ["crates/render-cpu/tests/all/image_placement.rs::the_first_row_of_an_image_lands_at_the_top_of_the_unit_square", "crates/render-cpu/tests/all/image_placement.rs::an_image_lands_where_its_transform_puts_it", "crates/render-cpu/tests/all/image_placement.rs::an_image_turns_with_its_transform", "crates/render-raster/tests/image_placement.rs::the_first_row_of_an_image_lands_at_the_top_of_the_unit_square"]
+note = "Every backend maps image space to user space as the clause fixes it: the unit square's (0, 0) is image space's (0, h), so row 0 of the samples is user y = 1, the square's top. The printed standard states the matrix as `[1⁄w 0 0 -1⁄h 0 1]`; `doc/md/` carries it without the minus sign, a loss of the conversion and not a reading, so the PDF is what this row was read against. `render-cpu` places the samples through the inverse of that matrix (`image/centres.rs`), `render-raster`, the default device, writes the placement into the scene for the device to sample (`scene/images.rs`), and vello's `render-gpu` composes `[1/w 0 0 -1/h 0 1]` before the command's transform (`scene.rs`). The processor is pinned at three scales in `render-cpu`'s `image_placement.rs` and both device backends upright and turned a quarter in `render-raster`'s, because a mirrored mapping is invisible at one scale and in one axis (`doc/traps/pixels-and-rasterisers.md` trap 2). The row-ordered, upper-left-origin sample layout is §8.9.3's unpacking, and the `cm` that places the square is §8.3.4's."
 
 [[clause]]
 clause = "8.9.5"
@@ -2315,9 +2315,9 @@ note = "Th is a factor rather than the percentage the operator takes, and it rea
 clause = "9.3.5"
 title = "Leading"
 status = "implemented"
-code = ["crates/pdf-model/src/content.rs", "crates/pdf-transform/src/archive/as_drawn.rs", "crates/pdf-archive/src/survey.rs"]
-test = ["crates/pdf-model/tests/text_state.rs::leading_moves_the_next_line_downwards", "crates/pdf-model/tests/text_state.rs::q_and_q_save_the_text_matrices_inside_a_text_object", "crates/pdf-transform/tests/archive/repaired_operators.rs::a_move_by_the_leading_is_restated_across_a_cut", "crates/pdf-transform/tests/archive/repaired_operators.rs::the_leading_a_td_sets_and_a_restore_brings_back_moves_the_line", "crates/pdf-archive/src/survey.rs::a_form_records_the_leading_in_force_at_its_do", "crates/pdf-transform/tests/archive/repaired_operators.rs::a_form_moves_by_the_leading_its_do_left_in_force"]
-note = "Tl is used by exactly the four operators Table 103 names — TD, T*, ' and \" — and by nothing else. TD sets it to the negation of its second operand and T* moves by its negation, which is the sign the clause explains in Table 106: leading is \"expressed as a positive number\" and going to the next line decreases y."
+code = ["crates/pdf-model/src/content/run/text_ops.rs", "crates/pdf-model/src/content.rs", "crates/pdf-transform/src/archive/as_drawn.rs", "crates/pdf-archive/src/survey.rs"]
+test = ["crates/pdf-model/tests/text_state.rs::leading_moves_the_next_line_downwards", "crates/pdf-model/tests/text_state.rs::q_and_q_save_the_text_matrices_inside_a_text_object", "crates/pdf-model/tests/text_state.rs::leading_is_in_unscaled_text_space_units", "crates/pdf-model/tests/text_state.rs::leading_moves_the_vertical_coordinate_in_vertical_writing", "crates/pdf-transform/tests/archive/repaired_operators.rs::a_move_by_the_leading_is_restated_across_a_cut", "crates/pdf-transform/tests/archive/repaired_operators.rs::the_leading_a_td_sets_and_a_restore_brings_back_moves_the_line", "crates/pdf-archive/src/survey.rs::a_form_records_the_leading_in_force_at_its_do", "crates/pdf-transform/tests/archive/repaired_operators.rs::a_form_moves_by_the_leading_its_do_left_in_force"]
+note = "All three of the clause's sentences are executed. Tl is used by exactly the four operators it names — Table 106's TD and T*, and Table 107's ' and \", which are T* followed by a show — and by nothing else: TD sets it to the negation of its second operand and T* moves the line matrix by `(0, −Tl)`, the sign Table 106 states, since leading is \"expressed as a positive number\" and going to the next line decreases y. The move is made in text space before §9.4.4's `Tfs` and `Th` are applied, which is the clause's \"unscaled text space units\", and it is the same move whatever the font's writing mode, which is its \"independently of the writing mode\" (`content/run/text_ops.rs`); `text_state.rs` pins both, the second with an `Identity-V` font."
 
 [[clause]]
 clause = "9.3.6"
@@ -2507,7 +2507,7 @@ note = "Aggregate of the sixteen rows below, reviewed as a family (ADR 0029). A 
 clause = "9.7.1"
 title = "General"
 status = "implemented"
-code = ["crates/pdf-font/src/composite.rs", "crates/pdf-font/src/cmap.rs"]
+code = ["crates/pdf-font/src/composite.rs", "crates/pdf-font/src/cmap.rs", "crates/pdf-font/src/loading/codes.rs", "crates/pdf-font/src/loading.rs"]
 test = ["crates/pdf-model/tests/composite_fonts.rs::a_utf8_shaped_codespace_yields_codes_of_several_lengths", "crates/pdf-model/tests/composite_font_fixtures.rs::a_codespace_of_several_lengths_splits_a_string_where_its_ranges_say", "crates/pdf-model/tests/composite_font_fixtures.rs::an_embedded_cmap_with_one_byte_ranges_makes_one_byte_one_code"]
 note = "The clause's one requirement of a processor is the sentence that separates a composite font from a simple one: \"for composite fonts, a sequence of one or more bytes are decoded to select a glyph from the descendant CIDFont\". `LoadedFont::decode` returns a `Code` carrying its own byte length for exactly that reason, and the one-descendant limitation the clause states is why only `/DescendantFonts`' first element is read."
 
@@ -2628,7 +2628,7 @@ clause = "9.7.6.3"
 title = "Handling undefined characters"
 status = "implemented"
 code = ["crates/pdf-font/src/cmap.rs", "crates/pdf-font/src/loading.rs", "crates/pdf-font/src/loading/advances.rs", "crates/pdf-font/src/loading/codes.rs", "crates/pdf-font/src/loading/drawing.rs", "crates/pdf-font/src/loading/findings.rs", "crates/pdf-font/src/loading/glyphs.rs", "crates/pdf-font/src/loading/opening.rs", "crates/pdf-font/src/loading/program.rs", "crates/pdf-font/src/loading/substitution.rs", "crates/pdf-transform/src/archive/fonts/fresh_cid.rs"]
-test = ["crates/pdf-font/src/cmap.rs::an_unmatched_first_byte_consumes_the_shortest_code", "crates/pdf-font/src/cmap.rs::a_partial_match_consumes_that_ranges_length", "crates/pdf-transform/tests/archive/cid_notdef_glyph.rs::an_invalid_code_under_an_embedded_cmap_is_sent_to_a_fresh_cid_by_its_own_cmap", "crates/pdf-transform/src/archive/fonts/fresh_cid.rs::an_invalid_code_is_given_a_range_of_its_own_and_sent_to_the_fresh_cid"]
+test = ["crates/pdf-font/src/loading/glyphs.rs::a_missing_glyph_falls_to_the_notdef_mapping_and_then_to_cid_0", "crates/pdf-font/src/cmap.rs::an_unmatched_first_byte_consumes_the_shortest_code", "crates/pdf-font/src/cmap.rs::a_partial_match_consumes_that_ranges_length", "crates/pdf-transform/tests/archive/cid_notdef_glyph.rs::an_invalid_code_under_an_embedded_cmap_is_sent_to_a_fresh_cid_by_its_own_cmap", "crates/pdf-transform/src/archive/fonts/fresh_cid.rs::an_invalid_code_is_given_a_range_of_its_own_and_sent_to_the_fresh_cid"]
 note = "All four of the clause's rules. A code with no character mapping falls to the notdef mappings and then to CID 0; a CID whose glyph the CIDFont lacks does the same, which is also the clause's sentence about a /CIDToGIDMap stream too short for the CID. An *invalid* code — one matching no codespace range — skips the character mappings entirely, because the clause sends it straight to a substitute, and the modified algorithm decides how many bytes it consumes: the longest partial match, ties to the shortest codes, and the shortest codes outright where even the first byte matches nothing. That last rule is where two references depart from us: `issue11768_reduced.pdf` writes a one-byte `begincidchar <e0>` under a UTF-8 codespace that admits no one-byte code above 7F, so each `e0` is invalid and consumes the three bytes its partial match implies. mupdf and ghostscript take the mapping's own length and draw three hyphens; poppler and this tree follow the clause. The standard would not have written this recovery algorithm if a mapping's length were meant to override the codespace."
 
 [[clause]]
@@ -3403,9 +3403,9 @@ note = "**Implemented; the page's need for presses is met, and the memory bound 
 clause = "11.7.3"
 title = "Spot colours and transparency"
 status = "implemented"
-code = ["crates/pdf-colour/src/colour/compositing.rs", "crates/pdf-colour/src/colour/conversion.rs", "crates/pdf-colour/src/colour/spots.rs"]
-test = ["crates/pdf-model/tests/colour_paths.rs::the_all_colourant_is_a_complemented_tint", "crates/pdf-model/tests/shadings.rs::a_named_colour_space_is_resolved_against_the_resources_that_paint_it"]
-note = "The clause offers two treatments for a spot colour inside a group — keep a component of its own, or \"be converted to its alternate colour space\" — and this tree always takes the second: a `Separation` or `DeviceN` colour goes through its tint transform into the alternate space at the moment it is read, before anything composites. That is conforming rather than a shortcut, and it makes the clause's one *shall* about soft masks true by construction: \"spot colours shall not be available in a transparency group XObject that is used to define a soft mask; the alternate colour space shall always be substituted in that case.\" What is given up is the first treatment's separation fidelity, which needs a raster per colourant and a device that has them."
+code = ["crates/pdf-colour/src/colour/compositing.rs", "crates/pdf-colour/src/colour/conversion.rs", "crates/pdf-colour/src/colour/spots.rs", "crates/pdf-model/src/content/colour.rs", "crates/pdf-model/src/content/transparency/soft_mask.rs", "crates/pdf-render/src/separation.rs"]
+test = ["crates/pdf-model/tests/colour_paths.rs::the_all_colourant_is_a_complemented_tint", "crates/pdf-model/tests/shadings.rs::a_named_colour_space_is_resolved_against_the_resources_that_paint_it", "crates/pdf-model/tests/spot_press.rs::off_the_page_draws_in_the_alternate", "crates/pdf-model/tests/spot_press.rs::a_spot_mark_inside_an_rgb_group_passes_through_to_a_cmyk_page", "crates/pdf-model/tests/spot_planes.rs::logo_green_paints_its_own_plane_and_no_process_ink", "crates/pdf-model/tests/spot_planes.rs::a_process_colour_paints_no_spot_ink", "crates/pdf-model/tests/spot_planes.rs::a_devicen_naming_cyan_reverts_on_every_plane_of_an_rgb_page", "crates/pdf-model/tests/spot_planes.rs::a_colourant_past_the_bound_reverts_and_is_named", "crates/pdf-model/tests/soft_mask_spot_audit.rs::soft_mask_group_uses_spot_alternate_when_native_colourant_is_available"]
+note = "The clause offers a group two treatments for a spot colour, and this tree takes each where it applies. **Where §10.8.3's simulated device gives the colourant a plane** (`DeviceSpots`, ADRs 1311 and 1329), it takes the first: the tint is kept on the colourant's own plane through every group, composited there with the backdrop's value of the same colourant and converted to or from no group's space, under the one shape and opacity the process planes carry, and every other component is painted with \"an additive value of 1.0\" (`Plane::Spot`, `DeviceSpots::paint_process`). A `Separation` or `DeviceN` naming a process colourant inside a group that is not in the device's native space reverts to its alternate on every plane (`DeviceSpots::outside_native`), and so does a colourant past the plane bound, which is named. **On every other run**, which is every ordinary screen frame, it takes the second: the colour goes through its tint transform into the alternate space as it is painted, before anything composites — conforming, and what a screen with no spot inks can do. **A soft mask's group takes the second in both**, which is the clause's one unconditional rule, \"spot colours shall not be available in a transparency group XObject that is used to define a soft mask; the alternate colour space shall always be substituted in that case\": entering a mask's compositing takes the planes away (`content/transparency/soft_mask.rs`)."
 
 [[clause]]
 clause = "11.7.4"

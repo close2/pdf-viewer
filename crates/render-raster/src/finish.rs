@@ -450,7 +450,7 @@ fn pixels(count: u32) -> f32 {
 }
 
 /// The image transform that puts a `width` by `height` raster at (`left`, `top`) of the frame:
-/// the unit square carries the image with its top row at unit y = 1 (§8.9.5), so placing the top
+/// the unit square carries the image with its top row at unit y = 1 (§8.9.4), so placing the top
 /// row at `top` takes a flip.
 pub(crate) fn unit_square_at(left: u32, top: u32, width: u32, height: u32) -> raster_scene::Affine {
     raster_scene::Affine {

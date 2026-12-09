@@ -20,8 +20,8 @@
 //! Like `tests/text_render_modes.rs`, the outlines have to come from somewhere, so a fixture
 //! that draws nothing would pass every assertion vacuously; see that file's module comment for
 //! why [`placements`] panics rather than skipping. The simple fonts here are answered from the
-//! compiled-in fourteen and depend on no machine at all — but §9.7.4.2 leaves `/F0` and `/F4`,
-//! which embed no program, reachable only through an `sfnt` face the machine offers, so the two
+//! compiled-in fourteen and depend on no machine at all — but §9.7.4.2 leaves `/F0`, `/F4` and
+//! `/F5`, which embed no program, reachable only through an `sfnt` face the machine offers, so the
 //! tests that use them ask [`machine_offers_a_face_for`] first and skip with a sentence where
 //! the answer is no (ADR 1154).
 
@@ -76,7 +76,7 @@ fn fixture(content: &str) -> Vec<u8> {
         "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
          2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
          3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] \
-         /Resources << /Font << /F1 5 0 R /F0 6 0 R /F2 10 0 R /F3 11 0 R /F4 12 0 R >> \
+         /Resources << /Font << /F1 5 0 R /F0 6 0 R /F2 10 0 R /F3 11 0 R /F4 12 0 R /F5 14 0 R >> \
          /ExtGState << /Half << /ca 0.5 /CA 0.5 >> /Knock << /TK true >> \
          /NoKnock << /TK false >> /Mult << /ca 0.5 /BM /Multiply >> \
          /Dark << /ca 0.5 /BM /Darken >> >> >> /Contents 4 0 R >>\nendobj\n\
@@ -97,7 +97,9 @@ fn fixture(content: &str) -> Vec<u8> {
          /Encoding << /Type /Encoding /Differences [32 /bullet] >> >>\nendobj\n\
          12 0 obj\n<< /Type /Font /Subtype /Type0 /BaseFont /TestCID /Encoding /Identity-H \
          /DescendantFonts [7 0 R] /ToUnicode 13 0 R >>\nendobj\n\
-         13 0 obj\n<< /Length {} >>\nstream\n{TO_UNICODE_WITHOUT_SPACE}\nendstream\nendobj\n",
+         13 0 obj\n<< /Length {} >>\nstream\n{TO_UNICODE_WITHOUT_SPACE}\nendstream\nendobj\n\
+         14 0 obj\n<< /Type /Font /Subtype /Type0 /BaseFont /TestCID /Encoding /Identity-V \
+         /DescendantFonts [7 0 R] /ToUnicode 9 0 R >>\nendobj\n",
         content.len() + 1,
         TO_UNICODE.len() + 1,
         TO_UNICODE_WITHOUT_SPACE.len() + 1,
@@ -132,13 +134,13 @@ fn interpret(content: &str) -> pdf_model::Interpretation {
 
 /// Whether this machine can stand in for one of the fixture's composite fonts.
 ///
-/// `/F0` and `/F4` embed no program, and §9.7.4.2 leaves such a font reachable only by character
+/// `/F0`, `/F4` and `/F5` embed no program, and §9.7.4.2 leaves such a font reachable only by character
 /// — so `pdf-font` draws it from an `sfnt` face the machine offers and never from the compiled-in
-/// faces, which are name-keyed CFF. A machine with none refuses both fonts and every assertion
+/// faces, which are name-keyed CFF. A machine with none refuses all three and every assertion
 /// about them would be a sentence about this machine's font collection. The simple fonts below
 /// are unaffected: §9.6.2.2's fourteen are compiled in.
 ///
-/// `object` is the fixture's own object number for the font — 6 for `/F0`, 12 for `/F4` — and the
+/// `object` is the fixture's own object number for the font — 6 for `/F0`, 12 for `/F4`, 14 for `/F5` — and the
 /// question goes to `pdf-font`'s own search rather than to the shape of a refusal, so a load that
 /// started failing for some other reason fails here rather than skipping (ADR 1154).
 fn machine_offers_a_face_for(object: u32) -> bool {
@@ -417,6 +419,56 @@ fn leading_moves_the_next_line_downwards() {
             && (lines[1].1 - 38.0).abs() < 0.01
             && (lines[2].1 - 26.0).abs() < 0.01,
         "each line sits one leading below the last: {lines:?}"
+    );
+}
+
+/// ISO 32000-2 §9.3.5: the leading is a distance in text space that neither the font size nor
+/// the horizontal scaling reaches.
+///
+/// > The leading parameter, T l, shall be specified in unscaled text space units.
+///
+/// `T*` moves the line matrix by `(0, −Tl)` before any of §9.4.4's `Tfs` and `Th` are applied,
+/// so at 20 points and 50 per cent scaling a leading of 12 is still 12 — and the text matrix
+/// itself is text space, so under a `Tm` that doubles it the same leading moves the line by 24 on
+/// the page.
+#[test]
+fn leading_is_in_unscaled_text_space_units() {
+    let scaled = placements("BT /F1 20 Tf 50 Tz 12 TL 0 50 Td (A) Tj T* (A) Tj ET");
+    assert_eq!(scaled.len(), 2, "two lines, two glyphs: {scaled:?}");
+    assert!(
+        (scaled[0].1 - scaled[1].1 - 12.0).abs() < 0.01,
+        "neither Tfs nor Th scales the leading: {scaled:?}"
+    );
+
+    let doubled = placements("BT /F1 10 Tf 12 TL 2 0 0 2 0 80 Tm (A) Tj T* (A) Tj ET");
+    assert_eq!(doubled.len(), 2, "two lines, two glyphs: {doubled:?}");
+    assert!(
+        (doubled[0].1 - doubled[1].1 - 24.0).abs() < 0.01,
+        "the text matrix does, because the leading is in text space: {doubled:?}"
+    );
+}
+
+/// ISO 32000-2 §9.3.5: the leading moves the vertical coordinate in vertical writing too.
+///
+/// > This parameter shall apply to the vertical coordinate in text space, independently of the
+/// > writing mode.
+///
+/// `/F5` is the fixture's composite font under `Identity-V` (writing mode 1, §9.7.4.3), where
+/// showing a glyph advances the text matrix downwards rather than across. `T*` starts the next
+/// line from the line matrix, so the second line's first glyph sits exactly one leading below
+/// the first line's and not one leading to the side of it.
+#[test]
+fn leading_moves_the_vertical_coordinate_in_vertical_writing() {
+    if !machine_offers_a_face_for(14) {
+        println!("{NO_FACE}");
+        return;
+    }
+    let lines = placements("BT /F5 10 Tf 12 TL 50 90 Td <00410041> Tj T* <0041> Tj ET");
+    assert_eq!(lines.len(), 3, "three glyphs over two lines: {lines:?}");
+    let (first, next) = (lines[0], lines[2]);
+    assert!(
+        (first.0 - next.0).abs() < 0.01 && (first.1 - next.1 - 12.0).abs() < 0.01,
+        "the next line starts one leading below the last, in vertical writing too: {lines:?}"
     );
 }
 

@@ -19,37 +19,12 @@ it, because that round has to reconstruct it anyway. What is still a description
 
 ## The partial and reported rows, and what would move each
 
-Each row's note states one current reason and what would move it (ADR 1574); this list is that
-reading in one line per row, and the note is where it is argued. The membership is
-`grep -B3 'status = "partial"\|status = "reported"' doc/conformance/ledger.toml`, never this list.
-
-- **§7.4, §7.6, §7.6.5, §12.8, §12.8.3, §12.8.3.4** — headings whose status their leaves
-  derive (ADR 1599); each moves when the last row below it that owes does.
-- **§7.4.9** — CIE Jab (19) alone: it stays on the device fallback because CIE 131 is unheld
-  and the owner declines to buy it (A348), and only the owner's word moves it. e-sRGB and e-sYCC
-  are drawn from the held PIMA 7667 (ADRs 2292, 2293), and CIE Lab's named illuminants are
-  implemented. The irreversible path's one-level differences are not debt.
-- **§7.6.5.1, §7.6.5.2, §7.6.5.3** (`reported`) — the handler is refused by name; the build is
-  owed now, `doc/questions/A800` having lifted `doc/questions/A66`'s trigger (`doc/todo/76` row 2).
-- **§7.6.6** — Table 27, which is the handler's; moves with the same build.
-- **§12.2** — owed by CI's first green run of the `window` job's Table 147 step: the WinUI
-  window's native full screen and its exit's `/NonFullScreenPageMode`, and `/FitWindow` and
-  `/CenterWindow` answered through `quorra_window_place`, read back under the window's `--probe`
-  word (ADR 2436). Its first run was red on the placed page: the window answered a placement before
-  its page area had taken the resize, which it now waits for (ADR 2446). The row moves to
-  `implemented` at the merge that reads a green run. The dialogues
-  the library holds while presenting are the library's, proved by `held_tests.rs` (ADRs 2308,
-  2309); `partial` rather than `departed`, because nothing decided against them (ADR 2301). Every
-  window that resizes and moves itself asks one placement decision; Qt under Wayland and GTK say
-  and title a centre they cannot give. The deliberate menu and placement departures remain (ADRs
-  1145, 1429).
-- **§12.8.3.4.4** — a stored policy in ETSI TR 102 272's or TS 119 172-3's ASN.1 syntax, or in TS
-  119 172-2's XML, is enforced once bound (ADRs 2560, 2580, 2604), through its own canonicalised
-  `Digest` under any of the three W3C methods (ADRs 2644, 2710), and a window's fetched copy as a
-  stored one is (ADR 2624); human-readable policies are a limit, and a C caller's fetched copy and
-  the constraints resting on the certification path — trust conditions against the
-  policy's own trust points, certificate-issuer algorithms, full-path requirements — are owed
-  (ADR 2711). The network is not what is missing (ADR 1291).
+Each row's note states one current reason and what would move it (ADR 1574). The membership is
+`grep -B3 'status = "partial"\|status = "reported"' doc/conformance/ledger.toml`, never a list here.
+**The standing task does not end where that grep prints nothing**, because the settled rows are close behind it (ADR 0465): the same blame order,
+run over every row of a clause family — `git blame --line-porcelain` keyed by each `note = ` line,
+oldest first, clauses 7, 8, 9 and 11 before the interactive ones — is the reading list, and a row
+it reaches is read against the clause and the code exactly as a `partial` one would be.
 
 §12.1 states no requirement and is `implemented` (ADR 1573).
 

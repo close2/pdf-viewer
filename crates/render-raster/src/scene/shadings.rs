@@ -341,7 +341,7 @@ impl Encoder<'_> {
         }
 
         // The grid's row 0 sits at the domain's y0; raster's image convention puts
-        // the data's first row at unit y = 1 (ISO 32000-2 §8.9.5), so the rows
+        // the data's first row at unit y = 1 (ISO 32000-2 §8.9.4), so the rows
         // reverse on the way in.
         let row_len = (grid.width as usize).saturating_mul(4);
         let mut data = Vec::with_capacity(row_len.saturating_mul(grid.height as usize));

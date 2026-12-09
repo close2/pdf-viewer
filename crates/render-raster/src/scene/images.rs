@@ -46,7 +46,7 @@ impl Encoder<'_> {
         if pdf_render::paint_space(transform).is_none() {
             return Ok(());
         }
-        // §8.9.5.2 puts an image in the unit square and the transform carries the rest, so the
+        // §8.9.4 puts an image in the unit square and the transform carries the rest, so the
         // four mapped corners bound every sample it can reach.
         let marks = Some(unit_square(transform));
         let Admitted::Chain(clip) = self.clip_chain(builder, clip, marks)? else {
