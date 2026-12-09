@@ -543,6 +543,27 @@ pub struct RestatedFont {
 /// The requirement the embedding answers.
 pub(super) const EMBEDDED_PROGRAMS: &str = "fonts/font-programs-embedded";
 
+/// Why a program is not cut to the glyphs a font showed where the survey kept only part of that.
+const SHOWN_NOT_ALL_READ: &str = "this document draws more distinct text than this conversion's \
+     survey keeps, and the survey kept only part of what this font showed, so a program cut to the \
+     glyphs it saw would leave out the glyph of a code drawn later and that code would reach no \
+     glyph; ISO 19005-2 section 6.2.11.4.1 and ISO 19005-4 section 6.2.10.4.1 require every glyph \
+     shown to be embedded";
+
+/// Refuses a route that cuts a program to the glyphs `used` showed where the survey did not keep
+/// every string it showed (`pdf_archive::survey::SelectedFont::shown_complete`, `doc/adr/5625`).
+///
+/// # Errors
+///
+/// [`Because::NotBuiltYet`] with [`SHOWN_NOT_ALL_READ`].
+fn every_string_read(used: &SelectedFont) -> Result<(), Because> {
+    if used.shown_complete {
+        Ok(())
+    } else {
+        Err(Because::NotBuiltYet(SHOWN_NOT_ALL_READ))
+    }
+}
+
 /// The font programs to embed, and the fonts they belong to.
 #[derive(Debug, Default)]
 pub(super) struct Substitutes {
@@ -3224,3 +3245,89 @@ const NOT_A_SIMPLE_CODE: &str = "this font's dictionary states a simple font's s
 /// Why an object number could not be found for a font program.
 const NO_SPARE_OBJECT: &str = "no unused object number could be found for the font program this \
      conversion would embed";
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use pdf_archive::survey::{Replacement, SelectedFont};
+    use pdf_font::LoadedFont;
+    use pdf_syntax::object::{Dictionary, ObjectId};
+    use pdf_syntax::{Document, Limits};
+
+    use super::{SHOWN_NOT_ALL_READ, Table124};
+    use crate::archive::decision::Because;
+
+    /// A one-page file whose object 3 is `font`, and that font's dictionary.
+    pub(super) fn one_font(font: &str) -> (Document, Dictionary) {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [] /Count 0 >>",
+            font,
+        ];
+        let mut bytes = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(bytes.len());
+            bytes.extend_from_slice(
+                format!("{} 0 obj\n{object}\nendobj\n", index.saturating_add(1)).as_bytes(),
+            );
+        }
+        let xref = bytes.len();
+        bytes.extend_from_slice(b"xref\n0 4\n0000000000 65535 f \n");
+        for offset in offsets {
+            bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        bytes.extend_from_slice(
+            format!("trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+        let document = Document::open_with_limits(bytes, Limits::DEFAULT).expect("it opens");
+        let dict = document
+            .get(ObjectId::new(3, 0))
+            .as_dict()
+            .cloned()
+            .expect("object 3 is a dictionary");
+        (document, dict)
+    }
+
+    /// The survey's record of `dict` showing `text`, the record whole or a prefix.
+    pub(super) fn showing(dict: &Dictionary, text: &[u8], complete: bool) -> SelectedFont {
+        SelectedFont {
+            dict: dict.clone(),
+            id: Some(ObjectId::new(3, 0)),
+            page: 0,
+            name: "F1".to_owned(),
+            rendered: true,
+            shown: BTreeMap::from([(text.to_vec(), Replacement::default())]),
+            shown_complete: complete,
+        }
+    }
+
+    /// ISO 19005-2 section 6.2.11.4.1: the Latin-Greek-Cyrillic pack's subset is cut to the
+    /// glyphs the survey saw, so a font whose shown strings the survey kept only part of is
+    /// refused before anything is cut (`doc/adr/5625`).
+    #[test]
+    fn the_pack_faces_subset_is_not_cut_from_part_of_what_was_shown() {
+        let (document, dict) = one_font(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 65 \
+                      /LastChar 65 /Widths [667] >>",
+        );
+        let font = LoadedFont::metrics_only(&document, &dict, "F1").expect("its metrics read");
+        let row = Table124 {
+            key: "FontFile3",
+            subtype: Some("Type1C"),
+        };
+        let subset = super::described::pack_face_subset(
+            &document,
+            &showing(&dict, b"A", false),
+            &font,
+            (&Dictionary::new(), &Dictionary::new()),
+            row,
+            (b"", &font),
+        );
+        assert_eq!(
+            subset.map(|subset| subset.is_some()),
+            Err(Because::NotBuiltYet(SHOWN_NOT_ALL_READ))
+        );
+    }
+}

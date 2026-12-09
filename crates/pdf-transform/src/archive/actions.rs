@@ -77,6 +77,26 @@ const CHAIN_TOO_LONG: &str = "an action chain in this document is longer than th
      following it further. ISO 32000-2 \u{a7}12.6.2's NOTE 1 recommends a processor guard against \
      self-referential actions, and this is that guard";
 
+/// How much work the rebuild of every action chain in one document may do: one unit for each
+/// action entered and one for each surviving action a removal moves into a tail (`doc/adr/5622`).
+///
+/// [`Walk::survivors`] enters an action object once per position, so a chain that names one
+/// action twice costs it once; what the allowance bounds is the rest. A removed action's survivors
+/// take its place in its parent's tail, so a `/Next` array naming one removed action twice holds
+/// its survivors twice, and thirty levels of that hold two to the thirtieth — §12.6.2 performs
+/// them all, and no rebuild of that sequence is a file anybody could write. Positions are rebuilt
+/// one by one, so the allowance is also what bounds many holders naming one long chain. A million
+/// units is two for each of half a million holders' actions, past any document this converter has
+/// been given; the tails it lets live at once hold at most that many objects.
+const REBUILD_ALLOWANCE: usize = 1 << 20;
+
+/// Why a rebuild past [`REBUILD_ALLOWANCE`] stops the conversion.
+const REBUILD_PAST_ALLOWANCE: &str = "the action chains in this document name their actions so \
+     many times over that the actions left after a removal, performed in ISO 32000-2 \
+     \u{a7}12.6.2's order, are more than this converter rebuilds: a Next array that names one \
+     removed action twice performs what follows it twice, and the count doubles at every such \
+     level. Nothing is written in place of a sequence that cannot be written";
+
 /// Why an action tree that comes back to itself stops the conversion.
 const SELF_REFERENTIAL: &str = "an action in this document reaches itself through its own Next \
      chain, so there is no order in which the survivors of a removal would be performed. ISO \
@@ -334,13 +354,7 @@ pub(super) fn prepare(
     if !force.any() {
         return Ok(Removals::default());
     }
-    let mut walk = Walk {
-        document,
-        target,
-        force,
-        out: Removals::default(),
-        tails: BTreeMap::new(),
-    };
+    let mut walk = Walk::new(document, target, force);
     let mut kept = Reach::default();
     let mut gone = Reach::default();
     for site in action_sites(document, target) {
@@ -437,9 +451,36 @@ struct Walk<'a> {
     out: Removals,
     /// The `/Next` each action object is to state, so that two chains cannot demand two.
     tails: BTreeMap<ObjectId, Option<Object>>,
+    /// What each action object entered at the current position became, so that an object two
+    /// `/Next` entries name is rebuilt once there (`doc/adr/5622`).
+    rebuilt: BTreeMap<ObjectId, Survived>,
+    /// The work charged against [`REBUILD_ALLOWANCE`] so far.
+    charged: usize,
 }
 
-impl Walk<'_> {
+impl<'a> Walk<'a> {
+    /// A walk that has done nothing yet.
+    fn new(document: &'a Document, target: Target, force: InForce) -> Self {
+        Self {
+            document,
+            target,
+            force,
+            out: Removals::default(),
+            tails: BTreeMap::new(),
+            rebuilt: BTreeMap::new(),
+            charged: 0,
+        }
+    }
+
+    /// Charges `units` of work against [`REBUILD_ALLOWANCE`], refusing past it.
+    fn charge(&mut self, units: usize) -> Result<(), Because> {
+        self.charged = self.charged.saturating_add(units);
+        if self.charged > REBUILD_ALLOWANCE {
+            return Err(Because::NotBuiltYet(REBUILD_PAST_ALLOWANCE));
+        }
+        Ok(())
+    }
+
     /// One holder: its `/A`, its `/AA`, and the two entries only the catalog has.
     fn site(&mut self, site: &pdf_archive::ActionSite) -> Result<(), Because> {
         self.action_entry(site)?;
@@ -666,6 +707,9 @@ impl Walk<'_> {
         named: &str,
     ) -> Result<Replacement, Because> {
         let mut path = BTreeSet::new();
+        // A removal is reported per holder and entry, so what an object became is remembered for
+        // this position only.
+        self.rebuilt.clear();
         let survived = self.survivors(entry, 0, &mut path, site, named)?;
         if !survived.changed {
             return Ok(Replacement::Unchanged);
@@ -716,24 +760,48 @@ impl Walk<'_> {
         if depth >= MAX_DEPTH {
             return Err(Because::NotBuiltYet(CHAIN_TOO_LONG));
         }
+        self.charge(1)?;
         let id = value.as_reference();
+        // An object rebuilt already at this position is complete, so nothing below it comes back
+        // to the path; only the bound can still differ, since it was entered at another depth.
+        if let Some(done) = id.and_then(|id| self.rebuilt.get(&id)) {
+            if depth.saturating_add(done.height) >= MAX_DEPTH {
+                return Err(Because::NotBuiltYet(CHAIN_TOO_LONG));
+            }
+            return Ok(done.clone());
+        }
         if let Some(id) = id
             && !path.insert(id)
         {
             return Err(Because::NotBuiltYet(SELF_REFERENTIAL));
         }
+        let survived = self.survivors_of(value, depth, path, site, entry)?;
+        if let Some(id) = id {
+            path.remove(&id);
+            self.rebuilt.insert(id, survived.clone());
+        }
+        Ok(survived)
+    }
+
+    /// [`Self::survivors`] of one node not rebuilt before at this position.
+    fn survivors_of(
+        &mut self,
+        value: &Object,
+        depth: usize,
+        path: &mut BTreeSet<ObjectId>,
+        site: &pdf_archive::ActionSite,
+        entry: &str,
+    ) -> Result<Survived, Because> {
         let resolved = self.document.resolve(value);
         let Some(dict) = resolved.as_dict() else {
             // Not an action dictionary at all, so no prohibition reaches it and it stays as the
             // producer wrote it.
-            if let Some(id) = id {
-                path.remove(&id);
-            }
             return Ok(Survived::kept(value.clone()));
         };
         let dict = dict.clone();
         let mut tail: Vec<Object> = Vec::new();
         let mut changed = false;
+        let mut height = 0_usize;
         if let Some(next) = dict.get("Next") {
             // Table 196 types `/Next` as "either a single action dictionary or an array of
             // action dictionaries that shall be performed in order", so both shapes become the
@@ -744,23 +812,26 @@ impl Walk<'_> {
             };
             for item in &each {
                 let below = self.survivors(item, depth.saturating_add(1), path, site, entry)?;
+                self.charge(below.kept.len())?;
                 changed |= below.changed;
+                height = height.max(below.height.saturating_add(1));
                 tail.extend(below.kept);
             }
-        }
-        if let Some(id) = id {
-            path.remove(&id);
         }
         let kind = self.name_at(&dict, "S");
         let named = self.name_at(&dict, "N");
         if action_admitted(kind.as_deref(), named.as_deref(), self.target) {
             if !changed {
-                return Ok(Survived::kept(value.clone()));
+                return Ok(Survived {
+                    height,
+                    ..Survived::kept(value.clone())
+                });
             }
             let value = self.with_tail(value, &dict, shape(tail))?;
             return Ok(Survived {
                 kept: vec![value],
                 changed: true,
+                height,
             });
         }
         self.out.removed.push(RemovedAction {
@@ -773,6 +844,7 @@ impl Walk<'_> {
         Ok(Survived {
             kept: tail,
             changed: true,
+            height,
         })
     }
 
@@ -865,11 +937,14 @@ enum Replacement {
 }
 
 /// What survived at one node of an action tree.
+#[derive(Clone)]
 struct Survived {
     /// The actions that take this node's place, in order.
     kept: Vec<Object>,
     /// Whether anything below or at this node was removed.
     changed: bool,
+    /// How many `/Next` links lie below this node on its longest chain.
+    height: usize,
 }
 
 impl Survived {
@@ -878,6 +953,7 @@ impl Survived {
         Self {
             kept: vec![value],
             changed: false,
+            height: 0,
         }
     }
 }
@@ -932,5 +1008,101 @@ fn describe(kind: Option<&str>, named: Option<&str>) -> String {
         (Some("Named"), None) => "a Named action naming nothing to perform".to_owned(),
         (Some(kind), _) => format!("a {kind} action"),
         (None, _) => "an action stating no type".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use pdf_archive::{Level, Target, action_sites};
+    use pdf_syntax::{Document, Limits};
+
+    use super::{InForce, REBUILD_ALLOWANCE, REBUILD_PAST_ALLOWANCE, Walk};
+    use crate::archive::decision::Because;
+
+    /// How many levels of `/Next [k 0 R k 0 R]` the fixtures stack: thirty paths' worth of
+    /// doubling, inside [`super::MAX_DEPTH`].
+    const LEVELS: usize = 30;
+
+    /// A file whose catalog's `/OpenAction` is a JavaScript action (object 4) whose `/Next` is
+    /// object 5, and objects 5 on each an action of subtype `level` naming the next one twice in
+    /// its `/Next` array, the last a URI action naming nothing.
+    fn doubling(level: &str) -> Document {
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R /OpenAction 4 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>".to_owned(),
+            "<< /S /JavaScript /JS (app.alert\\(1\\)) /Next 5 0 R >>".to_owned(),
+        ];
+        for at in 5..LEVELS.saturating_add(5) {
+            let next = at.saturating_add(1);
+            objects.push(format!("<< {level} /Next [{next} 0 R {next} 0 R] >>"));
+        }
+        objects.push("<< /S /URI /URI (https://example.org) >>".to_owned());
+        let mut bytes = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(bytes.len());
+            bytes.extend_from_slice(
+                format!("{} 0 obj\n{object}\nendobj\n", index.saturating_add(1)).as_bytes(),
+            );
+        }
+        let xref = bytes.len();
+        let size = objects.len().saturating_add(1);
+        bytes.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
+        for offset in offsets {
+            bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        bytes.extend_from_slice(
+            format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
+                .as_bytes(),
+        );
+        Document::open_with_limits(bytes, Limits::DEFAULT).expect("the fixture opens")
+    }
+
+    /// The rebuild of every holder's chains in `document` under PDF/A-2b's JavaScript row, with
+    /// the work it charged.
+    fn rebuilt(document: &Document) -> (Result<usize, Because>, usize) {
+        let target = Target::Two(Level::B);
+        let failed: BTreeSet<&'static str> = BTreeSet::from(["actions/no-javascript-action"]);
+        let mut walk = Walk::new(document, target, InForce::of(&failed));
+        let outcome = action_sites(document, target)
+            .iter()
+            .try_for_each(|site| walk.site(site))
+            .map(|()| walk.out.removed.len());
+        (outcome, walk.charged)
+    }
+
+    /// ISO 32000-2 §12.6.2's Table 196 lets `/Next` name one action twice. Thirty levels of that
+    /// are two to the thirtieth paths through thirty-one objects; the rebuild enters each object
+    /// once a position, so its work is counted in tens, and the one JavaScript action is removed
+    /// once (`doc/adr/5622`).
+    #[test]
+    fn a_doubling_chain_of_kept_actions_is_rebuilt_once_an_object() {
+        let (outcome, charged) = rebuilt(&doubling("/S /URI /URI (https://example.org)"));
+        assert_eq!(outcome, Ok(1), "the JavaScript action, removed once");
+        assert!(
+            charged <= LEVELS.saturating_add(2).saturating_mul(4),
+            "the rebuild charged {charged} units for {} objects",
+            LEVELS.saturating_add(2)
+        );
+    }
+
+    /// The same shape with every level a JavaScript action: each removal moves its survivors into
+    /// its parent's tail, so the sequence §12.6.2 performs doubles at every level. The rebuild is
+    /// refused by name once its work passes the allowance, rather than building that sequence.
+    #[test]
+    fn a_doubling_chain_of_removed_actions_is_refused_at_the_allowance() {
+        let (outcome, charged) = rebuilt(&doubling("/S /JavaScript /JS (1)"));
+        assert_eq!(
+            outcome,
+            Err(Because::NotBuiltYet(REBUILD_PAST_ALLOWANCE)),
+            "charged {charged}"
+        );
+        assert!(
+            charged <= REBUILD_ALLOWANCE.saturating_mul(2),
+            "charged {charged}"
+        );
     }
 }

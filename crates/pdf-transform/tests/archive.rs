@@ -864,6 +864,107 @@ fn a_header_stating_no_version_is_written_as_the_targets_and_kept_in_the_history
     }
 }
 
+/// The trailer's `/ID` pair a file states, as the two strings' bytes.
+fn identifiers_of(document: &Document) -> (Vec<u8>, Vec<u8>) {
+    let pair = document
+        .trailer()
+        .get("ID")
+        .and_then(pdf_syntax::object::Object::as_array)
+        .expect("the file states an /ID");
+    let string = |at: usize| match pair.get(at) {
+        Some(pdf_syntax::object::Object::String(bytes)) => bytes.to_vec(),
+        other => panic!("/ID element {at} is no string: {other:?}"),
+    };
+    (string(0), string(1))
+}
+
+#[test]
+fn a_history_entry_added_moves_the_changing_identifier_of_a_file_written_whole() {
+    // ISO 19005-4 section 6.7.4 (and ISO 19005-2 section 6.6.5): where an `xmpMM:History` entry is
+    // added to a conforming file, the second string of §14.4's `/ID` is modified. The source is
+    // the conforming fixture with a header naming no version, which this conversion records in a
+    // history entry of its own (`doc/adr/2558`), and one incremental update (ISO 32000-2 §7.5.6)
+    // adding a producer's entry under an unchanged `/ID`, so the source fails the row. The output
+    // is one revision written whole: the row has nothing to compare in it, the source's permanent
+    // identifier is kept, and the changing one differs from the source's (`doc/adr/5621`).
+    const ROW: &str = "metadata/file-identifier-changes-with-history";
+    let target = Target::Four(Flavour::Plain);
+    let mut source = Conforming {
+        target,
+        ..Conforming::default()
+    }
+    .build();
+    source.splice(..8, b"%P\xB5F-1.4".iter().copied());
+    let previous = {
+        let text = String::from_utf8_lossy(&source);
+        let at = text.rfind("startxref\n").expect("a startxref") + "startxref\n".len();
+        text[at..]
+            .lines()
+            .next()
+            .expect("an offset")
+            .trim()
+            .to_owned()
+    };
+    let packet = "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n\
+         <x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n\
+         <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n\
+         <rdf:Description rdf:about=\"\" xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" \
+         xmlns:xmpMM=\"http://ns.adobe.com/xap/1.0/mm/\" \
+         xmlns:stEvt=\"http://ns.adobe.com/xap/1.0/sType/ResourceEvent#\">\n\
+         <pdfaid:part>4</pdfaid:part>\n<pdfaid:rev>2020</pdfaid:rev>\n\
+         <xmpMM:History><rdf:Seq><rdf:li rdf:parseType=\"Resource\">\
+         <stEvt:action>saved</stEvt:action><stEvt:when>2026-12-09T10:00:00Z</stEvt:when>\
+         </rdf:li></rdf:Seq></xmpMM:History>\n\
+         </rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>";
+    let replaced = source.len();
+    source.extend_from_slice(
+        format!(
+            "5 0 obj\n<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{packet}\n\
+             endstream\nendobj\n",
+            packet.len()
+        )
+        .as_bytes(),
+    );
+    let section = source.len();
+    let identifier = "1D3A4B5C6D7E8F90A1B2C3D4E5F60718";
+    source.extend_from_slice(
+        format!(
+            "xref\n0 1\n0000000000 65535 f \n5 1\n{replaced:010} 00000 n \n\
+             trailer\n<< /Size 6 /Root 1 0 R /Prev {previous} \
+             /ID [<{identifier}> <{identifier}>] >>\nstartxref\n{section}\n%%EOF\n"
+        )
+        .as_bytes(),
+    );
+    let before = Document::open(source.clone()).expect("the source opens");
+    let mut revisions = 0_usize;
+    before.each_revision(|_| revisions += 1);
+    assert_eq!(revisions, 2, "the fixture is written once and updated once");
+
+    let (report, output) = convert(&source, target, Authorisations::default());
+    assert_eq!(
+        decision(&report, ROW),
+        Decision::Mechanical(Rewrite::WholeFileRewritten),
+        "the source fails the row, and the whole-file rewrite answers it"
+    );
+    let output = output.expect("the document converts");
+    let verdict = holds(&output, target);
+    assert_eq!(verdict.verdict(), Verdict::Conforms, "{}", verdict.render());
+    let after = Document::open(output).expect("the output opens");
+    let mut revisions = 0_usize;
+    after.each_revision(|_| revisions += 1);
+    assert_eq!(revisions, 1, "the output is one revision");
+    let packet = the_packet_of(&after);
+    assert!(
+        packet.contains("<stEvt:action>saved</stEvt:action>")
+            && packet.contains("the source's first line was"),
+        "the output's history holds the producer's entry and the conversion's own: {packet}"
+    );
+    let (was_permanent, was_changing) = identifiers_of(&before);
+    let (permanent, changing) = identifiers_of(&after);
+    assert_eq!(permanent, was_permanent, "the permanent identifier is kept");
+    assert_ne!(changing, was_changing, "the changing identifier moved");
+}
+
 #[test]
 fn a_pdf_two_source_holding_a_construct_past_iso_32000_1_is_refused_naming_it() {
     // ISO 19005-2 section 6.1.2 requires a %PDF-1.n header and section 5.1 a file meeting ISO

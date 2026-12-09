@@ -196,6 +196,22 @@ pub(super) const CONDITIONAL: &[(&str, Conditional)] = &[
     ),
 ];
 
+/// This family's rows of [`super::WRITER_EMITS`]: requirements the whole-file rewrite meets by
+/// construction, with nothing decided about the document.
+pub(super) const WRITER_EMITS: &[&str] = &[
+    // ISO 19005-2 section 6.6.5 and ISO 19005-4 section 6.7.4: where an `xmpMM:History` entry is
+    // added to a conforming file, the changing identifier — the second string of the trailer's
+    // `ID` — is modified. The validator reads the sentence across consecutive revisions
+    // (`doc/adr/5581`); this conversion's output is one revision, written whole by
+    // `pdf_syntax::serialize`, so it has no earlier revision for the row to compare. The sentence
+    // binds the conversion's own entry too, read across the source and the output: the output
+    // keeps the source's permanent identifier and states as the changing one a digest of the
+    // bytes written, which hold the added entry the source's bytes do not, so the two changing
+    // identifiers differ (`doc/adr/5621`). A source that fails the row on an update of its own
+    // is answered by the same rewrite, which leaves that update's revision behind.
+    "metadata/file-identifier-changes-with-history",
+];
+
 /// This family's rows of [`super::REFUSED_BY_NAME`].
 pub(super) const REFUSED_BY_NAME: &[(&str, Because)] = &[
     // ISO 19005-4 section 6.7.5's history entries.

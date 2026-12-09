@@ -3623,19 +3623,10 @@ pub(super) fn embedded_files(
         found.associated_in_catalog = matches!(catalog.get("AF"), Some(Object::Array(_)))
             && names_one_of(document, &catalog, "AF", &found.at);
         if let Some(entry) = catalog.get("Names") {
-            let mut holders = BTreeSet::new();
-            let mut in_catalog = false;
-            holding(
-                document,
-                entry,
-                None,
-                0,
-                &found.at,
-                &mut holders,
-                &mut in_catalog,
-            );
-            found.named_by = holders;
-            found.named_in_catalog = in_catalog;
+            let mut holding = Holding::new(document, &found.at);
+            holding.walk(entry, None, 0);
+            found.named_by = holding.holders;
+            found.named_in_catalog = holding.in_catalog;
         }
     }
     for id in &found.at {
@@ -3742,64 +3733,81 @@ fn in_place_specifications(
     }
 }
 
-/// Records the outermost object holding each name-tree node whose `/Names` names a removed file.
+/// The walk that records the outermost object holding each name-tree node whose `/Names` names a
+/// removed file.
 ///
 /// §7.9.6's tree is `/Kids` down to leaves stating `/Names`, and each node may be an object or be
-/// written directly inside its parent. `owner` is the nearest object on the way down, which is
-/// what the rewrite can reach; `None` means nothing but the catalog has been crossed, and the
-/// removal is then the catalog's own.
-fn holding(
-    document: &Document,
-    entry: &Object,
-    owner: Option<ObjectId>,
-    depth: usize,
-    removed: &BTreeSet<ObjectId>,
-    holders: &mut BTreeSet<ObjectId>,
-    in_catalog: &mut bool,
-) {
-    if depth >= MAX_NAME_TREE_DEPTH {
-        return;
-    }
-    let owner = entry.as_reference().or(owner);
-    let resolved = document.resolve(entry);
-    let Some(dict) = resolved.as_dict() else {
-        return;
-    };
-    if names_one_of(document, dict, "Names", removed) {
-        match owner {
-            Some(id) => {
-                holders.insert(id);
-            }
-            None => *in_catalog = true,
+/// written directly inside its parent. The owner of a node is the nearest object on the way down,
+/// which is what the rewrite can reach; `None` means nothing but the catalog has been crossed, and
+/// the removal is then the catalog's own.
+struct Holding<'a> {
+    /// The document whose name dictionary is walked.
+    document: &'a Document,
+    /// The file specifications the conversion removes.
+    removed: &'a BTreeSet<ObjectId>,
+    /// The objects holding a node that names one of them.
+    holders: BTreeSet<ObjectId>,
+    /// Whether a node written directly into the catalog names one of them.
+    in_catalog: bool,
+    /// The node objects entered so far.
+    ///
+    /// An object is its own owner, so what entering it records does not depend on the way in,
+    /// and it is entered once: a tree whose `/Kids` name one node twice at every level is walked
+    /// once a node rather than once a path (`doc/adr/5623`).
+    entered: BTreeSet<ObjectId>,
+    /// How many entries the walk has read, which the tests count.
+    steps: usize,
+}
+
+impl<'a> Holding<'a> {
+    /// A walk that has entered nothing.
+    const fn new(document: &'a Document, removed: &'a BTreeSet<ObjectId>) -> Self {
+        Self {
+            document,
+            removed,
+            holders: BTreeSet::new(),
+            in_catalog: false,
+            entered: BTreeSet::new(),
+            steps: 0,
         }
     }
-    // The name dictionary's own entry first, then the tree's internal nodes: one walk serves
-    // both, because each is a dictionary whose children are reached by an entry of its own.
-    for key in ["EmbeddedFiles", "Kids"] {
-        match dict.get(key) {
-            Some(Object::Array(kids)) => {
-                for kid in kids.iter() {
-                    holding(
-                        document,
-                        kid,
-                        owner,
-                        depth.saturating_add(1),
-                        removed,
-                        holders,
-                        in_catalog,
-                    );
+
+    /// One entry of the name dictionary or of a node's `/Kids`, under `owner`.
+    fn walk(&mut self, entry: &Object, owner: Option<ObjectId>, depth: usize) {
+        self.steps = self.steps.saturating_add(1);
+        if depth >= MAX_NAME_TREE_DEPTH {
+            return;
+        }
+        if let Some(id) = entry.as_reference()
+            && !self.entered.insert(id)
+        {
+            return;
+        }
+        let owner = entry.as_reference().or(owner);
+        let resolved = self.document.resolve(entry);
+        let Some(dict) = resolved.as_dict() else {
+            return;
+        };
+        if names_one_of(self.document, dict, "Names", self.removed) {
+            match owner {
+                Some(id) => {
+                    self.holders.insert(id);
                 }
+                None => self.in_catalog = true,
             }
-            Some(entry) => holding(
-                document,
-                entry,
-                owner,
-                depth.saturating_add(1),
-                removed,
-                holders,
-                in_catalog,
-            ),
-            None => {}
+        }
+        // The name dictionary's own entry first, then the tree's internal nodes: one walk serves
+        // both, because each is a dictionary whose children are reached by an entry of its own.
+        for key in ["EmbeddedFiles", "Kids"] {
+            match dict.get(key) {
+                Some(Object::Array(kids)) => {
+                    for kid in kids.iter() {
+                        self.walk(kid, owner, depth.saturating_add(1));
+                    }
+                }
+                Some(entry) => self.walk(entry, owner, depth.saturating_add(1)),
+                None => {}
+            }
         }
     }
 }
@@ -3926,9 +3934,67 @@ const MEDIA_TYPE_STATED_OTHERWISE: &str = "ISO 19005-4 section 6.9 asks an assoc
 
 #[cfg(test)]
 mod tests {
-    use pdf_archive::{Findings, MAX_NAMED, Outcome, Where};
+    use std::collections::BTreeSet;
 
-    use super::{Because, PLACES_CUT_SHORT, places_failed};
+    use pdf_archive::{Findings, MAX_NAMED, Outcome, Where};
+    use pdf_syntax::object::{Object, ObjectId};
+    use pdf_syntax::{Document, Limits};
+
+    use super::{Because, Holding, PLACES_CUT_SHORT, places_failed};
+
+    /// ISO 32000-2 §7.9.6 lets a node's `/Kids` name one node twice. Twenty levels of that are a
+    /// million paths through twenty-three objects; the walk enters each node object once, so its
+    /// steps are counted in tens, and it still finds the leaf naming the removed file
+    /// (`doc/adr/5623`).
+    #[test]
+    fn a_name_tree_naming_each_kid_twice_is_walked_once_a_node() {
+        const LEVELS: usize = 20;
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R /Names 4 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [] /Count 0 >>".to_owned(),
+            "<< >>".to_owned(),
+            "<< /EmbeddedFiles 5 0 R >>".to_owned(),
+        ];
+        for at in 5..LEVELS.saturating_add(5) {
+            let next = at.saturating_add(1);
+            objects.push(format!("<< /Kids [{next} 0 R {next} 0 R] >>"));
+        }
+        let leaf = objects.len().saturating_add(1);
+        let specification = leaf.saturating_add(1);
+        objects.push(format!("<< /Names [(a.txt) {specification} 0 R] >>"));
+        objects.push("<< /Type /Filespec /F (a.txt) >>".to_owned());
+        let mut bytes = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(bytes.len());
+            bytes.extend_from_slice(
+                format!("{} 0 obj\n{object}\nendobj\n", index.saturating_add(1)).as_bytes(),
+            );
+        }
+        let xref = bytes.len();
+        let size = objects.len().saturating_add(1);
+        bytes.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
+        for offset in offsets {
+            bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        bytes.extend_from_slice(
+            format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
+                .as_bytes(),
+        );
+        let document = Document::open_with_limits(bytes, Limits::DEFAULT).expect("it opens");
+        let number = |at: usize| ObjectId::new(u32::try_from(at).expect("small"), 0);
+        let removed = BTreeSet::from([number(specification)]);
+        let mut holding = Holding::new(&document, &removed);
+        holding.walk(&Object::Reference(number(4)), None, 0);
+        assert_eq!(holding.holders, BTreeSet::from([number(leaf)]));
+        assert!(!holding.in_catalog);
+        assert!(
+            holding.steps <= LEVELS.saturating_add(3).saturating_mul(2),
+            "{} steps for {} nodes",
+            holding.steps,
+            LEVELS.saturating_add(3)
+        );
+    }
 
     /// A failed judgement over `places` pages, as `pdf_archive` builds one.
     fn failed_at_pages(places: usize) -> pdf_archive::Judgement {

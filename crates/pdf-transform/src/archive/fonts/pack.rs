@@ -58,8 +58,8 @@ use super::super::decision::{Because, Loss, Losses};
 use super::super::prepare::Spare;
 use super::{
     Embedding, FaceAuthority, MetricRoute, PROGRAM_NOT_ENCODED, SubstitutedFont, Substitutes,
-    TWO_WIDTHS_FOR_ONE_GLYPH, Table124, base_font, disagrees, name_of, program_stream,
-    subtype_dictionary,
+    TWO_WIDTHS_FOR_ONE_GLYPH, Table124, base_font, disagrees, every_string_read, name_of,
+    program_stream, subtype_dictionary,
 };
 
 /// The notice every pack program carries, verbatim: the family's own `LICENSE.txt`.
@@ -787,11 +787,14 @@ fn rename(
 ///
 /// §9.7.4.3's `/W` and `/DW` are indexed by CID, and §9.2.4 makes them what positions the glyph,
 /// so two codes reaching one CID at two widths ask a program to state two advances for one glyph.
+/// The pack's program is cut to these CIDs, so a font the survey kept only part of is refused
+/// ([`every_string_read`]).
 fn shown_widths(
     font: &LoadedFont,
     cmap: &pdf_font::cmap::CMap,
     used: &SelectedFont,
 ) -> Result<BTreeMap<u16, f32>, Because> {
+    every_string_read(used)?;
     let mut widths: BTreeMap<u16, f32> = BTreeMap::new();
     for text in used.shown.keys() {
         for code in font.decode(text) {
@@ -899,6 +902,33 @@ const NO_DESCENDANT_OBJECT: &str = "this composite font's DescendantFonts array 
 mod tests {
     use super::{CjkPack, Collection, PackFiles, PackGap};
     use std::sync::Arc;
+
+    use pdf_font::LoadedFont;
+
+    use super::super::SHOWN_NOT_ALL_READ;
+    use super::super::tests::{one_font, showing};
+    use crate::archive::decision::Because;
+
+    /// ISO 19005-2 section 6.2.11.4.1: the CJK pack's program is cut to the CIDs the survey saw,
+    /// so a font whose shown strings the survey kept only part of is refused, and the same font
+    /// with all of them read gives its one CID (`doc/adr/5625`).
+    #[test]
+    fn the_cjk_subset_is_not_cut_from_part_of_what_was_shown() {
+        let (document, dict) = one_font(
+            "<< /Type /Font /Subtype /Type0 /BaseFont /KozMinPr6N-Regular /Encoding /UniJIS-UTF16-H \
+             /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 \
+             /BaseFont /KozMinPr6N-Regular /CIDSystemInfo << /Registry (Adobe) \
+             /Ordering (Japan1) /Supplement 6 >> /DW 1000 >>] >>",
+        );
+        let cmap = pdf_font::predefined::cmap("UniJIS-UTF16-H").expect("a predefined CMap");
+        let font = LoadedFont::metrics_only(&document, &dict, "F1").expect("its metrics read");
+        let widths = |complete| {
+            super::shown_widths(&font, &cmap, &showing(&dict, b"\x00A", complete))
+                .map(|widths| widths.len())
+        };
+        assert_eq!(widths(false), Err(Because::NotBuiltYet(SHOWN_NOT_ALL_READ)));
+        assert_eq!(widths(true), Ok(1));
+    }
 
     /// A reader holding one file under one name.
     #[derive(Debug)]

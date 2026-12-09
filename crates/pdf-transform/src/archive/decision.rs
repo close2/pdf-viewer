@@ -1971,7 +1971,15 @@ pub(super) fn answered_without_authorisation(requirement: &str) -> bool {
 ///
 /// Each is still *reported*, because a requirement the input failed is a fact about the input
 /// whether the fix cost anything or not.
-pub(super) const WRITER_EMITS: &[&str] = &[
+pub(super) const WRITER_EMITS: &[&str] =
+    &concatenated::<&str, { rows(WRITER_EMITS_BY_FAMILY) }>(WRITER_EMITS_BY_FAMILY);
+
+/// [`WRITER_EMITS`]'s rows, one slice a family: the file structure's, kept here beside the
+/// serializer they read, and the metadata family's.
+const WRITER_EMITS_BY_FAMILY: &[&[&str]] = &[SERIALIZER_EMITS, metadata::WRITER_EMITS];
+
+/// The rows of [`WRITER_EMITS`] that are properties of `pdf_syntax::serialize`'s output syntax.
+const SERIALIZER_EMITS: &[&str] = &[
     // ISO 19005-2 section 6.1.6, ISO 19005-4 section 6.1.5: `pdf_syntax::write` writes every
     // string in §7.3.4.3's hexadecimal form, two digits a byte.
     "file-structure/hexadecimal-string-digits",

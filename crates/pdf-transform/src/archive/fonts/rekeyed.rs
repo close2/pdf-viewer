@@ -80,8 +80,8 @@ use super::lgc_pack::{self, LgcFace, LgcPack};
 use super::pack::{CjkPack, Collection, LICENCE};
 use super::{
     Embedding, FaceAuthority, MetricRoute, PROGRAM_NOT_ENCODED, SubstitutedFont, Substitutes,
-    TWO_WIDTHS_FOR_ONE_GLYPH, Table124, base_font, disagrees, name_of, program_stream,
-    subtype_dictionary,
+    TWO_WIDTHS_FOR_ONE_GLYPH, Table124, base_font, disagrees, every_string_read, name_of,
+    program_stream, subtype_dictionary,
 };
 
 /// Whether this route answers the font: an `Adobe-Identity` descendant, a `/ToUnicode` stream.
@@ -428,7 +428,11 @@ const COMPACT: Table124 = Table124 {
 ///
 /// Under `Identity-H` the code is the CID (Table 116), and the `/ToUnicode` is keyed by code, so
 /// each shown CID's value is read straight off the producer's map.
+///
+/// The re-keyed face is cut to these CIDs, so a font the survey kept only part of is refused
+/// ([`every_string_read`]).
 fn shown(document: &Document, used: &SelectedFont) -> Result<BTreeMap<u16, (char, f32)>, Because> {
+    every_string_read(used)?;
     let Object::Stream(stream) = document.get_key(&used.dict, "ToUnicode") else {
         return Err(Because::NotBuiltYet(VALUE_NOT_USABLE));
     };
@@ -869,3 +873,28 @@ const NO_DESCRIPTOR_OBJECT: &str = "this Adobe-Identity composite font's descend
 const NO_DESCENDANT_OBJECT: &str = "this Adobe-Identity composite font's DescendantFonts array \
      holds the CIDFont dictionary itself rather than a reference to one, and re-keying it writes \
      that dictionary's CIDToGIDMap or Subtype and BaseFont";
+
+#[cfg(test)]
+mod tests {
+    use super::super::SHOWN_NOT_ALL_READ;
+    use super::super::tests::{one_font, showing};
+    use super::VALUE_NOT_USABLE;
+    use crate::archive::decision::Because;
+
+    /// ISO 19005-2 section 6.2.11.4.1: the re-keyed face is cut to the CIDs the survey saw, so a
+    /// font whose shown strings the survey kept only part of is refused for that, ahead of
+    /// anything else its dictionary lacks (`doc/adr/5625`).
+    #[test]
+    fn the_rekeyed_face_is_not_cut_from_part_of_what_was_shown() {
+        let (document, dict) = one_font(
+            "<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H \
+             /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X \
+             /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>] >>",
+        );
+        let shown = |complete| {
+            super::shown(&document, &showing(&dict, b"\x00\x01", complete)).map(|shown| shown.len())
+        };
+        assert_eq!(shown(false), Err(Because::NotBuiltYet(SHOWN_NOT_ALL_READ)));
+        assert_eq!(shown(true), Err(Because::NotBuiltYet(VALUE_NOT_USABLE)));
+    }
+}

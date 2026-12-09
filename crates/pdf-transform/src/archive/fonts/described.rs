@@ -55,8 +55,8 @@ use pdf_syntax::{Document, Limits, Version};
 use super::super::decision::{Because, Loss, Losses};
 use super::super::prepare::Spare;
 use super::{
-    MetricRoute, SubstitutedFont, Substitutes, Table124, base_font, key_for, name_of, no_row,
-    program_stream, subtype_dictionary,
+    MetricRoute, SubstitutedFont, Substitutes, Table124, base_font, every_string_read, key_for,
+    name_of, no_row, program_stream, subtype_dictionary,
 };
 
 // The face's measured descriptor, its PostScript name, the restated encodings and the widths are
@@ -406,8 +406,9 @@ pub(super) fn pack_face_proved(
 ///
 /// # Errors
 ///
-/// [`Because::NotBuiltYet`] where the subset does not take apart, does not read back, or a shown
-/// code reaches another glyph or another outline in it.
+/// [`Because::NotBuiltYet`] where the survey kept only part of what the font showed, where the
+/// subset does not take apart, does not read back, or a shown code reaches another glyph or
+/// another outline in it.
 pub(super) fn pack_face_subset(
     document: &Document,
     used: &SelectedFont,
@@ -416,6 +417,7 @@ pub(super) fn pack_face_subset(
     row: Table124,
     (program, whole): (&[u8], &LoadedFont),
 ) -> Result<Option<pdf_font::embed::CompactSubset>, Because> {
+    every_string_read(used)?;
     let codes: Vec<Code> = used
         .shown
         .keys()

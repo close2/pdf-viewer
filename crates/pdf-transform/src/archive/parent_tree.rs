@@ -89,6 +89,22 @@ pub(super) const KEYS_TOO_MANY: &str = "this document holds more than 1048576 pa
      give a content item is one no other object already states, and a new parent tree entry under \
      a key another object states would lead that object to an element that never claimed it";
 
+/// How long a sequences entry this rebuild writes: as many slots as the structure walk reads
+/// elements and items.
+///
+/// §14.7.5.4 indexes the array by marked-content identifier, so an item claimed under identifier
+/// *n* needs an array of *n* + 1 slots, and the identifier is an integer the file states. One
+/// element claiming `/MCID 4000000000` would ask for four thousand million slots from a few bytes,
+/// so the array is never sized from the identifier past this bound (`doc/adr/5624`).
+const MOST_SEQUENCE_SLOTS: usize = MOST_STRUCTURE_VISITS;
+
+/// Why an item claimed under an identifier past [`MOST_SEQUENCE_SLOTS`] gets no rebuilt entry.
+pub(super) const IDENTIFIER_TOO_LARGE: &str = "a structure element in this document claims a \
+     marked-content sequence under an identifier greater than 1048575, and ISO 32000-2 section \
+     14.7.5.4 finds a sequence's element at that identifier's place in an array, so the parent tree \
+     entry this conversion would write holds more slots than it writes; a producer's own entry \
+     that long is kept where it is right";
+
 /// Which of Table 359's two entries a holder states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Holds {
@@ -340,7 +356,7 @@ impl Rebuilt {
     /// # Errors
     ///
     /// [`Because::NotBuiltYet`] with [`STRUCTURE_TOO_LARGE`], [`ITEM_AND_CONTAINER`],
-    /// [`CLAIMED_INLINE_ONLY`] or [`KEYS_TOO_MANY`], or with one of [`Planned::of`]'s refusals of a parent tree it
+    /// [`CLAIMED_INLINE_ONLY`], [`IDENTIFIER_TOO_LARGE`] or [`KEYS_TOO_MANY`], or with one of [`Planned::of`]'s refusals of a parent tree it
     /// cannot read.
     pub(super) fn of(document: &Document) -> Result<Self, Because> {
         let Some(planned) = Planned::of(document)? else {
@@ -390,6 +406,9 @@ impl Rebuilt {
                     continue;
                 };
                 if array.len() <= index {
+                    if index >= MOST_SEQUENCE_SLOTS {
+                        return Err(Because::NotBuiltYet(IDENTIFIER_TOO_LARGE));
+                    }
                     array.resize(index.saturating_add(1), Object::Null);
                 }
                 if let Some(slot) = array.get_mut(index) {
@@ -463,5 +482,63 @@ impl Rebuilt {
                 if self.len() == 1 { "y" } else { "ies" }
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pdf_syntax::{Document, Limits};
+
+    use super::{IDENTIFIER_TOO_LARGE, MOST_SEQUENCE_SLOTS, Rebuilt};
+    use crate::archive::decision::Because;
+
+    /// A tagged one-page file whose one element claims the page's sequence `mcid`, under a parent
+    /// tree that holds no entry for the page.
+    fn claiming(mcid: usize) -> Document {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 4 0 R >>"
+                .to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /StructParents 0 >>".to_owned(),
+            "<< /Type /StructTreeRoot /K [5 0 R] /ParentTree 6 0 R /ParentTreeNextKey 1 >>"
+                .to_owned(),
+            format!("<< /Type /StructElem /S /P /P 4 0 R /Pg 3 0 R /K {mcid} >>"),
+            "<< /Nums [] >>".to_owned(),
+        ];
+        let mut bytes = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(bytes.len());
+            bytes.extend_from_slice(
+                format!("{} 0 obj\n{object}\nendobj\n", index.saturating_add(1)).as_bytes(),
+            );
+        }
+        let xref = bytes.len();
+        let size = objects.len().saturating_add(1);
+        bytes.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
+        for offset in offsets {
+            bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        bytes.extend_from_slice(
+            format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
+                .as_bytes(),
+        );
+        Document::open_with_limits(bytes, Limits::DEFAULT).expect("the fixture opens")
+    }
+
+    /// ISO 32000-2 §14.7.5.4 indexes a page's array by marked-content identifier, and the
+    /// identifier is the file's integer: one past [`MOST_SEQUENCE_SLOTS`] is refused by name
+    /// rather than sized from, and the last one inside it is written (`doc/adr/5624`).
+    #[test]
+    fn an_identifier_past_the_slots_is_refused_rather_than_sized_from() {
+        let refused = Rebuilt::of(&claiming(MOST_SEQUENCE_SLOTS)).map(|rebuilt| rebuilt.len());
+        assert_eq!(refused, Err(Because::NotBuiltYet(IDENTIFIER_TOO_LARGE)));
+        let rebuilt =
+            Rebuilt::of(&claiming(MOST_SEQUENCE_SLOTS.saturating_sub(1))).expect("it is rebuilt");
+        assert_eq!(rebuilt.len(), 1, "the page takes one entry");
+        let Some((_, pdf_syntax::object::Object::Array(slots))) = rebuilt.pairs.first() else {
+            panic!("a sequences entry: {:?}", rebuilt.pairs);
+        };
+        assert_eq!(slots.len(), MOST_SEQUENCE_SLOTS);
     }
 }

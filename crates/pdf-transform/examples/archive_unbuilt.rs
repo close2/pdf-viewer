@@ -24,7 +24,7 @@
     reason = "an example whose whole product is a table a person reads"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use pdf_archive::Target;
@@ -41,15 +41,25 @@ fn unbuilt(site: &Site) -> bool {
         || site.conditional.is_some())
 }
 
-/// Every `.pdf` under `directory`, symbolic links followed, in path order.
-fn documents(directory: &Path, out: &mut Vec<PathBuf>) {
+/// Every `.pdf` under `directory`, symbolic links followed, each directory entered once.
+///
+/// A link may name a directory the walk is already inside — a checkout of the veraPDF corpus has
+/// held one naming its own root — and following it again would count every document once more
+/// for each time the system resolves the loop, so a directory is known by its canonical path.
+fn documents(directory: &Path, entered: &mut BTreeSet<PathBuf>, out: &mut Vec<PathBuf>) {
+    let Ok(canonical) = std::fs::canonicalize(directory) else {
+        return;
+    };
+    if !entered.insert(canonical) {
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(directory) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            documents(&path, out);
+            documents(&path, entered, out);
         } else if path
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
@@ -61,13 +71,14 @@ fn documents(directory: &Path, out: &mut Vec<PathBuf>) {
 
 fn main() {
     let mut paths = Vec::new();
+    let mut entered = BTreeSet::new();
     let mut who: Vec<String> = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--who" {
             who.extend(args.next());
         } else {
-            documents(Path::new(&arg), &mut paths);
+            documents(Path::new(&arg), &mut entered, &mut paths);
         }
     }
     paths.sort();
