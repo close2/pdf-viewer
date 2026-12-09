@@ -1,5 +1,9 @@
 //! The window's conversion in the worker: run in a child, stopped by a kill, one at a time, and run
 //! in this process only on a yes (ADRs 4441 to 4443).
+//!
+//! Unix's alone: every conversion here is `quorra-transform-worker`'s, which has no Windows half
+//! yet (`doc/todo/35`), and the stand-in workers are shell scripts.
+#![cfg(unix)]
 
 use std::time::Instant;
 

@@ -928,8 +928,15 @@ impl Confined {
     /// was started has been ended and waited for.
     pub fn start_with(canceller: &Canceller) -> Result<Self, ConfinedError> {
         let program = worker_program()?;
+        // The worker applies `Profile::Interpreter` itself on Linux and macOS; on Windows the
+        // starter lays that profile's layers and ceiling on before it runs (ADRs 5285, 5309).
         Ok(Self {
-            host: Host::start(&program, &protocol::IDENTITY, canceller)?,
+            host: Host::start_under(
+                &program,
+                &protocol::IDENTITY,
+                pdf_sandbox::lockdown::Profile::Interpreter,
+                canceller,
+            )?,
             held: protocol::HeldLists::default(),
             scripts: window_runners::WindowRunners::default(),
         })

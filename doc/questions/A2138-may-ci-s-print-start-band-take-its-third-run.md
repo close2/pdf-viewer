@@ -1,6 +1,6 @@
-Status: owes work
-Given: 2026-12-09, in conversation — transcribed by the orchestrator
-Owes: measure the print worker's size and its `hello` start before and after round 2635 on the notebook; if round 2635 slowed it, the `github-windows-latest` row moves by that measured cost with the cause named in the ADR; otherwise recompute the row by ADR 5223's rule 3 over all six warm starts (option 1)
+Status: complete
+Given: 2026-12-09, in conversation — transcribed by the round
+Owes: none
 
 > Q2138: Measure, then widen
 

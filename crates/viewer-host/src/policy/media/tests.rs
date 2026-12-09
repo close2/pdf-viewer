@@ -3,10 +3,11 @@ use std::fs::File;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
+#[cfg(unix)]
+use super::PortalCalls;
 use super::{
-    Handed, Handing, MEDIA_FILES, MediaFiles, Opener, Portal, PortalCalls, SWEPT_AFTER,
-    file_name_for, gvariant_string, hand_media, handing, handing_without_helper, is_a_sound,
-    media_files, sweep,
+    Handed, Handing, MEDIA_FILES, MediaFiles, Opener, Portal, SWEPT_AFTER, file_name_for,
+    gvariant_string, hand_media, handing, handing_without_helper, is_a_sound, media_files, sweep,
 };
 
 /// A directory of the test's own, removed afterwards.
@@ -575,6 +576,7 @@ fn double(scratch: &Scratch, status: u8, stderr: &str) -> PathBuf {
 }
 
 /// Looks for the calls' answers as a window's timer does, until none is out.
+#[cfg(unix)]
 fn answered(calls: &mut PortalCalls) -> Vec<String> {
     let started = std::time::Instant::now();
     let mut said = Vec::new();
