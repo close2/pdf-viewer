@@ -82,11 +82,7 @@ pub fn encode(identity: &Identity, confinement: Confinement) -> [u8; LEN] {
     };
     let (limit, filtered) = rest.split_at_mut(8);
     limit.copy_from_slice(&confinement.address_space_limit.to_be_bytes());
-    filtered[0] = match confinement.system_calls {
-        SystemCalls::Unfiltered => 0,
-        SystemCalls::Filtered => 1,
-        SystemCalls::Seatbelt => 2,
-    };
+    filtered[0] = confinement.system_calls.wire_byte();
     greeting
 }
 
@@ -112,11 +108,12 @@ pub fn parse(identity: &Identity, greeting: &[u8; LEN]) -> Result<Confinement, U
     };
     let (limit, filtered) = rest.split_at(8);
     let limit: [u8; 8] = limit.try_into().map_err(|_| Unlike::NotAGreeting)?;
-    let system_calls = match filtered.first() {
-        Some(2) => SystemCalls::Seatbelt,
-        Some(1) => SystemCalls::Filtered,
-        Some(0) => SystemCalls::Unfiltered,
-        _ => return Err(Unlike::NotAGreeting),
+    let Some(system_calls) = filtered
+        .first()
+        .copied()
+        .and_then(SystemCalls::from_wire_byte)
+    else {
+        return Err(Unlike::NotAGreeting);
     };
     // Checked after the fields, so that a greeting that is noise past its magic is named as noise
     // rather than as a build.

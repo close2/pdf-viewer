@@ -1895,6 +1895,7 @@ dependencies = [
  "rustix",
  "seccompiler",
  "thiserror",
+ "windows-sandbox",
  "zune-jpeg",
 ]
 
@@ -3456,6 +3457,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7781fa89eaf60850ac3d2da7af8e5242a5ea78d1a11c49bf2910bb5a73853eb5"
 dependencies = [
  "windows-link",
+]
+
+[[package]]
+name = "windows-sandbox"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+ "windows",
 ]
 
 [[package]]

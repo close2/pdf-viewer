@@ -388,10 +388,12 @@ jobs:
   # The two platforms other than Linux, built and checked rather than assumed. `pdf-sandbox`
   # compiles everywhere (ADR 0194) and installs seccomp-BPF and Landlock only on Linux; macOS
   # confines its workers with a Seatbelt profile and holds their ceiling from the starting process
-  # (ADR 4521), and Windows confines nothing yet. So these jobs are what checks the code behind
-  # each `cfg`: that it compiles and its tests pass on a runner that is actually that platform —
-  # on macOS, `darwin-sandbox`'s two calls and `pdf-sandbox`'s confinement probes and watch, which
-  # nothing on the Linux machine the rounds run on can execute.
+  # (ADR 4521), and Windows starts its worker under a job object, win32k refused, an AppContainer
+  # and a restricted token (ADR 5285). So these jobs are what checks the code behind each `cfg`:
+  # that it compiles and its tests pass on a runner that is actually that platform — on macOS,
+  # `darwin-sandbox`'s two calls and `pdf-sandbox`'s confinement probes and watch, on Windows
+  # `windows-sandbox`'s layers and `pdf-sandbox`'s probe pairs, which nothing on the Linux machine
+  # the rounds run on can execute.
   #
   # The portable source check selects its packages explicitly, including their test targets;
   # native executable builds and runtime tests below remain separate obligations.
@@ -425,15 +427,26 @@ jobs:
       - name: Build both executables
         run: cargo build --bin quorra --bin pdf-sandbox-worker
 
+      # The decoder's worker runs in its AppContainer only where its folder grants ALL APPLICATION
+      # PACKAGES read and execute (ADRs 5197, 5285): the grant an install makes, made here on the
+      # build directory, so that the worker and `tests/confinement_windows.rs`' probes start in it.
+      - name: Grant the decoder's AppContainer the build directory, as an install does
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force target/debug | Out-Null
+          icacls target/debug /grant '*S-1-15-2-1:(OI)(CI)(RX)' /T /Q
+          if ($LASTEXITCODE -ne 0) { throw "icacls exited $LASTEXITCODE" }
+
       # `pdf-sandbox` itself, whose tests off Linux are the protocol, the worker handshake
-      # and the decoders, and on macOS the Seatbelt probes and the watch's kill too — on Windows
-      # the kernel questions are `cfg`-gated out, because a platform with no mechanism has no
-      # such question to answer — `darwin-sandbox`, whose two calls are macOS's alone and empty
-      # elsewhere, and `pdf-render`, which is the largest crate that reads nothing from `doc/`.
+      # and the decoders, on macOS the Seatbelt probes and the watch's kill too, and on Windows
+      # the layers' probe pairs (`tests/confinement_windows.rs`) — `darwin-sandbox` and
+      # `windows-sandbox`, whose calls are each one platform's alone and empty elsewhere, and
+      # `pdf-render`, which is the largest crate that reads nothing from `doc/`.
       # The rest of the suite needs the specification documents, which are a repository secret
       # and not what these two runners are for.
       - name: Test what needs neither a display nor the specifications
-        run: cargo test -p pdf-sandbox -p darwin-sandbox -p pdf-render
+        run: cargo test -p pdf-sandbox -p darwin-sandbox -p windows-sandbox -p pdf-render
 
   # The .NET interop layer for a Windows-native host (RFC 0010 step N0, ADR 2054): compiled, because
   # no gate of the tree compiles it -- the machine the gates run on has no .NET SDK -- and

@@ -1,0 +1,30 @@
+[package]
+name = "windows-sandbox"
+description = "The Windows calls a confined worker's start and its read-back need, which pdf-sandbox and print-windows cannot make themselves: a job object, win32k refused at creation, an AppContainer with no capability and a restricted token."
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+# Microsoft's own bindings, for Windows alone (ADRs 4525, 5285): the version the lock already holds
+# for `print-windows`, and only the features whose calls `src/windows.rs` makes. Every other
+# platform builds an empty crate rather than a dependency it cannot use.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Isolation",
+    "Win32_System_Com",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+] }
+
+[lints]
+workspace = true

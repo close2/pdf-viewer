@@ -27,7 +27,14 @@ viewer-core.workspace = true
 pdf-model.workspace = true
 pdf-render.workspace = true
 render-cpu.workspace = true
+# `quorra-print-worker` decodes its document's images in itself, under its own layers, because a
+# process in an `AppContainer` can start no decoder (ADR 5289); the tests' image fixture is a
+# `DCTDecode` frame the tree's one encoder writes.
+pdf-sandbox.workspace = true
 thiserror.workspace = true
+# The confined worker's layers — its job object, win32k refused, its `AppContainer` and restricted
+# token — shared with `pdf-sandbox`'s decoder (ADR 5285); empty off Windows.
+windows-sandbox.workspace = true
 # `--report json`'s object (RFC 0017 section 4.2, ADR 4711): the workspace's own JSON writer, so the
 # report is escaped by a writer every other JSON this tree emits is escaped by.
 serde_json.workspace = true

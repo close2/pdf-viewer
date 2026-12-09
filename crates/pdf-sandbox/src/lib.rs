@@ -106,11 +106,15 @@ pub mod lockdown;
 mod lockdown_linux;
 #[cfg(target_os = "macos")]
 mod lockdown_macos;
+#[cfg(windows)]
+mod lockdown_windows;
 mod protocol;
 #[cfg(target_os = "linux")]
 mod region;
 pub mod untrusted;
 pub mod watch;
+#[cfg(windows)]
+mod windows_start;
 mod worker;
 
 /// Ceiling on an interpreter's address space, in bytes.
@@ -140,13 +144,15 @@ pub use protocol::{
 pub use worker::serve;
 
 use std::collections::HashMap;
-use std::io::{Read as _, Write as _};
-use std::path::{Path, PathBuf};
-#[cfg(not(target_os = "linux"))]
-use std::process::ChildStdin;
 #[cfg(unix)]
-use std::process::ChildStdout;
-use std::process::{Child, Command, Stdio};
+use std::io::Read as _;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+#[cfg(all(unix, not(target_os = "linux")))]
+use std::process::ChildStdin;
+use std::process::Command;
+#[cfg(unix)]
+use std::process::{Child, ChildStdout, Stdio};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
@@ -494,13 +500,20 @@ impl SandboxError {
 /// beside a request (ADR 4304); elsewhere the worker's standard input as a pipe.
 #[cfg(target_os = "linux")]
 type ToWorker = std::os::unix::net::UnixStream;
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 type ToWorker = ChildStdin;
+/// On Windows the pipe `windows-sandbox` made for the worker's standard input (ADR 5285).
+#[cfg(windows)]
+type ToWorker = std::io::PipeWriter;
 
 /// A worker process and the pipes to it.
 #[derive(Debug)]
 struct Connection {
+    #[cfg(unix)]
     child: Child,
+    /// The worker's process and the job object that holds it (ADR 5285).
+    #[cfg(windows)]
+    child: windows_start::Child,
     to_worker: ToWorker,
     /// The size of the worker's pool, which its processor time may be spent on at once (ADR 4303).
     threads: u32,
@@ -840,8 +853,9 @@ impl Connection {
                 Stdio::from(theirs),
             )
         };
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(all(unix, not(target_os = "linux")))]
         let worker_input = Stdio::piped();
+        #[cfg(unix)]
         let mut child = command
             .stdin(worker_input)
             .stdout(Stdio::piped())
@@ -852,10 +866,19 @@ impl Connection {
             .spawn()
             .map_err(SandboxError::Spawn)?;
 
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(all(unix, not(target_os = "linux")))]
         let to_worker = child.stdin.take();
         #[cfg(target_os = "linux")]
         let to_worker = Some(to_worker);
+        // Windows: the worker is created under its layers rather than spawned (ADR 5285), with the
+        // arguments the command above was given and its profile's ceiling for its job object.
+        #[cfg(windows)]
+        let windows_start::Started {
+            child,
+            input: to_worker,
+            output: from_worker,
+        } = windows_start::start_worker(&program, &command, whole)?;
+        #[cfg(unix)]
         let (Some(to_worker), Some(from_worker)) = (to_worker, child.stdout.take()) else {
             let _ = child.kill();
             let _ = child.wait();
@@ -879,35 +902,7 @@ impl Connection {
         // interruptible and only a channel's own timeout can interrupt one here.
         #[cfg(not(unix))]
         let mut connection = {
-            let (sender, receiver) = std::sync::mpsc::channel();
-            std::thread::Builder::new()
-                .name("pdf-sandbox-reader".to_owned())
-                .spawn(move || {
-                    let mut from_worker = from_worker;
-                    let mut chunk = vec![0u8; 64 * 1024];
-                    loop {
-                        match from_worker.read(&mut chunk) {
-                            Ok(0) => {
-                                let _ = sender.send(Ok(Vec::new()));
-                                return;
-                            }
-                            Ok(count) => {
-                                let Some(read) = chunk.get(..count) else {
-                                    return;
-                                };
-                                if sender.send(Ok(read.to_vec())).is_err() {
-                                    return;
-                                }
-                            }
-                            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                            Err(error) => {
-                                let _ = sender.send(Err(error));
-                                return;
-                            }
-                        }
-                    }
-                })
-                .map_err(SandboxError::Spawn)?;
+            let receiver = windows_start::read_on_a_thread(from_worker)?;
             Self {
                 child,
                 to_worker,

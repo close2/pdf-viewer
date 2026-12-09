@@ -118,16 +118,16 @@ fn the_largest_grid_the_budget_admits_encodes_under_the_workers_ceiling() {
     };
     assert_eq!(frame(&jpeg).map(|frame| frame.1), Some(4729));
     let confinement = sandbox.confinement().unwrap();
+    // Linux holds the gigabyte inside the worker; macOS holds the same number from this process,
+    // which watched this encode and let it finish under it (ADR 4521); Windows' job object holds it
+    // as a committed-memory ceiling, read back by the worker (ADR 5285).
+    assert_eq!(confinement.address_space_limit, 1 << 30, "{confinement:?}");
     if cfg!(any(target_os = "linux", target_os = "macos")) {
-        // Linux holds the gigabyte inside the worker; macOS holds the same number from this
-        // process, which watched this encode and let it finish under it (ADR 4521).
         assert!(confinement.is_enforced(), "{confinement:?}");
-        assert_eq!(confinement.address_space_limit, 1 << 30);
     } else {
-        // Windows still exercises the encoding budget, but this build installs neither a filter
-        // nor a ceiling there.
-        assert!(!confinement.is_enforced(), "{confinement:?}");
-        assert_eq!(confinement.address_space_limit, 0);
+        // The container, which `is_enforced` asks after, holds only where the build directory
+        // grants it; `tests/confinement_windows.rs` asks that by name.
+        assert_eq!(confinement.ceiling_name(), "committed-memory ceiling");
     }
 
     let past = sandbox

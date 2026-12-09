@@ -1,17 +1,21 @@
 //! Confining the calling process, irreversibly — and saying so where a platform cannot.
 //!
-//! Two platforms have a mechanism. Linux's lives in `crate::lockdown_linux`: resource limits, a
+//! Three platforms have a mechanism. Linux's lives in `crate::lockdown_linux`: resource limits, a
 //! Landlock domain that permits nothing, and a seccomp-BPF allow-list. macOS's lives in
 //! `crate::lockdown_macos`: a Seatbelt profile that denies every operation it does not name, the
 //! filesystem and the network included, with the memory ceiling held from outside by the process
-//! that started the worker (`crate::watch`, ADR 4521). This module is the front door: the
-//! vocabulary for *what was achieved*, and [`apply`], which on a platform with neither installs
-//! nothing and returns a [`Confinement`] that says so.
+//! that started the worker (`crate::watch`, ADR 4521). Windows' is laid on by the process that
+//! starts the worker, at creation — a job object's committed-memory ceiling, win32k's system calls
+//! refused, an `AppContainer` with no capability and a restricted token, `windows-sandbox`'s calls
+//! (ADR 5285) — and `crate::lockdown_windows` reads each back from inside. This module is the front
+//! door: the vocabulary for *what was achieved*, and [`apply`], which on any other platform
+//! installs nothing and returns a [`Confinement`] that says so.
 //!
 //! # Why a platform without a filter still gets a worker
 //!
 //! Decided by the project owner (ADR 0194), and it is a narrowing of principle 3 rather than an
-//! abandonment of it; since ADR 4521 the platform it describes is Windows alone. The crate's own
+//! abandonment of it; since ADR 5285 it describes a Windows worker whose layers did not hold — one
+//! whose program its container may not run, or one started by a host that laid none on. The crate's own
 //! documentation
 //! lists three reasons the boundary exists, and only the first two are about the isolation
 //! being *enforced by the kernel*:
@@ -107,7 +111,7 @@ pub enum Profile {
 /// legitimate working set. It is a bound against a hostile file, not a budget anyone should
 /// ever reach: crossing it aborts the worker, which the parent reports as an undecodable
 /// image.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 const ADDRESS_SPACE_LIMIT: u64 = 1 << 30;
 
 /// Ceiling on a script worker's address space, in bytes.
@@ -123,7 +127,7 @@ const ADDRESS_SPACE_LIMIT: u64 = 1 << 30;
 /// 96 MiB above start, `join` at the element budget 150 — and growth through an operator, which no
 /// per-call budget sees, meet it here instead, and the worker aborts with the allocator's sentence
 /// on the pipe its host reads.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 const SCRIPT_ADDRESS_SPACE_LIMIT: u64 = 96 << 20;
 
 /// Ceiling on a media worker's address space, in bytes.
@@ -141,17 +145,18 @@ const SCRIPT_ADDRESS_SPACE_LIMIT: u64 = 96 << 20;
 /// it. A track that declares a picture past 1080 lines is refused by name
 /// (`pdf_media_worker::video::MAX_PICTURE_PIXELS`); a stream whose own sequence is larger than its
 /// track declares meets this ceiling instead, and the worker's death is said as one.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 const MEDIA_ADDRESS_SPACE_LIMIT: u64 = 256 << 20;
 
 /// The ceiling a profile's process is held to, in bytes: the profile's own, or `wider` where a
 /// caller sized one for a stated budget and it is the larger (`apply_for_decoder_within`).
 ///
-/// One function for both platforms, because the number is a property of the *work* and not of the
+/// One function for every platform, because the number is a property of the *work* and not of the
 /// mechanism that holds a process to it: Linux installs it as `RLIMIT_AS` inside the worker, macOS
 /// has no ceiling a process can set on itself and is held to it by the process that started it
-/// (`crate::watch`, ADR 4521).
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+/// (`crate::watch`, ADR 4521), and Windows gives it to the job object the worker is created in as
+/// its committed-memory ceiling (ADR 5285).
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) fn ceiling(profile: Profile, wider: Option<u64>) -> u64 {
     let own = match profile {
         Profile::Decoder => ADDRESS_SPACE_LIMIT,
@@ -194,11 +199,76 @@ pub enum SystemCalls {
     /// is the property this crate exists for, no filesystem and no network, and the kernel answers
     /// a refused operation with `EPERM` rather than killing the process.
     Seatbelt,
+    /// Windows' layers, each as the worker read it back from inside (ADR 5285).
+    ///
+    /// None of them is a system-call allow-list: win32k's refusal takes away the graphical half of
+    /// the system calls, and the no-filesystem, no-network property rests on the `AppContainer`,
+    /// whose access checks refuse every object that does not grant it — the place Seatbelt's
+    /// `(deny default)` stands on macOS.
+    Windows(WindowsLayers),
     /// No filter. The worker may call anything the operating system offers it.
     ///
-    /// On Windows, where neither seccomp-BPF nor Seatbelt exists. What remains is the process boundary
-    /// itself, which is not nothing — see this module's header — but it is not this.
+    /// Where no mechanism exists, or a Windows worker's starter laid none on. What remains is the
+    /// process boundary itself, which is not nothing — see this module's header — but it is not
+    /// this.
     Unfiltered,
+}
+
+/// Which of Windows' layers a worker found itself under, read back from inside it (ADR 5285).
+///
+/// Each is laid on by the process that starts the worker, at creation, through
+/// `windows-sandbox`; a layer asked for and not applied reads back `false` here rather than being
+/// assumed (ADR 5079). The job object's ceiling is [`Confinement::address_space_limit`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WindowsLayers {
+    /// The worker's token is an `AppContainer`'s, with no capability: "Access to files, registry,
+    /// and other resources is restricted", and with no capability it has no network
+    /// (<https://learn.microsoft.com/windows/win32/secauthz/appcontainer-isolation>).
+    pub app_container: bool,
+    /// `DisallowWin32kSystemCalls` reads back set: "the process is not permitted to perform GUI
+    /// system calls".
+    pub win32k_refused: bool,
+    /// The worker's token holds no privilege but `SeChangeNotifyPrivilege` and holds
+    /// `BUILTIN\Administrators` for deny only (ADR 5221).
+    pub restricted_token: bool,
+}
+
+impl SystemCalls {
+    /// The byte a worker's greeting carries for this answer: the decoder's greeting and
+    /// `confined-transport`'s carry the same one, so that a reading is spelled once.
+    #[must_use]
+    pub fn wire_byte(self) -> u8 {
+        match self {
+            Self::Unfiltered => 0,
+            Self::Filtered => 1,
+            Self::Seatbelt => 2,
+            Self::Windows(WindowsLayers {
+                app_container,
+                win32k_refused,
+                restricted_token,
+            }) => {
+                3 | (u8::from(app_container) << 2)
+                    | (u8::from(win32k_refused) << 3)
+                    | (u8::from(restricted_token) << 4)
+            }
+        }
+    }
+
+    /// The answer [`Self::wire_byte`] carried, or `None` for a byte no answer is.
+    #[must_use]
+    pub fn from_wire_byte(byte: u8) -> Option<Self> {
+        match byte {
+            0 => Some(Self::Unfiltered),
+            1 => Some(Self::Filtered),
+            2 => Some(Self::Seatbelt),
+            _ if byte & 0b1110_0011 == 3 => Some(Self::Windows(WindowsLayers {
+                app_container: byte & (1 << 2) != 0,
+                win32k_refused: byte & (1 << 3) != 0,
+                restricted_token: byte & (1 << 4) != 0,
+            })),
+            _ => None,
+        }
+    }
 }
 
 /// What confinement was achieved.
@@ -223,28 +293,31 @@ pub struct Confinement {
 impl Confinement {
     /// Whether the kernel is enforcing the properties this crate exists to provide.
     ///
-    /// True only where the system-call filter or the Seatbelt profile is installed, because that
-    /// is the layer the no-filesystem, no-network property rests on. Landlock is defence in depth
-    /// and its absence weakens rather than removes; a missing filter removes.
+    /// True only where the system-call filter, the Seatbelt profile or the `AppContainer` is in
+    /// force, because that is the layer the no-filesystem, no-network property rests on. Landlock,
+    /// win32k's refusal and the restricted token are defence in depth, and their absence weakens
+    /// rather than removes; a missing filter, profile or container removes.
     #[must_use]
     pub fn is_enforced(&self) -> bool {
-        matches!(
-            self.system_calls,
-            SystemCalls::Filtered | SystemCalls::Seatbelt
-        )
+        match self.system_calls {
+            SystemCalls::Filtered | SystemCalls::Seatbelt => true,
+            SystemCalls::Windows(layers) => layers.app_container,
+            SystemCalls::Unfiltered => false,
+        }
     }
 
     /// What [`Self::address_space_limit`] bounds, as a sentence about it names it.
     ///
-    /// The number is the same on both platforms, and what it is held against is not: Linux
-    /// installs it as `RLIMIT_AS` and the worker's *address space* meets it, while a macOS worker's
-    /// starting process kills it once its *physical footprint* passes it (ADR 4521). A refusal that
-    /// names the ceiling names the one in force, so that it states no limit the platform never
-    /// installed.
+    /// The number is the same on every platform, and what it is held against is not: Linux
+    /// installs it as `RLIMIT_AS` and the worker's *address space* meets it, a macOS worker's
+    /// starting process kills it once its *physical footprint* passes it (ADR 4521), and a Windows
+    /// worker's job object refuses a commit past it (ADR 5285). A refusal that names the ceiling
+    /// names the one in force, so that it states no limit the platform never installed.
     #[must_use]
     pub fn ceiling_name(&self) -> &'static str {
         match self.system_calls {
             SystemCalls::Seatbelt => "memory-footprint ceiling",
+            SystemCalls::Windows(_) => "committed-memory ceiling",
             SystemCalls::Filtered | SystemCalls::Unfiltered => "address-space ceiling",
         }
     }
@@ -256,8 +329,25 @@ impl Confinement {
     #[must_use]
     pub fn shortfall(&self) -> Option<String> {
         let mut missing = Vec::new();
-        if self.system_calls == SystemCalls::Unfiltered {
-            missing.push("no system-call filter, so the worker's filesystem and network are the process's own");
+        match self.system_calls {
+            SystemCalls::Unfiltered => missing.push(
+                "no system-call filter, so the worker's filesystem and network are the process's own",
+            ),
+            SystemCalls::Windows(layers) => {
+                if !layers.app_container {
+                    missing.push(
+                        "no AppContainer, so the worker's filesystem and network are the \
+                         process's own",
+                    );
+                }
+                if !layers.win32k_refused {
+                    missing.push("win32k's system calls are not refused");
+                }
+                if !layers.restricted_token {
+                    missing.push("no restricted token");
+                }
+            }
+            SystemCalls::Filtered | SystemCalls::Seatbelt => {}
         }
         if self.address_space_limit == 0 {
             missing.push(
@@ -265,21 +355,31 @@ impl Confinement {
             );
         }
         // Landlock is a Linux mechanism and a layer *under* the filter: its absence is worth a
-        // word where seccomp is the filter, and none where Seatbelt is, which has no such layer.
-        if self.system_calls != SystemCalls::Seatbelt && self.landlock != LandlockLevel::Enforced {
+        // word where seccomp is the filter, and none where Seatbelt or Windows' layers are, which
+        // have no such layer.
+        if matches!(
+            self.system_calls,
+            SystemCalls::Filtered | SystemCalls::Unfiltered
+        ) && self.landlock != LandlockLevel::Enforced
+        {
             missing.push("no Landlock domain");
         }
         if missing.is_empty() {
             return None;
         }
+        let how = if self.is_enforced() {
+            "it is confined without"
+        } else {
+            "it is not confined"
+        };
         Some(format!(
             "the image decoder runs in a separate process, which still contains a panic and a \
-             crash, but it is not confined: {}",
+             crash, but {how}: {}",
             missing.join("; ")
         ))
     }
 
-    /// The confinement of a platform that has no mechanism: Windows.
+    /// The confinement of a worker that has not greeted, and of a platform with no mechanism.
     pub(crate) const NONE: Self = Self {
         landlock: LandlockLevel::Unavailable,
         address_space_limit: 0,
@@ -328,11 +428,16 @@ pub enum LockdownError {
     Seatbelt(#[from] darwin_sandbox::EnterError),
 }
 
-/// Whether this build has a confinement to install at all.
+#[cfg(windows)]
+pub use crate::windows_start::{CONTAINER, run_as_a_worker};
+
+/// Whether every worker of this build confines itself, by [`apply_for`].
 ///
 /// A property of the *build* rather than of a worker, and therefore knowable before anything
 /// is spawned — which is what a host needs, because `CLAUDE.md`'s startup rules forbid starting
-/// a worker to find out. `false` on Windows, where [`apply`] installs nothing.
+/// a worker to find out. `false` on Windows, where a worker cannot confine itself: its layers are
+/// laid on by the process that starts it, which only the decoder's starter does (ADR 5285), and
+/// whether its `AppContainer` holds depends on the program's folder.
 ///
 /// [`Confinement::is_enforced`] is the same question asked of a worker that exists, and is the
 /// one to trust: a kernel can refuse what a build offers.
@@ -395,7 +500,12 @@ pub fn apply_for(profile: Profile) -> Result<Confinement, LockdownError> {
     {
         crate::lockdown_macos::apply(profile, None)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    {
+        let _ = profile;
+        Ok(crate::lockdown_windows::read_back())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = profile;
         Ok(Confinement::NONE)
@@ -432,7 +542,7 @@ pub(crate) fn apply_for_decoder_within(address_space: u64) -> Result<Confinement
 
 #[cfg(test)]
 mod tests {
-    use super::{Confinement, LandlockLevel, SystemCalls};
+    use super::{Confinement, LandlockLevel, SystemCalls, WindowsLayers};
 
     #[test]
     fn a_confinement_that_enforces_nothing_says_all_three_things() {
@@ -472,6 +582,72 @@ mod tests {
         assert_eq!(named(SystemCalls::Filtered), "address-space ceiling");
         assert_eq!(named(SystemCalls::Seatbelt), "memory-footprint ceiling");
         assert_eq!(named(SystemCalls::Unfiltered), "address-space ceiling");
+        assert_eq!(
+            named(SystemCalls::Windows(WindowsLayers::default())),
+            "committed-memory ceiling"
+        );
+    }
+
+    /// Windows' three layers held and a ceiling read back: enforced, and nothing to say — no
+    /// Landlock line, because Windows has no such layer (ADR 5285).
+    #[test]
+    fn every_windows_layer_with_a_ceiling_is_enforced_and_says_nothing() {
+        let held = Confinement {
+            landlock: LandlockLevel::Unavailable,
+            address_space_limit: 1 << 30,
+            system_calls: SystemCalls::Windows(WindowsLayers {
+                app_container: true,
+                win32k_refused: true,
+                restricted_token: true,
+            }),
+        };
+        assert!(held.is_enforced());
+        assert_eq!(held.shortfall(), None);
+    }
+
+    /// The container is the property and the other two are depth: a worker whose program its
+    /// container may not run is not enforced, and each layer missing is named by what it is.
+    #[test]
+    fn the_container_is_the_property_and_each_missing_layer_is_named() {
+        let without = |layers| Confinement {
+            landlock: LandlockLevel::Unavailable,
+            address_space_limit: 1 << 30,
+            system_calls: SystemCalls::Windows(layers),
+        };
+        let uncontained = without(WindowsLayers {
+            app_container: false,
+            win32k_refused: true,
+            restricted_token: true,
+        });
+        assert!(!uncontained.is_enforced());
+        let sentence = uncontained.shortfall().expect("a shortfall");
+        assert!(
+            sentence.contains("not confined: no AppContainer"),
+            "{sentence}"
+        );
+        assert!(!sentence.contains("Landlock"), "{sentence}");
+        let open = without(WindowsLayers {
+            app_container: true,
+            win32k_refused: false,
+            restricted_token: false,
+        });
+        assert!(open.is_enforced());
+        let sentence = open.shortfall().expect("a shortfall");
+        assert!(sentence.contains("confined without: win32k"), "{sentence}");
+        assert!(sentence.contains("no restricted token"), "{sentence}");
+    }
+
+    /// Every answer's byte reads back as that answer, and no other byte reads as one.
+    #[test]
+    fn each_answer_has_one_byte() {
+        let mut answers = 0;
+        for byte in 0..=u8::MAX {
+            if let Some(answer) = SystemCalls::from_wire_byte(byte) {
+                assert_eq!(answer.wire_byte(), byte);
+                answers += 1;
+            }
+        }
+        assert_eq!(answers, 3 + 8);
     }
 
     /// A worker with the filter and the ceiling is enforced whatever Landlock managed.

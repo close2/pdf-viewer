@@ -1,15 +1,16 @@
 # Confinement on macOS and Windows
 
-Status: **open for Windows; macOS is done (ADR 4521).** The viewer builds and ships on all three
-platforms (ADR 0194); what is owed here is the confinement itself on the one that has none. The
-printer's worker reads every document `quorra-print` prints on Windows, in an AppContainer, a job
-object, with win32k refused and under a restricted token (ADRs 5077 to 5081, 5157, 5159, 5197 to
-5199, 5221); the viewer's workers
-have none.
+Status: **open for Windows' other workers; macOS is done (ADR 4521).** The viewer builds and ships
+on all three platforms (ADR 0194). The printer's worker reads every document `quorra-print` prints
+on Windows, in an AppContainer, a job object, with win32k refused and under a restricted token
+(ADRs 5077 to 5081, 5157, 5159, 5197 to 5199, 5221), and the image decoder's worker is started under
+the same layers (ADRs 5285 to 5289); the viewer's other workers have none.
 Priority: 35 — capability. Nothing is wrong here; something does not exist.
 Corpus: — (this is not a question about any document)
 Clauses: none. Principle 3, not the standard.
 Code: `crates/print-windows/src/confined/`, `crates/print-windows/src/abi/confine.rs`,
+`crates/windows-sandbox`, `crates/pdf-sandbox/src/windows_start.rs`,
+`crates/pdf-sandbox/src/lockdown_windows.rs`,
 `crates/pdf-sandbox/src/lockdown.rs`, `crates/pdf-sandbox/src/lockdown_linux.rs`,
 `crates/pdf-sandbox/src/lockdown_macos.rs`, `crates/pdf-sandbox/src/watch.rs`, `crates/darwin-sandbox`,
 `.github/workflows/ci.yml`'s `platforms` and `snapshot` jobs.
@@ -23,11 +24,18 @@ for resource exhaustion and panic isolation, which are as true off Linux as on i
 
 `pdf-sandbox` compiles everywhere. On Linux it confines the worker with seccomp-BPF, Landlock and
 `RLIMIT_AS`. On macOS the worker enters a Seatbelt profile of `(deny default)` and the process that
-started it holds its ceiling by watching its footprint (ADR 4521). On Windows it installs
-**nothing** and says so — `Confinement::shortfall` words it, the worker's handshake carries it, and
-`quorra` prints it in its first line.
+started it holds its ceiling by watching its footprint (ADR 4521). On Windows the decoder's worker
+is created by `windows-sandbox` (ADR 5285) suspended, with win32k's system calls refused, under a
+restricted token, in the AppContainer `quorra-sandbox-worker` where its program's folder grants one
+(ADR 5197), and held in a job object at its profile's ceiling before it runs; it reads each layer
+back and greets with `SystemCalls::Windows` (ADR 5286), and `Confinement::shortfall` names each
+layer that did not hold. A process in a container can make no pipe and so start no worker; the
+print worker decodes its images in itself (ADR 5289). `tests/confinement_windows.rs` holds a probe pair per refused thing,
+and `examples/worker_start.rs` measures the start (ADR 5287). `quorra`'s first line on Windows names
+the layers every worker gets and the grant the container needs.
 
-What Windows still gets, and it is not nothing:
+What a Windows worker with no layers still gets — the viewer's other workers, and a decoder's
+started by a host that laid none on — and it is not nothing:
 
 - **The worker process**, so a decoder panic costs one image rather than the viewer — release
   builds are `panic = "abort"`, and this is the reason that matters most in practice.
@@ -70,15 +78,15 @@ through the worker.
 ## What is owed: option 1, per platform
 
 The three ways out are in ADR 0194's context; option 3 was taken. Option 1 is what closes this
-file. macOS's half is built (ADR 4521); Windows's is what is left.
+file. macOS's half is built (ADR 4521); Windows' decoder and print worker are built (ADRs 5285 to
+5289), and what is left is the same start for the viewer's other workers — the interpreter's, the
+script's, the media's, the transform's and the filesystem's — each with its own profile's ceiling,
+and their probe pairs.
 
-**Windows.** A *job object* gives the address-space ceiling (`JOB_OBJECT_LIMIT_PROCESS_MEMORY`),
-and AppContainer or `SetProcessMitigationPolicy` gives the rest — no filesystem, no network,
-restricted tokens. Both are `windows-sys` calls, and **the thing to settle first is
-`#![forbid(unsafe_code)]`**: `landlock`, `seccompiler` and `rustix` each wrap the raw calls safely,
-and the Windows equivalents would have to be found or written to the same standard rather than
-reached for with an `unsafe` block. That constraint is why this crate builds unconfined on Windows
-today rather than half-confined.
+**Windows.** A *job object* gives the ceiling (`JOB_OBJECT_LIMIT_PROCESS_MEMORY`), and the
+AppContainer, win32k's refusal and a restricted token give the rest. `#![forbid(unsafe_code)]` was
+settled as macOS settled it: the raw calls are `windows-sandbox`'s, a crate that reads no PDF byte,
+and every crate that does keeps its `forbid` (ADR 5285).
 
 **macOS** is built, and ADR 4521 has the measurements: `setrlimit(RLIMIT_AS)` is refused there and
 does not bound an allocation, so the ceiling is held from outside; `sandbox_init` in the worker, the

@@ -514,7 +514,7 @@ impl Confined {
             )
             .map_err(|error| match error {
                 NotStarted::Created(error) => ConfinedError::Start(std::io::Error::other(error)),
-                NotStarted::Held(error) => ConfinedError::Held(error),
+                NotStarted::Held(error) => ConfinedError::Held(error.into()),
             })?;
             (process, job, input, output, errors, profile)
         };

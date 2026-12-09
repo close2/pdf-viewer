@@ -34,6 +34,11 @@ fn main() {
 /// The worker's half, and its process's exit status: win32k refused, the job read from the
 /// broker, run, and reported.
 fn worker() -> i32 {
+    // The document's images are decoded in this process, under its own layers, as the confined
+    // viewer's are on Linux (ADR 0218): a process in an `AppContainer` may make no pipe — the
+    // standard library's and `CreatePipe`'s are named pipes — so it can start no decoder of its
+    // own, and asking for one drew no image (ADR 5289). The job's ceiling counts the decodes.
+    pdf_sandbox::set_isolation(pdf_sandbox::Isolation::InProcess);
     // Before a byte of the document is read (ADRs 5079 and 5157).
     let win32k = Win32k::as_started();
     let token = Token::as_started();

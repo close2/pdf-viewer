@@ -23,7 +23,8 @@ target=$1
 packages=(pdf-sandbox pdf-render viewer-confined viewer-ui viewer-ffi pdf-transform pdf-retrieve)
 case "$target" in
     # `quorra-print` ships in the Windows snapshot (ADR 5197), and its package is Windows' alone.
-    x86_64-pc-windows-msvc | x86_64-pc-windows-gnu) packages+=(print-windows) ;;
+    # `windows-sandbox` is the layers both of Windows' confined workers are started under (ADR 5285).
+    x86_64-pc-windows-msvc | x86_64-pc-windows-gnu) packages+=(print-windows windows-sandbox) ;;
     aarch64-apple-darwin) packages+=(pdf-vfs pdf-vfs-ffi darwin-sandbox) ;;
     *) usage ;;
 esac

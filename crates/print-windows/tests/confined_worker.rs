@@ -175,6 +175,100 @@ fn a_confined_dry_run_writes_the_package_and_the_report_the_process_writes() {
     }
 }
 
+/// One Letter page that draws a 16 by 16 `DCTDecode` image (§7.4.8, §8.9.5) over most of the
+/// page, in one colour, its frame written by the tree's own encoder.
+fn dct_page() -> Vec<u8> {
+    let samples = [26_u8, 127, 51].repeat(16 * 16);
+    let frame = pdf_sandbox::encode_dct(
+        &samples,
+        pdf_sandbox::DctParameters {
+            width: 16,
+            height: 16,
+            components: pdf_sandbox::DctComponents::Rgb,
+            quality: 90,
+        },
+    )
+    .expect("the encoder writes a frame of one colour");
+    let content = "q 400 0 0 400 106 196 cm /I Do Q";
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    let objects: [Vec<u8>; 5] = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+           /Resources << /XObject << /I 4 0 R >> >> /Contents 5 0 R >>"
+            .to_vec(),
+        [
+            format!(
+                "<< /Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceRGB \
+                 /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n",
+                frame.len()
+            )
+            .into_bytes(),
+            frame,
+            b"\nendstream".to_vec(),
+        ]
+        .concat(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        )
+        .into_bytes(),
+    ];
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", index.saturating_add(1)).as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(b"xref\n0 6\n0000000000 65535 f \n");
+    for offset in offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+    );
+    out
+}
+
+/// A confined job draws a decoded image as the process does. The worker decodes it in itself: in
+/// its container it can make no pipe to start a decoder with, and asking for one drew no image
+/// (ADR 5289).
+#[test]
+fn a_confined_job_draws_the_images_it_decodes() {
+    let directory = scratch("image");
+    let document = directory.join("image.pdf");
+    std::fs::write(&document, dct_page()).expect("the fixture writes");
+    let document = document.to_string_lossy();
+    let here = directory.join("image-here.xps");
+    let there = directory.join("image-there.xps");
+    let (status, report, errors) = run(&[
+        "--unconfined",
+        "--dry-run",
+        &here.to_string_lossy(),
+        &document,
+    ]);
+    assert_eq!(status, 0, "{report}{errors}");
+    let (confined_status, confined_report, confined_errors) = run(&[
+        "--confined",
+        "--dry-run",
+        &there.to_string_lossy(),
+        &document,
+    ]);
+    assert_eq!(confined_status, 0, "{confined_report}{confined_errors}");
+    assert!(
+        !confined_report.contains("was not drawn"),
+        "{confined_report}"
+    );
+    assert_eq!(but_confinement(&confined_report), but_confinement(&report));
+    assert_eq!(
+        std::fs::read(&there).expect("the broker wrote the worker's package"),
+        std::fs::read(&here).expect("the process wrote its package"),
+        "the worker's package is the process's, byte for byte"
+    );
+}
+
 #[test]
 fn a_confined_job_asks_the_broker_for_its_queue_and_reports_what_the_broker_answered() {
     let directory = scratch("queue");
@@ -246,11 +340,16 @@ fn a_confined_json_report_names_the_worker_and_a_job_that_chooses_is_confined_to
     assert_eq!(status, 0, "{report}{errors}");
     let object: serde_json::Value = serde_json::from_str(report.trim()).expect("one JSON object");
     assert_eq!(object["worker"], serde_json::Value::Null, "{object}");
-    // ADR 5238: a job that chooses is confined as any job is. Here the worker's first call, for
-    // the printers, is answered by a broker with no print system, as the job in this process is.
-    let (status, chose, errors) = run(&["--confined", "--choose", &document]);
-    let (unconfined_status, unconfined, _) = run(&["--unconfined", "--choose", &document]);
+    // ADR 5238: a job that chooses is confined as any job is. The worker's first call, for the
+    // printers, is the broker's; it names the queue no system installs, so the choosing step stops
+    // at that answer before a dialog could open — on a station a person could see, a dialog would
+    // wait for one (ADR 5288) — and off Windows a broker with no print system answers it.
+    let (status, chose, errors) =
+        run(&["--confined", "--choose", "--printer", NO_QUEUE, &document]);
+    let (unconfined_status, unconfined, _) =
+        run(&["--unconfined", "--choose", "--printer", NO_QUEUE, &document]);
     assert_eq!(status, unconfined_status, "{chose}{errors}");
+    assert_ne!(status, 0, "no queue, yet chosen: {chose}");
     assert_eq!(but_confinement(&chose), but_confinement(&unconfined));
 }
 

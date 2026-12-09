@@ -381,16 +381,26 @@ fn supersample_factor(word: Option<std::ffi::OsString>) -> u32 {
 ///
 /// Both are facts about the executable rather than about a document, and a person choosing a viewer
 /// for untrusted files deserves them in the first line rather than in a release note. Linux has
-/// seccomp-BPF and Landlock, and macOS a Seatbelt profile (ADR 4521); Windows gets the worker
-/// process and no kernel confinement, which is a decision with an argument (ADR 0194) rather than
-/// an omission. AT-SPI is
+/// seccomp-BPF and Landlock, and macOS a Seatbelt profile (ADR 4521); Windows has a job object,
+/// win32k refused and a restricted token wherever the worker starts, and the `AppContainer` that
+/// keeps it from files and the network only where its folder grants one (ADR 5285) — which is a
+/// fact about the installation rather than the build, so the sentence names the condition and the
+/// worker's own greeting says which held. AT-SPI is
 /// Linux's too, and AccessKit's other two adapters are not wired in here — a build that quietly
 /// exposed nothing would look exactly like one whose bridge is broken (ADR 0214).
 ///
 /// A function of its own rather than two blocks inside the command line, because neither of them
 /// reads an argument: they are what this executable says about itself, whatever it was asked for.
 fn say_what_this_build_cannot_do() {
-    if !pdf_sandbox::lockdown::ENFORCED_BY_THIS_BUILD {
+    if cfg!(windows) {
+        println!(
+            "note: the image decoder's worker is held to a memory ceiling in a job object, with \
+             win32k's system calls refused and a restricted token; it is kept from files and the \
+             network by an AppContainer only where its folder grants ALL APPLICATION PACKAGES read \
+             and execute, as `quorra-print --install` grants the folder it is run from."
+        );
+    }
+    if !pdf_sandbox::lockdown::ENFORCED_BY_THIS_BUILD && !cfg!(windows) {
         println!(
             "note: this build has no kernel confinement for the image decoder — seccomp-BPF, \
              Landlock and Seatbelt are Linux's and macOS's interfaces. JBIG2 and JPEG 2000 are still decoded in a \

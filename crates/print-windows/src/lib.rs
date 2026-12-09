@@ -87,6 +87,23 @@ pub enum Error {
     Bands(String),
 }
 
+/// A layer of the confined worker refused, in this crate's words: the call, its code and its
+/// message, as every other Windows call this crate makes is reported (ADR 5285).
+impl From<windows_sandbox::CallError> for Error {
+    fn from(error: windows_sandbox::CallError) -> Self {
+        let windows_sandbox::CallError {
+            call,
+            code,
+            message,
+        } = error;
+        Self::Call {
+            call,
+            code,
+            message,
+        }
+    }
+}
+
 /// What a queue's own `DEVMODE` states (RFC 0017 section 4.3: the last of a silent job's three
 /// sources), the resolutions its driver lists, and whether its driver takes XPS (ADR 4428 point 2:
 /// the run says which path it exercised).

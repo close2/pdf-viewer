@@ -1,0 +1,179 @@
+//! What Windows' layers refuse, tested by doing it (ADR 5285).
+//!
+//! `confinement.rs`'s probes confine themselves, which is how Linux's filter and macOS's profile
+//! are had. On Windows only the process that starts a worker can lay its layers on, so here the
+//! test binary is started *as a worker is* — `pdf_sandbox::lockdown::run_as_a_worker`, the start
+//! `pdf-sandbox` gives its own decoder — and asked to do one thing a layer exists to refuse. Each
+//! test is a pair: the same probe started as an ordinary process is the control, and must succeed,
+//! so that a refusal is the layer's and not the machine's.
+//!
+//! | probe | refused by |
+//! |---|---|
+//! | a file in this user's temporary folder opened | the `AppContainer`: "Access to files ... is restricted" |
+//! | a connection to a listener on the loopback address | the `AppContainer` with no capability: no network |
+//! | a device context created (`CreateDCW`, a GUI call) | win32k's system calls refused |
+//! | `SeIncreaseWorkingSetPrivilege` enabled | the restricted token, which holds no privilege but the traverse check's |
+//! | more memory committed than the decoder's ceiling | the job object's committed-memory ceiling |
+//!
+//! **The container is had only where the program's folder grants it** (ADR 5197): CI's Windows
+//! job grants its build directory, as it does for the print worker, and a machine that has not is
+//! answered by [`the_worker_greets_with_every_windows_layer`] naming the grant.
+
+#![cfg(windows)]
+#![expect(
+    clippy::expect_used,
+    reason = "`expect` in a helper called only from tests should fail as loudly as it does inside \
+              one"
+)]
+
+use std::ffi::OsStr;
+use std::path::PathBuf;
+
+use pdf_sandbox::lockdown::{Confinement, SystemCalls, WindowsLayers};
+
+/// The argument that names the probe a re-started test binary runs; libtest reads it as a second
+/// filter, which no test's name matches.
+const PROBE: &str = "PROBE=";
+
+/// Exit code from a probe whose operation was refused.
+const REFUSED: u32 = 17;
+/// Exit code from a probe whose operation succeeded, which under the layers is the failure.
+const ALLOWED: u32 = 18;
+/// Exit code from a probe that was not one this file knows.
+const UNKNOWN: u32 = 20;
+
+/// The decoder's own ceiling, which the probe's job object is given (`lockdown::ceiling`).
+const CEILING: u64 = 1 << 30;
+
+/// `winnt.h`'s `SE_INC_WORKING_SET_PRIVILEGE`, which every user holds and which a token made with
+/// `DISABLE_MAX_PRIVILEGE` does not (ADR 5221).
+const INCREASE_WORKING_SET_PRIVILEGE: u32 = 33;
+
+fn this_binary() -> PathBuf {
+    std::env::current_exe().expect("the test binary's own path")
+}
+
+/// `probe` run by a test binary started as a decoder worker is, and as an ordinary process.
+fn confined_and_not(probe: &str) -> (u32, u32) {
+    let program = this_binary();
+    let named = format!("{PROBE}{probe}");
+    let arguments: [&OsStr; 4] = [
+        OsStr::new("windows_probe"),
+        OsStr::new("--exact"),
+        OsStr::new("--test-threads=1"),
+        OsStr::new(&named),
+    ];
+    let confined = pdf_sandbox::lockdown::run_as_a_worker(&program, &arguments)
+        .expect("the probe was started as a worker is");
+    let open = std::process::Command::new(&program)
+        .args(arguments)
+        .output()
+        .expect("the probe was started")
+        .status
+        .code()
+        .map_or(u32::MAX, i32::cast_unsigned);
+    (confined, open)
+}
+
+/// Asserts the pair: refused under the layers, and allowed without them.
+fn assert_refused_and_allowed(probe: &str) {
+    let (confined, open) = confined_and_not(probe);
+    assert_eq!(
+        open, ALLOWED,
+        "{probe}: the control was not allowed ({open:#x})"
+    );
+    assert_eq!(
+        confined, REFUSED,
+        "{probe}: not refused under the layers ({confined:#x})"
+    );
+}
+
+#[test]
+fn the_worker_greets_with_every_windows_layer() {
+    let program = this_binary();
+    let folder_grants =
+        windows_sandbox::container_may_run(program.as_os_str(), pdf_sandbox::lockdown::CONTAINER);
+    assert_eq!(
+        folder_grants,
+        Ok(true),
+        "this build directory does not grant ALL APPLICATION PACKAGES read and execute, so no \
+         worker in it can be started in its AppContainer: `icacls <dir> /grant \
+         *S-1-15-2-1:(OI)(CI)(RX) /T` grants it (ADR 5197)"
+    );
+    let confinement = pdf_sandbox::Sandbox::shared()
+        .confinement()
+        .expect("a worker greeted");
+    assert_eq!(
+        confinement,
+        Confinement {
+            landlock: pdf_sandbox::lockdown::LandlockLevel::Unavailable,
+            address_space_limit: CEILING,
+            system_calls: SystemCalls::Windows(WindowsLayers {
+                app_container: true,
+                win32k_refused: true,
+                restricted_token: true,
+            }),
+        }
+    );
+    assert!(confinement.is_enforced());
+    assert_eq!(confinement.shortfall(), None);
+}
+
+#[test]
+fn a_confined_process_cannot_open_a_file() {
+    let folder = tempfile::tempdir().expect("a folder of this user's");
+    let file = folder.path().join("readable.txt");
+    std::fs::write(&file, b"this user's").expect("written");
+    assert_refused_and_allowed(&format!("open:{}", file.display()));
+}
+
+#[test]
+fn a_confined_process_cannot_reach_the_network() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback listener");
+    let port = listener.local_addr().expect("its address").port();
+    assert_refused_and_allowed(&format!("connect:{port}"));
+}
+
+#[test]
+fn a_confined_process_cannot_make_a_gui_call() {
+    assert_refused_and_allowed("device-context");
+}
+
+#[test]
+fn a_confined_process_cannot_enable_a_privilege() {
+    assert_refused_and_allowed("privilege");
+}
+
+#[test]
+fn a_confined_process_cannot_commit_past_its_ceiling() {
+    assert_refused_and_allowed("commit");
+}
+
+/// The child half of the pairs above, and not a test of anything by itself: run without a
+/// [`PROBE`] argument it does nothing.
+#[test]
+fn windows_probe() {
+    let Some(probe) =
+        std::env::args().find_map(|argument| argument.strip_prefix(PROBE).map(str::to_owned))
+    else {
+        return;
+    };
+    let allowed = if let Some(path) = probe.strip_prefix("open:") {
+        std::fs::File::open(path).is_ok()
+    } else if let Some(port) = probe.strip_prefix("connect:") {
+        let port: u16 = port.parse().unwrap_or(0);
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+    } else if probe == "device-context" {
+        windows_sandbox::opens_device_context("DISPLAY", None).is_ok()
+    } else if probe == "privilege" {
+        windows_sandbox::enables_privilege(INCREASE_WORKING_SET_PRIVILEGE).is_ok()
+    } else if probe == "commit" {
+        // A quarter more than the ceiling, committed by the allocator in one reservation.
+        let past = usize::try_from(CEILING + CEILING / 4).unwrap_or(usize::MAX);
+        Vec::<u8>::new().try_reserve_exact(past).is_ok()
+    } else {
+        std::process::exit(i32::try_from(UNKNOWN).unwrap_or(i32::MAX));
+    };
+    let code = if allowed { ALLOWED } else { REFUSED };
+    std::process::exit(i32::try_from(code).unwrap_or(i32::MAX));
+}
