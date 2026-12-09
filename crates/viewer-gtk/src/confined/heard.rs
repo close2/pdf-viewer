@@ -65,6 +65,20 @@ pub(crate) struct Heard {
     /// The answers §14.7's reading is gathered from, asked only in a batch that wanted them
     /// (ADR 5214).
     reading: Option<Box<ReadingAnswers>>,
+    /// §12.3.4's rows the batch asked about, a page at a time (ADR 5294).
+    miniatures: Vec<Miniature>,
+}
+
+/// One page's [`Query::PageLabel`] and [`Query::Thumbnail`], asked because the panel's list is
+/// about to draw its row (ADR 5294).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Miniature {
+    /// The page index.
+    pub(crate) page: usize,
+    /// §12.4.2's label, where the worker's viewer answered one.
+    label: Option<String>,
+    /// §12.3.4's `/Thumb`, decoded, where the page states one.
+    thumbnail: Option<pdf_model::thumbnail::Thumbnail>,
 }
 
 /// What `viewer_accessibility::Reading::of` asks, owned as it crossed (ADR 5214).
@@ -276,6 +290,27 @@ impl Heard {
         } else {
             None
         };
+        // A page at a time, and only the pages a row asked for: the in-process panel decodes a
+        // `/Thumb` when GTK binds its row, and so does this one, one exchange later.
+        let miniatures = batch
+            .miniatures
+            .iter()
+            .map(|&page| {
+                let label = match confined.query(Query::PageLabel(page))? {
+                    Reply::Label(label) => Some(label),
+                    _ => None,
+                };
+                let thumbnail = match confined.query(Query::Thumbnail(page))? {
+                    Reply::Thumbnail(thumbnail) => Some(thumbnail),
+                    _ => None,
+                };
+                Ok(Miniature {
+                    page,
+                    label,
+                    thumbnail,
+                })
+            })
+            .collect::<Result<_, ConfinedError>>()?;
         Ok(Self {
             selected,
             found,
@@ -287,12 +322,25 @@ impl Heard {
             save_reads_typing_language,
             panels,
             reading,
+            miniatures,
         })
+    }
+
+    /// The pages whose rows this exchange answered.
+    pub(crate) fn miniature_pages(&self) -> impl Iterator<Item = usize> + '_ {
+        self.miniatures.iter().map(|miniature| miniature.page)
     }
 
     /// Whether this exchange carried §14.7's reading answers.
     pub(crate) const fn has_reading(&self) -> bool {
         self.reading.is_some()
+    }
+
+    /// What this exchange answered about `page`'s row, where it was asked.
+    fn miniature(&self, page: usize) -> Option<&Miniature> {
+        self.miniatures
+            .iter()
+            .find(|miniature| miniature.page == page)
     }
 
     /// Whether this exchange carried the panels' answers.
@@ -377,11 +425,26 @@ impl Answering for Heard {
                         metadata: panels.metadata.clone(),
                     })
             }
+            // A row's label first, then the reading's: both are the worker's answer about the
+            // same page, asked in the same exchange where both were.
+            Query::PageLabel(page) => match self
+                .miniature(page)
+                .and_then(|miniature| miniature.label.as_ref())
+            {
+                Some(label) => Answer::Label(label.clone()),
+                None => self
+                    .reading
+                    .as_ref()
+                    .map_or(Answer::None, |reading| reading.answer(query)),
+            },
+            Query::Thumbnail(page) => self
+                .miniature(page)
+                .and_then(|miniature| miniature.thumbnail.clone())
+                .map_or(Answer::None, Answer::Thumbnail),
             Query::CurrentPage
             | Query::AccessibilityTree
             | Query::Reports
             | Query::Readback
-            | Query::PageLabel(_)
             | Query::PageGeometry(_) => self
                 .reading
                 .as_ref()
@@ -474,6 +537,7 @@ mod tests {
             save_reads_typing_language: false,
             panels: None,
             reading: None,
+            miniatures: Vec::new(),
         };
         let Answer::Selected(selected) = heard.query(Query::Selection) else {
             panic!("a held selection is answered");

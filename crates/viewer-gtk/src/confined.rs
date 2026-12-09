@@ -791,6 +791,8 @@ impl ConfinedWindow {
             panels: false,
             reading: false,
             printing: None,
+            // The rows still wanted are asked with the batch after the opening, which has a page.
+            miniatures: Vec::new(),
         };
         if let Err(problem) = courier::start(canceller.clone(), opening, asked, tell, wake) {
             self.stop(format!(
@@ -886,6 +888,7 @@ impl ConfinedWindow {
             panels: std::mem::take(&mut self.side.wanted),
             reading: std::mem::take(&mut self.speaking.wanted),
             printing: self.print.as_mut().and_then(|job| job.asking.take()),
+            miniatures: self.side.wanted_pages.iter().copied().collect(),
         };
         if worker.asks.send(batch).is_err() {
             // The courier has ended; what it said on the way out is in `told`, and `look` takes it.
@@ -1224,6 +1227,7 @@ impl ConfinedWindow {
         self.place_fields();
         self.place_popups();
         self.build_panels();
+        self.hold_the_miniatures();
         for event in events {
             self.event(event);
         }

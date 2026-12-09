@@ -55,6 +55,9 @@ pub(crate) struct Batch {
     pub reading: bool,
     /// What a running print job asks of the worker after the commands (ADR 5261).
     pub printing: Option<PrintAsk>,
+    /// The pages whose §12.3.4 row the panel's list asked for and has not been answered (ADR
+    /// 5294).
+    pub miniatures: Vec<usize>,
 }
 
 /// What the courier tells the window.

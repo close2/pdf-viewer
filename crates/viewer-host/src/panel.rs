@@ -1716,8 +1716,12 @@ pub struct PageEntry {
 /// on purpose and this function keeps the shape: a host holds the miniatures of the rows it is
 /// showing, in its own toolkit's image type, and a host that called this in a loop over its page
 /// count would have moved `CLAUDE.md` section 2's eager work rather than removed it.
+///
+/// Read through [`crate::answering::Answering`], so the confined window's row is this function
+/// over what the worker answered about the page and the in-process window's is this function over
+/// its own viewer (ADR 5294).
 #[must_use]
-pub fn page_entry(viewer: &Viewer, index: usize) -> PageEntry {
+pub fn page_entry(viewer: &dyn crate::answering::Answering, index: usize) -> PageEntry {
     PageEntry {
         label: match viewer.query(Query::PageLabel(index)) {
             Answer::Label(label) => label,
@@ -1923,6 +1927,14 @@ impl<T> Miniatures<T> {
     #[must_use]
     pub fn get(&self, index: usize) -> Option<&Held<T>> {
         self.held.get(&index).map(std::rc::Rc::as_ref)
+    }
+
+    /// This row, shared, where it is already held, and [`None`] where nothing has answered for it:
+    /// for a host whose answer arrives later than the row asks, which holds the row when it
+    /// arrives and lends it to the row's next ask (ADR 5294).
+    #[must_use]
+    pub fn shared(&self, index: usize) -> Option<std::rc::Rc<Held<T>>> {
+        self.held.get(&index).map(std::rc::Rc::clone)
     }
 
     /// This row, decoding it with `make` if it is not held, and dropping the furthest rows if

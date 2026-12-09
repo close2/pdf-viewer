@@ -140,7 +140,10 @@ the device's lane with the front tab. **It saves** (ADR 5167): the worker sends 
 the language question is the in-process window's, and this side writes the file beside the
 document. **It shows the panels of one answer** (ADR 5189): the panel's key asks for §12.3.3's
 outline, §8.11.4.3's layers, §12.4.3's threads and §14.3.3's properties with the next exchange,
-and their rows are `viewer_host::panel::rows`', the in-process window's. **It opens a file the
+and their rows are `viewer_host::panel::rows`', the in-process window's; §12.3.4's page list asks
+for a row when GTK binds it, the row is `Busy` until the next exchange brings the worker's label and
+`/Thumb` for that page, and it is then `viewer_host::page_entry`'s row read from those answers (ADR
+5294). **It opens a file the
 document names on this side** (ADR 5190): `Event::NeedsFile` is decided at the reader's
 remote-documents and import levels by the in-process window's functions, this process reads the
 file and the worker is given its bytes as `Command::Supply`; a remote go-to's document replaces
@@ -158,8 +161,7 @@ page, for the screen or the printer, is not asked: that record is the worker's i
 the window does is not on it yet; each stays in process, by name, in this order (ADR 5006 has the
 messages each already has on the wire):
 
-1. §12.3.4's miniatures and §7.11.4's files
-   panel (`Command::Extract` and `Event::Extracted` with them); a launched file that is not a PDF
+1. §7.11.4's files panel (`Command::Extract` and `Event::Extracted` with it); a launched file that is not a PDF
    handed to this machine's handler at the launched-documents level, and Annex O.4's import named
    by a URL fetched at the submissions level.
 2. Media, scripts, the archival conversion and a copy encrypted afresh, which `quorra-confined`

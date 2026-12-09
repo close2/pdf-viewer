@@ -1,7 +1,8 @@
 //! The panels of one answer each, through the worker (ADR 5189): the panel's key asks for §12.3.3's
 //! outline, §8.11.4.3's layers, §12.4.3's threads and §14.3.3's properties, each panel's rows are
 //! the in-process viewer's rows for the same document (`viewer_host::panel::rows` read either side
-//! of the pipe), and a press on an outline item turns both to its page.
+//! of the pipe), and a press on an outline item turns both to its page; §12.3.4's rows are asked a
+//! page at a time and are the in-process viewer's rows (ADR 5294).
 
 use gtk4::prelude::*;
 use viewer_core::{Answer, Command, Query};
@@ -112,6 +113,100 @@ fn the_panels_through_the_worker_are_the_in_process_panels() {
     let press = window.borrow().row_sink();
     press(&closing.action);
     turn_until(&window, "followed the outline item to page two", |window| {
+        window.at.as_ref().is_some_and(|at| at.0 == 1)
+    });
+    let _ = std::fs::remove_file(&path);
+}
+
+/// Two pages of 300 by 200 points labelled by §12.4.2's lower-case roman style, page one stating a
+/// §12.3.4 `/Thumb` of two by two samples — red, green, blue and white — and page two none.
+fn a_thumbnailed_document() -> Vec<u8> {
+    let samples = "FF000000FF000000FFFFFFFF>";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R /PageLabels << /Nums [0 << /S /r >>] >> >>".to_owned(),
+        "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Thumb 5 0 R >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>".to_owned(),
+        format!(
+            "<< /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 \
+             /Filter /ASCIIHexDecode /Length {} >>\nstream\n{samples}\nendstream",
+            samples.len()
+        ),
+    ];
+    a_document(&objects, None)
+}
+
+/// A texture's samples, row by row, in the texture's own format.
+fn samples_of(texture: &gtk4::gdk::MemoryTexture) -> (i32, i32, Vec<u8>) {
+    let (width, height) = (texture.width(), texture.height());
+    let stride = usize::try_from(width)
+        .ok()
+        .and_then(|width| width.checked_mul(4))
+        .expect("a test miniature's row of four-byte samples fits");
+    let length = usize::try_from(height)
+        .ok()
+        .and_then(|height| height.checked_mul(stride))
+        .expect("a test miniature's samples fit");
+    let mut samples = vec![0; length];
+    texture.download(&mut samples, stride);
+    (width, height, samples)
+}
+
+/// **A page's row through the worker is the in-process row** (ADR 5294): nothing is asked of the
+/// pages before the panel is shown; a row the list asks for is `Busy` until the worker has
+/// answered its page, and then carries `viewer_host::page_entry`'s label and miniature read from
+/// what the worker answered, equal to the in-process viewer's for both pages — page one's `/Thumb`
+/// sample for sample, and page two's absence; a row activated turns the worker's viewer to its
+/// page.
+#[gtk4::test]
+fn a_page_s_row_through_the_worker_is_the_in_process_row() {
+    let path = written("miniatures", &a_thumbnailed_document());
+    let (window, viewer) = both_sides(&path);
+    assert!(
+        window.borrow().side.wanted_pages.is_empty()
+            && window.borrow().side.miniatures.borrow().is_empty(),
+        "no page's row is asked for before the panel is shown"
+    );
+    let _ = window
+        .borrow_mut()
+        .pressed(gtk4::gdk::Key::o, gtk4::gdk::ModifierType::empty());
+    turn_until(&window, "heard the panels' answers", |window| {
+        window.heard.has_panels()
+    });
+    let row = window.borrow().page_sink();
+    for page in 0..2 {
+        // Asked here as the list asks when GTK binds the row, which it may already have done.
+        let _ = row(page);
+        turn_until(&window, "held the worker's answer for the row", |window| {
+            window.side.miniatures.borrow().shared(page).is_some()
+        });
+        let crate::pages::Answer::Row(held) = row(page) else {
+            panic!("page {page}'s row is answered once the worker has answered for it");
+        };
+        let entry = viewer_host::page_entry(&viewer, page);
+        assert_eq!(held.label, entry.label, "page {page}'s label");
+        let in_process = entry.thumbnail.as_ref().map(|image| {
+            samples_of(&crate::page::thumbnail(image).expect("the in-process miniature converts"))
+        });
+        assert_eq!(
+            held.picture.as_ref().map(samples_of),
+            in_process,
+            "page {page}'s miniature"
+        );
+    }
+    assert!(
+        window
+            .borrow()
+            .side
+            .miniatures
+            .borrow()
+            .shared(0)
+            .is_some_and(|held| held.picture.is_some()),
+        "page one states a /Thumb, so its row has a picture"
+    );
+    let show = window.borrow().show_page_sink();
+    show(1);
+    turn_until(&window, "turned to page two from its row", |window| {
         window.at.as_ref().is_some_and(|at| at.0 == 1)
     });
     let _ = std::fs::remove_file(&path);

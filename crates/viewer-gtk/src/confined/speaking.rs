@@ -44,6 +44,11 @@ pub(super) struct Speaking {
     draining: Option<(glib::SourceId, i32)>,
     /// A client's click, waiting for the worker's answer about its point.
     click: Option<(f32, f32)>,
+    /// The reading last given to the bridge, which is what an assistive technology reads until the
+    /// next. The answers it was built from last only until the next exchange replaces
+    /// [`super::heard::Heard`], so a test that asks what was published asks this (ADR 5293).
+    #[cfg(test)]
+    pub(super) published: Option<Reading>,
 }
 
 impl std::fmt::Debug for Speaking {
@@ -155,18 +160,28 @@ impl ConfinedWindow {
         (x as f32, y as f32)
     }
 
-    /// Publishes the reading gathered from the answers the last exchange carried.
-    fn speak(&mut self) {
-        let Some((width, height, _)) = self.viewport else {
-            return;
-        };
+    /// The reading of `answers` as this window publishes it: its title, its document's name, its
+    /// viewport and the page area's place in it. Asked of the worker's answers by [`Self::speak`],
+    /// and of the in-process viewer by the test that holds the two equal.
+    pub(super) fn reading_of(
+        &self,
+        answers: &dyn viewer_host::answering::Answering,
+    ) -> Option<Reading> {
+        let (width, height, _) = self.viewport?;
         let window = self.window.title().map_or_else(String::new, String::from);
         #[expect(
             clippy::cast_precision_loss,
             reason = "a viewport in device pixels; f32 is exact to 2^24 and no display is"
         )]
         let viewport = (width as f32, height as f32);
-        let reading = Reading::of(&self.heard, &window, &self.name, viewport).at(self.origin());
+        Some(Reading::of(answers, &window, &self.name, viewport).at(self.origin()))
+    }
+
+    /// Publishes the reading gathered from the answers the last exchange carried.
+    fn speak(&mut self) {
+        let Some(reading) = self.reading_of(&self.heard) else {
+            return;
+        };
         self.trace.say(
             Topic::Access,
             format_args!(
@@ -181,6 +196,10 @@ impl ConfinedWindow {
         );
         if let Some(bridge) = self.speaking.bridge.as_mut() {
             bridge.speak(&reading);
+        }
+        #[cfg(test)]
+        {
+            self.speaking.published = Some(reading);
         }
     }
 

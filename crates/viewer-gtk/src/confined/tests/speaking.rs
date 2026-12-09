@@ -3,28 +3,44 @@
 //! in-process viewer holding the same document — an untagged page's text among it — before and
 //! after an assistive technology's click ticks a check box.
 
-use pdf_model::view::QualifiedName;
-use viewer_accessibility::Reading;
-use viewer_core::{Command, Edit, PointerAction};
+use std::cell::RefCell;
+use std::rc::Rc;
 
-use super::filling::{a_form, give, settled};
+use pdf_model::view::QualifiedName;
+use viewer_core::{Command, Edit, PointerAction, Viewer};
+
+use super::filling::{a_form, give};
 use super::pointer::{both_sides, on_page_one};
 use super::{turn_until, written};
 use crate::confined::ConfinedWindow;
 
-/// The reading a window publishes, by its parts, with the host's three facts held equal.
-fn read(viewer: &dyn viewer_host::answering::Answering, viewport: (f32, f32)) -> String {
-    format!("{:?}", Reading::of(viewer, "window", "document", viewport))
-}
-
-/// The viewport the window was sized to, in device pixels.
-fn viewport(window: &ConfinedWindow) -> (f32, f32) {
-    let (width, height, _) = window.viewport.expect("the window was sized");
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "a test window's viewport; f32 is exact to 2^24"
-    )]
-    (width as f32, height as f32)
+/// The reading the window last published, once it has answered every batch, and the in-process
+/// viewer's reading built as the window builds its own, each by its parts.
+///
+/// **A state, not a moment** (ADR 5293): the answers a reading is built from last one exchange,
+/// and any exchange after it — a crossing the shared display sends, another command — replaces
+/// them, so the window's answers are not what is compared. What the bridge was given is, and once
+/// nothing is out, the last reading given is the one of what the window shows.
+fn published_beside(window: &Rc<RefCell<ConfinedWindow>>, viewer: &Viewer) -> (String, String) {
+    turn_until(
+        window,
+        "published a reading and answered every batch",
+        |window| {
+            window.speaking.published.is_some()
+                && window.held.is_empty()
+                && window.worker.as_ref().is_some_and(|worker| !worker.busy)
+        },
+    );
+    let window = window.borrow();
+    let published = window
+        .speaking
+        .published
+        .as_ref()
+        .expect("the wait above holds a published reading");
+    let expected = window
+        .reading_of(viewer)
+        .expect("the window was sized before it published");
+    (format!("{published:?}"), format!("{expected:?}"))
 }
 
 /// **The confined window's reading is the in-process window's** (ADR 5214): the bridge comes up
@@ -41,15 +57,16 @@ fn the_reading_through_the_worker_is_the_in_process_reading() {
         window.borrow().speaking.is_up(),
         "the bridge comes up once page one is shown"
     );
-    turn_until(&window, "heard the reading's answers", |window| {
-        window.heard.has_reading()
-    });
+    let (published, expected) = published_beside(&window, &viewer);
+    assert_eq!(published, expected);
     {
         let window = window.borrow();
-        let viewport = viewport(&window);
-        assert_eq!(read(&window.heard, viewport), read(&viewer, viewport));
-        let reading = Reading::of(&window.heard, "window", "document", viewport);
-        let drawn = reading.drawn();
+        let drawn = window
+            .speaking
+            .published
+            .as_ref()
+            .expect("compared above")
+            .drawn();
         assert!(
             drawn
                 .iter()
@@ -80,21 +97,15 @@ fn the_reading_through_the_worker_is_the_in_process_reading() {
             },
         ],
     );
+    window.borrow_mut().speaking.published = None;
     window.borrow_mut().clicked_by_a_client(at);
     window.borrow_mut().send_held();
-    settled(&window);
-    turn_until(&window, "heard the reading after the click", |window| {
-        window.heard.has_reading() && window.held.is_empty()
-    });
+    let (published, expected) = published_beside(&window, &viewer);
     assert_eq!(
         viewer_host::form::fields(&window.borrow().heard),
         viewer_host::form::fields(&viewer),
         "the client's click ticked the box as the in-process click did"
     );
-    let viewport = viewport(&window.borrow());
-    assert_eq!(
-        read(&window.borrow().heard, viewport),
-        read(&viewer, viewport)
-    );
+    assert_eq!(published, expected);
     let _ = std::fs::remove_file(&path);
 }
