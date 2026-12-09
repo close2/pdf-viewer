@@ -270,6 +270,14 @@ pub(super) const REMEDIES: &[Remedy] = &[
         requirement: "graphics/one-destination-profile-per-output-intents-array",
         answer: Answer::Mechanical(Rewrite::SharedDestinationProfile),
     },
+    // ISO 19005-4 section 6.2.3: a page's own `OutputIntents` array, held to the catalog's
+    // rules. Mechanical on the same proof — an entry is pointed at another's object only where the
+    // two carry the same profile — and every other way a page's array fails is refused in
+    // `super::super::sites` by its own sentence (`doc/adr/5573`).
+    Remedy {
+        requirement: "graphics/page-output-intents-have-the-same-shape",
+        answer: Answer::Mechanical(Rewrite::PageSharedDestinationProfile),
+    },
     // ISO 19005-2 section 6.2.4.4, ISO 19005-4 section 6.2.4.4: a spot colourant's own entry in
     // the `/Colorants` dictionary. Mechanical because the entry written is either the
     // `Separation` array this file already states for that colourant, which the same subclause
@@ -806,11 +814,6 @@ pub(super) const REFUSED_BY_NAME: &[(&str, Because)] = &[
         "graphics/destination-profile-states-a-correct-profile-id",
         Because::NotBuiltYet(DESTINATION_PROFILE_NOT_REPLACED),
     ),
-    // ISO 19005-2 section 6.2.3, ISO 19005-4 section 6.2.3: the shape of the array itself.
-    (
-        "graphics/page-output-intents-have-the-same-shape",
-        Because::NotBuiltYet(PAGE_OUTPUT_INTENTS_NOT_TIDIED),
-    ),
     // ISO 19005-2 section 6.2.8.3, ISO 19005-4 section 6.2.7.3: section 4.10's table. The two
     // rows whose field is in the JP2 wrapper are `REMEDIES`' now — a colour specification box can
     // be removed where it cannot be written — and what stays here is the three whose subject is
@@ -851,15 +854,6 @@ const DESTINATION_PROFILE_NOT_REPLACED: &str = "the destination profile this fil
      profile it has, sRGB or the one --output-intent-profile supplies, but replacing the profile \
      a document already holds changes what every device colour in the file means, which is \
      doc/adr/0927's statement rather than a repair. That replacement path is not built";
-
-/// Why a page's own `/OutputIntents` array is not reconciled.
-const PAGE_OUTPUT_INTENTS_NOT_TIDIED: &str = "a page of this file states an OutputIntents array \
-     of its own, which ISO 19005-4 section 6.2.3 holds to the same three rules as the document's \
-     — a PDF/A entry with a destination profile stream, no DestOutputProfileRef, and one profile \
-     object across the array. The document-level array's third rule is built and this one is not: \
-     a page-level intent is ISO 19005-4's facility for a document mixing colour destinations, so \
-     which of a page's intents wins cannot be settled by the same proof that settles the \
-     catalog's — the pages may legitimately differ from each other and from the document";
 
 /// Why a `/DestOutputProfileRef` is not removed.
 /// What removing an output intent's profile reference asserts (`doc/adr/2083`).

@@ -50,8 +50,8 @@ use super::reader_resources::ReaderResources;
 use super::removed_structure::RemovedStructure;
 use super::signatures::{ForeignHandlers, Signatures, Site};
 use super::sites::{
-    self, AppearanceStates, ColorantEntries, CompletedOrders, DescriptorSets, PageResources,
-    SharedProfile, StandardEncodings, StandardRouteNames, Type3Renames,
+    self, AppearanceStates, ColorantEntries, CompletedOrders, DescriptorSets, PageProfiles,
+    PageResources, SharedProfile, StandardEncodings, StandardRouteNames, Type3Renames,
 };
 use super::to_unicode::DerivedMaps;
 
@@ -944,6 +944,13 @@ pub enum Rewrite {
     /// changes what it refers its colours to. Entries naming genuinely different profiles are
     /// refused, because one destination would then be discarded.
     SharedDestinationProfile,
+    /// Every entry of a page's own `OutputIntents` array names one destination profile object.
+    ///
+    /// ISO 19005-4 section 6.2.3 holds a page's array to the rules the catalog's is held to, and
+    /// the proof is [`Self::SharedDestinationProfile`]'s: an entry is pointed at another entry's
+    /// object only where the two hold the same profile bytes under the same stream dictionary
+    /// (`super::sites::page_destination_profiles`).
+    PageSharedDestinationProfile,
     /// A `DeviceN` colour space's `/Colorants` gains the entry a spot colourant it uses is
     /// missing, written from the `Separation` array this file already states for that colourant.
     ///
@@ -1837,6 +1844,11 @@ impl Rewrite {
                  of the same OutputIntents array names is pointed at that one object, which is \
                  the same profile byte for byte"
             }
+            Self::PageSharedDestinationProfile => {
+                "an output intent of a page's own OutputIntents array naming a second copy of the \
+                 destination profile another entry of that array names is pointed at that one \
+                 object, which is the same profile byte for byte"
+            }
             Self::SpotColorantEntry => {
                 "a DeviceN colour space's Colorants dictionary gains the entry a spot colourant \
                  it uses was missing, which is the Separation array this file already states for \
@@ -2170,6 +2182,7 @@ impl Rewrite {
             Self::Type3NotdefRenamed => "type3-notdef-renamed",
             Self::Type3GlyphDescribed => "type3-glyph-described",
             Self::SharedDestinationProfile => "shared-destination-profile",
+            Self::PageSharedDestinationProfile => "page-shared-destination-profile",
             Self::SpotColorantEntry => "spot-colorant-entry",
             Self::Jpeg2000ColourSpecifications => "jpeg2000-colour-specifications",
             Self::SignatureValueRemoved => "signature-value-removed",
@@ -2475,6 +2488,7 @@ impl<'a> Rewriter<'a> {
             type3_notdef: prepared.owed.type3_notdef.as_ref().ok(),
             type3_glyphs: prepared.type3_glyphs.as_ref().ok(),
             shared_profile: prepared.owed.shared_profile.as_ref().ok(),
+            page_profiles: prepared.owed.page_profiles.as_ref().ok(),
             colorants: prepared.owed.colorants.as_ref().ok(),
             specifications: prepared.owed.specifications.as_ref().ok(),
             signatures: Some(&prepared.signatures),
@@ -3551,6 +3565,9 @@ struct Rewriter<'a> {
     type3_glyphs: Option<&'a super::type3_glyphs::Described>,
     /// The one destination profile every output intent is to name, where they are being shared.
     shared_profile: Option<&'a SharedProfile>,
+    /// The output intents and pages whose own arrays are brought to one profile object, where any
+    /// are.
+    page_profiles: Option<&'a PageProfiles>,
     /// The `/Colorants` entries each `DeviceN` colour space is to gain, where any are written.
     colorants: Option<&'a ColorantEntries>,
     /// The `JPXDecode` images whose colour specification boxes are reduced, where any are.
@@ -4268,6 +4285,7 @@ impl Rewriter<'_> {
         changed |= self.remove_rekeyed_map(id, out, applied);
         changed |= self.restate_truetype_encoding(id, out, applied);
         changed |= self.share_destination_profile(id, out, applied);
+        changed |= self.share_page_destination_profiles(id, out, applied);
         changed |= self.write_colorants(id, out, applied);
         changed |= self.agree_separations(out, applied);
         changed |= self.write_profile_alternates(out, applied);

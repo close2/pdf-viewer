@@ -744,8 +744,8 @@ cases.
 #### `graphics/one-destination-profile-per-output-intents-array`
 #### `graphics/page-output-intents-have-the-same-shape`
 all six · 4f/4e-and-4 for the third · the second **built in session 966**, the first **built
-where the entry is `Custom` and states no profile** (ADR 2035), the third `not-built-yet` ·
-**corrected in session 966**
+where the entry is `Custom` and states no profile** (ADR 2035), the third **built where a page's
+entries carry one profile** (ADR 5573) · **corrected in session 966**
 
 - **What the first row builds** — a statement. Table 401 makes `Custom` the identifier of a
   condition that is no recognised standard, the profile then defining it, so an entry stating
@@ -789,6 +789,13 @@ where the entry is `Custom` and states no profile** (ADR 2035), the third `not-b
   indirect object — ISO 32000-1:2008, 7.3.8.1 states the same sentence, so it binds a part 2
   target as well — so that value is not the profile stream the clause requires and there is
   nothing for the others to share.
+- **What ADR 5573 built, at a page.** A page's own array is held to the same three rules, and the
+  one-object rule is answered there by the same proof, one array at a time: entries whose profiles
+  are the same bytes name the first, a dictionary written directly in the page's array is corrected
+  in the array. The pages are not brought to each other's profile or the document's, since the
+  clause asks that of no two arrays. Still refused, each by its own sentence: profiles that differ,
+  a page's PDF/A entry with no profile stream, a profile of a class or space not admitted, and one
+  intent object two arrays list whose proofs would point it at two copies.
 
 #### `graphics/destination-profile-class-and-colour-space`
 #### `graphics/destination-profile-carries-the-tags-its-class-requires`

@@ -448,6 +448,49 @@ impl Rewriter<'_> {
         true
     }
 
+    /// ISO 19005-4 section 6.2.3, at one output intent object a page's own array lists or at the
+    /// page whose array holds an entry written directly inside it.
+    pub(super) fn share_page_destination_profiles(
+        &self,
+        id: ObjectId,
+        out: &mut Dictionary,
+        applied: &mut BTreeMap<Rewrite, usize>,
+    ) -> bool {
+        if !self.wants(Rewrite::PageSharedDestinationProfile) {
+            return false;
+        }
+        let Some(shared) = self.page_profiles else {
+            return false;
+        };
+        let mut changed = false;
+        // An intent the catalog's own sharing repoints is written there; the preparation proved
+        // both arrays point it at the same object, so it is counted once.
+        let catalog_wrote = self
+            .wants(Rewrite::SharedDestinationProfile)
+            .then_some(self.shared_profile)
+            .flatten()
+            .is_some_and(|catalog| catalog.at.contains(&id));
+        if let Some(profile) = shared.at.get(&id)
+            && !catalog_wrote
+        {
+            out.insert(
+                Name::new(&b"DestOutputProfile"[..]),
+                Object::Reference(*profile),
+            );
+            count(applied, Rewrite::PageSharedDestinationProfile);
+            changed = true;
+        }
+        if let Some(entries) = shared.arrays.get(&id) {
+            out.insert(
+                Name::new(&b"OutputIntents"[..]),
+                Object::Array(entries.clone().into()),
+            );
+            count(applied, Rewrite::PageSharedDestinationProfile);
+            changed = true;
+        }
+        changed
+    }
+
     /// ISO 19005-2 section 6.2.11.6 and ISO 19005-4 section 6.2.10.6's two font-dictionary rows,
     /// written at the fonts [`mod@super::super::sites`] proved the change safe for.
     ///

@@ -26,8 +26,8 @@ use super::reader_resources::{self, ReaderResources};
 use super::rewrite::Rewrite;
 use super::signatures::{self, ForeignHandlers, Signatures, Site};
 use super::sites::{
-    self, AppearanceStates, ColorantEntries, CompletedOrders, DescriptorSets, PageResources,
-    SharedProfile, Sites, StandardEncodings, StandardRouteNames, Type3Renames,
+    self, AppearanceStates, ColorantEntries, CompletedOrders, DescriptorSets, PageProfiles,
+    PageResources, SharedProfile, Sites, StandardEncodings, StandardRouteNames, Type3Renames,
 };
 use super::to_unicode::{self, DerivedMaps};
 use crate::json::Value;
@@ -2295,6 +2295,9 @@ impl Prepared {
                     )),
             },
             Rewrite::SharedDestinationProfile => self.owed.shared_profile.as_ref().err().copied(),
+            Rewrite::PageSharedDestinationProfile => {
+                self.owed.page_profiles.as_ref().err().copied()
+            }
             Rewrite::SpotColorantEntry => self.owed.colorants.as_ref().err().copied(),
             Rewrite::Jpeg2000ColourSpecifications => {
                 self.owed.specifications.as_ref().err().copied()
@@ -2600,6 +2603,8 @@ pub(super) struct Owed {
     pub(super) type3_notdef: Result<Type3Renames, Because>,
     /// The output intents pointed at one shared destination profile, or why none are.
     pub(super) shared_profile: Result<SharedProfile, Because>,
+    /// The output intents and pages whose own arrays name one shared profile, or why none do.
+    pub(super) page_profiles: Result<PageProfiles, Because>,
     /// The `/Colorants` entries each `DeviceN` colour space gains, or why none are written.
     pub(super) colorants: Result<ColorantEntries, Because>,
     /// The `JPXDecode` images whose colour specification boxes are reduced, or why none are.
@@ -2812,6 +2817,9 @@ impl Owed {
                     .catalog()
                     .map_err(|_| Because::NotBuiltYet(NO_CATALOG))?;
                 sites::shared_destination_profile(document, &catalog)
+            }),
+            page_profiles: asked(wanted(Rewrite::PageSharedDestinationProfile), || {
+                sites::page_destination_profiles(document)
             }),
             colorants: asked(wanted(Rewrite::SpotColorantEntry), || {
                 sites::colorant_entries(document, input, spare)

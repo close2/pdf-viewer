@@ -6921,6 +6921,158 @@ fn two_entries_naming_two_different_profiles_stay_refused() {
     );
 }
 
+/// A part 4 fixture whose one page states an `OutputIntents` array of its own: a PDF/A entry
+/// naming object 8 and a PDF/X entry, written `second` — an indirect object or a dictionary
+/// written directly inside the array — naming object 9, which carries `bytes`.
+fn a_page_with_two_output_intents(second: PageEntry, bytes: &[u8]) -> Vec<u8> {
+    let profile = |data: &[u8]| stream(&format!("/N 3 /Length {}", data.len()), data);
+    let pdfx = "<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (Custom) \
+                /DestOutputProfile 9 0 R >>";
+    let (page, objects) = match second {
+        PageEntry::Object => (
+            "/OutputIntents [6 0 R 7 0 R]".to_owned(),
+            vec![pdfx.to_owned()],
+        ),
+        PageEntry::Direct => (
+            format!("/OutputIntents [6 0 R {pdfx}]"),
+            vec!["null".to_owned()],
+        ),
+    };
+    let mut objects = objects;
+    objects.insert(
+        0,
+        "<< /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (Custom) \
+         /DestOutputProfile 8 0 R >>"
+            .to_owned(),
+    );
+    Conforming {
+        page,
+        objects,
+        binary_objects: vec![profile(SRGB), profile(bytes)],
+        ..Conforming::default()
+    }
+    .build()
+}
+
+/// Where [`a_page_with_two_output_intents`] writes its second entry.
+#[derive(Clone, Copy)]
+enum PageEntry {
+    /// An output intent object of its own, object 7.
+    Object,
+    /// A dictionary written directly inside the page's array.
+    Direct,
+}
+
+/// Every `DestOutputProfile` object the first page's own `OutputIntents` array names.
+fn page_destination_profiles(document: &Document) -> Vec<ObjectId> {
+    let page = pdf_model::Pages::new(document)
+        .every()
+        .into_iter()
+        .flatten()
+        .next()
+        .expect("the output has a page");
+    let intents = document.get_key(&page.dict, "OutputIntents");
+    intents
+        .as_array()
+        .expect("the page's array survives")
+        .iter()
+        .filter_map(|entry| document.resolve(entry).as_dict().cloned())
+        .filter_map(|intent| {
+            intent
+                .get("DestOutputProfile")
+                .and_then(pdf_syntax::object::Object::as_reference)
+        })
+        .collect()
+}
+
+#[test]
+fn a_pages_two_entries_carrying_one_profile_are_pointed_at_one_object() {
+    // ISO 19005-4 section 6.2.3 holds a page's own `OutputIntents` array to the rules the
+    // catalog's is held to, among them one indirect object for every entry stating a
+    // `DestOutputProfile`. Where the two objects hold the same bytes, naming one says what the
+    // page said, which is the catalog's proof taken at the page (`doc/adr/5573`).
+    for second in [PageEntry::Object, PageEntry::Direct] {
+        let source = a_page_with_two_output_intents(second, SRGB);
+        let (report, output) = to_part_four(&source);
+        assert_eq!(
+            decision(&report, "graphics/page-output-intents-have-the-same-shape"),
+            Decision::Mechanical(Rewrite::PageSharedDestinationProfile)
+        );
+        let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
+        let held = holds(&output, Target::Four(Flavour::Plain));
+        assert_eq!(held.verdict(), Verdict::Conforms, "{}", held.render());
+        // For veraPDF, the second reader of every archive fixture's output.
+        if let Some(directory) = std::env::var_os("PDF_ARCHIVE_ARTIFACTS") {
+            let name = match second {
+                PageEntry::Object => "page-intents-shared.pdf",
+                PageEntry::Direct => "page-intents-shared-direct.pdf",
+            };
+            std::fs::write(std::path::Path::new(&directory).join(name), &output)
+                .expect("the artifact is written");
+            std::fs::write(
+                std::path::Path::new(&directory).join(format!("source-{name}")),
+                &source,
+            )
+            .expect("the source is written");
+        }
+        let document =
+            Document::open_with_limits(output.clone(), Limits::DEFAULT).expect("the output opens");
+        let named = page_destination_profiles(&document);
+        assert_eq!(
+            named.len(),
+            2,
+            "both entries still state a profile: {named:?}"
+        );
+        assert_eq!(
+            named.iter().collect::<BTreeSet<_>>().len(),
+            1,
+            "and they state one object: {named:?}"
+        );
+        assert_eq!(drawn(&source), drawn(&output));
+    }
+}
+
+#[test]
+fn a_pages_two_entries_naming_two_different_profiles_stay_refused() {
+    // The page's two entries name two destinations and the clause admits one per array; which
+    // the page meant is nothing the file says, so the row keeps the catalog's refusal.
+    let mut other = SRGB.to_vec();
+    let last = other.len().saturating_sub(1);
+    other[last] ^= 0xff;
+    let (report, output) = to_part_four(&a_page_with_two_output_intents(PageEntry::Object, &other));
+    assert!(
+        matches!(
+            decision(&report, "graphics/page-output-intents-have-the-same-shape"),
+            Decision::Refused(Because::TheFence(_))
+        ),
+        "{:?}",
+        decision(&report, "graphics/page-output-intents-have-the-same-shape")
+    );
+    assert!(output.is_none());
+}
+
+#[test]
+fn a_pages_pdfa_entry_stating_no_profile_stays_refused() {
+    // The same subclause asks a profile stream of every PDF/A entry, the page's included; one
+    // object shared answers the array's other rule and not this one (`doc/adr/5573`).
+    let source = Conforming {
+        page: "/OutputIntents [6 0 R]".to_owned(),
+        objects: vec![
+            "<< /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (Custom) >>"
+                .to_owned(),
+        ],
+        ..Conforming::default()
+    }
+    .build();
+    let (report, output) = to_part_four(&source);
+    let sentence = not_built_sentence(&report, "graphics/page-output-intents-have-the-same-shape");
+    assert!(
+        sentence.contains("no destination profile stream"),
+        "{sentence}"
+    );
+    assert!(output.is_none());
+}
+
 /// Every `DestOutputProfile` object the catalog's `OutputIntents` array names.
 fn destination_profiles(document: &Document) -> Vec<ObjectId> {
     let catalog = document.catalog().expect("the output has a catalog");

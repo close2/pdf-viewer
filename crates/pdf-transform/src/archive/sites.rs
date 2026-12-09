@@ -2578,30 +2578,10 @@ pub(super) fn shared_destination_profile(
     catalog: &Dictionary,
 ) -> Result<SharedProfile, Because> {
     let stated = super::prepare::output_intent_entries(document, catalog);
-    let mut winner: Option<(ObjectId, std::sync::Arc<[u8]>, Dictionary)> = None;
-    for entry in &stated {
-        let Some(id) = destination_profile(document, entry)? else {
-            continue;
-        };
-        let Object::Stream(stream) = document.get(id) else {
-            return Err(Because::TheFence(DESTINATION_PROFILE_NOT_A_REFERENCE));
-        };
-        let data = document
-            .decoded_stream_data(&stream)
-            .ok_or(Because::NotBuiltYet(DESTINATION_PROFILE_NOT_DECODED))?;
-        let shape = profile_shape(&stream.dict);
-        match &winner {
-            None => winner = Some((id, data, shape)),
-            Some((first, bytes, first_shape)) => {
-                if id != *first && (*data != **bytes || &shape != first_shape) {
-                    return Err(Because::TheFence(DESTINATION_PROFILES_DIFFER));
-                }
-            }
-        }
-    }
     // Unreachable through `Prepared`, which prepares this only for a document the validator
     // failed on the requirement — and it fails only where two entries named two objects.
-    let (profile, ..) = winner.ok_or(Because::NotBuiltYet(DESTINATION_PROFILE_NOT_DECODED))?;
+    let profile = shared_by(document, &stated)?
+        .ok_or(Because::NotBuiltYet(DESTINATION_PROFILE_NOT_DECODED))?;
     let mut at = BTreeSet::new();
     let mut entries = stated.clone();
     let mut corrected = false;
@@ -2636,6 +2616,204 @@ pub(super) fn shared_destination_profile(
         entries: corrected.then_some(entries),
     })
 }
+
+/// The profile object every entry of one `OutputIntents` array is to name: the first one stated,
+/// once every other entry's profile is proved the same bytes under the same stream dictionary.
+///
+/// `Ok(None)` for an array no entry of which states a `DestOutputProfile`. This is the proof both
+/// [`shared_destination_profile`] and [`page_destination_profiles`] rest on, and it is one proof
+/// because ISO 19005-4 section 6.2.3 states the one-object rule of *any* `OutputIntents` array.
+fn shared_by(document: &Document, stated: &[Object]) -> Result<Option<ObjectId>, Because> {
+    let mut winner: Option<(ObjectId, std::sync::Arc<[u8]>, Dictionary)> = None;
+    for entry in stated {
+        let Some(id) = destination_profile(document, entry)? else {
+            continue;
+        };
+        let Object::Stream(stream) = document.get(id) else {
+            return Err(Because::TheFence(DESTINATION_PROFILE_NOT_A_REFERENCE));
+        };
+        let data = document
+            .decoded_stream_data(&stream)
+            .ok_or(Because::NotBuiltYet(DESTINATION_PROFILE_NOT_DECODED))?;
+        let shape = profile_shape(&stream.dict);
+        match &winner {
+            None => winner = Some((id, data, shape)),
+            Some((first, bytes, first_shape)) => {
+                if id != *first && (*data != **bytes || &shape != first_shape) {
+                    return Err(Because::TheFence(DESTINATION_PROFILES_DIFFER));
+                }
+            }
+        }
+    }
+    Ok(winner.map(|(id, ..)| id))
+}
+
+/// The output intents that pages' own `OutputIntents` arrays point at one shared profile.
+///
+/// ISO 19005-4 section 6.2.3.
+#[derive(Debug, Default)]
+pub(super) struct PageProfiles {
+    /// Each output intent object whose `/DestOutputProfile` is repointed, and the profile object
+    /// it names afterwards, in the source's numbering.
+    pub(super) at: BTreeMap<ObjectId, ObjectId>,
+    /// Each page whose array holds an entry written directly inside it that had to change, and the
+    /// array corrected: such an entry has no object of its own for the new value to go in.
+    pub(super) arrays: BTreeMap<ObjectId, Vec<Object>>,
+}
+
+/// Every page's own `OutputIntents` array, each brought to one shared profile object.
+///
+/// ISO 19005-4 section 6.2.3 lets a page state an array of its own — a document mixing colour
+/// destinations states one for certain pages — and holds every `OutputIntents` array to the same
+/// rules, the catalog's or a page's: each PDF/A entry states a valid ICC profile stream of an
+/// output or monitor class in grey, RGB or CMYK, and where the array holds several entries every
+/// one stating a `DestOutputProfile` names the same indirect object. Within one page's array the
+/// one-object rule is answered by [`shared_by`]'s proof, the one [`shared_destination_profile`]
+/// takes for the catalog's: where two entries' objects hold the same bytes, naming one of them
+/// says what the page said, and nothing is decided. The pages are not brought to one another's
+/// profile, or to the document's, because the clause asks that of no two arrays.
+///
+/// # Where it stops
+///
+/// - Entries naming profiles that differ: [`DESTINATION_PROFILES_DIFFER`], as for the catalog.
+/// - A page's PDF/A entry stating no profile stream, or a profile of a class or space the clause
+///   does not admit: the sentences below, because sharing an object answers neither.
+/// - One output intent object two arrays both list, where the two arrays' proofs would point it
+///   at two different objects: whichever it names afterwards, the other array keeps two.
+pub(super) fn page_destination_profiles(document: &Document) -> Result<PageProfiles, Because> {
+    let mut out = PageProfiles::default();
+    // Every intent object an array lists that states a profile, and the object it names once
+    // that array is shared. The catalog's array is seeded first, by the same proof its own rewrite
+    // takes, so a page cannot point an object the catalog also lists somewhere else.
+    let mut names: BTreeMap<ObjectId, ObjectId> = BTreeMap::new();
+    let mut settle = |stated: &[Object], profile: ObjectId| -> Result<(), Because> {
+        // An array with one entry stating a profile is held to nothing by the one-object rule,
+        // so whichever copy that entry names afterwards is as good as the other.
+        let stating = stated
+            .iter()
+            .filter(|entry| matches!(destination_profile(document, entry), Ok(Some(_))))
+            .count();
+        if stating < 2 {
+            return Ok(());
+        }
+        for entry in stated {
+            let (Some(intent), Some(_)) =
+                (entry.as_reference(), destination_profile(document, entry)?)
+            else {
+                continue;
+            };
+            if names
+                .insert(intent, profile)
+                .is_some_and(|before| before != profile)
+            {
+                return Err(Because::NotBuiltYet(PAGE_INTENT_LISTED_TWICE));
+            }
+        }
+        Ok(())
+    };
+    if let Ok(catalog) = document.catalog() {
+        let stated = super::prepare::output_intent_entries(document, &catalog);
+        if let Ok(Some(profile)) = shared_by(document, &stated) {
+            settle(&stated, profile)?;
+        }
+    }
+    for page in Pages::new(document).every().into_iter().flatten() {
+        let stated = super::prepare::output_intent_entries(document, &page.dict);
+        for entry in &stated {
+            admitted_on_a_page(document, entry)?;
+        }
+        let Some(profile) = shared_by(document, &stated)? else {
+            continue;
+        };
+        settle(&stated, profile)?;
+        let mut entries = stated.clone();
+        let mut corrected = false;
+        for (index, entry) in stated.iter().enumerate() {
+            let Some(id) = destination_profile(document, entry)? else {
+                continue;
+            };
+            if id == profile {
+                continue;
+            }
+            if let Some(intent) = entry.as_reference() {
+                out.at.insert(intent, profile);
+                continue;
+            }
+            let Some(mut fixed) = document.resolve(entry).as_dict().cloned() else {
+                continue;
+            };
+            fixed.insert(
+                Name::new(&b"DestOutputProfile"[..]),
+                Object::Reference(profile),
+            );
+            if let Some(slot) = entries.get_mut(index) {
+                *slot = Object::Dictionary(fixed);
+                corrected = true;
+            }
+        }
+        if corrected {
+            let page = page.id.ok_or(Because::NotBuiltYet(PAGE_NOT_AN_OBJECT))?;
+            out.arrays.insert(page, entries);
+        }
+    }
+    Ok(out)
+}
+
+/// Refuses an entry of a page's array that sharing a profile object would not bring to the
+/// clause: a PDF/A entry with no profile stream, or a profile of a class or space not admitted.
+fn admitted_on_a_page(document: &Document, entry: &Object) -> Result<(), Because> {
+    let Some(intent) = document.resolve(entry).as_dict().cloned() else {
+        return Ok(());
+    };
+    let pdfa = matches!(document.get_key(&intent, "S"), Object::Name(name) if name.as_bytes() == b"GTS_PDFA1");
+    let Object::Stream(stream) = document.get_key(&intent, "DestOutputProfile") else {
+        return if pdfa {
+            Err(Because::NotBuiltYet(PAGE_INTENT_STATES_NO_PROFILE))
+        } else {
+            Ok(())
+        };
+    };
+    let data = document
+        .decoded_stream_data(&stream)
+        .ok_or(Because::NotBuiltYet(DESTINATION_PROFILE_NOT_DECODED))?;
+    let admitted = pdf_model::icc::Identification::read(&data).is_some_and(|stated| {
+        matches!(&stated.class, b"prtr" | b"mntr")
+            && matches!(&stated.space, b"GRAY" | b"RGB " | b"CMYK")
+    });
+    if admitted {
+        Ok(())
+    } else {
+        Err(Because::NotBuiltYet(PAGE_PROFILE_NOT_ADMITTED))
+    }
+}
+
+/// Why a page's PDF/A output intent stating no profile is not completed.
+const PAGE_INTENT_STATES_NO_PROFILE: &str = "a page of this file states a PDF/A output intent \
+     with no destination profile stream, which ISO 19005-4 section 6.2.3 requires of every PDF/A \
+     entry, the page's as well as the document's. The catalog's entry is given the profile this \
+     conversion's own entry would name; a page's intent is the facility the clause offers for \
+     pages whose colour destination differs from the document's, so no profile in hand is known \
+     to be the one that page meant";
+
+/// Why a page's destination profile of a class or space the clause does not admit is kept.
+const PAGE_PROFILE_NOT_ADMITTED: &str = "a page of this file states an output intent whose \
+     destination profile is not an output or monitor profile in grey, RGB or CMYK, which ISO \
+     19005-4 section 6.2.3 requires of every OutputIntents array, the page's as well as the \
+     document's. Pointing the page's entries at one object answers the array's other rule and \
+     not this one, and replacing the profile changes what every device colour on that page means";
+
+/// Why an output intent object two arrays list is not repointed.
+const PAGE_INTENT_LISTED_TWICE: &str = "one output intent object is listed by two OutputIntents \
+     arrays of this file — the catalog's and a page's, or two pages' — whose entries would each be \
+     pointed at a different copy of the same profile. ISO 19005-4 section 6.2.3 requires one \
+     object per array, and whichever copy the shared entry names afterwards leaves the other \
+     array naming two. Choosing one copy for every array that lists it is not built";
+
+/// Why a page that is no object of its own is not given a corrected array.
+const PAGE_NOT_AN_OBJECT: &str = "a page of this file whose OutputIntents array holds an entry \
+     written directly inside it is not an indirect object, so there is no page object for the \
+     corrected array to be written into. ISO 32000-2 \u{a7}7.7.3.2 makes every Kids entry an \
+     indirect reference, so the page tree is already malformed there";
 
 /// The profile object one entry of an `OutputIntents` array names, where it names one.
 ///

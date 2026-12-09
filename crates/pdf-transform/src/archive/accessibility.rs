@@ -123,6 +123,7 @@ pub(super) fn bearing(rewrite: Rewrite, photographed: bool) -> Option<Unshown> {
         | Rewrite::DestinationProfileSupplied
         | Rewrite::DestinationProfileReferenceRemoved
         | Rewrite::SharedDestinationProfile
+        | Rewrite::PageSharedDestinationProfile
         | Rewrite::OutputIntent
         | Rewrite::DefaultCmyk
         | Rewrite::DefaultRgb

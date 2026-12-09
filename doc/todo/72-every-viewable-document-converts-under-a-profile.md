@@ -29,6 +29,17 @@ Catalogue: `doc/pdf-a-mitigations.md`, keyed by the same site identifiers.
 Each line: the site, and what its remedy would be. `the-fence` rows are refused by argument
 (ADR 0816) and leave this list only by an argued amendment or a departure the owner allows.
 
+**The head of the ranking now** (the counts are the instrument's): over pdf.js and `doc/corpora` no
+`not-built-yet` site is left at any target, with documents or without — the last,
+`graphics/page-output-intents-have-the-same-shape` at part 4, is **built** where a page's entries
+carry one profile (ADR 5573; what stays refused is the catalogue entry's). What the census ranks is
+`the-fence` — `file-structure/bound-names-are-valid-utf8`, `…/page-tree-holds-a-page-it-counts`,
+`…/page-tree-node-kids-is-an-array`, `…/inline-image-filters`, `fonts/cmap-uses-only-predefined-cmaps`,
+`graphics/rendering-intent-operator-names-one-of-four`, at 2a `logical-structure/structure-tree-root`
+and `fonts/actual-text-covers-private-use-characters`, at 4 `metadata/provenance-recorded-action-fields-four` —
+and `not-this-target`: part 2's section 6.1.13 limits, 4f's attachment, 4e's 3D stream format. A slot
+here takes a fence site by argument (ADR 0816), the largest first, or the veraPDF corpus's ranking.
+
 1. `optional-content/configuration-names` — **built as a `supply`** (ADR 1952): the three shipped
    lower-bound profiles name a configuration that states none `Configuration {n}`. Left: a name
    two configurations share (no corpus document does).
