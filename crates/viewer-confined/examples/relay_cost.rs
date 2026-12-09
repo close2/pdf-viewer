@@ -8,15 +8,15 @@
 //!
 //! While a level that runs is held, the worker's viewer polls each scripted document's runner
 //! after every command — `take_resumed`, then the desk's `withdrawn` and `take_question` — and each
-//! poll is a call the window answers across the socket; and `Confined::handle_all` sends a batch
-//! one command at a time, because a call's answer written behind commands already sent would be
-//! read as the next command. Neither cost depends on a script running, so this measures them with
-//! none: a two-page form whose one script is a calculation nothing here commits, opened at `off`
-//! and at `on`, and three things a window does — a page turned, a key typed into a field, and a
-//! batch of four scrolls — each timed `rounds` times (default 400) and printed as the median and
+//! poll is a call the window answers across the socket; and `Confined::handle_all` sends a batch at
+//! once, the worker's link holding the commands written ahead of a call's answer (ADR 5486).
+//! Neither cost depends on a script running, so this measures them with none: a two-page form
+//! whose one script is a calculation nothing here commits, opened at `off` and at `on`, and four
+//! things a window does — a page turned, a key typed into a field, a batch of four scrolls, and the
+//! same four scrolls one command at a time, which is what a batch cost while a level that runs
+//! was held before ADR 5486 — each timed `rounds` times (default 400) and printed as the median and
 //! the 90th percentile, with the calls the worker made per command beside them. The third arm is
-//! `on` again after the calculation has run once, where the relay asks the window every poll (ADR
-//! 5447).
+//! `on` again after the calculation has run once (ADR 5447).
 
 #![expect(
     clippy::print_stdout,
@@ -168,6 +168,14 @@ fn main() {
                 .handle_all(&[scroll(), scroll(), scroll(), scroll()])
                 .expect("the batch crosses");
         });
+        let each = timed(&mut confined, rounds, |confined, round| {
+            let dy = if round % 2 == 0 { 1.0 } else { -1.0 };
+            for _ in 0..4 {
+                confined
+                    .handle(&Command::Scroll { dx: 0.0, dy })
+                    .expect("the scroll crosses");
+            }
+        });
         let after = if ran {
             ", after the document's first run"
         } else {
@@ -178,6 +186,7 @@ fn main() {
             ("a page turned", turn),
             ("a key typed into a field", key),
             ("a batch of four scrolls", batch),
+            ("four scrolls one at a time", each),
         ] {
             println!("  {what:<26} {median:7.3} {p90:7.3}   {per:4.1} calls");
         }

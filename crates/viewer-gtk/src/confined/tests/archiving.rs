@@ -104,12 +104,39 @@ fn shift_a_chooses_and_the_grant_converts_beside_the_document() {
     let _ = std::fs::remove_file(beside);
 }
 
+/// A program that never greets, named as the transform worker: started as the conversion's worker,
+/// it is a conversion still running whenever the test looks, which is what a stop is tested
+/// against (`viewer_host`'s runner tests use the same one).
+///
+/// The shipped worker cannot stand in: it converts the application note in well under a second, so
+/// a test that waits to see it running can miss the whole conversion between two turns of the
+/// loop, and did on CI (ADR 5485).
+fn a_worker_that_never_answers(test: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    let directory =
+        std::env::temp_dir().join(format!("viewer-gtk-confined-{}-{test}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("a directory");
+    let program = directory.join("quorra-transform-worker");
+    std::fs::write(&program, "#!/bin/sh\nexec sleep 600\n").expect("the program");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("executable");
+    program
+}
+
+/// Whether `process` has ended: gone, or a zombie its parent has not reaped yet.
+fn ended(process: u32) -> bool {
+    !std::fs::read_to_string(format!("/proc/{process}/stat")).is_ok_and(|stat| {
+        stat.rsplit_once(')')
+            .is_some_and(|(_, rest)| !rest.trim_start().starts_with('Z'))
+    })
+}
+
 /// **The `--archive` word converts on Shift+A without asking, and Shift+Escape stops it with nothing
-/// written** (ADRs 4442, 5413): the conversion is a process that is not this window's, and the
-/// stop ends it.
+/// written** (ADRs 4442, 5413, 5485): the worker's viewer grants the conversion, it runs as a
+/// process that is not this window's, and the stop ends that process. The conversion's worker never
+/// answers, so it is running whenever the test looks: the stop is ordered after the start by
+/// construction rather than by how fast the loop turns.
 #[gtk4::test]
 fn shift_escape_stops_the_conversion_and_nothing_is_written() {
-    crate::worker_programs::require(&crate::worker_programs::TRANSFORM);
     let document = the_application_note("archive-stopped");
     let asked = chosen("2b:as-if-printed").expect("a shipped profile");
     let beside = viewer_host::archiving::beside(&document, asked.target);
@@ -117,28 +144,36 @@ fn shift_escape_stops_the_conversion_and_nothing_is_written() {
     let mut confining = nothing_restricted();
     confining.reader.archive = Some(asked);
     let window = a_window_confined(&document, None, confining);
+    window.borrow_mut().converter =
+        viewer_host::archiving::Converter::with_worker(a_worker_that_never_answers("stopped"));
     super::filling::settled(&window);
     let strip = Rc::clone(&window.borrow().strip);
     assert!(strip.pressed(Key::A, ModifierType::SHIFT_MASK));
+    // The grant's start holds a worker that never ends by itself, so this state is not one the
+    // loop can turn past.
     turn_until(&window, "started the conversion", |window| {
         window.converter.process_id().is_some()
     });
-    let process = window.borrow().converter.process_id();
-    assert_ne!(process, Some(std::process::id()), "not this process");
+    let process = window
+        .borrow()
+        .converter
+        .process_id()
+        .expect("the conversion's worker is running");
+    assert_ne!(process, std::process::id(), "not this process");
     assert!(strip.pressed(Key::Escape, ModifierType::SHIFT_MASK));
     turn_until(&window, "stopped the conversion", |window| {
         !window.converter.is_running()
     });
     assert!(
+        said_starting(&window.borrow(), "stopped:"),
+        "{:?}",
+        window.borrow().said
+    );
+    assert!(
         window.borrow().worker.is_some(),
         "the stop ends the conversion, not the document's worker"
     );
-    // Long enough for a conversion the stop missed to have written its file.
-    let began = Instant::now();
-    while began.elapsed() < Duration::from_secs(2) {
-        glib::MainContext::default().iteration(false);
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    turn_until(&window, "ended the stopped worker", |_| ended(process));
     assert!(!beside.exists(), "a stopped conversion writes nothing");
 }
 

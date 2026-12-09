@@ -367,6 +367,50 @@ fn a_script_waiting_on_a_person_is_polled_until_it_has_finished() {
     );
 }
 
+/// **A batch crosses at once while a level that runs is held, and every call made inside it is
+/// answered** (ADR 5486): the window writes the whole batch before it reads, a command in it asks
+/// the window's runner, and the worker's link holds the commands written ahead of that call's
+/// answer for its reader. The calculation committed inside a batch assigns what it assigns one
+/// command at a time, and a question held keeps every command of a later batch polling the window.
+#[test]
+fn a_batch_crosses_at_once_and_the_calls_inside_it_are_answered() {
+    if !script_worker_is_built() {
+        return;
+    }
+    let mut through = confined(&form(DOUBLED), Scripts::On);
+    let mut batch = Vec::from(filling("21"));
+    batch.push(Command::Scroll { dx: 0.0, dy: 1.0 });
+    through.handle_all(&batch).expect("the batch crosses");
+    assert!(
+        through.script_calls() > 0,
+        "the run inside the batch was the window's runner's"
+    );
+    assert!(
+        total(&fields_through(&mut through)).contains("\"42\""),
+        "the calculation ran inside the batch"
+    );
+
+    let mut asking = confined(&form(ASKING), Scripts::On);
+    let asked = asking
+        .handle_all(&filling("21"))
+        .expect("the entry crosses")
+        .into_iter()
+        .any(|event| matches!(event, Event::ScriptAsking { .. }));
+    assert!(asked, "the script's question crossed");
+    let holding = asking.script_calls();
+    let scroll = || Command::Scroll { dx: 0.0, dy: 1.0 };
+    asking
+        .handle_all(&[scroll(), scroll(), scroll(), scroll()])
+        .expect("the batch crosses");
+    assert!(
+        asking.script_calls() >= holding.saturating_add(4),
+        "each command of the batch polled the window: {} after {holding}",
+        asking.script_calls()
+    );
+    // Still in step: a query after the batch is answered as a query.
+    assert!(!total(&fields_through(&mut asking)).contains("\"7\""));
+}
+
 /// A calculation that sounds the reference's second sound and asks for the console, then assigns.
 const SOUNDING: &str =
     "app.beep\\(2\\); console.show\\(\\); console.clear\\(\\); event.value = '7';";
