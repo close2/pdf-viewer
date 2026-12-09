@@ -6,7 +6,8 @@
 # the toolchain mingw gives this machine, because `check` links nothing and MSVC's build tools exist
 # only on Windows. `--lint` runs Clippy where `check` would run, so that the lints the round's tier 1
 # holds on Linux are held on the other platforms' `cfg` too (ADR 4537), and it documents the crates
-# that are the target's alone, which no Linux rustdoc reads (ADR 5438).
+# that are the target's alone, which no Linux rustdoc reads (ADR 5438). On Windows it reads every
+# workspace member but the four that are Linux's alone, each with every target it has (ADR 5525).
 set -euo pipefail
 
 usage() {
@@ -21,24 +22,40 @@ case "${1:-}" in
 esac
 [ "$#" -eq 1 ] || usage
 target=$1
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$root"
 documented=()
 packages=(pdf-sandbox pdf-render viewer-confined viewer-ui viewer-ffi pdf-transform pdf-retrieve)
-# A dependency is compiled as a library only, so its own tests are compiled for no other target
-# unless it is named: `confined-transport`'s Windows test code carried two unused imports past this
-# gate (ADR 5310). Named here is every workspace crate the shipped ones depend on whose source
-# names a platform `cfg` — a crate with none compiles the same everywhere, and Linux's tier 1
-# holds it.
+# macOS's selection; Windows reads the whole workspace below. A dependency is compiled as a
+# library only, so its own tests are compiled for no other target unless it is named:
+# `confined-transport`'s Windows test code carried two unused imports past this gate (ADR 5310).
+# Named here is every workspace crate the shipped ones depend on whose source names a platform
+# `cfg` — a crate with none compiles the same everywhere, and Linux's tier 1 holds it.
 packages+=(confined-transport inherited-descriptors pdf-media-worker pdf-model pdf-script
     pdf-script-worker pdf-syntax quorra-sound render-raster viewer-accessibility
     viewer-display-link viewer-host)
 case "$target" in
-    # `quorra-print` ships in the Windows snapshot (ADR 5197), and its package is Windows' alone.
-    # `windows-sandbox` is the layers both of Windows' confined workers are started under (ADR 5285).
     x86_64-pc-windows-msvc | x86_64-pc-windows-gnu)
-        packages+=(print-windows windows-sandbox)
-        # RFC 0003's Windows face and the core it stands on, which names platform `cfg`s of its
-        # own (ADR 5477).
-        packages+=(pdf-vfs pdf-vfs-ffi pdf-projfs windows-projection)
+        # Every workspace member, the root `Cargo.toml`'s three globs read as Cargo reads them, but
+        # these four (ADR 5525): a list of the crates that name a platform `cfg` is kept in step
+        # by hand and misses what it does not name (ADR 5310). Each crate left out is named once,
+        # with why:
+        # - `conformance` is the tree's own gates, run on the Linux machine they read, and three of
+        #   its suites call `std::os::unix`;
+        # - `pdf-fuse` is RFC 0003's Linux face, over `fuser`, whose build script asks for FUSE;
+        # - `viewer-gtk` and `viewer-qt` are the toolkit hosts, checked on Linux, where their
+        #   development files exist.
+        # `print-windows` (ADR 5197), `windows-sandbox` (ADR 5285), and RFC 0003's Windows face
+        # `pdf-projfs` over `windows-projection` (ADR 5477) are among those read.
+        linux_only=" conformance pdf-fuse viewer-gtk viewer-qt "
+        packages=()
+        for manifest in crates/*/Cargo.toml tools/*/Cargo.toml raster/crates/*/Cargo.toml; do
+            # A member's first `name` line is its `[package]`'s; its targets' come after it.
+            package=$(sed -n 's/^name = "\(.*\)"$/\1/p' "$manifest" | head -n 1)
+            [ -n "$package" ] || { echo "no package name in $manifest" >&2; exit 1; }
+            case "$linux_only" in *" $package "*) continue ;; esac
+            packages+=("$package")
+        done
         # On Linux these are empty crates, or their types alone, so the rounds' rustdoc reads none
         # of their Windows source; `--lint` documents them here, public and private, where they
         # compile (ADR 5438), as it does `darwin-sandbox` for macOS.
@@ -54,8 +71,6 @@ if "$list"; then
     printf '%s\n' "${packages[@]}"
     exit 0
 fi
-root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-cd "$root"
 args=("$command" --all-targets --target "$target")
 for package in "${packages[@]}"; do args+=(-p "$package"); done
 # Encoded flags take precedence over RUSTFLAGS in Cargo. Preserve either form of caller flags,
