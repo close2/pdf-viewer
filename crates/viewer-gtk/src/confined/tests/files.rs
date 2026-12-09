@@ -259,3 +259,86 @@ fn an_import_named_by_a_url_refused_is_said_and_fetches_nothing() {
     );
     let _ = std::fs::remove_file(&path);
 }
+
+/// A confined window on [`super::panels::a_collection`], opened with Annex O's `ef=inner.pdf` at
+/// the embedded-documents `level`, turned until `done` holds.
+fn opened_with_ef(
+    stem: &str,
+    level: viewer_host::EmbeddedDocuments,
+    done: impl Fn(&crate::confined::ConfinedWindow) -> bool,
+) -> (
+    std::rc::Rc<std::cell::RefCell<crate::confined::ConfinedWindow>>,
+    std::path::PathBuf,
+) {
+    let extracted = format!("viewer-gtk-confined-{}-{stem}.txt", std::process::id());
+    let path = written(stem, &super::panels::a_collection(&extracted));
+    let window = a_window_confined(
+        &path,
+        None,
+        crate::confined::Confining {
+            fragment: Some("ef=inner.pdf".to_owned()),
+            embedded_documents: level,
+            ..nothing_restricted()
+        },
+    );
+    turn_until(&window, "answered the fragment's ef", done);
+    (window, path)
+}
+
+/// **§O.2.1's `ef` opens the embedded document in a tab of its own** (ADR 5318): at `open`, the
+/// bytes the worker extracted for the fragment are opened by a second worker, in front, under the
+/// name `viewer_host::Named::embedded` gives it beside its holder, and its two pages are shown —
+/// and the holder keeps its own tab.
+#[gtk4::test]
+fn an_embedded_document_named_by_ef_opens_in_a_tab_of_its_own() {
+    let (window, path) =
+        opened_with_ef("ef-open", viewer_host::EmbeddedDocuments::Open, |window| {
+            window.strip.len() == 2
+        });
+    let strip = std::rc::Rc::clone(&window.borrow().strip);
+    let inner = strip.front().expect("the strip has a front tab");
+    assert!(
+        !std::rc::Rc::ptr_eq(&inner, &window),
+        "the embedded document is in front"
+    );
+    {
+        let inner = inner.borrow();
+        assert_eq!(inner.name, "inner.pdf");
+        assert!(inner.embedded.is_some(), "its bytes are held, not read");
+        assert_eq!(
+            Some(inner.path.as_path()),
+            path.parent()
+                .map(|directory| directory.join("inner.pdf"))
+                .as_deref(),
+            "named beside its holder"
+        );
+    }
+    turn_until(&inner, "showed the embedded document", |inner| {
+        inner.at.as_ref().is_some_and(|at| at.2 == 2)
+    });
+    assert!(inner.borrow().stopped.is_none());
+    window.borrow().window.close();
+    let _ = std::fs::remove_file(&path);
+}
+
+/// **An embedded document refused is said and opens nothing** (ADR 5318): at `refuse`, the
+/// in-process window's sentence is said and the holder stays the only tab.
+#[gtk4::test]
+fn an_embedded_document_refused_is_said_and_opens_nothing() {
+    let viewer_host::Unpacking::Refuse(why) = viewer_host::may_open_extracted(
+        viewer_core::Extraction::Fragment,
+        "inner.pdf",
+        viewer_host::EmbeddedDocuments::Refuse,
+    ) else {
+        panic!("the level refuses");
+    };
+    let said = of_the_worker(why);
+    let (window, path) = opened_with_ef(
+        "ef-refuse",
+        viewer_host::EmbeddedDocuments::Refuse,
+        |window| window.said.as_deref() == Some(said.as_str()),
+    );
+    assert_eq!(window.borrow().strip.len(), 1, "nothing else opened");
+    window.borrow().window.close();
+    let _ = std::fs::remove_file(&path);
+}

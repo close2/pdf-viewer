@@ -40,8 +40,13 @@ pub(super) fn a_document(objects: &[String], info: Option<usize>) -> Vec<u8> {
 /// Two pages of 300 by 200 points, a §12.3.3 outline of two items — "Opening" at page one and
 /// "Closing" at page two, each by a Table 151 `/Dest` — and a §14.3.3 `/Info` titled "Panels".
 fn an_outlined_document() -> Vec<u8> {
+    an_outlined_document_opening("")
+}
+
+/// [`an_outlined_document`] with `catalog` written into its catalog: Table 29's `/PageMode`.
+fn an_outlined_document_opening(catalog: &str) -> Vec<u8> {
     let objects = [
-        "<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>".to_owned(),
+        format!("<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R{catalog} >>"),
         "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>".to_owned(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>".to_owned(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>".to_owned(),
@@ -217,7 +222,7 @@ fn a_page_s_row_through_the_worker_is_the_in_process_row() {
 /// row `Linear` previews shows the schema's fields: `extracted`, five bytes of text whose
 /// Table 45 `/CheckSum` is sixteen zero bytes, which is not their MD5; and `inner.pdf`, the
 /// thumbnailed document above, whose first page's `/Thumb` is §12.3.6's preview of it.
-fn a_collection(extracted: &str) -> Vec<u8> {
+pub(super) fn a_collection(extracted: &str) -> Vec<u8> {
     let inner = String::from_utf8(a_thumbnailed_document()).expect("the inner document is text");
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(inner.pdf) 6 0 R \
@@ -251,9 +256,8 @@ fn the_files_panel_through_the_worker_is_the_in_process_panel() {
     let extracted = format!("viewer-gtk-confined-{}-extracted.txt", std::process::id());
     let path = written("files", &a_collection(&extracted));
     let (window, viewer) = both_sides(&path);
-    let _ = window
-        .borrow_mut()
-        .pressed(gtk4::gdk::Key::o, gtk4::gdk::ModifierType::empty());
+    // Nothing pressed: Table 153's `/View C` is not `H`, so the collection is presented when the
+    // document opens (ADR 5317).
     // The panel the window built rather than the answers it was built from: an exchange a row's
     // preview asks for can replace those within the same look, before a turn sees them.
     turn_until(&window, "built the files panel", |window| {
@@ -342,4 +346,59 @@ fn the_files_panel_through_the_worker_is_the_in_process_panel() {
         "the extracted bytes are the stream's"
     );
     let _ = std::fs::remove_file(&path);
+}
+
+/// The tab of [`SHOWN`] the notebook is on, where it is shown.
+fn shown_on(window: &crate::confined::ConfinedWindow) -> Option<Tab> {
+    let notebook = &window.side.notebook;
+    if !notebook.is_visible() {
+        return None;
+    }
+    let at = notebook.current_page()?;
+    SHOWN.get(usize::try_from(at).ok()?).copied()
+}
+
+/// **A document opens on the panel it asks for** (ADR 5317): §12.3.5's collection on the files
+/// panel, since Table 153's `/View` is not `H`, and Table 29's `/PageMode /UseOutlines` on the
+/// contents panel — each with nothing pressed, its answers asked behind page one — while a document
+/// that asks for neither leaves the panels hidden and unasked.
+#[gtk4::test]
+fn a_document_opens_on_the_panel_it_asks_for() {
+    let extracted = format!("viewer-gtk-confined-{}-presented.txt", std::process::id());
+    let collection = written("presented-collection", &a_collection(&extracted));
+    let window = super::a_window(&collection);
+    turn_until(&window, "showed the collection's files", |window| {
+        window.side.files.is_some()
+    });
+    assert_eq!(shown_on(&window.borrow()), Some(Tab::Files));
+
+    let outlined = written(
+        "presented-outlines",
+        &an_outlined_document_opening(" /PageMode /UseOutlines"),
+    );
+    let window = super::a_window(&outlined);
+    turn_until(&window, "heard the panels' answers", |window| {
+        window.heard.has_panels()
+    });
+    assert_eq!(shown_on(&window.borrow()), Some(Tab::Contents));
+
+    let plain = written("presented-none", &an_outlined_document());
+    let window = super::a_window(&plain);
+    turn_until(&window, "heard which panel it opens on", |window| {
+        window.side.opening == crate::confined::panels::AtOpening::Answered
+    });
+    // One more exchange, which would carry the panels' answers had the presentation asked for them.
+    window.borrow_mut().reask = true;
+    window.borrow_mut().send_held();
+    turn_until(&window, "answered the exchange after", |window| {
+        window.worker.as_ref().is_some_and(|worker| !worker.busy)
+    });
+    assert_eq!(shown_on(&window.borrow()), None);
+    assert!(
+        !window.borrow().heard.has_panels(),
+        "a document that asks for no panel has none asked"
+    );
+    for path in [collection, outlined, plain] {
+        let _ = std::fs::remove_file(&path);
+    }
 }

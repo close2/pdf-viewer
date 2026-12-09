@@ -118,6 +118,7 @@ fn nothing_restricted() -> Confining {
         remote_documents: viewer_host::RemoteDocuments::Refuse,
         import_data: viewer_host::ImportedData::Refuse,
         launched_documents: viewer_host::LaunchedDocuments::Refuse,
+        embedded_documents: viewer_host::EmbeddedDocuments::Refuse,
         submissions: viewer_host::Submissions::Refuse,
         print_losses: viewer_host::printing::PrintLosses::Print,
         fragment: None,

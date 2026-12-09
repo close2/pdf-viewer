@@ -74,6 +74,38 @@ pub(super) struct Side {
     pub(super) files: Option<(Vec<PanelRow>, bool)>,
     /// The page area beside the notebook, which Table 158's `/Direction` `N` takes out.
     pub(super) page: Option<gtk4::Widget>,
+    /// Where the question of the panel the document opens on stands (ADR 5317).
+    pub(super) opening: AtOpening,
+    /// The reader showed or hid the panels, which no answer about the opening overrules.
+    pub(super) chosen: bool,
+}
+
+/// The question of which panel a document opens on — Table 29's `/PageMode` and §12.3.5's
+/// collection — from the document's opening to its answer (ADR 5317).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum AtOpening {
+    /// No document has opened yet, or the reader's own choice made the question moot.
+    #[default]
+    Unasked,
+    /// The document opened: asked once a page is on the screen.
+    Due,
+    /// Asked with the next exchange.
+    Wanted,
+    /// Sent, and not yet answered; a restart before the answer asks again.
+    Sent,
+    /// Answered, so a restart's reopening of the same file does not ask again.
+    Answered,
+}
+
+impl AtOpening {
+    /// Whether the batch about to go asks the question, which it then has.
+    pub(super) fn send(&mut self) -> bool {
+        let wanted = *self == Self::Wanted;
+        if wanted {
+            *self = Self::Sent;
+        }
+        wanted
+    }
 }
 
 impl Side {
@@ -92,6 +124,8 @@ impl Side {
             wanted_previews: Rc::default(),
             files: None,
             page: None,
+            opening: AtOpening::Unasked,
+            chosen: false,
         }
     }
 
@@ -109,11 +143,64 @@ impl ConfinedWindow {
     /// The panel's key (`viewer_host::WindowAct::Panel`, `o`): shown, its answers asked for with
     /// the next exchange; hidden, nothing asked.
     pub(super) fn toggle_panels(&mut self) {
+        self.side.chosen = true;
         let shown = !self.side.notebook.is_visible();
         self.side.notebook.set_visible(shown);
         if shown {
             self.want_panels();
         }
+    }
+
+    /// `Event::Opened`: the panel the document opens on is due, to be asked once a page is on the
+    /// screen. `afresh` where another file replaced the one this tab showed (ADR 5190), which
+    /// opens on its own panel; a restart's reopening of the same file asks nothing again.
+    pub(super) fn opening_is_due(&mut self, afresh: bool) {
+        if afresh {
+            self.side.opening = AtOpening::Unasked;
+            self.side.chosen = false;
+        }
+        if self.side.opening != AtOpening::Answered && !self.side.chosen {
+            self.side.opening = AtOpening::Due;
+        }
+    }
+
+    /// A page is on the screen: Table 29's `/PageMode` and §12.3.5's collection go with the next
+    /// exchange, where the opening left them due.
+    ///
+    /// **Asked after page one and not with it** (ADR 5317): the panels are asked only when shown
+    /// (ADR 5189), so a document that opens on one costs one exchange for the question and one for
+    /// the panels, both behind the page — `CLAUDE.md` principle 2's "nothing eager" — rather than
+    /// every document's opening paying for answers most never show.
+    pub(super) fn ask_the_presentation(&mut self) {
+        if self.side.opening != AtOpening::Due {
+            return;
+        }
+        self.side.opening = AtOpening::Wanted;
+        self.reask = true;
+        self.send_held();
+    }
+
+    /// The worker answered which panel the document opens on: shown on it, and its answers asked
+    /// for, unless the reader has already shown or hidden the panels (ADR 5317).
+    ///
+    /// The rule is `viewer_host::panel::Tab::at_opening`'s: Table 29's `/PageMode` where it names
+    /// a panel, and otherwise §12.3.5's collection unless Table 153's `/View` is `H`. Table 158's
+    /// `/Direction` `N` is then [`Self::build_panels`]' when the rows arrive.
+    pub(super) fn take_the_presentation(&mut self) {
+        let Some(super::heard::OpensOn(opening)) = self.heard.presented() else {
+            return;
+        };
+        self.side.opening = AtOpening::Answered;
+        let at = opening.and_then(|tab| SHOWN.iter().position(|shown| *shown == tab));
+        let Some(at) = at.and_then(|at| u32::try_from(at).ok()) else {
+            return;
+        };
+        if self.side.chosen {
+            return;
+        }
+        self.side.notebook.set_visible(true);
+        self.side.notebook.set_current_page(Some(at));
+        self.want_panels();
     }
 
     /// Asks for the panels' answers with the next exchange.

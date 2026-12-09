@@ -24,6 +24,12 @@
 //! in-process window fetches it, and the answer crosses as `Command::Respond` — the worker has no
 //! network and never names a server it reaches.
 //!
+//! **§O.2.1's `ef` opens the embedded document in a tab of its own** (ADR 5318): the bytes the
+//! worker extracted are opened by another worker, as any document in this window is, at the
+//! reader's embedded-documents level by `viewer_host::may_open_extracted`, the in-process window's
+//! decision. The tab has no file: its bytes are held on this side for its worker and for a restart,
+//! and its name is `viewer_host::Named::embedded`'s, beside the holder.
+//!
 //! **§7.11.4's file comes the other way** (ADR 5301): `Event::Extracted` carries the bytes the
 //! files panel's row asked for, and this process writes them beside the document by
 //! `viewer_host::saving::extracted`, the in-process window's one writer, under a cleaned name and
@@ -55,17 +61,17 @@ impl ConfinedWindow {
 
     /// §7.11.4's bytes, out of the worker: written beside the document as the in-process window
     /// writes them, or not written where `asked` stores nothing (§12.5.6.15's click offers a file
-    /// and stores none, ADR 4032). §O.2.1's `ef` naming a PDF opens it in the in-process window;
-    /// a tab here opens a file by its path, so this window says so and writes nothing.
-    pub(super) fn extracted(&mut self, asked: viewer_core::Extraction, name: &str, bytes: &[u8]) {
-        if viewer_host::opens_as_document(asked, bytes) {
-            let what = "§O.2.1's embedded document, opened in a tab of its own";
-            if self.unserved.insert(what) {
-                eprintln!(
-                    "note: the document asked for {what}, which the confined GTK window does not \
-                     yet serve (doc/todo/15); open it without --confined for it"
-                );
-            }
+    /// and stores none, ADR 4032). §O.2.1's `ef` naming a PDF opens it in a tab of its own, at the
+    /// reader's embedded-documents level (ADR 5318), with what followed `ef` as its own fragment.
+    pub(super) fn extracted(
+        &mut self,
+        asked: viewer_core::Extraction,
+        name: &str,
+        bytes: Vec<u8>,
+        fragment: Option<String>,
+    ) {
+        if viewer_host::opens_as_document(asked, &bytes) {
+            self.unpack(asked, name, bytes, fragment);
             return;
         }
         let directory = self.directory();
@@ -74,9 +80,84 @@ impl ConfinedWindow {
             directory.as_deref(),
             Some(&self.path),
             name,
-            bytes,
+            &bytes,
         );
         self.say(&said.unwrap_or_else(|refusal| refusal));
+    }
+
+    /// ISO 32000-2 §O.2.1, Table Annex O.3's `ef` row:
+    ///
+    /// > When used as part of a PDF open parameter, the PDF processor shall open the embedded file
+    /// > contained within the EmbeddedFiles name tree identified by name .
+    ///
+    /// Decided by `viewer_host::may_open_extracted` at the reader's level, as the in-process window
+    /// decides it (ADR 1331): opened, opened with the level's warning, asked about, or refused.
+    fn unpack(
+        &mut self,
+        asked: viewer_core::Extraction,
+        name: &str,
+        bytes: Vec<u8>,
+        fragment: Option<String>,
+    ) {
+        match viewer_host::may_open_extracted(asked, name, self.confining.embedded_documents) {
+            viewer_host::Unpacking::Open => self.open_embedded(name, bytes, fragment, None),
+            viewer_host::Unpacking::Warn(warning) => {
+                self.open_embedded(name, bytes, fragment, Some(&warning));
+            }
+            viewer_host::Unpacking::Refuse(why) => self.say(&why),
+            viewer_host::Unpacking::Ask(question) => {
+                let me = self.me.clone();
+                let name = name.to_owned();
+                // A cell, so the one answer the dialogue gives moves the bytes out rather than
+                // copying the document.
+                let held = std::cell::Cell::new(Some((bytes, fragment)));
+                crate::host::question_window(
+                    &self.window,
+                    viewer_host::Subject::Embedded.title(),
+                    &question,
+                    Rc::new(move |proceed| {
+                        let Some(this) = me.upgrade() else {
+                            return;
+                        };
+                        let mut this = this.borrow_mut();
+                        match held.take() {
+                            Some((bytes, fragment)) if proceed => {
+                                this.open_embedded(&name, bytes, fragment, None);
+                            }
+                            _ => this.say(&viewer_host::embedded_declined(&name)),
+                        }
+                    }),
+                );
+            }
+        }
+    }
+
+    /// Opens the embedded document in front, in a worker and a tab of its own, from an idle: this
+    /// runs inside the exchange that brought the bytes, with this document borrowed, and the
+    /// strip's switch to the new tab hands the device over from it.
+    fn open_embedded(
+        &mut self,
+        name: &str,
+        bytes: Vec<u8>,
+        fragment: Option<String>,
+        warning: Option<&viewer_host::Warning>,
+    ) {
+        let said = viewer_host::Said::with(
+            viewer_host::opening_embedded(name, fragment.as_deref()),
+            warning,
+        );
+        self.tell(&said);
+        let directory = self.directory();
+        let named = viewer_host::Named::embedded(directory.as_deref(), name, fragment);
+        let bytes: std::sync::Arc<[u8]> = bytes.into();
+        let strip = Rc::downgrade(&self.strip);
+        gtk4::glib::idle_add_local_once(move || {
+            if let Some(strip) = strip.upgrade()
+                && !strip.closed.get()
+            {
+                let _ = strip.open_held(&named, Some(bytes), false);
+            }
+        });
     }
 
     /// The directory a name the document wrote is resolved against: the document's own.
@@ -444,11 +525,10 @@ impl ConfinedWindow {
         let Some(path) = self.replacing.take() else {
             return;
         };
-        self.name = path.file_name().map_or_else(
-            || path.to_string_lossy().into_owned(),
-            |name| name.to_string_lossy().into_owned(),
-        );
+        self.name = super::shown_name(&path);
         self.path = path;
+        // The file the link named replaces the embedded bytes this tab was opened from.
+        self.embedded = None;
         self.retitle();
     }
 }

@@ -40,7 +40,15 @@ pub(crate) struct Exchanged {
 
 /// What the window sends the courier: the reader's commands, and the find bar's needle and the
 /// pointer's last point the answers are to be asked about.
+///
+/// The flags are independent questions, each asked with this exchange or not and none a state of
+/// another: an enumeration of them would be their product, which nobody reads (`crate::host::Host`'s
+/// argument).
 #[derive(Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent questions asked with one exchange, none a state"
+)]
 pub(crate) struct Batch {
     pub commands: Vec<Command>,
     pub needle: String,
@@ -53,6 +61,9 @@ pub(crate) struct Batch {
     pub panels: bool,
     /// Whether §14.7's reading answers are wanted with this exchange (ADR 5214).
     pub reading: bool,
+    /// Whether Table 29's `/PageMode` and §12.3.5's collection are asked, once page one is on the
+    /// screen, for the panel the document opens on (ADR 5317).
+    pub presentation: bool,
     /// What a running print job asks of the worker after the commands (ADR 5261).
     pub printing: Option<PrintAsk>,
     /// The pages whose §12.3.4 row the panel's list asked for and has not been answered (ADR

@@ -2179,6 +2179,34 @@ impl Tab {
             PageMode::UseAttachments => Some(Self::Files),
         }
     }
+
+    /// Which panel a window opens a document on: Table 29's `/PageMode` where it names a panel,
+    /// and otherwise §12.3.5's file navigation view, wherever the document states a collection
+    /// whose Table 153 `/View` is not `H`.
+    ///
+    /// §12.3.5.1, Table 153's `/View`, whose default is `D`:
+    ///
+    /// > D The collection view shall be presented in details mode
+    ///
+    /// > H The collection view shall be initially hidden.
+    ///
+    /// So a collection is presented when the document opens, unless it asks to be hidden; Table
+    /// 158's `/Direction` `N` is [`whole_window`]'s, read once the panel's rows are built.
+    ///
+    /// **`/PageMode` naming a panel is taken first, and that is a choice**: the two entries can
+    /// name two panels of one notebook, and the standard ranks neither. The catalog's entry is the
+    /// one Table 29 states as how "the document shall be displayed when opened", and a document
+    /// that names a panel there has said which it wants in front; its default `UseNone` names none
+    /// and is no request against the collection. One rule for every window, so a document opens on
+    /// the same panel in and out of process (ADR 5317).
+    #[must_use]
+    pub fn at_opening(mode: PageMode, collection: Option<&Collection>) -> Option<Self> {
+        Self::of_page_mode(mode).or_else(|| {
+            collection
+                .is_some_and(|collection| collection.view != View::Hidden)
+                .then_some(Self::Files)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -2250,6 +2278,35 @@ mod tests {
         );
         assert_eq!(Tab::of_page_mode(PageMode::UseNone), None);
         assert_eq!(Tab::of_page_mode(PageMode::FullScreen), None);
+    }
+
+    /// Table 153's collection is presented when the document opens unless its `/View` is `H`, and
+    /// Table 29's `/PageMode` naming a panel is taken before it (ADR 5317).
+    #[test]
+    fn a_collection_opens_on_the_files_unless_hidden_or_the_page_mode_names_a_panel() {
+        use pdf_model::collection::{Collection, View};
+
+        let shown = Collection::default();
+        let hidden = Collection {
+            view: View::Hidden,
+            ..Collection::default()
+        };
+        assert_eq!(Tab::at_opening(PageMode::UseNone, None), None);
+        assert_eq!(
+            Tab::at_opening(PageMode::UseNone, Some(&shown)),
+            Some(Tab::Files),
+            "Table 153's default /View is D, presented"
+        );
+        assert_eq!(Tab::at_opening(PageMode::UseNone, Some(&hidden)), None);
+        assert_eq!(
+            Tab::at_opening(PageMode::FullScreen, Some(&shown)),
+            Some(Tab::Files)
+        );
+        assert_eq!(
+            Tab::at_opening(PageMode::UseOutlines, Some(&shown)),
+            Some(Tab::Contents)
+        );
+        assert_eq!(Tab::at_opening(PageMode::UseThumbs, None), Some(Tab::Pages));
     }
 
     /// §12.4.3: a thread with no `/I` title is still a thread, and its beads are counted.

@@ -68,6 +68,9 @@ pub(crate) struct Heard {
     /// The four answers a panel of one answer is built from, asked only in a batch that wanted
     /// them (ADR 5189).
     panels: Option<Box<Panels>>,
+    /// The panel the document opens on, where the batch asked (ADR 5317): `Some(None)` where it
+    /// opens on none.
+    presented: Option<OpensOn>,
     /// The answers §14.7's reading is gathered from, asked only in a batch that wanted them
     /// (ADR 5214).
     reading: Option<Box<ReadingAnswers>>,
@@ -139,6 +142,12 @@ pub(crate) struct Miniature {
     /// §12.3.4's `/Thumb`, decoded, where the page states one.
     thumbnail: Option<pdf_model::thumbnail::Thumbnail>,
 }
+
+/// The panel a document opens on, by `viewer_host::panel::Tab::at_opening` over Table 29's
+/// `/PageMode` and §12.3.5's collection as the worker's viewer answered them (ADR 5317): `None`
+/// where it opens on none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OpensOn(pub(crate) Option<viewer_host::panel::Tab>);
 
 /// What `viewer_accessibility::Reading::of` asks, owned as it crossed (ADR 5214).
 #[derive(Debug, Clone, PartialEq)]
@@ -369,6 +378,11 @@ impl Heard {
         } else {
             None
         };
+        let presented = if batch.presentation {
+            Some(Self::opening_panel(confined)?)
+        } else {
+            None
+        };
         let reading = if batch.reading {
             Some(Box::new(ReadingAnswers::ask(confined)?))
         } else {
@@ -417,6 +431,7 @@ impl Heard {
             popups,
             save_reads_typing_language,
             panels,
+            presented,
             reading,
             miniatures,
             previews,
@@ -438,6 +453,28 @@ impl Heard {
         self.miniatures
             .iter()
             .find(|miniature| miniature.page == page)
+    }
+
+    /// Table 29's `/PageMode` and §12.3.5's collection, asked of the worker's viewer, read by
+    /// `viewer_host::panel::Tab::at_opening` as the in-process window reads its own (ADR 5317).
+    fn opening_panel(confined: &mut Confined) -> Result<OpensOn, ConfinedError> {
+        let mode = match confined.query(Query::Opening)? {
+            Reply::Opening(opening) => opening.mode,
+            _ => pdf_model::viewer_preferences::PageMode::default(),
+        };
+        let collection = match confined.query(Query::Collection)? {
+            Reply::Collection { collection, .. } => Some(collection),
+            _ => None,
+        };
+        Ok(OpensOn(viewer_host::panel::Tab::at_opening(
+            mode,
+            collection.as_deref(),
+        )))
+    }
+
+    /// The panel the document opens on, where this exchange carried the question.
+    pub(crate) const fn presented(&self) -> Option<OpensOn> {
+        self.presented
     }
 
     /// Whether this exchange carried the panels' answers.
@@ -665,6 +702,7 @@ mod tests {
             popups: Vec::new(),
             save_reads_typing_language: false,
             panels: None,
+            presented: None,
             reading: None,
             miniatures: Vec::new(),
             previews: Vec::new(),

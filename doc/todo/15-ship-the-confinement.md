@@ -163,16 +163,16 @@ Table 155's compressed size crosses with each file, a preview is asked per key i
 `Event::Extracted` is written beside the document by the in-process writer; Table 45's checksum is the
 worker's viewer's to check. **It hands a launched file that is not a PDF to this machine** at the
 reader's launched-documents level (ADR 5302), and **it fetches Annex O.4's import named by a URL** at
-the submissions level, answered as `Command::Respond` (ADR 5303).
+the submissions level, answered as `Command::Respond` (ADR 5303). **It opens a document on the panel
+it asks for** (ADR 5317): Table 29's `/PageMode`, or a §12.3.5 collection whose `/View` is not `H`, by
+`viewer_host::panel::Tab::at_opening`, asked once page one is on the screen — the in-process GTK window
+does not read that rule yet, and opens a collection on its contents tab. **It opens §O.2.1's `ef` in a
+tab of its own** (ADR 5318), from the extracted bytes held on this side, at the embedded-documents level.
 **It is off by default** because the rest of what
 the window does is not on it yet; each stays in process, by name, in this order (ADR 5006 has the
 messages each already has on the wire):
 
-1. What the files panel still owes: §12.3.5's collection presented when the document opens — the
-   window asks for panels only when they are shown (ADR 5189), so a Table 158 `/View N` applies when
-   the panel is shown and Table 29's `/PageMode` waits for a presentation at opening — and §O.2.1's
-   `ef` opening an embedded PDF in a tab of its own, where tabs open by path (ADR 5301).
-2. Media, scripts, the archival conversion and a copy encrypted afresh, which `quorra-confined`
+1. Media, scripts, the archival conversion and a copy encrypted afresh, which `quorra-confined`
    serves and this window names.
 
 Then `--confined` becomes the default, `viewer-qt` follows on the same `viewer-host` work, and only

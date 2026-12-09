@@ -277,6 +277,9 @@ pub struct Confining {
     /// The level §12.6.4.6's launched file that is not a PDF is handed to this machine's own
     /// handler at, as `--launched-documents=` set it: the in-process window's (ADR 5302).
     pub launched_documents: viewer_host::LaunchedDocuments,
+    /// The level §O.2.1's `ef` opens an embedded document at, in a tab of its own, as
+    /// `--embedded-documents=` set it: the in-process window's (ADR 1331, ADR 5318).
+    pub embedded_documents: viewer_host::EmbeddedDocuments,
     /// The level a request to a server is sent at, which Annex O.4's import named by a URL is
     /// fetched under, as `--submissions=` set it: the in-process window's (ADR 5303).
     pub submissions: viewer_host::Submissions,
@@ -288,8 +291,14 @@ pub struct Confining {
 /// The GTK window whose pages come from the confined worker.
 #[derive(Debug)]
 pub struct ConfinedWindow {
-    /// The document, on this side's filesystem; opened again for a restart.
+    /// The document, on this side's filesystem; opened again for a restart. A document that came
+    /// out of another by §O.2.1's `ef` has the name beside its holder that
+    /// `viewer_host::Named::embedded` gives it, which a save and an import resolve against, and its
+    /// bytes in [`Self::embedded`].
     path: PathBuf,
+    /// The document's bytes where it came out of another document's `/EmbeddedFiles` and has no
+    /// file of its own (§O.2.1, ADR 5318); opened again from here for a restart.
+    embedded: Option<Arc<[u8]>>,
     /// The file's name, for the title.
     name: String,
     /// The file a remote go-to supplied, until the worker's viewer says it is open (ADR 5190).
@@ -464,6 +473,7 @@ impl ConfinedWindow {
     fn in_a_tab(
         strip: &Rc<tabs::Strip>,
         path: &Path,
+        embedded: Option<Arc<[u8]>>,
         confining: Confining,
         trace: Trace,
     ) -> Rc<RefCell<Self>> {
@@ -496,13 +506,11 @@ impl ConfinedWindow {
         column.append(&find.0);
         column.append(&beside);
         let window = strip.window.clone();
-        let name = path.file_name().map_or_else(
-            || path.to_string_lossy().into_owned(),
-            |name| name.to_string_lossy().into_owned(),
-        );
+        let name = shown_name(path);
         let this = Rc::new_cyclic(|me| {
             RefCell::new(Self {
                 path: path.to_owned(),
+                embedded,
                 name,
                 replacing: None,
                 confining,
@@ -717,9 +725,13 @@ impl ConfinedWindow {
         Ok(opening)
     }
 
-    /// The document's bytes, read from this side's filesystem for the worker; this process maps
-    /// them and never parses them.
+    /// The document's bytes, read from this side's filesystem for the worker, or the embedded
+    /// document's as they came out of its holder; this process maps or holds them and never parses
+    /// them.
     fn bytes(&self) -> Result<pdf_syntax::FileBytes, String> {
+        if let Some(embedded) = &self.embedded {
+            return Ok(pdf_syntax::FileBytes::from(Arc::clone(embedded)));
+        }
         pdf_syntax::FileBytes::on_disk(&self.path)
             .map_err(|problem| format!("cannot open {}: {problem}", self.path.display()))
     }
@@ -805,6 +817,8 @@ impl ConfinedWindow {
             dirty: false,
             panels: false,
             reading: false,
+            // Asked once page one is on the screen, never in front of it (ADR 5317).
+            presentation: false,
             printing: None,
             // The rows still wanted are asked with the batch after the opening, which has a page.
             miniatures: Vec::new(),
@@ -903,6 +917,7 @@ impl ConfinedWindow {
             dirty: self.dirty,
             panels: std::mem::take(&mut self.side.wanted),
             reading: std::mem::take(&mut self.speaking.wanted),
+            presentation: self.side.opening.send(),
             printing: self.print.as_mut().and_then(|job| job.asking.take()),
             miniatures: self.side.wanted_pages.iter().copied().collect(),
             previews: self.side.wanted_previews.borrow().iter().cloned().collect(),
@@ -1255,6 +1270,7 @@ impl ConfinedWindow {
         self.build_panels();
         self.hold_the_miniatures();
         self.hold_the_previews();
+        self.take_the_presentation();
         for event in events {
             self.event(event);
         }
@@ -1273,6 +1289,16 @@ impl ConfinedWindow {
         self.attend(shown);
     }
 
+    /// `Event::Opened`: the prompt's attempts end, a file a link named takes this tab's name, and
+    /// the panel the document opens on is due (ADR 5317) — afresh where that file replaced the one
+    /// this tab showed.
+    fn document_opened(&mut self) {
+        self.asking.opened();
+        let afresh = self.replacing.is_some();
+        self.replaced();
+        self.opening_is_due(afresh);
+    }
+
     /// What the worker's viewer said.
     fn event(&mut self, event: Event) {
         match event {
@@ -1286,10 +1312,7 @@ impl ConfinedWindow {
                 self.stop(format!("cannot open {}: {reason}", self.path.display()));
             }
             Event::PasswordRequired { .. } => self.password_required(),
-            Event::Opened { .. } => {
-                self.asking.opened();
-                self.replaced();
-            }
+            Event::Opened { .. } => self.document_opened(),
             Event::NeedsFile {
                 purpose,
                 name,
@@ -1356,8 +1379,12 @@ impl ConfinedWindow {
             Event::Saved { bytes, .. } => self.saved(&bytes),
             Event::ListOpens { field, .. } => self.open_list(field),
             Event::Extracted {
-                asked, name, bytes, ..
-            } => self.extracted(asked, &name, &bytes),
+                asked,
+                name,
+                bytes,
+                fragment,
+                ..
+            } => self.extracted(asked, &name, bytes, fragment),
             // The list a shown panel was built from has moved: asked again, as the in-process
             // window builds its files tab again; a hidden panel asks when it is shown.
             Event::AttachmentsChanged { .. } => {
@@ -1645,8 +1672,11 @@ impl ConfinedWindow {
             picture.set_visible(false);
             picture.set_paintable(None::<&gtk4::gdk::Paintable>);
         }
-        if used > 0 && self.strip.is_front(self.column.upcast_ref()) {
-            self.strip.a_page_is_shown();
+        if used > 0 {
+            self.ask_the_presentation();
+            if self.strip.is_front(self.column.upcast_ref()) {
+                self.strip.a_page_is_shown();
+            }
         }
     }
 
@@ -1751,6 +1781,14 @@ impl ConfinedWindow {
     pub fn window(&self) -> &gtk4::ApplicationWindow {
         &self.window
     }
+}
+
+/// The name a tab and the title show for `path`: its file name.
+fn shown_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.to_string_lossy().into_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
 }
 
 /// A sentence that can carry the worker's words, escaped and bounded before it reaches the terminal

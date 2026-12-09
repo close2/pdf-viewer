@@ -25,6 +25,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
@@ -52,7 +53,7 @@ pub(crate) struct Strip {
     /// What `--trace` asked to hear.
     trace: Trace,
     /// The window has closed: no document is opened into it any more.
-    closed: Cell<bool>,
+    pub(super) closed: Cell<bool>,
     /// The language the person types in, as their word stated it or their answer gave it: the
     /// window's for its life, whichever of its documents asked (ADRs 5125, 5167).
     pub(super) typing: RefCell<viewer_host::typing::Typing>,
@@ -214,11 +215,26 @@ impl Strip {
         fragment: Option<String>,
         behind: bool,
     ) -> Rc<RefCell<ConfinedWindow>> {
-        let confining = Confining {
+        let named = viewer_host::Named {
+            path: path.to_owned(),
             fragment,
+        };
+        self.open_held(&named, None, behind)
+    }
+
+    /// Opens `named` as [`Self::open`] does, from `embedded` where the document came out of
+    /// another one by §O.2.1's `ef` and has no file of its own (ADR 5318).
+    pub(super) fn open_held(
+        self: &Rc<Self>,
+        named: &viewer_host::Named,
+        embedded: Option<Arc<[u8]>>,
+        behind: bool,
+    ) -> Rc<RefCell<ConfinedWindow>> {
+        let confining = Confining {
+            fragment: named.fragment.clone(),
             ..self.confining.clone()
         };
-        let document = ConfinedWindow::in_a_tab(self, path, confining, self.trace);
+        let document = ConfinedWindow::in_a_tab(self, &named.path, embedded, confining, self.trace);
         let (column, name) = {
             let document = document.borrow();
             (document.column.clone(), document.name.clone())

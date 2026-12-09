@@ -201,6 +201,7 @@ fn confined(arguments: &Arguments, trace: Trace) -> glib::ExitCode {
         remote_documents: arguments.settings.remote_documents,
         import_data: arguments.settings.import_data,
         launched_documents: arguments.settings.launched_documents,
+        embedded_documents: arguments.settings.embedded_documents,
         submissions: arguments.settings.submissions,
         print_losses: arguments.settings.print_losses,
         fragment: arguments.document.fragment.clone(),
