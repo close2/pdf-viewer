@@ -67,7 +67,8 @@
 //! What the in-process window does beyond that — scripts, the archival conversion and a copy
 //! encrypted afresh — is **not** served here yet, and each is said by name on standard error when
 //! the worker's viewer asks for it rather than dropped; `doc/todo/15` lists each in order (ADR
-//! 5006). That is why the switch is off by default: a default window that could no longer run a
+//! 5006), and ADR 5382 decides where a script will run: in this side's runner, asked from inside
+//! the worker's command, since the worker can start no process. That is why the switch is off by default: a default window that could no longer run a
 //! document's scripts would be a regression wearing a security fix.
 //!
 //! # What the boundary costs the launch

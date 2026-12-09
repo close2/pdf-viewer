@@ -181,8 +181,16 @@ by the courier in the same exchange as the frame for each annotation a picture o
 the window does is not on it yet; each stays in process, by name, in this order (ADR 5006 has the
 messages each already has on the wire):
 
-1. Scripts, the archival conversion and a copy encrypted afresh, which `quorra-confined` serves and
-   this window names.
+1. **Scripts, by ADR 5382's shape**: the runner `viewer_host::scripting` makes stays on this side,
+   and the worker's viewer is handed a relaying runner per document whose run is an exchange inside
+   the command. In this order: the level crossing as `Command::Scripts` (`MAGIC` moves once for the
+   three); the run and its `ScriptResult` as a frame `viewer_confined::Confined` answers where it
+   reads a reply; `waiting`, `take_resumed` and the `ScriptAsks` desk the same way; then the tests
+   through the worker at `on` against the in-process value, with a looping script killed at
+   `DEADLINE`, a worker killed `MAX_DEATHS` times and `off` starting no process planted. A form's
+   scripts (ADR 2545) stay named until `Form`'s callbacks have a wire.
+2. The archival conversion, which `quorra-confined` serves and this window names.
+3. A copy encrypted afresh, which `quorra-confined` serves and this window names.
 
 Then `--confined` becomes the default, `viewer-qt` follows on the same `viewer-host` work, and only
 when all three are confined does `doc/todo/10` §6 let the counting bounds relax.

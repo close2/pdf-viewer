@@ -67,18 +67,26 @@ fn the_panels_through_the_worker_are_the_in_process_panels() {
     let path = written("panels", &an_outlined_document());
     let (window, mut viewer) = both_sides(&path);
     assert!(
-        !window.borrow().heard.has_panels(),
+        window.borrow().side.built.is_none(),
         "nothing of the panels is asked before they are shown"
     );
     let _ = window
         .borrow_mut()
         .pressed(gtk4::gdk::Key::o, gtk4::gdk::ModifierType::empty());
-    turn_until(&window, "heard the panels' answers", |window| {
-        window.heard.has_panels()
+    turn_until(&window, "built the panels", |window| {
+        window.side.built.is_some()
     });
+    // The answers the panels were built from, not the last exchange's: an exchange after the one
+    // that carried them, such as the display's own crossing, carries none (ADR 5381).
+    let built = window
+        .borrow()
+        .side
+        .built
+        .clone()
+        .expect("the panels were built");
     for tab in SHOWN {
         assert_eq!(
-            panel::rows(*tab, &window.borrow().heard),
+            panel::rows(*tab, &*built),
             panel::rows(*tab, &viewer),
             "the {} panel",
             tab.label()
@@ -175,8 +183,8 @@ fn a_page_s_row_through_the_worker_is_the_in_process_row() {
     let _ = window
         .borrow_mut()
         .pressed(gtk4::gdk::Key::o, gtk4::gdk::ModifierType::empty());
-    turn_until(&window, "heard the panels' answers", |window| {
-        window.heard.has_panels()
+    turn_until(&window, "built the panels", |window| {
+        window.side.built.is_some()
     });
     let row = window.borrow().page_sink();
     for page in 0..2 {
@@ -377,8 +385,8 @@ fn a_document_opens_on_the_panel_it_asks_for() {
         &an_outlined_document_opening(" /PageMode /UseOutlines"),
     );
     let window = super::a_window(&outlined);
-    turn_until(&window, "heard the panels' answers", |window| {
-        window.heard.has_panels()
+    turn_until(&window, "built the panels", |window| {
+        window.side.built.is_some()
     });
     assert_eq!(shown_on(&window.borrow()), Some(Tab::Contents));
 
@@ -395,7 +403,7 @@ fn a_document_opens_on_the_panel_it_asks_for() {
     });
     assert_eq!(shown_on(&window.borrow()), None);
     assert!(
-        !window.borrow().heard.has_panels(),
+        window.borrow().side.built.is_none(),
         "a document that asks for no panel has none asked"
     );
     for path in [collection, outlined, plain] {

@@ -78,6 +78,11 @@ pub(super) struct Side {
     pub(super) opening: AtOpening,
     /// The reader showed or hid the panels, which no answer about the opening overrules.
     pub(super) chosen: bool,
+    /// The answers the panels were last built from, kept in test builds as the state the panels
+    /// show until they are built again (ADR 5381): the next exchange replaces the window's
+    /// `Heard`, so a test that waited on it would be checking a moment.
+    #[cfg(test)]
+    pub(super) built: Option<Box<super::heard::Heard>>,
 }
 
 /// The question of which panel a document opens on — Table 29's `/PageMode` and §12.3.5's
@@ -126,6 +131,8 @@ impl Side {
             page: None,
             opening: AtOpening::Unasked,
             chosen: false,
+            #[cfg(test)]
+            built: None,
         }
     }
 
@@ -248,6 +255,10 @@ impl ConfinedWindow {
             }
             let rows = panel::rows(*tab, &self.heard).unwrap_or_default();
             slot.append(&crate::tree::tree(&rows, &act, &pictures));
+        }
+        #[cfg(test)]
+        {
+            self.side.built = Some(Box::new(self.heard.clone()));
         }
     }
 
