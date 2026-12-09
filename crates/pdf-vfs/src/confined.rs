@@ -90,7 +90,15 @@ impl ConfinedWorkers {
                  -p pdf-vfs --bins`, or name it with ${WORKER_PATH_VARIABLE}"
             ))
         })?;
-        let mut host = Host::start(&program, &wire::IDENTITY, &Canceller::new())?;
+        // The profile the worker applies itself on Unix (`serve::confine`); on Windows the starter
+        // lays its layers and ceiling on before it runs, which a Windows face would inherit (ADR
+        // 5389). Off Windows `start_under` is `start`.
+        let mut host = Host::start_under(
+            &program,
+            &wire::IDENTITY,
+            pdf_sandbox::lockdown::Profile::Interpreter,
+            &Canceller::new(),
+        )?;
         // The resource port, before the first frame, because the worker may ask during any of
         // them. A host that says nothing here answers *nothing offered* and its worker draws the
         // page from the compiled-in faces — see [`MachineFaces`].

@@ -43,7 +43,6 @@ mod program;
 /// render plan draws each page on a thread of its own, of `pdf_model::own_threads::STACK`, so that
 /// a pool thread waiting on nested work cannot start another page on top of the one it holds
 /// (ADR 3941).
-#[cfg(unix)]
 const RASTERISING_STACK: usize = 2 << 20;
 
 fn main() -> std::process::ExitCode {
@@ -80,7 +79,6 @@ fn main() -> std::process::ExitCode {
 }
 
 /// Confines this process, greets the broker, and runs the program it is handed.
-#[cfg(unix)]
 fn worker() -> Result<(), std::io::Error> {
     use std::io::Write as _;
 
@@ -103,12 +101,6 @@ fn worker() -> Result<(), std::io::Error> {
     pdf_transform::confined::exit(code)
 }
 
-/// Off Unix this suite has no confined worker, and its broker never starts one (`doc/todo/35`).
-#[cfg(not(unix))]
-fn worker() -> Result<(), std::io::Error> {
-    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
-}
-
 /// Confines this process for running the transform program, and says what that settled and the
 /// largest answer it will hold.
 ///
@@ -116,8 +108,8 @@ fn worker() -> Result<(), std::io::Error> {
 /// the codecs move in-process and the machine's fonts are declared unreachable, then given back
 /// through the transport's port; the processor count and the address space in use are read while
 /// there is a filesystem to read them from; the confinement; and then `rayon`'s pool, so that every
-/// thread of it inherits the Landlock domain and the filter.
-#[cfg(unix)]
+/// thread of it inherits the Landlock domain and the filter. On Windows the layers were laid on by
+/// the broker before this process ran (ADR 5309), and step four reads them back.
 fn confine() -> Result<(pdf_sandbox::lockdown::Confinement, usize), std::io::Error> {
     use pdf_transform::confined::WORKER_PROGRAM;
 
@@ -136,10 +128,13 @@ fn confine() -> Result<(pdf_sandbox::lockdown::Confinement, usize), std::io::Err
         .ok()
         .and_then(|threads| threads.parse::<usize>().ok())
         .filter(|threads| *threads > 0);
-    let arenas_limited = std::env::var("MALLOC_ARENA_MAX")
-        .ok()
-        .and_then(|limit| limit.parse::<u32>().ok())
-        .is_some_and(|limit| limit > 0);
+    // Windows has no `glibc` and no file to be refused, and its starter sets no limit, so the
+    // question is not asked there (ADR 5389).
+    let arenas_limited = cfg!(windows)
+        || std::env::var("MALLOC_ARENA_MAX")
+            .ok()
+            .and_then(|limit| limit.parse::<u32>().ok())
+            .is_some_and(|limit| limit > 0);
     let threads = match stated {
         Some(threads) if arenas_limited => threads,
         _ if arenas_limited => {

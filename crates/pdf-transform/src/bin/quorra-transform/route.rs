@@ -6,22 +6,16 @@
 //! `--remedy-sites`, or a command line this program cannot read — has nothing to confine and runs
 //! here without a word, because what it prints is decided by the arguments alone.
 
-#[cfg(unix)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-#[cfg(unix)]
 use pdf_transform::confined::Fences;
 use pdf_transform::confined::World;
 use pdf_transform::pattern::Pattern;
-#[cfg(unix)]
 use pdf_transform::profiles::Contribution;
 
 use super::files::Guard;
 use super::here::Here;
-use super::{Arguments, program};
-#[cfg(unix)]
-use super::{Exit, configuration_text};
+use super::{Arguments, Exit, configuration_text, program};
 
 /// Runs the program in the process its arguments call for, and answers with its exit status.
 pub(super) fn route(given: Vec<String>) -> u8 {
@@ -78,7 +72,10 @@ fn reads_no_document(arguments: &Arguments) -> bool {
 }
 
 /// The run in a confined worker, served from this machine through the fences the arguments draw.
-#[cfg(unix)]
+///
+/// The same route on every platform: off Unix the worker is started under Windows' layers for the
+/// interpreter's profile, and its documents cross as their bytes, because a handle is not passed
+/// (ADR 5389).
 fn confined(here: &mut Here, arguments: &Arguments, given: &[String]) -> u8 {
     use pdf_transform::confined::{IDENTITY, WORKER_PATH_VARIABLE, WORKER_PROGRAM};
 
@@ -130,22 +127,11 @@ fn confined(here: &mut Here, arguments: &Arguments, given: &[String]) -> u8 {
     }
 }
 
-/// Off Unix there is no confined worker for this suite, and the run says so.
-#[cfg(not(unix))]
-fn confined(here: &mut Here, _arguments: &Arguments, given: &[String]) -> u8 {
-    here.say(
-        "note: this platform has no confined worker for the transform suite, so this run parses \
-         the document in this process (doc/todo/35)\n",
-    );
-    program(here, given.to_vec())
-}
-
 /// What a worker may be given, read off the person's own command line.
 ///
 /// The flags are the ones this program's grammar reads a file or a descriptor from; a flag added
 /// there that reads one is added here too, or the worker is refused it by name — loudly, as a
 /// path the command line does not name — which is the direction a mistake should fail in.
-#[cfg(unix)]
 fn fences(here: &mut Here, arguments: &Arguments) -> Fences {
     let mut named: Vec<PathBuf> = arguments
         .positional
@@ -227,7 +213,6 @@ fn fences(here: &mut Here, arguments: &Arguments) -> Fences {
 /// that a file the person named once in their configuration is one the worker may read
 /// (`doc/adr/2704`). None where the configuration names none or cannot be read, which the worker
 /// then reports in its own words.
-#[cfg(unix)]
 fn configured_press_file(here: &mut Here, arguments: &Arguments) -> Option<PathBuf> {
     let file = arguments.value(&["--config"])?;
     let target = arguments
@@ -243,7 +228,6 @@ fn configured_press_file(here: &mut Here, arguments: &Arguments) -> Option<PathB
 /// The tools the configuration names, each with the site it answers: its `derive` remedies and its
 /// `preserve` remedies that fetch what a stream keeps outside the file, the two kinds that run a
 /// program. None where it cannot be read, which the worker then reports in its own words.
-#[cfg(unix)]
 fn tools(
     here: &mut Here,
     arguments: &Arguments,

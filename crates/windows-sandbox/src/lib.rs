@@ -21,6 +21,8 @@
 //!   `opens_device_context`.
 //! - `container_may_run`: whether a program's own access-control list lets a container run it
 //!   (ADR 5197).
+//! - `SharedSection` and `SharedView`: a stream's ring on Windows, an unnamed section the host
+//!   makes and reads and hands the worker with the rights to map it and no other (ADR 5390).
 //!
 //! On every other platform the crate is empty but for [`CallError`].
 
@@ -38,9 +40,9 @@ mod windows;
 
 #[cfg(windows)]
 pub use windows::{
-    Job, Layers, NotStarted, Started, container_may_run, enables_privilege, exit, exited,
-    in_app_container, job_memory_ceiling, opens_device_context, peak, process_id, start,
-    token_is_restricted, win32k_refused,
+    Job, Layers, NotStarted, SharedSection, SharedView, Started, container_may_run,
+    enables_privilege, exit, exited, in_app_container, job_memory_ceiling, opens_device_context,
+    peak, process_id, start, token_is_restricted, win32k_refused,
 };
 
 /// A Windows call that failed, with its `HRESULT` and the system's message for it, or a call

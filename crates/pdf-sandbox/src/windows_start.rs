@@ -19,7 +19,7 @@
 
 use std::ffi::OsStr;
 use std::io::{PipeReader, PipeWriter, Read as _};
-use std::os::windows::io::OwnedHandle;
+use std::os::windows::io::{AsHandle, BorrowedHandle, OwnedHandle};
 use std::os::windows::process::ExitStatusExt as _;
 use std::path::Path;
 use std::process::{Command, ExitStatus};
@@ -80,6 +80,14 @@ impl Child {
         windows_sandbox::exited(&self.process)
             .map(|code| code.map(ExitStatus::from_raw))
             .map_err(std::io::Error::other)
+    }
+}
+
+/// The worker's process handle, lent for a host that writes a handle into the worker's table — a
+/// stream's ring (ADR 5390). It is the creator's, so it carries `PROCESS_DUP_HANDLE`.
+impl AsHandle for Child {
+    fn as_handle(&self) -> BorrowedHandle<'_> {
+        self.process.as_handle()
     }
 }
 

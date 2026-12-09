@@ -533,8 +533,24 @@ impl Host {
             )));
         }
         let ring = HostRing::create(shape)?;
+        #[cfg(not(windows))]
         let (kind, answer) =
             self.exchange(RING, &ring.shape().encode(), Some(ring.descriptor()))?;
+        // Windows' channel carries no handle: the section is written into the worker's table here,
+        // and its value crosses in the payload (ADR 5390).
+        #[cfg(windows)]
+        let (kind, answer) = {
+            let given = self
+                .canceller
+                .give_section(ring.section())
+                .ok_or_else(|| {
+                    RingError::System(std::io::Error::other(
+                        "the worker's process is not held, so it can be given no section",
+                    ))
+                })?
+                .map_err(|error| RingError::System(std::io::Error::other(error)))?;
+            self.exchange(RING, &ring.payload(given), None)?
+        };
         if kind != RING || !answer.is_empty() {
             self.canceller.cancel();
             return Err(RingError::Refused {
