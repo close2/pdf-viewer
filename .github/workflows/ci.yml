@@ -412,6 +412,14 @@ jobs:
     name: build (${{ matrix.name }})
     timeout-minutes: 45  # see `check` above
     steps:
+      # The tree's links into the specifications (ADR 5429) are links only where git writes them as
+      # links, and Git for Windows writes each as a file holding its target's name unless told
+      # otherwise: a 25-byte text where a test opens a PDF (record 2654). The runner's account may
+      # create links, so the checkout below is told to (ADR 5526).
+      - name: Links written as links
+        if: runner.os == 'Windows'
+        run: git config --global core.symlinks true
+
       - uses: actions/checkout@v5
         with:
           submodules: true
@@ -420,6 +428,38 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+
+      # The specifications, for the confined tests below, as `test` checks them out (ADR 5429).
+      - name: The specifications' pinned commit
+        if: runner.os == 'Windows'
+        id: specs
+        shell: bash
+        env:
+          SPECS_DEPLOY_KEY: ${{ secrets.SPECS_DEPLOY_KEY }}
+        run: |
+          if [ -z "$SPECS_DEPLOY_KEY" ]; then
+            echo "SPECS_DEPLOY_KEY is unset. It is a repository secret, and a pull" >&2
+            echo "request from a fork does not receive it -- see NOTICE section 3." >&2
+            exit 1
+          fi
+          echo "commit=$(git rev-parse HEAD:doc/specs)" >> "$GITHUB_OUTPUT"
+      - name: Check out the specifications
+        if: runner.os == 'Windows'
+        uses: actions/checkout@v5
+        with:
+          repository: close2/quorra-pdf-specs
+          ref: ${{ steps.specs.outputs.commit }}
+          ssh-key: ${{ secrets.SPECS_DEPLOY_KEY }}
+          persist-credentials: false
+          path: doc/specs
+      - name: The links into the specifications resolve
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($document in 'doc/PDF20_AN001-BPC.pdf', 'doc/PDF-Declarations.pdf') {
+            $head = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($document), 0, 5)
+            if ($head -ne '%PDF-') { throw "$document does not open as a PDF: it begins '$head'" }
+          }
 
       - name: Lint portable packages and their test targets
         run: bash tools/platform-check.sh --lint ${{ matrix.target }}
@@ -443,10 +483,34 @@ jobs:
       # the layers' probe pairs (`tests/confinement_windows.rs`) — `darwin-sandbox` and
       # `windows-sandbox`, whose calls are each one platform's alone and empty elsewhere, and
       # `pdf-render`, which is the largest crate that reads nothing from `doc/`.
-      # The rest of the suite needs the specification documents, which are a repository secret
-      # and not what these two runners are for.
+      # The rest of the suite needs the specification documents, which are a repository secret;
+      # Windows checks them out for its confined workers' tests below, and the rest of the suite is
+      # Linux's.
       - name: Test what needs neither a display nor the specifications
         run: cargo test -p pdf-sandbox -p darwin-sandbox -p windows-sandbox -p pdf-render
+
+      # Windows' Projected File System, which `pdf-projfs`'s face stands on (ADR 5477), is an
+      # optional feature the hosted image leaves off; it turns on without a restart, as on the
+      # notebook, so the projection's tests below run against a real one (ADR 5527).
+      - name: Windows' Projected File System, turned on
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $feature = Enable-WindowsOptionalFeature -Online -FeatureName Client-ProjFS -NoRestart
+          "restart needed: $($feature.RestartNeeded)"
+          $state = (Get-WindowsOptionalFeature -Online -FeatureName Client-ProjFS).State
+          "state: $state"
+          if ("$state" -ne 'Enabled') { throw "Client-ProjFS is $state" }
+
+      # The confined workers Windows starts in their AppContainers, each driven by its host's own
+      # suite against what the test's process computes itself (ADR 5526): the confined window's
+      # page worker, the transform suite's, `pdf-vfs`'s, the media worker's pictures, and the
+      # projection's worker under a real projection. They open the specifications checked out
+      # above, and each worker starts in the build directory granted above, as an install starts
+      # it. One `cargo test` over the five, so that one feature set builds their graph.
+      - name: The confined workers' tests, run on Windows
+        if: runner.os == 'Windows'
+        run: cargo test --no-fail-fast -p viewer-confined -p pdf-transform -p pdf-vfs -p pdf-media-worker -p pdf-projfs --test confined --test video --test projected --test provider
 
   # The .NET interop layer for a Windows-native host (RFC 0010 step N0, ADR 2054): compiled, because
   # no gate of the tree compiles it -- the machine the gates run on has no .NET SDK -- and

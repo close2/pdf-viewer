@@ -105,8 +105,8 @@ is started under `Profile::Interpreter` (ADR 5477). What is left:
    file is mapped onto `Vfs::create` and `Vfs::flush`.
 2. **Q2160**: whether the face may need Windows' optional `Client-ProjFS` feature, or moves to the
    Cloud Files API, which is on in every Windows without an administrator. Until it is answered,
-   a machine without the feature is told the command that turns it on, and CI's Windows job,
-   whose runner lacks it, does not run `pdf-projfs`'s `projected` tests.
+   a machine without the feature is told the command that turns it on, and CI's Windows job turns
+   it on before it runs `pdf-projfs`'s `projected` tests with the other workers' (ADR 5526).
 
 **Windows.** A *job object* gives the ceiling (`JOB_OBJECT_LIMIT_PROCESS_MEMORY`), and the
 AppContainer, win32k's refusal and a restricted token give the rest. `#![forbid(unsafe_code)]` was
