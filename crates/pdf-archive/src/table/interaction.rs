@@ -2502,7 +2502,7 @@ mod tests {
     };
     use super::{
         digest_covers_the_whole_file, no_deprecated_set_state_or_no_op_actions,
-        three_dimensional_stream_format,
+        no_optional_content_or_view_action, three_dimensional_stream_format,
     };
 
     /// A file built from its objects, numbered from 1, with `/Root 1 0 R`.
@@ -2760,6 +2760,39 @@ mod tests {
         assert_eq!(
             faults(&permitted, no_deprecated_set_state_or_no_op_actions),
             0
+        );
+    }
+
+    /// ISO 19005-2 section 6.5.1 forbids the `SetOCGState` and `GoTo3DView` action types, and ISO
+    /// 19005-4 section 6.6.1 forbids them outside a PDF/A-4e file: one predicate, two rows, and
+    /// the second row's reach is its [`Applies`].
+    #[test]
+    fn an_optional_content_or_view_action_is_found_and_bound_outside_4e() {
+        for kind in ["SetOCGState", "GoTo3DView"] {
+            let file = with_annotations(&[&format!(
+                "<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /F 4 /A << /S /{kind} >> >>"
+            )]);
+            assert_eq!(
+                faults(&file, no_optional_content_or_view_action),
+                1,
+                "/S /{kind} is one of the two"
+            );
+        }
+        let permitted = with_annotations(&[
+            "<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /F 4 /A << /S /GoTo >> >>",
+        ]);
+        assert_eq!(faults(&permitted, no_optional_content_or_view_action), 0);
+        let bound = |target: Target| {
+            crate::table::binding(target)
+                .map(|requirement| requirement.id)
+                .collect::<Vec<_>>()
+        };
+        let four_row = "actions/optional-content-or-view-action-only-in-engineering-files";
+        assert!(bound(Target::Four(Flavour::Plain)).contains(&four_row));
+        assert!(bound(Target::Four(Flavour::F)).contains(&four_row));
+        assert!(!bound(Target::Four(Flavour::E)).contains(&four_row));
+        assert!(
+            bound(Target::Two(Level::B)).contains(&"actions/no-optional-content-or-view-action")
         );
     }
 

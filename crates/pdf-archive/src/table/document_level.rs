@@ -52,15 +52,17 @@
 //! absent.
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use pdf_model::Pages;
 use pdf_model::structure::{Child, MarkInfo, StandardType, Tree, document_language};
-use pdf_syntax::{Dictionary, Document, Object, ObjectId};
+use pdf_syntax::walk::WALK_ENTRIES;
+use pdf_syntax::{Allowance, Depth, Dictionary, Document, Mode, Object, ObjectId, Walk};
 
 use crate::Examination;
 use crate::finding::{Findings, Where};
+use crate::repairs;
 use crate::requirement::{Applies, Check, Clauses, Requirement};
 use crate::table::states;
 use crate::target::{Flavour, Level};
@@ -856,6 +858,21 @@ pub fn embedded_file_fails(document: &Document, specification: &Dictionary) -> b
     !findings.kept().is_empty()
 }
 
+/// What judging each embedded file stream of one document found, by the stream's object and
+/// the embedding depth it was judged at: the sentence to record against every specification that
+/// names the stream, or `None` where there is nothing to record.
+///
+/// **Why a memo, and why on the document** (review 2500, W10; ADR 5614): judging a stream decodes
+/// it, opens it and runs the whole table over it, and N specifications naming one stream made N
+/// such judgements — 10 000 validations of one embedded file from 600 KB of dictionaries, and N^2
+/// one level down. The verdict is a function of the stream's bytes and of how deep the judging
+/// report is nested (past [`MAX_EMBEDDING_DEPTH`] nothing is run), so it is kept by both on the
+/// document (`pdf_syntax::Document::derived`, ADR 2448), where the row's exemption pass, the
+/// converter's own question ([`embedded_file_fails`]) and the conversion's second validation all
+/// find it.
+#[derive(Default)]
+struct EmbeddedVerdicts(Mutex<HashMap<(ObjectId, usize), Option<String>>>);
+
 /// [`embedded_file_is_itself_pdfa`] over one specification, found at `place`.
 fn judge_specification(
     document: &Document,
@@ -867,13 +884,14 @@ fn judge_specification(
     let Some(files) = files.as_dict() else {
         return;
     };
+    let verdicts = document.derived::<EmbeddedVerdicts>();
     let mut seen = BTreeSet::new();
     for key in EMBEDDED_FILE_STREAM_KEYS {
         let entry = files.get(key);
+        let id = entry.and_then(Object::as_reference);
         // One stream filed under two keys is one embedded file, and reporting it twice would
         // count two faults against a document that has one.
-        if let Some(entry) = entry
-            && let Some(id) = entry.as_reference()
+        if let Some(id) = id
             && !seen.insert(id)
         {
             continue;
@@ -882,57 +900,79 @@ fn judge_specification(
         let Some(stream) = object.as_stream() else {
             continue;
         };
-        let bytes = match document.decoded_stream_data_reported(stream) {
-            Ok(decoded) => decoded.data,
-            Err(pdf_syntax::StreamRefusal::DecryptionFailed) => {
-                findings.record(
-                    place.clone().named((*key).to_owned()),
-                    "an embedded file's data does not decrypt without a password the file \
-                     does not supply, so nothing in the file shows it conforms to a part of \
-                     ISO 19005",
-                );
-                continue;
+        let depth = EMBEDDING_DEPTH.get();
+        let remembered = id.and_then(|id| {
+            verdicts
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&(id, depth))
+                .cloned()
+        });
+        let verdict = remembered.unwrap_or_else(|| {
+            let verdict = judge_stream(document, stream);
+            if let Some(id) = id {
+                verdicts
+                    .0
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert((id, depth), verdict.clone());
             }
-            Err(_) => continue,
-        };
-        judge_embedded(&place.clone().named((*key).to_owned()), bytes, findings);
+            verdict
+        });
+        if let Some(sentence) = verdict {
+            findings.record(place.clone().named((*key).to_owned()), sentence);
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many embedded file streams this thread has judged, for the test that bounds it.
+    static STREAMS_JUDGED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// One embedded file stream, decoded and held to whatever part of ISO 19005 its bytes claim: the
+/// sentence a specification naming it is reported with, or `None`.
+fn judge_stream(document: &Document, stream: &pdf_syntax::Stream) -> Option<String> {
+    #[cfg(test)]
+    STREAMS_JUDGED.set(STREAMS_JUDGED.get().saturating_add(1));
+    match document.decoded_stream_data_reported(stream) {
+        Ok(decoded) => judge_embedded(decoded.data),
+        Err(pdf_syntax::StreamRefusal::DecryptionFailed) => Some(
+            "an embedded file's data does not decrypt without a password the file does not \
+             supply, so nothing in the file shows it conforms to a part of ISO 19005"
+                .to_owned(),
+        ),
+        Err(_) => None,
     }
 }
 
 /// One embedded file's bytes, held to whatever part of ISO 19005 they claim.
-fn judge_embedded(place: &Where, bytes: Arc<[u8]>, findings: &mut Findings) {
+fn judge_embedded(bytes: Arc<[u8]>) -> Option<String> {
     let Ok(embedded) = Document::open(bytes) else {
-        findings.record(
-            place.clone(),
+        return Some(
             "an embedded file does not open as a PDF document, so it conforms to no part of \
-             ISO 19005",
+             ISO 19005"
+                .to_owned(),
         );
-        return;
     };
     let Some(target) = super::metadata::declared_target(&embedded) else {
-        if !super::metadata::declares_a_part(&embedded) {
-            findings.record(
-                place.clone(),
-                "an embedded PDF document states no part of ISO 19005 in its identification \
-                 schema, so nothing establishes the conformance the clause makes the condition of \
-                 embedding it",
-            );
-        }
-        return;
+        return (!super::metadata::declares_a_part(&embedded)).then(|| {
+            "an embedded PDF document states no part of ISO 19005 in its identification schema, \
+             so nothing establishes the conformance the clause makes the condition of embedding \
+             it"
+            .to_owned()
+        });
     };
-    let Some(_descent) = Descent::one_level() else {
-        return;
-    };
+    let _descent = Descent::one_level()?;
     let report = crate::check(&embedded, target);
-    if let Some(failure) = report.failures().next() {
-        findings.record(
-            place.clone(),
-            format!(
-                "an embedded file declares {target} and does not conform to it: {}",
-                failure.id
-            ),
-        );
-    }
+    report.failures().next().map(|failure| {
+        format!(
+            "an embedded file declares {target} and does not conform to it: {}",
+            failure.id
+        )
+    })
 }
 
 /// ISO 19005-4 section A.2, which is the one requirement Annex A adds rather than relaxes.
@@ -1022,25 +1062,54 @@ fn configuration_names(exam: &Examination<'_>, findings: &mut Findings) {
 /// bound on what a hostile document can make this walk do, not a reading (principle 3).
 const MAX_ORDER_DEPTH: usize = 32;
 
-/// Every optional content group an `/Order` array references, however deeply nested.
-fn order_references(
+/// Every optional content group one `/Order` array references, however deeply nested, or `None`
+/// where the walk ran out of a bound before it had read the whole array.
+///
+/// Under one [`Walk`] in [`Mode::Once`] (ADR 4395, ADR 5613): what is collected is a *set*, so a
+/// nested array the `/Order` names by reference twice adds nothing the second time, and is not
+/// descended again. Review 2500's W09 was the other reading's cost, an indirect array
+/// `[5 0 R 5 0 R]` that names itself descended 2^32 times. The cut, where there is one, is
+/// recorded on the document's channel, where the report reads it as "not fully read".
+fn order_references(document: &Document, order: &[Object]) -> Option<BTreeSet<ObjectId>> {
+    let mut walk = order_walk();
+    let mut out = BTreeSet::new();
+    order_entries(document, order, &mut walk, &mut out);
+    walk.end(document).is_none().then_some(out)
+}
+
+/// The walk one reading of an `/Order` makes, at the owner's figure for one walk (ADR 4396).
+fn order_walk() -> Walk {
+    Walk::new(
+        Mode::Once,
+        Allowance::new(&repairs::OPTIONAL_CONTENT_ORDER_ENTRIES, WALK_ENTRIES),
+        Depth {
+            bound: &repairs::OPTIONAL_CONTENT_ORDER_DEPTH,
+            limit: MAX_ORDER_DEPTH,
+        },
+    )
+}
+
+/// The groups one `/Order` array, or one of its nested arrays, references.
+fn order_entries(
     document: &Document,
     entries: &[Object],
-    depth: usize,
+    walk: &mut Walk,
     out: &mut BTreeSet<ObjectId>,
 ) {
-    if depth >= MAX_ORDER_DEPTH {
-        return;
-    }
     for entry in entries {
+        if walk.is_cut() {
+            return;
+        }
         if let Some(id) = entry.as_reference() {
             out.insert(id);
         }
         // A nested array groups the entries under the label before it, and may itself be an
-        // indirect object, so it is resolved before being descended into.
-        if let Some(nested) = document.resolve(entry).as_array() {
-            order_references(document, nested, depth.saturating_add(1), out);
-        }
+        // indirect object, so it is resolved inside the walk before being descended into.
+        let _ = walk.enter(entry.as_reference(), |walk| {
+            if let Some(nested) = document.resolve(entry).as_array() {
+                order_entries(document, nested, walk, out);
+            }
+        });
     }
 }
 
@@ -1088,8 +1157,11 @@ fn order_lists_every_group(exam: &Examination<'_>, findings: &mut Findings) {
         let Some(order) = order.as_array() else {
             return;
         };
-        let mut referenced = BTreeSet::new();
-        order_references(document, order, 0, &mut referenced);
+        // A walk that ran out of a bound has not read the whole array, and a group it did not
+        // reach is not one the array leaves out: the cut is the report's "not fully read".
+        let Some(referenced) = order_references(document, order) else {
+            return;
+        };
         for missing in groups.difference(&referenced) {
             findings.record(
                 place
@@ -1285,16 +1357,19 @@ mod tests {
     use crate::Examination;
     use std::fmt::Write as _;
 
-    use pdf_syntax::Document;
+    use std::collections::BTreeSet;
+
+    use pdf_syntax::{Document, Object, ObjectId};
 
     use super::{
-        Findings, REQUIREMENTS, configuration_names, file_and_unicode_names,
+        Findings, MAX_ORDER_DEPTH, REQUIREMENTS, configuration_names, file_and_unicode_names,
         no_alternate_presentations, no_automatic_states, no_presentation_steps,
-        no_requirements_dictionary, order_lists_every_group, pdfa_4f_carries_embedded_files,
-        relationship_stated, role_map_terminates_at_a_standard_type, structure_tree_root,
+        no_requirements_dictionary, order_entries, order_lists_every_group, order_walk,
+        pdfa_4f_carries_embedded_files, relationship_stated,
+        role_map_terminates_at_a_standard_type, structure_tree_root,
     };
+    use super::{STREAMS_JUDGED, embedded_file_is_itself_pdfa, is_media_type};
     use super::{associated_file_media_type, catalog_language_identifier};
-    use super::{embedded_file_is_itself_pdfa, is_media_type};
     use crate::target::{Flavour, Level, Target};
 
     /// A one-page document with whatever the fixture adds to its catalog and to its object body.
@@ -1431,7 +1506,7 @@ mod tests {
         let usage_only = document(listed, groups);
         assert_eq!(
             super::optional_content_groups(&usage_only),
-            vec![pdf_syntax::ObjectId::new(4, 0)]
+            vec![ObjectId::new(4, 0)]
         );
         assert_eq!(found(order_lists_every_group, &usage_only), 0);
 
@@ -1442,10 +1517,7 @@ mod tests {
         );
         assert_eq!(
             super::optional_content_groups(&selected),
-            vec![
-                pdf_syntax::ObjectId::new(4, 0),
-                pdf_syntax::ObjectId::new(6, 0)
-            ]
+            vec![ObjectId::new(4, 0), ObjectId::new(6, 0)]
         );
         // Once in `/OCGs`, once in `/D`'s `/Order`.
         assert_eq!(found(order_lists_every_group, &selected), 2);
@@ -1492,6 +1564,78 @@ mod tests {
              5 0 obj\n<< /Type /OCG /Name (Two) >>\nendobj\n",
         );
         assert_eq!(found(order_lists_every_group, &partial), 1);
+    }
+
+    /// Review 2500's W09, the `/Order` half, counted: an indirect array naming itself twice is a
+    /// cycle the walk does not re-enter, and a twenty-level doubling of nested arrays, each also
+    /// naming a group, is entered once an object — two a level, not 2^20 — with every group read.
+    #[test]
+    fn an_order_array_naming_one_array_twice_is_read_once() {
+        let looped = document(
+            " /OCProperties << /OCGs [4 0 R] /D << /Name (D) /Order 5 0 R >> >>",
+            "4 0 obj\n<< /Type /OCG /Name (One) >>\nendobj\n\
+             5 0 obj\n[5 0 R 5 0 R]\nendobj\n",
+        );
+        assert_eq!(
+            found(order_lists_every_group, &looped),
+            1,
+            "the group is not listed"
+        );
+        assert!(looped.cuts().is_empty(), "a cycle is not a cut");
+
+        let levels = 20_u32;
+        let mut extra = String::new();
+        let mut groups = String::new();
+        for level in 0..levels {
+            let array = 4 + 2 * level;
+            let group = array + 1;
+            let next = array + 2;
+            let tail = if level + 1 == levels {
+                String::new()
+            } else {
+                format!(" {next} 0 R {next} 0 R")
+            };
+            let _ = write!(
+                extra,
+                "{array} 0 obj\n[{group} 0 R{tail}]\nendobj\n\
+                 {group} 0 obj\n<< /Type /OCG /Name (G{level}) >>\nendobj\n"
+            );
+            let _ = write!(groups, " {group} 0 R");
+        }
+        let doubling = document(
+            &format!(" /OCProperties << /OCGs [{groups}] /D << /Name (D) /Order [4 0 R] >> >>"),
+            &extra,
+        );
+        let order = [Object::Reference(ObjectId::new(4, 0))];
+        let mut walk = order_walk();
+        let mut referenced = BTreeSet::new();
+        order_entries(&doubling, &order, &mut walk, &mut referenced);
+        assert_eq!(
+            walk.entries(),
+            u64::from(2 * levels),
+            "each array and group once"
+        );
+        assert!(walk.end(&doubling).is_none());
+        assert_eq!(referenced.len(), 2 * usize::try_from(levels).unwrap_or(0));
+        assert_eq!(found(order_lists_every_group, &doubling), 0);
+    }
+
+    /// An `/Order` deeper than the walk's guard is cut, recorded, and reports no group missing:
+    /// the groups past the cut were not read, which is not the same as not listed.
+    #[test]
+    fn an_order_past_its_depth_is_not_fully_read() {
+        let mut order = String::from("4 0 R");
+        for _ in 0..MAX_ORDER_DEPTH + 2 {
+            order = format!("[{order}]");
+        }
+        let deep = document(
+            &format!(" /OCProperties << /OCGs [4 0 R] /D << /Name (D) /Order {order} >> >>"),
+            "4 0 obj\n<< /Type /OCG /Name (One) >>\nendobj\n",
+        );
+        assert_eq!(found(order_lists_every_group, &deep), 0);
+        let cuts = deep.cuts();
+        assert_eq!(cuts.len(), 1);
+        assert_eq!(cuts[0].bound.name, "archive/optional-content-order-depth");
     }
 
     /// `/AS` is part 2's prohibition alone; the row is `Clauses::only_two`, and this is its body.
@@ -1688,6 +1832,50 @@ mod tests {
             found(embedded_file_is_itself_pdfa, &embedding(&declared)),
             0,
             "a PDF document declaring part 1 is the claim this crate cannot judge"
+        );
+    }
+
+    /// Review 2500's W10, counted: two thousand file specifications naming one embedded stream
+    /// judge it once, and every one of them is still reported — through the row's predicate and
+    /// through the converter's own question, which share the document's memo.
+    #[test]
+    fn one_embedded_stream_named_by_many_specifications_is_judged_once() {
+        let specifications = 2_000_usize;
+        let stream = specifications + 4;
+        let mut extra = String::new();
+        for number in 4..stream {
+            let _ = write!(
+                extra,
+                "{number} 0 obj\n<< /Type /Filespec /F (data) /UF (data) /AFRelationship \
+                 /Source /EF << /F {stream} 0 R /UF {stream} 0 R >> >>\nendobj\n"
+            );
+        }
+        let data = "Test text";
+        let _ = write!(
+            extra,
+            "{stream} 0 obj\n<< /Length {} >>\nstream\n{data}\nendstream\nendobj\n",
+            data.len()
+        );
+        let document = document("", &extra);
+        let before = STREAMS_JUDGED.get();
+        assert_eq!(
+            found(embedded_file_is_itself_pdfa, &document),
+            specifications
+        );
+        assert_eq!(
+            STREAMS_JUDGED.get() - before,
+            1,
+            "one judgement for one stream"
+        );
+        let specification = document.get(ObjectId::new(4, 0));
+        let specification = specification
+            .as_dict()
+            .expect("object 4 is a specification");
+        assert!(super::embedded_file_fails(&document, specification));
+        assert_eq!(
+            STREAMS_JUDGED.get() - before,
+            1,
+            "the converter's question finds the row's verdict"
         );
     }
 

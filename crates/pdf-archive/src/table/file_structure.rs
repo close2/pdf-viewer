@@ -3085,13 +3085,14 @@ mod tests {
     use crate::target::Target;
 
     use super::{
-        LARGEST_INTEGER, LONGEST_NAME, LONGEST_STRING, SMALLEST_INTEGER,
-        cross_reference_keyword_line_endings, document_information_dictionary_needs_piece_info,
-        for_each_value, hexadecimal_string_digits, hexadecimal_string_holds_only_digits,
-        name_lengths, nothing_after_the_end, page_tree_holds_a_page_it_counts,
+        LARGEST_INTEGER, LONGEST_NAME, LONGEST_STRING, SMALLEST_INTEGER, character_identifiers,
+        cross_reference_keyword_line_endings, crypt_filter_is_identity,
+        document_information_dictionary_needs_piece_info, for_each_value,
+        hexadecimal_string_digits, hexadecimal_string_holds_only_digits, indirect_object_syntax,
+        integer_values, name_lengths, nothing_after_the_end, page_tree_holds_a_page_it_counts,
         page_tree_kids_name_dictionaries, page_tree_node_count_is_an_integer,
-        page_tree_node_kids_is_an_array, page_tree_root_states_no_parent, shortened,
-        stream_keyword_line_endings, stream_length_matches_the_data,
+        page_tree_node_kids_is_an_array, page_tree_root_states_no_parent, real_values, shortened,
+        stream_keyword_line_endings, stream_length_matches_the_data, string_lengths,
     };
 
     /// Builds a dictionary from pairs, for the small hand-made objects the tests walk.
@@ -3393,6 +3394,150 @@ mod tests {
         let nested = format!("{}/{name}{}", "[".repeat(70), "]".repeat(70));
         let document = document_of(&[&format!("<< /Type /Catalog /Deep {nested} >>")]);
         assert_eq!(judged(&document, name_lengths).seen(), 1);
+    }
+
+    /// A file of the objects written exactly as given, header to `endobj` and what follows it, so
+    /// that a test of the bytes around an object's keywords chooses every one of them.
+    fn document_written(objects: &[&str]) -> Document {
+        use std::fmt::Write as _;
+        let mut out = String::from("%PDF-1.7\n");
+        let mut offsets = Vec::new();
+        for object in objects {
+            offsets.push(out.len());
+            out.push_str(object);
+        }
+        let start = out.len();
+        let size = objects.len().saturating_add(1);
+        let _ = write!(out, "xref\n0 {size}\n0000000000 65535 f \n");
+        for offset in &offsets {
+            let _ = writeln!(out, "{offset:010} 00000 n ");
+        }
+        let _ = write!(
+            out,
+            "trailer << /Size {size} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n"
+        );
+        Document::open(out.into_bytes()).unwrap_or_else(|_| Document::empty())
+    }
+
+    /// ISO 19005-2 section 6.1.7.2 and ISO 19005-4 section 6.1.6.2 admit the `Crypt` filter only
+    /// where its decode parameters name `Identity`, and ISO 32000-2 §7.4.10 makes `Identity` the
+    /// default where none is named; the pairing of a filter array with its parameters is §7.4.1's.
+    #[test]
+    fn a_crypt_filter_passes_only_as_identity() {
+        let stream = |dict: &str| {
+            document_of(&[
+                "<< /Type /Catalog >>",
+                &format!("<< /Length 0 {dict} >>\nstream\n\nendstream"),
+            ])
+        };
+        for conforming in [
+            "/Filter /Crypt /DecodeParms << /Name /Identity >>",
+            "/Filter /Crypt",
+            "/Filter [/FlateDecode /Crypt] /DecodeParms [null << /Name /Identity >>]",
+        ] {
+            let found = judged(&stream(conforming), crypt_filter_is_identity).seen();
+            assert_eq!(found, 0, "{conforming}");
+        }
+        for failing in [
+            "/Filter /Crypt /DecodeParms << /Name /StdCF >>",
+            "/Filter [/FlateDecode /Crypt] /DecodeParms [null << /Name /StdCF >>]",
+        ] {
+            let found = judged(&stream(failing), crypt_filter_is_identity).seen();
+            assert_eq!(found, 1, "{failing}");
+        }
+    }
+
+    /// ISO 19005-2 section 6.1.9 and ISO 19005-4 section 6.1.8: one white-space character between
+    /// the object number and the generation and between the generation and `obj`, and end-of-line
+    /// markers around the keywords. Two spaces before `obj`, or `endobj` on the line of the
+    /// value, is each one fault.
+    #[test]
+    fn an_indirect_object_header_is_separated_by_single_white_space() {
+        let catalog = "1 0 obj\n<< /Type /Catalog >>\nendobj\n";
+        for (written, expected) in [
+            ("2 0 obj\n<< /N 1 >>\nendobj\n", 0),
+            ("2 0  obj\n<< /N 1 >>\nendobj\n", 1),
+            ("2 0 obj\n<< /N 1 >> endobj\n", 1),
+        ] {
+            let document = document_written(&[catalog, written]);
+            let found = judged(&document, indirect_object_syntax).seen();
+            assert_eq!(found, expected, "{written:?}");
+        }
+    }
+
+    /// ISO 19005-2 section 6.1.13's integer range is the 32-bit one, both ends inclusive.
+    #[test]
+    fn an_integer_one_past_either_end_of_the_range_fails() {
+        let catalog = |entries: &str| document_of(&[&format!("<< /Type /Catalog {entries} >>")]);
+        let at_the_ends = catalog(&format!("/Big {LARGEST_INTEGER} /Small {SMALLEST_INTEGER}"));
+        assert_eq!(judged(&at_the_ends, integer_values).seen(), 0);
+        let past = catalog(&format!(
+            "/Big {} /Small {}",
+            LARGEST_INTEGER + 1,
+            SMALLEST_INTEGER - 1
+        ));
+        assert_eq!(judged(&past, integer_values).seen(), 2);
+    }
+
+    /// ISO 19005-2 section 6.1.13's real range: no magnitude above ±3.403×10^38 and none nearer
+    /// zero than ±1.175×10^-38, zero itself excepted (the row's comment argues the exception).
+    /// ISO 32000-2 §7.3.3 writes a real without an exponent, so the fixtures spell the digits.
+    #[test]
+    fn a_real_past_either_magnitude_fails_and_zero_does_not() {
+        let zeros = |count: usize| "0".repeat(count);
+        let catalog = |entries: &str| document_of(&[&format!("<< /Type /Catalog {entries} >>")]);
+        let inside = catalog(&format!(
+            "/Big 340{}.0 /Small -0.{}1176 /Zero 0.0",
+            zeros(36),
+            zeros(37)
+        ));
+        assert_eq!(judged(&inside, real_values).seen(), 0);
+        let outside = catalog(&format!(
+            "/Big -341{}.0 /Small 0.{}1174",
+            zeros(36),
+            zeros(37)
+        ));
+        assert_eq!(judged(&outside, real_values).seen(), 2);
+    }
+
+    /// ISO 19005-2 section 6.1.13: no string longer than 32767 bytes, anywhere in the file.
+    #[test]
+    fn a_string_one_byte_past_the_limit_fails() {
+        let of = |length: usize| {
+            let text = "a".repeat(length);
+            document_of(&[&format!("<< /Type /Catalog /Text ({text}) >>")])
+        };
+        assert_eq!(judged(&of(LONGEST_STRING), string_lengths).seen(), 0);
+        assert_eq!(
+            judged(&of(LONGEST_STRING.saturating_add(1)), string_lengths).seen(),
+            1
+        );
+    }
+
+    /// ISO 19005-2 section 6.1.13: no CID greater than 65535, read from an embedded `CMap`'s
+    /// syntax (`TechNote 0010` A007, as the row's comment says). A `cidrange` whose last code
+    /// lands on 65535 passes; one that lands a code past it fails.
+    #[test]
+    fn an_embedded_cmap_selecting_a_cid_past_65535_fails() {
+        let font = |first: u32| {
+            let program = format!(
+                "/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+                 1 begincodespacerange <0000> <FFFF> endcodespacerange \
+                 1 begincidrange <0000> <0001> {first} endcidrange \
+                 endcmap end end"
+            );
+            document_of(&[
+                "<< /Type /Catalog >>",
+                "<< /Type /Font /Subtype /Type0 /BaseFont /F /Encoding 3 0 R \
+                 /DescendantFonts [] >>",
+                &format!(
+                    "<< /Length {} >>\nstream\n{program}\nendstream",
+                    program.len()
+                ),
+            ])
+        };
+        assert_eq!(judged(&font(65_534), character_identifiers).seen(), 0);
+        assert_eq!(judged(&font(65_535), character_identifiers).seen(), 1);
     }
 
     /// The same fixture as [`document_of`], with what stands after the `xref` keyword chosen.

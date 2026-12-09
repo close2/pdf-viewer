@@ -90,7 +90,7 @@
 //! table is of requirements, and admitting a recommendation would make a failed verdict say
 //! something the standard does not.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use pdf_model::Pages;
@@ -99,10 +99,11 @@ use pdf_model::jpeg2000::{
     Channel, Collection, ColourSpecification, HeaderError, Headers,
     MULTIPLE_COMPONENT_TRANSFORMATION,
 };
-use pdf_syntax::{Dictionary, Document, Object, ObjectId, Stream};
+use pdf_syntax::{Allowance, Cut, Dictionary, Document, Object, ObjectId, Stream};
 
 use crate::Examination;
 use crate::finding::{Findings, Where};
+use crate::repairs;
 use crate::requirement::{Applies, Check, Clauses, Requirement};
 use crate::survey::{
     DefaultSpace, DeviceColour, DeviceFamily, IccProfile, IccSelection, Route, SpaceKind,
@@ -2530,13 +2531,13 @@ fn separations_of_one_name_agree(exam: &Examination<'_>, findings: &mut Findings
                 first.insert(separation.colourant.clone(), separation);
             }
             Some(earlier) => {
-                if !equivalent(document, &earlier.alternate, &separation.alternate, 0) {
+                if !equivalent(document, &earlier.alternate, &separation.alternate) {
                     findings.record(
                         separation.place.clone(),
                         "two Separation arrays name one colourant and state different alternate \
                          spaces",
                     );
-                } else if !equivalent(document, &earlier.transform, &separation.transform, 0) {
+                } else if !equivalent(document, &earlier.transform, &separation.transform) {
                     findings.record(
                         separation.place.clone(),
                         "two Separation arrays name one colourant and state different tint \
@@ -2659,7 +2660,7 @@ fn process_components(document: &Document, attributes: &Dictionary) -> Vec<Vec<u
 /// twice.
 #[must_use]
 pub fn same_parameter(document: &Document, left: &Object, right: &Object) -> bool {
-    equivalent(document, left, right, 0)
+    equivalent(document, left, right)
 }
 
 /// Whether two objects are the same PDF object once indirection and compression are set aside.
@@ -2667,31 +2668,178 @@ pub fn same_parameter(document: &Document, left: &Object, right: &Object) -> boo
 /// Numbers compare by value, so a producer writing `0` where another wrote `0.0` is not a
 /// difference — a deliberate reading of a clause that contrasts comparing the objects with
 /// comparing what using them computes, and the reading that cannot manufacture a failure.
-fn equivalent(document: &Document, left: &Object, right: &Object, depth: usize) -> bool {
-    if depth > MAX_DEPTH {
-        return true;
+///
+/// One [`Comparison`] a call, so the pairs it has entered are remembered across the whole of it,
+/// and the cut it may end at is recorded on the document's channel (ADR 5613).
+fn equivalent(document: &Document, left: &Object, right: &Object) -> bool {
+    let mut comparison = Comparison::new(document);
+    let same = comparison.objects(left, right);
+    comparison.end();
+    same
+}
+
+/// How many pairs of indirect objects one comparison may enter: the owner's figure for one walk
+/// (`pdf_syntax::walk::WALK_ENTRIES`, ADR 4396), because a comparison is a walk over two graphs
+/// at once and a pair is what it enters.
+const COMPARISON_PAIRS: u64 = pdf_syntax::walk::WALK_ENTRIES;
+
+/// One comparison of two `Separation` parameters, walking the two object graphs side by side.
+///
+/// **Why a pair entered once is entered once** (review 2500, W09): a tint transform's arrays and
+/// dictionaries may name one object twice, level after level, and a comparison that followed
+/// every path made 2^32 steps from 64 small objects, decoding two streams at each. Here a pair of
+/// indirect objects met again is taken as agreeing, and that loses nothing: every step of the
+/// comparison is a conjunction, so a pair that was found to differ has already ended the whole
+/// comparison with `false`, and a pair met again is either one that agreed or one still open on
+/// the current path — a cycle, where two graphs that no finite walk tells apart are the same
+/// object. The memo is of *pairs*, not of single objects, because one object may be compared with
+/// two different partners and agree with only one.
+///
+/// Each stream is decoded once a comparison, whatever number of pairs it is in.
+struct Comparison<'d> {
+    /// The document both sides are read from.
+    document: &'d Document,
+    /// Every pair of indirect objects entered so far, left first.
+    entered: HashSet<(ObjectId, ObjectId)>,
+    /// Each indirect stream's decoded data, once decoded.
+    decoded: HashMap<ObjectId, Option<Arc<[u8]>>>,
+    /// The pair allowance, one unit a pair entered.
+    pairs: Allowance,
+    /// How many levels are open.
+    depth: usize,
+    /// The first bound the comparison ran out of, after which every step agrees.
+    cut: Option<Cut>,
+}
+
+impl<'d> Comparison<'d> {
+    /// A comparison over `document` that has entered nothing.
+    fn new(document: &'d Document) -> Self {
+        Self {
+            document,
+            entered: HashSet::new(),
+            decoded: HashMap::new(),
+            pairs: Allowance::new(&repairs::SEPARATION_COMPARISON_PAIRS, COMPARISON_PAIRS),
+            depth: 0,
+            cut: None,
+        }
     }
-    let deeper = depth.saturating_add(1);
-    let (left, right) = (document.resolve(left), document.resolve(right));
-    if let (Some(one), Some(other)) = (left.as_number(), right.as_number()) {
-        return one.to_bits() == other.to_bits();
+
+    /// Whether `left` and `right` are the same object.
+    ///
+    /// Past either bound the answer is `true`: the reading that cannot manufacture a failure,
+    /// and the cut recorded by [`Self::end`] says that the file was not fully read.
+    fn objects(&mut self, left: &Object, right: &Object) -> bool {
+        if self.cut.is_some() {
+            return true;
+        }
+        let at = left
+            .as_reference()
+            .map_or(pdf_syntax::Site::WholeFile, pdf_syntax::Site::Object);
+        if self.depth >= MAX_DEPTH {
+            self.cut = Some(Cut {
+                bound: &repairs::SEPARATION_COMPARISON_DEPTH,
+                at,
+                // not a repair: the two widenings are of this comparison's own counts, never a
+                // value the file states, and a usize past u64 does not exist on any target.
+                spent: u64::try_from(self.depth.saturating_add(1)).unwrap_or(u64::MAX),
+                limit: u64::try_from(MAX_DEPTH).unwrap_or(u64::MAX),
+            });
+            return true;
+        }
+        let (left_id, right_id) = (left.as_reference(), right.as_reference());
+        if let (Some(one), Some(other)) = (left_id, right_id) {
+            if self.entered.contains(&(one, other)) {
+                return true;
+            }
+            if let Err(cut) = self.pairs.charge(1, at) {
+                self.cut = Some(cut);
+                return true;
+            }
+            self.entered.insert((one, other));
+        }
+        self.depth = self.depth.saturating_add(1);
+        let same = self.resolved(left, right, left_id, right_id);
+        self.depth = self.depth.saturating_sub(1);
+        same
     }
-    match (&left, &right) {
-        (Object::Array(one), Object::Array(other)) => {
-            one.len() == other.len()
-                && one
-                    .iter()
-                    .zip(other.iter())
-                    .all(|(a, b)| equivalent(document, a, b, deeper))
+
+    /// [`Self::objects`] once the pair is entered: the two values, resolved and compared.
+    fn resolved(
+        &mut self,
+        left: &Object,
+        right: &Object,
+        left_id: Option<ObjectId>,
+        right_id: Option<ObjectId>,
+    ) -> bool {
+        let document = self.document;
+        let (left, right) = (document.resolve(left), document.resolve(right));
+        if let (Some(one), Some(other)) = (left.as_number(), right.as_number()) {
+            return one.to_bits() == other.to_bits();
         }
-        (Object::Dictionary(one), Object::Dictionary(other)) => {
-            equivalent_dictionaries(document, one, other, deeper, &[])
+        match (&left, &right) {
+            (Object::Array(one), Object::Array(other)) => {
+                one.len() == other.len()
+                    && one
+                        .iter()
+                        .zip(other.iter())
+                        .all(|(a, b)| self.objects(a, b))
+            }
+            (Object::Dictionary(one), Object::Dictionary(other)) => {
+                self.dictionaries(one, other, &[])
+            }
+            (Object::Stream(one), Object::Stream(other)) => {
+                self.dictionaries(&one.dict, &other.dict, ENCODING_KEYS)
+                    && self.data(one, left_id) == self.data(other, right_id)
+            }
+            _ => left == right,
         }
-        (Object::Stream(one), Object::Stream(other)) => {
-            equivalent_dictionaries(document, &one.dict, &other.dict, deeper, ENCODING_KEYS)
-                && document.decoded_stream_data(one) == document.decoded_stream_data(other)
+    }
+
+    /// Whether two dictionaries agree, ignoring the named keys.
+    fn dictionaries(&mut self, left: &Dictionary, right: &Dictionary, ignore: &[&str]) -> bool {
+        let kept = |dict: &Dictionary| -> Vec<Vec<u8>> {
+            dict.iter()
+                .map(|(key, _)| key.as_bytes().to_vec())
+                .filter(|key| !ignore.iter().any(|skip| skip.as_bytes() == key.as_slice()))
+                .collect()
+        };
+        let keys = kept(left);
+        if keys != kept(right) {
+            return false;
         }
-        _ => left == right,
+        keys.iter().all(|key| {
+            let name = pdf_syntax::Name::new(key.clone());
+            match (left.get_by_name(&name), right.get_by_name(&name)) {
+                (Some(one), Some(other)) => self.objects(one, other),
+                _ => false,
+            }
+        })
+    }
+
+    /// A stream's decoded data, decoded once a comparison where the stream is an indirect object.
+    fn data(&mut self, stream: &Stream, id: Option<ObjectId>) -> Option<Arc<[u8]>> {
+        let document = self.document;
+        match id {
+            Some(id) => self
+                .decoded
+                .entry(id)
+                .or_insert_with(|| document.decoded_stream_data(stream))
+                .clone(),
+            None => document.decoded_stream_data(stream),
+        }
+    }
+
+    /// Ends the comparison: records its cut, if it ran out, on the document's channel.
+    fn end(self) {
+        if let Some(cut) = self.cut {
+            self.document.record_cut(cut);
+        }
+    }
+
+    /// How many pairs the comparison entered, for the tests that bound it.
+    #[cfg(test)]
+    const fn pairs_entered(&self) -> u64 {
+        self.pairs.spent()
     }
 }
 
@@ -2700,33 +2848,6 @@ fn equivalent(document: &Document, left: &Object, right: &Object, depth: usize) 
 /// Ignored when two tint transforms are compared, because ISO 19005 says compression does not
 /// count and these are what a different compression changes.
 const ENCODING_KEYS: &[&str] = &["Filter", "DecodeParms", "DecodeParams", "Length", "DL"];
-
-/// Whether two dictionaries agree, ignoring the named keys.
-fn equivalent_dictionaries(
-    document: &Document,
-    left: &Dictionary,
-    right: &Dictionary,
-    depth: usize,
-    ignore: &[&str],
-) -> bool {
-    let kept = |dict: &Dictionary| -> Vec<Vec<u8>> {
-        dict.iter()
-            .map(|(key, _)| key.as_bytes().to_vec())
-            .filter(|key| !ignore.iter().any(|skip| skip.as_bytes() == key.as_slice()))
-            .collect()
-    };
-    let keys = kept(left);
-    if keys != kept(right) {
-        return false;
-    }
-    keys.iter().all(|key| {
-        let name = pdf_syntax::Name::new(key.clone());
-        match (left.get_by_name(&name), right.get_by_name(&name)) {
-            (Some(one), Some(other)) => equivalent(document, one, other, depth),
-            _ => false,
-        }
-    })
-}
 
 /// ISO 19005-2 section 6.2.5, ISO 19005-4 section 6.2.5.
 fn no_transfer_function_in_a_graphics_state(exam: &Examination<'_>, findings: &mut Findings) {
@@ -5007,9 +5128,9 @@ mod tests {
     use pdf_syntax::{Dictionary, Document, Name, Object, ObjectId};
 
     use super::{
-        BLEND_MODES, IccEdition, PROFILE_FILE_SIGNATURE, Position, Site, equivalent,
-        halftone_type_is_one_or_five, icc, icc_tag_shortfall, is_halftone, missing_required_tags,
-        profile_header,
+        BLEND_MODES, Comparison, IccEdition, MAX_DEPTH, PROFILE_FILE_SIGNATURE, Position, Site,
+        equivalent, halftone_type_is_one_or_five, icc, icc_tag_shortfall, is_halftone,
+        missing_required_tags, profile_header,
     };
     use crate::finding::Findings;
     use crate::table::requirements;
@@ -5341,25 +5462,21 @@ mod tests {
             &document,
             &Object::Integer(0),
             &Object::Real(0.0),
-            0
         ));
         assert!(!equivalent(
             &document,
             &Object::Integer(0),
             &Object::Integer(1),
-            0
         ));
         assert!(equivalent(
             &document,
             &name("DeviceRGB"),
             &name("DeviceRGB"),
-            0
         ));
         assert!(!equivalent(
             &document,
             &name("DeviceRGB"),
             &name("DeviceGray"),
-            0
         ));
     }
 
@@ -5375,9 +5492,85 @@ mod tests {
             ("N", Object::Integer(1)),
             ("Domain", Object::Integer(0)),
         ]));
-        assert!(equivalent(&document, &one, &same, 0));
-        assert!(!equivalent(&document, &one, &other, 0));
-        assert!(!equivalent(&document, &one, &extra, 0));
+        assert!(equivalent(&document, &one, &same));
+        assert!(!equivalent(&document, &one, &other));
+        assert!(!equivalent(&document, &one, &extra));
+    }
+
+    /// The tint-transform shape of review 2500's W09: `levels` dictionaries, each naming the next
+    /// twice under `/A`, so every path through them is 2^levels long, and twice over — one chain
+    /// for each side, which a hostile file writes as two Separation arrays of one colourant. The
+    /// last dictionary of each side holds `[ bottom ]`, that side's.
+    fn doubling_chains(levels: usize, bottoms: [&str; 2]) -> Document {
+        let mut objects = Vec::new();
+        for bottom in bottoms {
+            let first = objects.len().saturating_add(1);
+            for level in 0..levels {
+                let next = first.saturating_add(level).saturating_add(1);
+                objects.push(if level.saturating_add(1) == levels {
+                    format!("<< /A [ {bottom} ] >>")
+                } else {
+                    format!("<< /A [ {next} 0 R {next} 0 R ] >>")
+                });
+            }
+        }
+        let refs: Vec<&str> = objects.iter().map(String::as_str).collect();
+        document_of(&refs)
+    }
+
+    /// The first dictionary of each side of [`doubling_chains`].
+    fn sides(levels: usize) -> (Object, Object) {
+        let right = u32::try_from(levels.saturating_add(1)).unwrap_or(u32::MAX);
+        (
+            Object::Reference(ObjectId::new(1, 0)),
+            Object::Reference(ObjectId::new(right, 0)),
+        )
+    }
+
+    /// Review 2500's W09, counted: two doubling chains as deep as the depth guard admits — each
+    /// level is two of its levels, the dictionary's array and the reference in it — compare in
+    /// one pair a level, not in 2^15 steps, and agree; a difference at the bottom is still found.
+    #[test]
+    fn a_doubling_chain_is_compared_once_a_pair() {
+        let levels = 15;
+        let document = doubling_chains(levels, ["1", "1"]);
+        let (left, right) = sides(levels);
+        let mut comparison = Comparison::new(&document);
+        assert!(comparison.objects(&left, &right));
+        assert_eq!(
+            comparison.pairs_entered(),
+            u64::try_from(levels).unwrap_or(0),
+            "one pair a level"
+        );
+        assert!(comparison.cut.is_none());
+        comparison.end();
+        assert_eq!(document.cuts().len(), 0);
+        let differing = doubling_chains(levels, ["0", "1"]);
+        assert!(!equivalent(&differing, &left, &right));
+    }
+
+    /// A comparison that runs out of its depth guard agrees, and says so on the channel: the
+    /// cut is the record that the file was not fully read.
+    #[test]
+    fn a_comparison_past_its_depth_is_cut_and_recorded() {
+        let levels = MAX_DEPTH.saturating_add(4);
+        let document = doubling_chains(levels, ["1", "1"]);
+        let (left, right) = sides(levels);
+        assert!(equivalent(&document, &left, &right));
+        let cuts = document.cuts();
+        assert_eq!(cuts.len(), 1);
+        assert_eq!(cuts[0].bound.name, "archive/separation-comparison-depth");
+    }
+
+    /// A pair met again on its own path is a cycle the comparison does not re-enter.
+    #[test]
+    fn two_cycles_of_one_shape_are_the_same_object() {
+        let document = document_of(&["[ 1 0 R 1 ]", "[ 2 0 R 1 ]", "[ 3 0 R 2 ]"]);
+        let one = Object::Reference(ObjectId::new(1, 0));
+        let two = Object::Reference(ObjectId::new(2, 0));
+        let three = Object::Reference(ObjectId::new(3, 0));
+        assert!(equivalent(&document, &one, &two));
+        assert!(!equivalent(&document, &one, &three));
     }
 
     /// Every name the blend mode rule accepts is one ISO 32000 lists, and nothing else is.
@@ -6029,6 +6222,134 @@ mod tests {
             found(&document, super::device_gray_under_part_four),
             0,
             "nothing in this page paints in DeviceGray"
+        );
+    }
+
+    /// ISO 19005-2 and ISO 19005-4 section 6.2.4.4, third paragraph: a Separation's alternate
+    /// space obeys the device colour space rules, so `DeviceRGB` there wants a licence. Part 2
+    /// takes `DefaultRGB` and not the blending space; part 4 takes either; a device-independent
+    /// alternate wants none.
+    #[test]
+    fn a_separation_alternate_is_held_to_the_device_colour_rules_of_each_part() {
+        let transform = "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 0 0] /N 1 >>";
+        let blending = "/Group << /S /Transparency /CS [/CalRGB << /WhitePoint [1 1 1] >>] >>";
+        let default = "/DefaultRGB [/CalRGB << /WhitePoint [1 1 1] >>]";
+        let page = |alternate: &str, spaces: &str, group: &str| {
+            coloured_page(
+                "/S0 cs 1 scn 0 0 1 1 re f",
+                &format!(
+                    "/Resources << /ColorSpace << /S0 [/Separation /Spot {alternate} 5 0 R] \
+                     {spaces} >> >> {group}"
+                ),
+                "",
+                transform,
+            )
+        };
+        let blended = page("/DeviceRGB", "", blending);
+        assert_eq!(
+            found(&blended, super::separation_alternate_spaces_under_part_two),
+            1
+        );
+        assert_eq!(
+            found(&blended, super::separation_alternate_spaces_under_part_four),
+            0
+        );
+        let defaulted = page("/DeviceRGB", default, "");
+        assert_eq!(
+            found(
+                &defaulted,
+                super::separation_alternate_spaces_under_part_two
+            ),
+            0
+        );
+        let independent = page("[/CalRGB << /WhitePoint [1 1 1] >>]", "", "");
+        assert_eq!(
+            found(
+                &independent,
+                super::separation_alternate_spaces_under_part_two
+            ),
+            0
+        );
+        assert_eq!(
+            found(
+                &independent,
+                super::separation_alternate_spaces_under_part_four
+            ),
+            0
+        );
+        let bare = page("/DeviceRGB", "", "");
+        assert_eq!(
+            found(&bare, super::separation_alternate_spaces_under_part_four),
+            1
+        );
+        assert_eq!(
+            found(&bare, super::underlying_spaces_under_part_four),
+            0,
+            "an alternate is not an underlying space"
+        );
+    }
+
+    /// ISO 19005-2 and ISO 19005-4 section 6.2.4.5: the space under an Indexed space obeys the
+    /// colour space rules, with the same licences as a direct use of it in each part.
+    #[test]
+    fn an_indexed_base_is_held_to_the_device_colour_rules_of_each_part() {
+        let page = |extra: &str| {
+            coloured_page(
+                "/I0 cs 1 sc 0 0 1 1 re f",
+                &format!(
+                    "/Resources << /ColorSpace << /I0 [/Indexed /DeviceRGB 1 <000000FF0000>] >> \
+                     >> {extra}"
+                ),
+                "",
+                "<< >>",
+            )
+        };
+        let bare = page("");
+        assert_eq!(found(&bare, super::underlying_spaces_under_part_two), 1);
+        assert_eq!(found(&bare, super::underlying_spaces_under_part_four), 1);
+        assert_eq!(
+            found(&bare, super::separation_alternate_spaces_under_part_two),
+            0,
+            "an underlying space is not an alternate"
+        );
+        let blended = page("/Group << /S /Transparency /CS [/CalRGB << /WhitePoint [1 1 1] >>] >>");
+        assert_eq!(found(&blended, super::underlying_spaces_under_part_two), 1);
+        assert_eq!(found(&blended, super::underlying_spaces_under_part_four), 0);
+        let intended = coloured_page(
+            "/I0 cs 1 sc 0 0 1 1 re f",
+            "/Resources << /ColorSpace << /I0 [/Indexed /DeviceGray 1 <00FF>] >> >>",
+            "/OutputIntents [<< /Type /OutputIntent /S /GTS_PDFA1 >>]",
+            "<< >>",
+        );
+        assert_eq!(
+            found(&intended, super::underlying_spaces_under_part_two),
+            0,
+            "a grey colour wants only that an output intent is in effect"
+        );
+    }
+
+    /// ISO 19005-4 section 6.2.3, fifth paragraph: where the document states no PDF/A output
+    /// intent, a page painting in an unlicensed device colour states one of its own.
+    #[test]
+    fn a_device_dependent_page_without_any_output_intent_fails() {
+        let intent = "/OutputIntents [<< /Type /OutputIntent /S /GTS_PDFA1 >>]";
+        let rule = super::a_device_dependent_page_carries_an_output_intent;
+        let bare = coloured_page("1 0 0 rg 0 0 1 1 re f", "", "", "<< >>");
+        assert_eq!(found(&bare, rule), 1);
+        let own = coloured_page("1 0 0 rg 0 0 1 1 re f", intent, "", "<< >>");
+        assert_eq!(found(&own, rule), 0, "the page states its own");
+        let documents = coloured_page("1 0 0 rg 0 0 1 1 re f", "", intent, "<< >>");
+        assert_eq!(found(&documents, rule), 0, "the document states one");
+        let independent = coloured_page(
+            "1 0 0 rg 0 0 1 1 re f",
+            "/Resources << /ColorSpace << /DefaultRGB [/CalRGB << /WhitePoint [1 1 1] >>] >> >>",
+            "",
+            "<< >>",
+        );
+        assert_eq!(
+            found(&independent, rule),
+            0,
+            "a defaulted colour is device-independent"
         );
     }
 

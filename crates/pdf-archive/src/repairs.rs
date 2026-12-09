@@ -362,6 +362,10 @@ pub(crate) const WIDTHS_AGREE: &str = "fonts/widths-agree-with-the-program";
 /// admit the reading it forbids. The closing gate of ADR 3477 holds this list to every crate's
 /// `bound_classes!` declarations.
 pub static CUTS: &[&str] = &[
+    "archive/optional-content-order-depth",
+    "archive/optional-content-order-entries",
+    "archive/separation-comparison-depth",
+    "archive/separation-comparison-pairs",
     "colour/function-tree-functions",
     "font/cmap-chain-depth",
     "font/cmap-chain-entries",
@@ -379,6 +383,34 @@ pub static CUTS: &[&str] = &[
     "model/visibility-expression-entries",
     "syntax/refused-decode-bytes",
 ];
+
+// The bounds this crate's own walks keep against a hostile file, each a cut on the document's
+// channel when a walk runs out of it, and so read by [`CUTS`] as "not fully read" like every other
+// crate's (ADR 4393, `doc/questions/A1746`). The figures are argued beside each walk (ADR 5613).
+pdf_syntax::bound_classes! {
+    /// Pairs of indirect objects entered comparing two `Separation` parameters (ISO 19005-2
+    /// section 6.2.4.4; review 2500, W09).
+    SEPARATION_COMPARISON_PAIRS = "archive/separation-comparison-pairs",
+        "pairs of indirect objects entered, per comparison of two Separation parameters",
+        "the pairs past the allowance are not compared, and the two parameters are taken as the \
+         same";
+    /// How deep one comparison of two `Separation` parameters nests.
+    SEPARATION_COMPARISON_DEPTH = "archive/separation-comparison-depth",
+        "levels of arrays, dictionaries and streams nested, per comparison of two Separation \
+         parameters",
+        "the values nested deeper than the bound are not compared, and are taken as the same";
+    /// Nested arrays entered collecting the groups one `/Order` references (ISO 19005-2 section
+    /// 6.9; review 2500, W09).
+    OPTIONAL_CONTENT_ORDER_ENTRIES = "archive/optional-content-order-entries",
+        "nested arrays entered, per reading of one configuration's /Order",
+        "the /Order arrays past the allowance are not read, and the groups only they reference \
+         are not reported missing";
+    /// How deep one `/Order` nests, as this crate reads it.
+    OPTIONAL_CONTENT_ORDER_DEPTH = "archive/optional-content-order-depth",
+        "levels of nested arrays, per reading of one configuration's /Order",
+        "the /Order arrays nested deeper than the bound are not read, and the groups only they \
+         reference are not reported missing";
+}
 
 /// What a cut means to a verdict: the requirements were judged over a reading that stopped at one
 /// of the reader's own bounds, and the file past it was not read.

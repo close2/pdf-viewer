@@ -4169,6 +4169,92 @@ mod tests {
 
     /// One shown font of `dictionary` whose descriptor files `program` under `key`, its stream
     /// dictionary stating `stated` besides.
+    /// Adobe Type 1 Font Format section 7.1's encryption, under the key `r`.
+    fn type1_encrypt(plain: &[u8], mut r: u16) -> Vec<u8> {
+        plain
+            .iter()
+            .map(|&byte| {
+                let cipher = byte ^ r.to_be_bytes()[0];
+                r = u16::from(cipher)
+                    .wrapping_add(r)
+                    .wrapping_mul(52845)
+                    .wrapping_add(22719);
+                cipher
+            })
+            .collect()
+    }
+
+    /// A bare Type 1 program holding `.notdef` and each of `names`, every glyph `0 500 hsbw
+    /// endchar` (section 6's charstring numbers 139 + v, then `hsbw` 13 and `endchar` 14), in the
+    /// PFA shape: a cleartext header and a binary `eexec` section (sections 7.1 and 7.2).
+    fn type1_program(names: &[&str]) -> Vec<u8> {
+        // 500 is past 107, so it takes section 6.2's two-byte form: 247 + (v - 108) / 256, then
+        // (v - 108) % 256.
+        let body = [139, 248, 136, 13, 14];
+        let mut charstring = vec![0_u8; 4];
+        charstring.extend_from_slice(&body);
+        let charstring = type1_encrypt(&charstring, 4330);
+        let mut private = b"dup /Private 8 dict dup begin\n\
+            /RD{string currentfile exch readstring pop}executeonly def\n\
+            /ND{noaccess def}executeonly def\n\
+            /NP{noaccess put}executeonly def\n\
+            /lenIV 4 def\n/Subrs 0 array\n"
+            .to_vec();
+        let glyphs: Vec<&str> = std::iter::once(".notdef")
+            .chain(names.iter().copied())
+            .collect();
+        private.extend_from_slice(
+            format!("2 index /CharStrings {} dict dup begin\n", glyphs.len()).as_bytes(),
+        );
+        for name in glyphs {
+            private.extend_from_slice(format!("/{name} {} RD ", charstring.len()).as_bytes());
+            private.extend_from_slice(&charstring);
+            private.extend_from_slice(b" ND\n");
+        }
+        private.extend_from_slice(b"end\nend\nmark currentfile closefile\n");
+        let mut plain = b"\xff\xff\xff\xff".to_vec();
+        plain.extend_from_slice(&private);
+        let mut data = b"%!PS-AdobeFont-1.0: Fixture 001\n/FontName /Fixture def\n\
+            /FontMatrix [0.001 0 0 0.001 0 0] readonly def\n/Encoding StandardEncoding def\n\
+            currentfile eexec\n"
+            .to_vec();
+        data.extend_from_slice(&type1_encrypt(&plain, 55665));
+        data
+    }
+
+    /// ISO 19005-2 section 6.2.11.4.2, as ISO 32000-2 §9.8.1's Table 122 describes the entry: a
+    /// `/CharSet` present lists every glyph name the embedded Type 1 program holds, `.notdef`
+    /// aside. One that lists both of the program's glyphs passes; one that leaves out `/b`, or
+    /// lists none, fails.
+    #[test]
+    fn a_charset_omitting_a_glyph_the_program_holds_fails() {
+        let program = type1_program(&["a", "b"]);
+        let hex = program.iter().fold(String::new(), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02X}");
+            hex
+        });
+        let data = format!("{hex}>");
+        let font = |charset: &str| {
+            page_with(
+                "BT /F1 12 Tf (ab) Tj ET",
+                &format!(
+                    "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Fixture /FirstChar 97 \
+                     /LastChar 98 /Widths [500 500] /FontDescriptor 6 0 R >>\nendobj\n\
+                     6 0 obj\n<< /Type /FontDescriptor /FontName /Fixture /Flags 32 \
+                     /FontBBox [0 0 1 1] /ItalicAngle 0 /Ascent 1 /Descent 0 /CapHeight 1 \
+                     /StemV 1 /CharSet ({charset}) /FontFile 7 0 R >>\nendobj\n\
+                     7 0 obj\n<< /Filter /ASCIIHexDecode /Length {} >>\nstream\n{data}\n\
+                     endstream\nendobj\n",
+                    data.len()
+                ),
+            )
+        };
+        let rule = super::charset_lists_every_glyph_in_the_program;
+        assert_eq!(findings(&font("/a/b"), rule).len(), 0);
+        assert_eq!(findings(&font("/a"), rule).len(), 1);
+        assert_eq!(findings(&font(" "), rule).len(), 1);
+    }
+
     fn a_font_program(dictionary: &str, key: &str, stated: &str, program: &str) -> Document {
         let font = if dictionary == "CIDFontType0" {
             "5 0 obj\n<< /Type /Font /Subtype /Type0 /BaseFont /F /Encoding /Identity-H \
