@@ -181,23 +181,23 @@ by the courier in the same exchange as the frame for each annotation a picture o
 crosses as a command, the worker's viewer holds a relay per document, each run and each question call is
 a frame the courier answers with the runner `viewer_host::scripting` made, and *ask*'s question and a
 script's `app.alert` and `app.response` are put in the in-process window's dialogues; a relay that has
-asked for no run answers the viewer's polls itself (ADR 5416). **It converts for the archive and writes a
+asked for no run answers the viewer's polls itself (ADR 5416), and so does one whose runner the window
+says holds nothing, with each answer (ADR 5447); a script's beep and console requests are sounded and said
+by the in-process window's functions (ADR 5445). **A restriction's *ask* is the in-process window's
+question** (ADR 5446): `Event::Asking` is put in `question_window` in `viewer_host::asked`'s words, and the
+answer crosses as `Command::Answer`, a `no` said by name. **It converts for the archive and writes a
 copy encrypted afresh** (ADRs 5413, 5414): Shift+A, the in-process chooser and Shift+Escape's stop, the
 worker's grant converted in `quorra-transform-worker` over this side's copy of the file, and the
 worker's refused update offered in the in-process chooser and its copy written beside the document; a
 worker's update is written only where it extends the file (ADR 5415).
 **It is off by default** because the rest of what
-the window does is not on it yet; each stays in process, by name, in this order (ADR 5006 has the
+the window does is not on it yet; what is left stays named, in this order (ADR 5006 has the
 messages each already has on the wire):
 
-1. A script's console (`Event::Console`) and its beep (`Event::Beep`), which this window names. A
-   form's scripts (ADR 2545) stay named until `Form`'s callbacks have a wire.
-2. The relay's cost after a document's first run (ADR 5416, `examples/relay_cost.rs`): every command
-   then polls the window again, six calls a turn, until the window says with each answer that its
-   runner holds nothing; and the courier's batches go one command at a time while a level that runs
-   is held, until the worker holds a command that arrives while a call waits.
-3. A restriction's *ask* (`Event::Asking`), which this window names: at that level an archive, a
-   print or any other operation a document restricts is not offered the question.
+1. The courier's batches go one command at a time while a level that runs is held (ADRs 5397, 5416,
+   5447), because a call's answer written behind commands already sent would be read by the relay as
+   the next command; pipelining needs the worker to hold a command that arrives while a call waits.
+   A form's scripts (ADR 2545) stay named until `Form`'s callbacks have a wire.
 
 Then `--confined` becomes the default, `viewer-qt` follows on the same `viewer-host` work, and only
 when all three are confined does `doc/todo/10` §6 let the counting bounds relax.

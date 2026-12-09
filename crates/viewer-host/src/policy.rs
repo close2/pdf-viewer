@@ -2349,6 +2349,12 @@ impl viewer_core::ScriptAsks for Desk {
     fn withdrawn(&self) -> bool {
         self.worker.question_withdrawn()
     }
+
+    /// The worker's own state: the desk and the runner are one worker, so a desk that holds
+    /// nothing is a runner that holds nothing (ADR 5447).
+    fn holds_nothing(&self) -> bool {
+        self.worker.holds_nothing()
+    }
 }
 
 /// A worker's question as a window is handed it.

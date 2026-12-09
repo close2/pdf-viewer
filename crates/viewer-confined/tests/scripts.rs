@@ -280,10 +280,10 @@ fn at_off_the_worker_calls_nothing() {
 /// **At `on` a document whose scripts have not run is polled without a call** (ADR 5416): the
 /// window holds no runner for a relay that has asked for no run, so each of the viewer's polls
 /// after a command is answered in the worker, and a key typed into a field and a scroll cross with
-/// no call. Once the calculation has run, the polls are the window's to answer again, and the run's
-/// result is the in-process one.
+/// no call. **Nor, once its run has finished, is it polled again** (ADR 5447): the run's answer says
+/// the window's runner holds nothing, so the scroll after it crosses with no call either.
 #[test]
-fn at_on_a_document_whose_scripts_have_not_run_is_polled_without_a_call() {
+fn at_on_a_document_whose_scripts_hold_nothing_is_polled_without_a_call() {
     let mut through = confined(&form(DOUBLED), Scripts::On);
     let [typed, _] = filling("21");
     through.handle(&typed).expect("the key crosses");
@@ -300,11 +300,120 @@ fn at_on_a_document_whose_scripts_have_not_run_is_polled_without_a_call() {
         "the calculation ran: {said:?}"
     );
     let ran = through.script_calls();
+    assert!(ran > 0, "the run was the window's runner's");
+    through
+        .handle(&Command::Scroll { dx: 0.0, dy: 1.0 })
+        .expect("the scroll crosses");
+    assert_eq!(
+        through.script_calls(),
+        ran,
+        "after a run that finished, no poll is asked of the window"
+    );
+}
+
+/// A calculation that asks the person, then assigns once answered; once `Total` holds what it
+/// assigns, the recalculation that assignment causes asks nothing.
+const ASKING: &str = "if \\(event.value != '7'\\) app.alert\\('sure?'\\); event.value = '7';";
+
+/// **A script waiting on a person keeps its polls asked until it has finished** (ADR 5447): while
+/// the window's runner holds the question, every command's polls are the window's to answer — the
+/// answer has to reach the script, and its result has to come back — and once the answered run has
+/// resumed and been taken, the runner holds nothing and the polls stop.
+#[test]
+fn a_script_waiting_on_a_person_is_polled_until_it_has_finished() {
+    if !script_worker_is_built() {
+        return;
+    }
+    let mut through = confined(&form(ASKING), Scripts::On);
+    let mut asked = false;
+    for command in filling("21") {
+        for event in through.handle(&command).expect("the entry crosses") {
+            asked |= matches!(event, Event::ScriptAsking { .. });
+        }
+    }
+    assert!(asked, "the script's question crossed");
+    let holding = through.script_calls();
     through
         .handle(&Command::Scroll { dx: 0.0, dy: 1.0 })
         .expect("the scroll crosses");
     assert!(
-        through.script_calls() > ran,
-        "after a run, the polls are asked of the window"
+        through.script_calls() > holding,
+        "a question held keeps the polls asked"
+    );
+    through
+        .handle(&Command::AnswerScript {
+            document: DOCUMENT,
+            answer: viewer_core::ScriptAnswer::Pressed(viewer_core::AlertButton::Ok),
+        })
+        .expect("the answer crosses");
+    let began = Instant::now();
+    while !total(&fields_through(&mut through)).contains("\"7\"") {
+        assert!(
+            began.elapsed() < Duration::from_secs(30),
+            "the answered script resumed"
+        );
+        through
+            .handle(&Command::Tick { millis: 0 })
+            .expect("the tick crosses");
+    }
+    let resumed = through.script_calls();
+    through
+        .handle(&Command::Scroll { dx: 0.0, dy: 1.0 })
+        .expect("the scroll crosses");
+    assert_eq!(
+        through.script_calls(),
+        resumed,
+        "a run that has resumed and been taken leaves nothing to poll"
+    );
+}
+
+/// A calculation that sounds the reference's second sound and asks for the console, then assigns.
+const SOUNDING: &str =
+    "app.beep\\(2\\); console.show\\(\\); console.clear\\(\\); event.value = '7';";
+
+/// The beeps and console requests among `events`, as the comparison reads them.
+fn sounded(events: impl IntoIterator<Item = Event>) -> Vec<String> {
+    events
+        .into_iter()
+        .filter(|event| matches!(event, Event::Beep { .. } | Event::Console { .. }))
+        .map(|event| format!("{event:?}"))
+        .collect()
+}
+
+/// **A script's beep and console requests cross as the in-process viewer raises them** (ADR 5445):
+/// the run is the window's runner's, its outcome carries `app.beep` and `console.show` and
+/// `console.clear` back to the worker's viewer, and the viewer raises `Event::Beep` and
+/// `Event::Console` after the command, the same events in the same order as in process.
+#[test]
+fn a_script_s_beep_and_console_cross_as_the_in_process_viewer_raises_them() {
+    if !script_worker_is_built() {
+        return;
+    }
+    let bytes = form(SOUNDING);
+    let mut through = confined(&bytes, Scripts::On);
+    let mut crossed = Vec::new();
+    for command in filling("21") {
+        crossed.extend(sounded(
+            through.handle(&command).expect("the entry crosses"),
+        ));
+    }
+
+    let mut here = Viewer::new(400, 400, 1.0);
+    let mut ours = Vec::new();
+    for command in opening(&bytes, Scripts::On)
+        .into_iter()
+        .chain(filling("21"))
+    {
+        ours.extend(sounded(here.handle(command)));
+    }
+
+    assert_eq!(
+        crossed.len(),
+        3,
+        "a beep and two console requests through the worker: {crossed:?}"
+    );
+    assert_eq!(
+        crossed, ours,
+        "the events through the worker are the events here"
     );
 }

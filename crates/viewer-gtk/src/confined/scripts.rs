@@ -14,6 +14,12 @@
 //! [`crate::host::question_window`] in the in-process window's words, and a script's own
 //! `app.alert` or `app.response` by [`crate::host::script_window`]; each answer is a command, as in
 //! process, and a question its runner withdrew comes down.
+//!
+//! **And so are its beep and its console** (ADR 5445). A run's `app.beep` and `console.show`,
+//! `hide` and `clear` come back in the outcome the window's runner answered with, so the worker's
+//! viewer raises `Event::Beep` and `Event::Console` after the command as it does in process, and
+//! this window sounds the display's one system sound and says each line by the in-process
+//! window's functions. A line a script logs is the run's report, printed as every report is.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -31,7 +37,8 @@ pub(super) type ScriptDialogue = Option<(gtk4::Window, Rc<Cell<bool>>)>;
 
 impl ConfinedWindow {
     /// What the worker's viewer asked about a document's scripts: *ask*'s question, a script's own,
-    /// or the withdrawal of one. Any other event is the media's or unserved, and goes there.
+    /// the withdrawal of one, a beep or a console request. Any other event is the media's or
+    /// unserved, and goes there.
     pub(super) fn scripts_asked(&mut self, event: Event) {
         match event {
             Event::AskingToRunScripts {
@@ -43,6 +50,16 @@ impl ConfinedWindow {
                 self.ask_for_a_script(document, &question);
             }
             Event::ScriptQuestionWithdrawn { .. } => self.withdraw_script_question(),
+            // `app.beep` and `console.show`, `hide` and `clear`, which the worker's viewer raised
+            // after the run the window's runner answered: sounded and said as in process (ADR 5445).
+            Event::Beep { sound, .. } => {
+                let said = crate::host::beep(&self.name, sound);
+                self.say(&said);
+            }
+            Event::Console { request, .. } => {
+                let said = viewer_host::script_timers::console(&self.name, request);
+                self.say(&said);
+            }
             other => self.media_or_unserved(other),
         }
     }

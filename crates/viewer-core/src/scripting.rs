@@ -72,6 +72,18 @@ pub trait ScriptAsks: std::fmt::Debug + Send + Sync {
     fn withdrawn(&self) -> bool {
         false
     }
+
+    /// Whether the runner this desk belongs to holds nothing a poll would be answered with — no
+    /// script waiting on a person, no question, no finished run untaken, no withdrawal unsaid — so
+    /// that every poll's answer is known until the runner's next run, the only call that may make
+    /// it false again.
+    ///
+    /// A confined worker's relay asks the window's runner across a socket for each poll; this is
+    /// what lets it stop asking between runs (ADR 5447). The default is `false`, which promises
+    /// nothing and keeps every poll asked.
+    fn holds_nothing(&self) -> bool {
+        false
+    }
 }
 
 /// Whether this viewer runs a document's scripts, as the host's level for them says

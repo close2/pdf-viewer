@@ -8,6 +8,10 @@
 //! outcome** — the bytes the script worker itself is sent and answers with — so a script's event and
 //! its result have one encoding wherever they cross, and nothing reaches the window's runner that
 //! would not have reached the script worker from an in-process window.
+//!
+//! **Every answer ends with whether the runner holds nothing** (ADR 5447): no script waiting on a
+//! person, no question, no finished run untaken, no withdrawal unsaid. Only a run changes that, so
+//! a relay told it answers its document's polls itself until its next run.
 
 use pdf_model::view::{Resumed, ScriptResult};
 use pdf_script::wire::WireError;
@@ -139,8 +143,9 @@ pub(crate) fn decode_call(bytes: &[u8]) -> Result<(u64, Call), ProtocolError> {
     Ok((runner, call))
 }
 
-/// An answer, tagged with the call it answers.
-pub(crate) fn encode_answered(answered: &Answered) -> Vec<u8> {
+/// An answer, tagged with the call it answers, and whether the runner that answered it holds
+/// nothing now (ADR 5447).
+pub(crate) fn encode_answered(answered: &Answered, holds_nothing: bool) -> Vec<u8> {
     let mut writer = Writer::new();
     writer.u8(answered.tag());
     match answered {
@@ -171,11 +176,16 @@ pub(crate) fn encode_answered(answered: &Answered) -> Vec<u8> {
             writer.bool(*withdrawn);
         }
     }
+    writer.bool(holds_nothing);
     writer.finish()
 }
 
-/// Reads the window's answer to `call`, refusing one that answers another call.
-pub(crate) fn decode_answered(call: &Call, bytes: &[u8]) -> Result<Answered, ProtocolError> {
+/// Reads the window's answer to `call`, refusing one that answers another call, and whether the
+/// runner that answered holds nothing now (ADR 5447).
+pub(crate) fn decode_answered(
+    call: &Call,
+    bytes: &[u8],
+) -> Result<(Answered, bool), ProtocolError> {
     let mut reader = Reader::new(bytes);
     let tag = reader.u8("a script call's answer")?;
     if tag != call.tag() {
@@ -208,8 +218,9 @@ pub(crate) fn decode_answered(call: &Call, bytes: &[u8]) -> Result<Answered, Pro
         Call::Answer(_) => Answered::Taken,
         Call::Withdrawn => Answered::Withdrawn(reader.bool("whether a question was withdrawn")?),
     };
+    let holds_nothing = reader.bool("whether the window's runner holds nothing")?;
     reader.end("a script call's answer")?;
-    Ok(answered)
+    Ok((answered, holds_nothing))
 }
 
 /// `pdf_script`'s refusal of its own bytes, as this wire's.

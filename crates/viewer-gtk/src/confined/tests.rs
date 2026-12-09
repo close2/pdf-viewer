@@ -45,6 +45,10 @@ mod saving;
 /// 5413, 5414).
 mod archiving;
 
+/// A restriction's *ask* and a script's beep and console, as the in-process window's (ADRs 5445,
+/// 5446).
+mod asking;
+
 /// The panels of one answer each, beside the in-process viewer's (ADR 5189).
 mod panels;
 

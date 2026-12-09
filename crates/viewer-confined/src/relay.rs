@@ -18,6 +18,11 @@
 //! (`examples/relay_cost.rs`). The window makes a runner only at a number's first run and answers
 //! every other call on a number with none as a runner that holds nothing, so until this relay has
 //! asked for a run it already knows each poll's answer, and gives it without asking.
+//!
+//! **Nor does one whose runner holds nothing** (ADR 5447). Each answer from the window ends with
+//! whether its runner holds nothing — no script waiting on a person, no question, no finished run
+//! untaken, no withdrawal unsaid — and only a run changes that; so once a run has finished and been
+//! answered, the relay knows each poll's answer again until its next run.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -75,8 +80,9 @@ impl ScriptRunners for Relays {
 pub(crate) struct Relay {
     /// Which of the window's runners answers this document's calls.
     number: u64,
-    /// Whether this relay has asked the window for a run: before it has, the window holds no
-    /// runner for [`Self::number`], and every other call's answer is a runner that holds nothing.
+    /// Whether the window's runner for [`Self::number`] may hold something a poll is answered with:
+    /// set by a run, and cleared when an answer says the runner holds nothing (ADR 5447). Before
+    /// the first run the window holds no runner for the number at all, which holds nothing.
     ran: AtomicBool,
 }
 
@@ -91,6 +97,14 @@ impl Relay {
         // A script's answer carries no descriptor, and dropping one would kill this process:
         // `OwnedFd::drop` asks `fcntl(F_GETFD)` first, which is off the allow-list (trap 32, ADR
         // 0880). One a window should never have sent is leaked, bounded by `RLIMIT_NOFILE`.
+        #[cfg_attr(
+            not(unix),
+            expect(
+                clippy::forget_non_drop,
+                reason = "off Unix a received descriptor closes nothing when dropped; the forget is \
+                          Unix's, where dropping one asks `fcntl`"
+            )
+        )]
         for arrived in descriptors {
             std::mem::forget(arrived);
         }
@@ -100,7 +114,14 @@ impl Relay {
         if kind != FRAME_SCRIPT_ANSWER {
             return Err(format!("the window answered with a frame of kind {kind}"));
         }
-        decode_answered(call, &bytes).map_err(|error| error.to_string())
+        let (answered, holds_nothing) =
+            decode_answered(call, &bytes).map_err(|error| error.to_string())?;
+        // The window's runner holds nothing, and only this relay's next run can change that: every
+        // poll until then answers what the window would (ADR 5447).
+        if holds_nothing {
+            self.ran.store(false, Ordering::Release);
+        }
+        Ok(answered)
     }
 
     /// Asks the window `call`, a poll or an answer, and gives `take` of what it answered; or, where

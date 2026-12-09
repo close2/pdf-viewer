@@ -11,6 +11,9 @@
 //! the view state's event makes — the event, the fields and the document state, the window's view
 //! — and comes back as the result whose edits the worker's view state applies. CLAUDE.md's
 //! JavaScript exclusion bounds both, and neither wire carries anything else.
+//!
+//! **Each answer says whether the runner holds nothing** (ADR 5447), so that a relay whose
+//! document's scripts have run and finished stops asking this window its polls until its next run.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -81,10 +84,13 @@ impl WindowRunners {
     pub(crate) fn answer(&mut self, payload: &[u8]) -> (u8, Vec<u8>) {
         self.calls = self.calls.saturating_add(1);
         match decode_call(payload) {
-            Ok((number, call)) => (
-                crate::protocol::FRAME_SCRIPT_ANSWER,
-                encode_answered(&self.answered(number, call)),
-            ),
+            Ok((number, call)) => {
+                let answered = self.answered(number, call);
+                (
+                    crate::protocol::FRAME_SCRIPT_ANSWER,
+                    encode_answered(&answered, self.holds_nothing(number)),
+                )
+            }
             Err(unreadable) => (
                 crate::protocol::FRAME_REFUSAL,
                 format!("this window cannot read the script call: {unreadable}").into_bytes(),
@@ -122,6 +128,17 @@ impl WindowRunners {
             }
             Call::Withdrawn => Answered::Withdrawn(asks(self).is_some_and(|asks| asks.withdrawn())),
         }
+    }
+
+    /// Whether the runner for `number` holds nothing a poll would be answered with, as its desk
+    /// says (ADR 5447). A number with no runner holds nothing, since every call on it is answered
+    /// as a runner that holds nothing; a runner with no desk puts no question, so it holds nothing
+    /// while no run waits.
+    fn holds_nothing(&self, number: u64) -> bool {
+        self.held.get(&number).is_none_or(|held| match &held.asks {
+            Some(asks) => asks.holds_nothing(),
+            None => !held.runner.waiting(),
+        })
     }
 
     /// The runner for `number`, made by the level's maker at its first run.

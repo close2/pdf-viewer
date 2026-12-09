@@ -1,4 +1,5 @@
-//! What a document's scripts cost every command through the confined worker (ADRs 5397, 5416).
+//! What a document's scripts cost every command through the confined worker (ADRs 5397, 5416,
+//! 5447).
 //!
 //! ```sh
 //! cargo build --release -p viewer-confined --bins
@@ -13,7 +14,9 @@
 //! none: a two-page form whose one script is a calculation nothing here commits, opened at `off`
 //! and at `on`, and three things a window does — a page turned, a key typed into a field, and a
 //! batch of four scrolls — each timed `rounds` times (default 400) and printed as the median and
-//! the 90th percentile, with the calls the worker made per command beside them.
+//! the 90th percentile, with the calls the worker made per command beside them. The third arm is
+//! `on` again after the calculation has run once, where the relay asks the window every poll (ADR
+//! 5447).
 
 #![expect(
     clippy::print_stdout,
@@ -101,7 +104,11 @@ fn main() {
         .map_or(400, |word| word.parse().expect("rounds is a count"));
     let bytes = two_page_form();
     println!("{rounds} rounds each; median and 90th percentile in ms, and script calls per round");
-    for level in [Scripts::Off, Scripts::On] {
+    for (level, ran) in [
+        (Scripts::Off, false),
+        (Scripts::On, false),
+        (Scripts::On, true),
+    ] {
         let mut confined = Confined::start().expect("a confined viewer starts");
         confined
             .handle_all(&[
@@ -119,6 +126,23 @@ fn main() {
                 },
             ])
             .expect("the opening crosses");
+        if ran {
+            // The calculation run once, committed through the worker, so that the relay has asked
+            // the window for a run and the window holds a runner for it (ADR 5447).
+            confined
+                .handle_all(&[
+                    Command::Edit(Edit::SetField {
+                        field: "A".into(),
+                        value: pdf_model::view::Entered::Text("21".to_owned()),
+                    }),
+                    Command::CommitField {
+                        field: "A".into(),
+                        by: viewer_core::Committing::Enter,
+                    },
+                ])
+                .expect("the commit crosses");
+            assert!(confined.script_calls() > 0, "the calculation ran");
+        }
         let turn = timed(&mut confined, rounds, |confined, round| {
             let target = if round % 2 == 0 {
                 PageTarget::Next
@@ -144,7 +168,12 @@ fn main() {
                 .handle_all(&[scroll(), scroll(), scroll(), scroll()])
                 .expect("the batch crosses");
         });
-        println!("scripts {level:?}:");
+        let after = if ran {
+            ", after the document's first run"
+        } else {
+            ""
+        };
+        println!("scripts {level:?}{after}:");
         for (what, (median, p90, per)) in [
             ("a page turned", turn),
             ("a key typed into a field", key),

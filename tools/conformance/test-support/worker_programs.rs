@@ -59,6 +59,15 @@ pub(super) const VIEW: Worker = Worker {
     variable: "PDF_VIEW_WORKER",
     package: "viewer-confined",
 };
+
+/// `pdf-script-worker`, which runs a document's scripts confined (ADR 1609); only its `engine`
+/// feature builds the program, so the package names the feature its build needs.
+pub(super) const SCRIPT: Worker = Worker {
+    program: "pdf-script-worker",
+    variable: "PDF_SCRIPT_WORKER",
+    package: "pdf-script-worker --features engine",
+};
+
 /// Where `worker` is, or a panic naming it and the command that builds it.
 ///
 /// # Panics

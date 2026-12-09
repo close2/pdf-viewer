@@ -1,0 +1,163 @@
+//! A restriction's *ask* and a script's beep and console through the confined worker, put and said
+//! as the in-process window puts and says them (ADRs 5445, 5446).
+
+use std::cell::RefCell;
+use std::fmt::Write as _;
+use std::rc::Rc;
+
+use gtk4::prelude::*;
+use pdf_model::restriction::Operation;
+use pdf_model::view::Sound;
+use viewer_core::{Command, Committing, DocumentId, Edit, RestrictionLevel, RestrictionPolicy};
+use viewer_host::native_window::Asked;
+
+use super::archiving::{button, put_up};
+use super::filling::settled;
+use super::{
+    ConfinedWindow, a_window_confined, nothing_restricted, said, shown, turn_until, written,
+};
+use crate::worker_programs;
+
+/// A one-page document whose `/Requirements` cost more than ISO 32000-2 §12.11.3's threshold of
+/// 100 — a form `XObject` media clip at 60 and `Markup`'s modification at 55, both unmet — so §12.11.6
+/// holds its processing at the reader's level.
+const OVER_THE_THRESHOLD: &[u8] = b"%PDF-2.0\n\
+     1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Requirements [\
+     << /S /Multimedia /Penalty 60 >> << /S /Markup /Penalty 55 >>] >>\nendobj\n\
+     2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+     3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n\
+     trailer\n<< /Root 1 0 R /Size 4 >>\n";
+
+/// A confined window on the witness, with §12.11.6's processing at *ask*, and the question it puts.
+fn asked(name: &str) -> (Rc<RefCell<ConfinedWindow>>, gtk4::Window) {
+    let mut confining = nothing_restricted();
+    confining.restrictions = RestrictionPolicy::uniform(RestrictionLevel::Off)
+        .with(Operation::Process, RestrictionLevel::Ask);
+    let window = a_window_confined(&written(name, OVER_THE_THRESHOLD), None, confining);
+    let title = Asked::Restricted {
+        document: DocumentId(1),
+        operation: Operation::Process,
+    }
+    .subject()
+    .title();
+    (window, put_up(title))
+}
+
+/// **A restriction's *ask* is the in-process window's question, and its `yes` opens the document**
+/// (ADR 5446): the worker's viewer holds the processing and raises `Event::Asking`, the window puts
+/// `viewer_host::asked`'s question, and the answer crosses as `Command::Answer`, after which the
+/// page the worker had held reaches the screen.
+#[gtk4::test]
+fn a_restriction_s_question_is_put_and_its_yes_shows_the_page() {
+    let (window, question) = asked("asking-yes");
+    assert!(
+        !shown(&window.borrow(), 0),
+        "nothing shown before the answer"
+    );
+    button(&question, viewer_host::restriction::GO_AHEAD).emit_clicked();
+    turn_until(&window, "showed the page the answer released", |window| {
+        shown(window, 0)
+    });
+}
+
+/// **Its `no` is said by name and forgets what was held** (ADR 5446): the in-process window's
+/// sentence, because the viewer says nothing on a `no` (ADR 0814), and no page.
+#[gtk4::test]
+fn a_restriction_s_no_is_said_and_nothing_is_shown() {
+    let (window, question) = asked("asking-no");
+    button(&question, viewer_host::restriction::DO_NOT).emit_clicked();
+    let declined = viewer_host::declined(Operation::Process);
+    turn_until(&window, "said the decline", |window| {
+        said(window, &declined)
+    });
+    settled(&window);
+    assert!(!shown(&window.borrow(), 0), "nothing shown after a no");
+}
+
+/// A one-page form: `A`, a text field, and `Total`, whose §12.6.3 calculation script is
+/// `calculation` and which §12.7.3's `/CO` names.
+fn a_form_calculating(calculation: &str) -> Vec<u8> {
+    let bodies = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] /CO [5 0 R] >> >>"
+            .to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Annots [4 0 R 5 0 R] >>".to_owned(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (A) /V (1) /Rect [10 10 210 40] \
+         /DA (/Helv 10 Tf 0 g) >>"
+            .to_owned(),
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Total) /V (0) /Rect [10 50 210 80] \
+             /DA (/Helv 10 Tf 0 g) /AA << /C << /S /JavaScript /JS ({calculation}) >> >> >>"
+        ),
+    ];
+    let mut out = String::from("%PDF-1.7\n");
+    let mut offsets = Vec::new();
+    for (index, body) in bodies.iter().enumerate() {
+        offsets.push(out.len());
+        let _ = write!(out, "{} 0 obj\n{body}\nendobj\n", index.saturating_add(1));
+    }
+    let xref_at = out.len();
+    let size = bodies.len().saturating_add(1);
+    let _ = write!(out, "xref\n0 {size}\n0000000000 65535 f \n");
+    for offset in &offsets {
+        let _ = writeln!(out, "{offset:010} 00000 n ");
+    }
+    let _ = write!(
+        out,
+        "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n"
+    );
+    out.into_bytes()
+}
+
+/// A confined window at `on` on a form whose calculation is `calculation`, with `A` typed and
+/// committed through it: the window's name for the document, and what it said last once a script
+/// had asked for something.
+fn calculated(name: &str, calculation: &str) -> (String, Option<String>) {
+    worker_programs::require(&worker_programs::SCRIPT);
+    let mut confining = nothing_restricted();
+    confining.reader.scripts = viewer_host::Scripts::On;
+    let path = written(name, &a_form_calculating(calculation));
+    let window = a_window_confined(&path, None, confining);
+    settled(&window);
+    window.borrow_mut().dispatch(Command::Edit(Edit::SetField {
+        field: "A".into(),
+        value: pdf_model::view::Entered::Text("21".to_owned()),
+    }));
+    window.borrow_mut().dispatch(Command::CommitField {
+        field: "A".into(),
+        by: Committing::Enter,
+    });
+    turn_until(&window, "said what the script asked for", |window| {
+        window
+            .said
+            .as_deref()
+            .is_some_and(|said| said.starts_with("a script in"))
+    });
+    let window = window.borrow();
+    (window.name.clone(), window.said.clone())
+}
+
+/// **A script's beep is sounded and said as in process** (ADR 5445): the run is the window's
+/// runner's, the worker's viewer raises `Event::Beep` from its outcome, and the window sounds the
+/// display's bell and says the in-process window's line for the reference's sound.
+#[gtk4::test]
+fn a_script_s_beep_through_the_worker_is_said_as_in_process() {
+    let (name, said) = calculated("beep", "app.beep\\(2\\); event.value = '7';");
+    assert_eq!(said, Some(crate::host::beep(&name, Sound::Question)));
+}
+
+/// **A script's console request is said as in process** (ADR 5445): `console.show` through the
+/// worker's viewer is `Event::Console`, and the window's console is its log, as the in-process
+/// window's is (ADR 1771).
+#[gtk4::test]
+fn a_script_s_console_request_through_the_worker_is_said_as_in_process() {
+    let (name, said) = calculated("console", "console.show\\(\\); event.value = '7';");
+    let request = pdf_model::view::ConsoleRequest {
+        command: pdf_model::view::ConsoleCommand::Show,
+        at: 0,
+    };
+    assert_eq!(
+        said,
+        Some(viewer_host::script_timers::console(&name, request))
+    );
+}

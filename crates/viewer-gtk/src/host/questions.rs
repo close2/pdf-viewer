@@ -60,17 +60,7 @@ impl Host {
     /// reference's five was asked for — or, with no display, the line that says none was played
     /// (ADR 1702).
     pub(super) fn beep(&self, document: DocumentId, sound: pdf_model::view::Sound) {
-        let name = self.state.documents.label_of(document);
-        if let Some(display) = gtk4::gdk::Display::default() {
-            display.beep();
-            self.say(&viewer_host::script_timers::played(&name, sound, "GDK"));
-        } else {
-            self.say(&viewer_host::script_timers::unplayed(
-                &name,
-                sound,
-                "GDK has no display to sound",
-            ));
-        }
+        self.say(&beep(&self.state.documents.label_of(document), sound));
     }
 
     /// [`Event::ScriptQuestionWithdrawn`](viewer_core::Event::ScriptQuestionWithdrawn): the dialogue of that document's question comes down,
@@ -177,6 +167,18 @@ pub(super) fn closes_on_escape(dialog: &gtk4::Window) {
         glib::Propagation::Proceed
     });
     dialog.add_controller(keys);
+}
+
+/// `app.beep` sounded on the display GTK holds, and the line that says which of the reference's
+/// five was asked for — or, with no display, the line that says none was played (ADR 1702). Both
+/// windows sound a script's beep here, the confined one for the worker's viewer (ADR 5445).
+pub(crate) fn beep(document: &str, sound: pdf_model::view::Sound) -> String {
+    if let Some(display) = gtk4::gdk::Display::default() {
+        display.beep();
+        viewer_host::script_timers::played(document, sound, "GDK")
+    } else {
+        viewer_host::script_timers::unplayed(document, sound, "GDK has no display to sound")
+    }
 }
 
 /// A script's question in a dialogue titled with the document that asks, presented: the script's

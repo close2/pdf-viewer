@@ -68,7 +68,12 @@
 //! 5398): the reader's level crosses as a command, the worker's viewer is handed a relay per
 //! document, and each run is a call the courier answers with the runner
 //! `viewer_host::scripting` made while it waits on the command, since the worker can start no
-//! process. *Ask*'s question and a script's own are put in the in-process window's dialogues.
+//! process. *Ask*'s question and a script's own are put in the in-process window's dialogues, and a
+//! script's beep and console requests are said and sounded as the in-process window does (ADR 5445).
+//!
+//! **A restriction's *ask* is the in-process window's question** ([`asking`], ADR 5446): what the
+//! worker's viewer holds at the reader's *ask* level is put in the same dialogue, in the same words,
+//! and the answer is `Command::Answer`, said where it declines.
 //!
 //! **ISO 19005's conversion and §7.6's copy encrypted afresh are the in-process window's**
 //! ([`archiving`], ADRs 5413, 5414): the worker's viewer grants the one and writes the other, the
@@ -112,6 +117,7 @@ use viewer_host::drawing::{DrawRequest, Drawing, Finished, PageLane, SETTLE};
 use viewer_host::trace::{Topic, Trace};
 
 mod archiving;
+mod asking;
 mod courier;
 mod files;
 mod filling;
@@ -1425,17 +1431,17 @@ impl ConfinedWindow {
             // the in-process window's dialogues (ADRs 5382, 5398).
             asked @ (Event::AskingToRunScripts { .. }
             | Event::ScriptAsking { .. }
-            | Event::ScriptQuestionWithdrawn { .. }) => self.scripts_asked(asked),
+            | Event::ScriptQuestionWithdrawn { .. }
+            | Event::Beep { .. }
+            | Event::Console { .. }) => self.scripts_asked(asked),
+            // `CLAUDE.md`'s *ask*, put in the in-process window's question (ADR 5446).
+            Event::Asking {
+                document,
+                operation,
+                notes,
+            } => self.ask_whether_to_proceed(document, operation, &notes),
             // The report is in this window's charter, printed as every window prints it.
-            Event::Reported { page, notes, .. } => {
-                for note in notes {
-                    let line = match page {
-                        Some(page) => format!("page {}: {note}", page.saturating_add(1)),
-                        None => format!("document: {note}"),
-                    };
-                    eprintln!("{}", of_the_worker(line));
-                }
-            }
+            Event::Reported { page, notes, .. } => print_the_report(page, notes),
             Event::Copied {
                 logical,
                 page_order,
@@ -1920,6 +1926,17 @@ fn shown_name(path: &Path) -> String {
     )
 }
 
+/// `Event::Reported`'s notes, one line each, named by the page they are about or the document.
+fn print_the_report(page: Option<usize>, notes: Vec<String>) {
+    for note in notes {
+        let line = match page {
+            Some(page) => format!("page {}: {note}", page.saturating_add(1)),
+            None => format!("document: {note}"),
+        };
+        eprintln!("{}", of_the_worker(line));
+    }
+}
+
 /// A sentence that can carry the worker's words, escaped and bounded before it reaches the terminal
 /// or the title (review 2385's W02, ADR 4040), as `quorra-confined` says them.
 fn of_the_worker(said: String) -> String {
@@ -1941,9 +1958,6 @@ fn unserved(event: &Event) -> &'static str {
         Event::Submit { .. } => "a form sent to a server (§12.7.6.2)",
         Event::SignaturePoliciesPublished { .. } => "a signature policy fetched",
         Event::Transition { .. } => "a presentation's transition (§12.4.4.2)",
-        Event::Asking { .. } => "a question about a restriction",
-        Event::Console { .. } => "a script's console",
-        Event::Beep { .. } => "a script's beep",
         Event::Opened { .. }
         | Event::OpenFailed { .. }
         | Event::PasswordRequired { .. }
@@ -1970,6 +1984,9 @@ fn unserved(event: &Event) -> &'static str {
         | Event::AskingToRunScripts { .. }
         | Event::ScriptAsking { .. }
         | Event::ScriptQuestionWithdrawn { .. }
+        | Event::Beep { .. }
+        | Event::Console { .. }
+        | Event::Asking { .. }
         | Event::NeedsFile { .. } => "nothing — served",
     }
 }

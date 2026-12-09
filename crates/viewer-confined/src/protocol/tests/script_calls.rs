@@ -114,10 +114,12 @@ fn every_script_call_and_its_answer_round_trip() {
         (Call::Withdrawn, Answered::Withdrawn(false)),
     ];
     for (call, answered) in answers {
-        assert_eq!(
-            decode_answered(&call, &encode_answered(&answered)).unwrap(),
-            answered
-        );
+        for holds_nothing in [false, true] {
+            assert_eq!(
+                decode_answered(&call, &encode_answered(&answered, holds_nothing)).unwrap(),
+                (answered.clone(), holds_nothing)
+            );
+        }
     }
 }
 
@@ -125,7 +127,10 @@ fn every_script_call_and_its_answer_round_trip() {
 #[test]
 fn an_answer_to_another_call_is_refused() {
     assert!(matches!(
-        decode_answered(&Call::Waiting, &encode_answered(&Answered::Withdrawn(true))),
+        decode_answered(
+            &Call::Waiting,
+            &encode_answered(&Answered::Withdrawn(true), true)
+        ),
         Err(ProtocolError::Unrecognised { .. })
     ));
 }

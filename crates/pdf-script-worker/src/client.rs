@@ -738,6 +738,23 @@ impl ScriptWorker {
         std::mem::take(&mut state.withdrawn)
     }
 
+    /// Whether this runner holds nothing a host's poll would be answered with: no script held on
+    /// a person's answer, so no question to take and none whose wait can run out; no trigger
+    /// queued behind one; no finished run untaken; and no withdrawal unsaid.
+    ///
+    /// **Only a run changes it from true.** A question, a withdrawal and a resumed run all follow
+    /// from a script held on a person, and a script is held only by a run; so a host told `true`
+    /// knows every poll's answer until it hands this runner its next run, which is what lets the
+    /// confined worker's relay stop asking the window (ADR 5447).
+    #[must_use]
+    pub fn holds_nothing(&self) -> bool {
+        let state = self.state();
+        state.waiting.is_none()
+            && state.queued.is_empty()
+            && state.resumed.is_empty()
+            && !state.withdrawn
+    }
+
     /// When the question a host has taken is withdrawn if nobody answers it: the moment a host
     /// with nothing else to do wakes to ask [`Self::question_withdrawn`], so that the card is
     /// dropped as the wait runs out rather than at the person's next action, the runner keeping no

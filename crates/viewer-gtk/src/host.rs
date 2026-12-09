@@ -127,7 +127,7 @@ pub(crate) fn require_the_view_worker() {
 /// The scale a page is drawn at and the extent it is shown at, which the confined window reads as
 /// this one does (ADR 2250).
 pub(crate) use find::find_bar;
-pub(crate) use questions::{password_window, question_window, script_window};
+pub(crate) use questions::{beep, password_window, question_window, script_window};
 use window::build_window;
 pub(crate) use window::{chrome_layer, logical, panel_notebook, surface_scale};
 

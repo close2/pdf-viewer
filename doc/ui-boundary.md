@@ -152,10 +152,11 @@ What follows is why each later addition passed the test.
 - `Command::Scripts` crosses as its arm, never as the runner maker it holds: the worker's viewer is
   handed a relay per document, and each run and each question call is a frame kind of the confined
   wire's own, `FRAME_SCRIPT`, which the host answers with `FRAME_SCRIPT_ANSWER` from the runner the
-  reader's level made, inside the command's exchange (ADRs 5382, 5397).
+  reader's level made, inside the command's exchange (ADRs 5382, 5397). Each answer ends with whether
+  that runner holds nothing, so the relay answers its polls itself until its next run (ADR 5447).
 
 Each of these crosses the confined window's wire, whose greeting moves whenever the wire's shape
-does: it is `PDFVCF23`, the `MAGIC` in `crates/viewer-confined/src/protocol.rs`, and
+does: it is `PDFVCF24`, the `MAGIC` in `crates/viewer-confined/src/protocol.rs`, and
 `tools/conformance/tests/greetings.rs` holds this sentence to it.
 
 #### Capabilities that added nothing

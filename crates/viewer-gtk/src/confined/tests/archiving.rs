@@ -30,7 +30,7 @@ fn the_application_note(name: &str) -> PathBuf {
 }
 
 /// The toplevel titled `title`, once it is up.
-fn put_up(title: &str) -> gtk4::Window {
+pub(super) fn put_up(title: &str) -> gtk4::Window {
     let began = Instant::now();
     let context = glib::MainContext::default();
     loop {
@@ -50,7 +50,7 @@ fn put_up(title: &str) -> gtk4::Window {
 }
 
 /// The button labelled `label` in `dialogue`.
-fn button(dialogue: &gtk4::Window, label: &str) -> gtk4::Button {
+pub(super) fn button(dialogue: &gtk4::Window, label: &str) -> gtk4::Button {
     descendant::<gtk4::Button>(dialogue.upcast_ref(), &|button| {
         button.label().as_deref() == Some(label)
     })
