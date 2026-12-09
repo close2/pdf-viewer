@@ -91,9 +91,16 @@ impl Relay {
     /// saying why it could not be asked.
     fn ask(&self, call: &Call) -> Result<Answered, String> {
         let payload = encode_call(self.number, call);
-        let (kind, bytes, descriptors) =
-            confined_transport::link::exchange_with_the_host(FRAME_SCRIPT, &payload, MOST_ANSWER)
-                .map_err(|error| error.to_string())?;
+        // The window may have written its next commands before it read this call — a batch
+        // crosses at once (ADR 5486) — so the answer is the first frame that is one, and the
+        // commands before it are held for the worker's reader.
+        let (kind, bytes, descriptors) = confined_transport::link::exchange_with_the_host_holding(
+            FRAME_SCRIPT,
+            &payload,
+            MOST_ANSWER,
+            &[FRAME_SCRIPT_ANSWER, FRAME_REFUSAL],
+        )
+        .map_err(|error| error.to_string())?;
         // A script's answer carries no descriptor, and dropping one would kill this process:
         // `OwnedFd::drop` asks `fcntl(F_GETFD)` first, which is off the allow-list (trap 32, ADR
         // 0880). One a window should never have sent is leaked, bounded by `RLIMIT_NOFILE`. Off

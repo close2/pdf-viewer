@@ -455,8 +455,25 @@ impl Converter {
 
     /// Everything said since the last look, in order; a conversion that finished or was stopped
     /// leaves the window free for the next.
+    ///
+    /// A conversion that finished after [`Self::stop`] was asked for arrives as stopped, its file
+    /// thrown away: the worker can end and send its result in the moment before the stop reaches
+    /// it, and the stop has already told the person that nothing is written (ADR 5485).
     pub fn collect(&mut self) -> Vec<Arrived> {
-        let arrived: Vec<Arrived> = self.receiver.try_iter().collect();
+        let stopping = self
+            .running
+            .as_ref()
+            .is_some_and(|running| running.stopping);
+        let arrived: Vec<Arrived> = self
+            .receiver
+            .try_iter()
+            .map(|one| match one {
+                Arrived::Finished { converted, .. } if stopping => {
+                    Arrived::Stopped(stopped(converted.asked.target))
+                }
+                other => other,
+            })
+            .collect();
         if arrived
             .iter()
             .any(|one| matches!(one, Arrived::Finished { .. } | Arrived::Stopped(_)))
@@ -576,6 +593,11 @@ struct Confined {
     json: bool,
 }
 
+/// What a window says of a conversion its stop ended.
+fn stopped(target: impl std::fmt::Display) -> String {
+    format!("stopped: the conversion to {target} wrote nothing")
+}
+
 /// The conversion's thread: the worker started, served from [`WindowWorld`], and its end sent.
 fn in_the_worker(confined: Confined) {
     let (mut said, ended) = conversion_in_the_worker(confined);
@@ -644,10 +666,7 @@ fn conversion_in_the_worker(confined: Confined) -> (Said, Arrived) {
     };
     world.said.flush();
     if canceller.is_cancelled() {
-        let stopped = Arrived::Stopped(format!(
-            "stopped: the conversion to {} wrote nothing",
-            job.asked.target
-        ));
+        let stopped = Arrived::Stopped(stopped(job.asked.target));
         return (world.said, stopped);
     }
     if let Err(why) = &ended {

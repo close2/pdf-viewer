@@ -94,6 +94,10 @@ pub struct Link {
     /// Whether `recvmsg` has been refused on this input, after which it is a plain reader.
     #[cfg(unix)]
     not_a_socket: bool,
+    /// Whether this reader takes the frames held ahead first: the worker's own reader does, and
+    /// the port's, which reads the answers those frames were written ahead of, does not (ADR
+    /// 5486).
+    reads_ahead: bool,
 }
 
 impl Link {
@@ -110,6 +114,152 @@ impl Link {
             program,
             #[cfg(unix)]
             not_a_socket: false,
+            reads_ahead: true,
+        }
+    }
+
+    /// This process's standard input as the port reads it: straight from the socket, past the
+    /// frames held ahead, which came before the answer it waits for (ADR 5486).
+    fn answers(program: &'static str) -> Self {
+        Self {
+            reads_ahead: false,
+            ..Self::stdin(program)
+        }
+    }
+}
+
+/// **The frames the host wrote ahead of an answer this process was waiting for** (ADR 5486).
+///
+/// A host may send several frames before it reads the answer to the first — a batch is one wait
+/// instead of one per command (ADR 4301) — and the work of the first may ask the host something of
+/// its own and wait for the answer on the same socket. That answer arrives behind the frames
+/// already sent, so the port reads those frames whole, holds them here in order with whatever
+/// descriptor came beside each, and the worker's own reader takes them before the socket's next
+/// byte: the stream it reads is the stream the host wrote, with the answer lifted out of it.
+mod ahead {
+    use std::collections::VecDeque;
+    use std::sync::{Mutex, PoisonError};
+
+    use super::ReceivedDescriptor;
+
+    /// The most bytes held ahead at once. A host writes ahead only frames whose answers are small
+    /// (`viewer_confined::Confined::handle_all`), so this is a bound on a host with a defect, not
+    /// on any batch a host sends; past it the port's exchange fails, by name.
+    pub(super) const MOST: usize = 64 << 20;
+
+    /// The frames held, oldest first, and their bytes in total.
+    struct Held {
+        frames: VecDeque<Frame>,
+        bytes: usize,
+    }
+
+    /// One frame held whole: its header and payload, how much of them has been read back, and the
+    /// descriptors that arrived beside it, handed over with its first byte.
+    struct Frame {
+        bytes: Vec<u8>,
+        read: usize,
+        descriptors: Vec<ReceivedDescriptor>,
+    }
+
+    static HELD: Mutex<Held> = Mutex::new(Held {
+        frames: VecDeque::new(),
+        bytes: 0,
+    });
+
+    fn held() -> std::sync::MutexGuard<'static, Held> {
+        // A thread that panicked while holding this left whole frames or none: what it guards is
+        // never half-written, so the guard is taken back rather than the process stopped.
+        HELD.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Holds one whole frame behind those held already.
+    ///
+    /// # Errors
+    ///
+    /// [`std::io::ErrorKind::OutOfMemory`] where it would hold more than [`MOST`].
+    pub(super) fn hold(
+        bytes: Vec<u8>,
+        descriptors: Vec<ReceivedDescriptor>,
+    ) -> Result<(), std::io::Error> {
+        let mut held = held();
+        let total = held.bytes.saturating_add(bytes.len());
+        if total > MOST {
+            return Err(too_much(total));
+        }
+        held.bytes = total;
+        held.frames.push_back(Frame {
+            bytes,
+            read: 0,
+            descriptors,
+        });
+        Ok(())
+    }
+
+    /// The error for a host that wrote `bytes` ahead of an answer, more than this process holds.
+    pub(super) fn too_much(bytes: usize) -> std::io::Error {
+        std::io::Error::new(
+            std::io::ErrorKind::OutOfMemory,
+            format!(
+                "the host wrote {bytes} bytes ahead of the answer this process waits for, more \
+                 than the {MOST} it holds"
+            ),
+        )
+    }
+
+    /// Fills as much of `buffer` as the held frames cover, oldest first, and answers how much.
+    pub(super) fn take(buffer: &mut [u8], descriptors: &mut Vec<ReceivedDescriptor>) -> usize {
+        let mut held = held();
+        let mut filled = 0usize;
+        while let Some(frame) = held.frames.front_mut() {
+            let (Some(room), Some(rest)) =
+                (buffer.get_mut(filled..), frame.bytes.get(frame.read..))
+            else {
+                break;
+            };
+            if room.is_empty() {
+                break;
+            }
+            if frame.read == 0 {
+                descriptors.append(&mut frame.descriptors);
+            }
+            let count = room.len().min(rest.len());
+            if let (Some(to), Some(from)) = (room.get_mut(..count), rest.get(..count)) {
+                to.copy_from_slice(from);
+            }
+            frame.read = frame.read.saturating_add(count);
+            filled = filled.saturating_add(count);
+            if frame.read >= frame.bytes.len() {
+                let length = frame.bytes.len();
+                held.frames.pop_front();
+                held.bytes = held.bytes.saturating_sub(length);
+            }
+        }
+        filled
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// **Held frames come back as the bytes they were, in the order they were held**, split
+        /// across reads however the reader asks for them: a header, then its payload, then the
+        /// next frame's header; and a frame that would take what is held past [`MOST`] is refused
+        /// with nothing held. One test, because the frames held are the process's own.
+        #[test]
+        fn held_frames_read_back_in_order_across_any_split() {
+            let error = hold(vec![0; MOST.saturating_add(1)], Vec::new()).expect_err("past it");
+            assert_eq!(error.kind(), std::io::ErrorKind::OutOfMemory);
+            hold(b"one-frame".to_vec(), Vec::new()).expect("within the bound");
+            hold(b"two".to_vec(), Vec::new()).expect("within the bound");
+            let mut descriptors = Vec::new();
+            let mut header = [0u8; 4];
+            assert_eq!(take(&mut header, &mut descriptors), 4);
+            assert_eq!(&header, b"one-");
+            let mut rest = [0u8; 8];
+            assert_eq!(take(&mut rest, &mut descriptors), 8);
+            assert_eq!(&rest, b"frametwo");
+            assert_eq!(take(&mut rest, &mut descriptors), 0, "nothing is held now");
+            assert!(descriptors.is_empty());
         }
     }
 }
@@ -125,13 +275,20 @@ impl Source for Link {
 
         use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags};
 
+        let mut filled = if self.reads_ahead {
+            ahead::take(buffer, descriptors)
+        } else {
+            0
+        };
         if self.not_a_socket {
-            return self.stdin.lock().read_exact(buffer);
+            return self
+                .stdin
+                .lock()
+                .read_exact(buffer.get_mut(filled..).unwrap_or_default());
         }
         // Room for one descriptor per call, which is what a frame carries: a host sends the
         // document's descriptor beside the header and nothing beside the payload.
         let mut space = [std::mem::MaybeUninit::<u8>::uninit(); rustix::cmsg_space!(ScmRights(1))];
-        let mut filled = 0usize;
         while filled < buffer.len() {
             let Some(rest) = buffer.get_mut(filled..) else {
                 break;
@@ -181,9 +338,18 @@ impl Source for Link {
     fn fill(
         &mut self,
         buffer: &mut [u8],
-        _descriptors: &mut Vec<ReceivedDescriptor>,
+        descriptors: &mut Vec<ReceivedDescriptor>,
     ) -> Result<(), std::io::Error> {
-        self.stdin.lock().read_exact(buffer)
+        // The frames held ahead first, as on Unix (ADR 5486): the port's exchange holds them on
+        // Windows too, since the resource port runs there (ADR 5389).
+        let filled = if self.reads_ahead {
+            ahead::take(buffer, descriptors)
+        } else {
+            0
+        };
+        self.stdin
+            .lock()
+            .read_exact(buffer.get_mut(filled..).unwrap_or_default())
     }
 }
 
@@ -207,8 +373,47 @@ impl Source for Link {
 mod resources {
     use std::sync::{Condvar, Mutex, MutexGuard};
 
-    use super::{Link, Source as _};
+    use super::{Link, ReceivedDescriptor, Source as _, ahead};
     use crate::frame;
+
+    /// Reads the header of the frame that answers this process, and answers its kind and length:
+    /// the first frame of a kind `answers` admits. **Every whole frame before it is held for the
+    /// worker's own reader** (ADR 5486) — the host wrote it ahead, it is the host's next command,
+    /// and read here as an answer it would put the conversation out of step for good.
+    ///
+    /// The answer's descriptors are added to `descriptors`; a held frame keeps its own.
+    fn answer_header(
+        link: &mut Link,
+        answers: impl Fn(u8) -> bool,
+        descriptors: &mut Vec<ReceivedDescriptor>,
+    ) -> std::io::Result<(u8, usize)> {
+        loop {
+            let mut header = [0u8; frame::HEADER_LEN];
+            let mut arrived = Vec::new();
+            link.fill(&mut header, &mut arrived)?;
+            let (kind, length) = frame::parse_header(header).ok_or_else(|| {
+                std::io::Error::other(
+                    "the host sent a frame whose length this build does not define",
+                )
+            })?;
+            if answers(kind) {
+                descriptors.append(&mut arrived);
+                return Ok((kind, length));
+            }
+            let total = frame::HEADER_LEN.saturating_add(length);
+            let mut whole = Vec::new();
+            if total > ahead::MOST || whole.try_reserve_exact(total).is_err() {
+                return Err(ahead::too_much(total));
+            }
+            whole.extend_from_slice(&header);
+            whole.resize(total, 0);
+            link.fill(
+                whole.get_mut(frame::HEADER_LEN..).unwrap_or_default(),
+                &mut arrived,
+            )?;
+            ahead::hold(whole, arrived)?;
+        }
+    }
 
     /// The link a resource request is asked over, once a worker has armed one, and whether the
     /// host is waiting on an answer.
@@ -317,7 +522,7 @@ mod resources {
             && held.link.is_none()
             && let Some(out) = Out::arm()
         {
-            held.link = Some(Link::stdin(program));
+            held.link = Some(Link::answers(program));
             held.out = Some(out);
         }
     }
@@ -348,14 +553,17 @@ mod resources {
             .ok()?;
         out.write_all(request).ok()?;
 
-        let mut header = [0u8; frame::HEADER_LEN];
         let mut descriptors = Vec::new();
-        link.fill(&mut header, &mut descriptors).ok()?;
-        let (kind, length) = frame::parse_header(header)?;
+        let (_, length) = answer_header(
+            link,
+            |kind| kind == frame::RESOURCE_ANSWER,
+            &mut descriptors,
+        )
+        .ok()?;
         // The host is the *privileged* side here, so its length is not a claim in the sense the
         // worker's is — but it is still a number this process would allocate from, and a bound
         // that exists at both ends is the one that survives a host with a defect.
-        if kind != frame::RESOURCE_ANSWER || length > frame::MAX_RESOURCE {
+        if length > frame::MAX_RESOURCE {
             return None;
         }
         // Nothing offered: an empty answer, which is what a host with no broker gives and what
@@ -431,7 +639,34 @@ mod resources {
         kind: u8,
         payload: &[u8],
         most: usize,
-    ) -> std::io::Result<(u8, Vec<u8>, Vec<super::ReceivedDescriptor>)> {
+    ) -> std::io::Result<(u8, Vec<u8>, Vec<ReceivedDescriptor>)> {
+        exchange(kind, payload, most, |_| true)
+    }
+
+    /// [`exchange_with_the_host`] for a worker whose host may write its next frames before it
+    /// reads this request: the answer is the first frame of a kind in `answered_by`, and every
+    /// frame of another kind before it is held for the worker's own reader (ADR 5486).
+    ///
+    /// # Errors
+    ///
+    /// As [`exchange_with_the_host`]; and where the frames written ahead pass what this process
+    /// holds.
+    pub fn exchange_with_the_host_holding(
+        kind: u8,
+        payload: &[u8],
+        most: usize,
+        answered_by: &[u8],
+    ) -> std::io::Result<(u8, Vec<u8>, Vec<ReceivedDescriptor>)> {
+        exchange(kind, payload, most, |answer| answered_by.contains(&answer))
+    }
+
+    /// One frame out and its answer whole, the answer being the first frame `answers` admits.
+    fn exchange(
+        kind: u8,
+        payload: &[u8],
+        most: usize,
+        answers: impl Fn(u8) -> bool,
+    ) -> std::io::Result<(u8, Vec<u8>, Vec<ReceivedDescriptor>)> {
         let mut held =
             held().ok_or_else(|| std::io::Error::other("the link to the host was poisoned"))?;
         let Port {
@@ -447,12 +682,8 @@ mod resources {
         out.write_all(&frame::header(kind, payload.len()))?;
         out.write_all(payload)?;
 
-        let mut header = [0u8; frame::HEADER_LEN];
         let mut descriptors = Vec::new();
-        link.fill(&mut header, &mut descriptors)?;
-        let (answer, length) = frame::parse_header(header).ok_or_else(|| {
-            std::io::Error::other("the host sent a frame whose length this build does not define")
-        })?;
+        let (answer, length) = answer_header(link, answers, &mut descriptors)?;
         let mut bytes = Vec::new();
         if length > most || bytes.try_reserve_exact(length).is_err() {
             link.skip(length)?;
@@ -606,9 +837,23 @@ mod resources {
     ) -> std::io::Result<(u8, Vec<u8>, Vec<super::ReceivedDescriptor>)> {
         Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
     }
+
+    /// Off Unix there is no link to the host to ask on.
+    ///
+    /// # Errors
+    ///
+    /// Always.
+    pub fn exchange_with_the_host_holding(
+        _kind: u8,
+        _payload: &[u8],
+        _most: usize,
+        _answered_by: &[u8],
+    ) -> std::io::Result<(u8, Vec<u8>, Vec<super::ReceivedDescriptor>)> {
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+    }
 }
 
 pub use resources::{
-    ask_the_host, exchange_with_the_host, requests_go_to_the_host, send_to_the_host, tell_the_host,
-    waiting_for_an_exchange, while_the_host_waits,
+    ask_the_host, exchange_with_the_host, exchange_with_the_host_holding, requests_go_to_the_host,
+    send_to_the_host, tell_the_host, waiting_for_an_exchange, while_the_host_waits,
 };

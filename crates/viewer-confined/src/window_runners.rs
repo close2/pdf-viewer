@@ -66,12 +66,6 @@ impl WindowRunners {
         }
     }
 
-    /// Whether a command may make the worker call this window: whether a level that runs scripts
-    /// or asks to was sent.
-    pub(crate) fn may_be_called(&self) -> bool {
-        self.maker.is_some()
-    }
-
     /// How many calls the worker's relays have made of this window.
     pub(crate) fn calls(&self) -> usize {
         self.calls

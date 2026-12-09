@@ -1051,10 +1051,13 @@ impl Confined {
     ///
     /// See [`Self::handle`]. A command that cannot be encoded is refused before any is sent.
     pub fn handle_all(&mut self, commands: &[Command]) -> Result<Vec<Event>, ConfinedError> {
-        // **One at a time where a script may call this window** (ADR 5397): a relay's call is
-        // answered on the socket the commands went down, so an answer written behind commands
-        // already sent would be read by the relay as the next command's bytes.
-        if self.scripts.may_be_called() || commands.iter().any(runs_scripts) {
+        // **At once even where a script may call this window** (ADR 5486): a relay's call is
+        // answered on the socket the commands went down, behind the commands already sent, and
+        // the worker's link holds those for its reader while the relay reads its answer. **One at
+        // a time where the batch sets the level**: this side answers each call with the runners of
+        // the level last told, and a call from a command before the change would be answered by
+        // the level after it.
+        if commands.iter().any(sets_the_level) {
             return self.handle_each(commands);
         }
         let encoded = commands
@@ -1063,6 +1066,7 @@ impl Confined {
             .collect::<Result<Vec<_>, _>>()?;
         for (command, payload) in commands.iter().zip(&encoded) {
             self.held.told(command);
+            self.scripts.told(command);
             self.host.send(
                 protocol::FRAME_COMMAND,
                 payload,
@@ -1246,12 +1250,10 @@ impl Confined {
     }
 }
 
-/// Whether `command` sends a level at which the worker's viewer may call this window's runners.
-fn runs_scripts(command: &Command) -> bool {
-    matches!(
-        command,
-        Command::Scripts(viewer_core::Scripting::Ask(_) | viewer_core::Scripting::Run(_))
-    )
+/// Whether `command` sets the level at which the worker's viewer runs scripts, and so the runners
+/// this side answers its calls with.
+fn sets_the_level(command: &Command) -> bool {
+    matches!(command, Command::Scripts(_))
 }
 
 /// Reads a refusal frame into an error: the worker's sentence escaped and bounded, because a host

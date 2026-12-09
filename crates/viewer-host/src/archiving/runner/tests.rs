@@ -151,6 +151,55 @@ fn a_stop_ends_the_worker_and_writes_nothing() {
     assert_eq!(converter.stop(), None, "nothing is left to stop");
 }
 
+/// **A conversion that finished in the moment before its stop is thrown away** (ADR 5485): the
+/// worker's result is on the channel when the stop is asked for, the stop has said that nothing is
+/// written, and what the window collects next is a stop, not a file.
+#[cfg(unix)]
+#[test]
+fn a_result_that_arrives_before_the_stop_is_taken_is_thrown_away() {
+    let mut converter =
+        Converter::with_worker(a_worker_that_never_answers("finished-then-stopped"));
+    converter
+        .start(
+            DocumentId(1),
+            PathBuf::from("drive.pdf"),
+            document(),
+            asked(),
+            None,
+            None,
+        )
+        .expect("started");
+    spawned(&converter);
+    // What the conversion's thread sends when the worker ends before the stop reaches it.
+    converter
+        .sender
+        .send(Arrived::Finished {
+            path: PathBuf::from("drive.pdf"),
+            converted: Converted {
+                document: DocumentId(1),
+                asked: asked(),
+                written: Some(b"%PDF-2.0\n".to_vec()),
+                lines: Vec::new(),
+                json: None,
+            },
+        })
+        .expect("the converter holds its receiver");
+    let said = converter.stop().expect("one was running");
+    assert!(said.contains("nothing is written"), "{said}");
+    let arrived = converter.collect();
+    assert!(
+        !arrived
+            .iter()
+            .any(|one| matches!(one, Arrived::Finished { .. })),
+        "{arrived:#?}"
+    );
+    assert!(
+        matches!(arrived.last(), Some(Arrived::Stopped(line)) if line.starts_with("stopped:")),
+        "{arrived:#?}"
+    );
+    assert!(!converter.is_running());
+}
+
 /// A second conversion while one runs is refused, and the sentence names the one running and the
 /// key that stops it.
 #[test]
