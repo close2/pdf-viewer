@@ -627,9 +627,12 @@ section_frame() {
 # The same rows held to bands: every `turn` and `step` figure of `doc/performance.md` section 3e
 # against `doc/checks/turn-path.toml`, out of either end, in `release` because the bands are a
 # claim about that profile (ADR 1513). A few minutes on the graphics device, so not in `quick`.
+# The filter keeps the gate's own line for each figure outside its band: the panic lists them too,
+# but `failure_reasons` keeps three message lines under a panic (ADR 4749), so a fourth miss was
+# counted in "N outside" and printed nowhere (ADR 5373).
 section_turn() {
     run "the turn path (doc/performance.md 3e's rows, doc/checks/turn-path.toml)" \
-        '^turn path:|figures banded' \
+        '^turn path:|figures banded|: OUTSIDE$' \
         walk clock -- cargo test --release -p render-raster --test turn_path -- --ignored --nocapture
     turn_provenance
 }

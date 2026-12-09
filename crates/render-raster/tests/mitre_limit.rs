@@ -98,6 +98,12 @@ fn witness(limit: f32, alpha: f32) -> DisplayList {
 /// along the second — so a pattern that has a dash over that length keeps the join and its mitre,
 /// and one with a gap there leaves two dash ends and no join at all.
 fn dashed_witness(limit: f32, alpha: f32, dash_array: &[f32], dash_phase: f32) -> DisplayList {
+    stroked_witness(WIDTH, limit, alpha, (dash_array, dash_phase))
+}
+
+/// [`witness`]'s join stroked at `width`, under the dash pattern `dash`.
+fn stroked_witness(width: f32, limit: f32, alpha: f32, dash: (&[f32], f32)) -> DisplayList {
+    let (dash_array, dash_phase) = dash;
     let mut path = Path::new();
     path.push(PathCommand::MoveTo(Point::new(75.0, VERTEX.y - 75.0)));
     path.push(PathCommand::LineTo(Point::new(100.0, VERTEX.y - 50.0)));
@@ -109,7 +115,7 @@ fn dashed_witness(limit: f32, alpha: f32, dash_array: &[f32], dash_phase: f32) -
         path: Arc::new(path),
         transform: Transform::IDENTITY,
         stroke: Stroke {
-            width: WIDTH,
+            width,
             cap: LineCap::Round,
             join: LineJoin::Miter,
             miter_limit: limit,
@@ -367,5 +373,59 @@ fn no_backend_draws_a_mitre_where_a_gap_removes_the_join() {
             ink < 1.0,
             "{name} draws {ink:.4} device pixels above a vertex §8.4.3.6's gap removed"
         );
+    }
+}
+
+/// How far a backend's ink may sit from the wedge's own area on a stroke under one device pixel.
+///
+/// Measured, at widths 0.3 and 0.6 and scales 1 and 1.5: the processor and raster land within
+/// 0.41% of the closed form, Vello between −19.3% and +17.6%, its own coverage of a sliver
+/// that is a fraction of a pixel wide over its whole length. A quarter is that worst figure with
+/// a little slack, and it still fails by the whole quantity on the join a hairline would draw,
+/// which has none (`doc/todo/11` item 6).
+const SUB_PIXEL_TOLERANCE: f64 = 0.25;
+
+/// The mitre of a stroke under one device pixel is drawn too, on every backend.
+///
+/// §8.4.3.5 states the ratio against the line width and has no width below which a join stops
+/// being one, and §10.7.4's "no shape ever disappears" is about exactly this size of mark. A
+/// stroker that drew such a stroke as a hairline — which has no joins at all — would put nothing
+/// above the vertex, where the clause puts a spike 166.676 half-widths long.
+#[test]
+fn every_backend_draws_the_mitre_of_a_stroke_under_one_device_pixel() {
+    let (phi, ratio, _) = closed_form();
+    for width in [0.3_f32, 0.6] {
+        let reach = f64::from(width) / 2.0 * ratio;
+        let area = reach * reach * (phi / 2.0).tan();
+        for scale in [1.0_f32, 1.5] {
+            assert!(
+                width * scale < 1.0,
+                "the scene's stroke has to be under one device pixel"
+            );
+            let list = stroked_witness(width, LIMIT, 1.0, (&[], 0.0));
+            let target = TargetSpec::for_page(&list, scale, 1 << 30).expect("a valid target");
+            for (name, draw) in &mut backends() {
+                let raster = draw(&list, target);
+                let ink = ink_above(&raster, VERTEX.y, scale);
+                let reached = reaches(&raster, scale) - f64::from(VERTEX.y);
+                println!(
+                    "  width {width} scale {scale} {name:>9}: ink {ink:7.3} of {area:7.3} \
+                     ({:+.2}%), reaches {reached:6.2} of {reach:.2}",
+                    (ink / area - 1.0) * 100.0
+                );
+                assert!(
+                    (ink / area - 1.0).abs() < SUB_PIXEL_TOLERANCE,
+                    "{name} at width {width} scale {scale}: {ink:.3} of the wedge's own {area:.3} \
+                     device pixels"
+                );
+                // The spike is under one level of 255 for its last `1 / (2 × 255 × tan(φ/2))`,
+                // 0.33 units; Vello stops 1.0 short, so 2 units is twice the worst.
+                assert!(
+                    reached > reach - 2.0,
+                    "{name} at width {width} scale {scale}: the mitre reaches {reached:.2} where \
+                     §8.4.3.5 puts its tip at {reach:.2}"
+                );
+            }
+        }
     }
 }

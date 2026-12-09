@@ -845,11 +845,12 @@ const BEVELLED_BY_THE_STROKER: f32 = 90.51;
 ///
 /// # What it declines
 ///
-/// A stroke at or under one device pixel, where the library draws a hairline that has no joins at
-/// all and where §10.7.4's own substitutions ([`draw_sub_pixel_rule`]) own the geometry — a wedge
-/// under the coverage quantum is the case those two ADRs argue, not this one. And a path the
-/// stroker itself refuses, or one whose wedges do not convert, both of which leave the ordinary
-/// draw to report in its own way.
+/// A stroke under one level of the raster, where §10.7.4's own substitutions
+/// ([`draw_sub_pixel_rule`]) own the geometry and a wedge would be under the coverage quantum too;
+/// a stroke between that and one device pixel has its joins like any other (ADR 1102), which
+/// `render-raster/tests/mitre_limit.rs` holds on all three backends. And a path the stroker itself
+/// refuses, or one whose wedges do not convert, both of which leave the ordinary draw to report in
+/// its own way.
 fn draw_long_mitres(
     pixmap: &mut tiny_skia::PixmapMut<'_>,
     geometry: (&Path, &tiny_skia::Path),

@@ -741,7 +741,7 @@ The population is the number nobody had: `pdf-model/examples/long_mitre_census` 
 first pages across every corpus on this disk, both of them the witness, and none of them dashed or
 under a device pixel — the two cases the construction declines.
 
-### What is left of it: one decline with no witness
+### What is left of it: nothing — both declines are answered
 
 - ~~**A dashed stroke.** A dash decides where a stroke still has a join and the walk is over the
   undashed path, so `pdf-render` declines rather than putting a wedge at a vertex the dasher removed.~~
@@ -751,8 +751,14 @@ under a device pixel — the two cases the construction declines.
   dashes with the pattern spent, and `print-job`'s dashed mixed-mitre outline does the same.
   `render-raster/tests/mitre_limit.rs` draws the witness's join under two patterns that keep it
   (the processor read 0.16 of the wedge's 4166.97 pixels before) and one whose gap removes it.
-- **A stroke at or under one device pixel.** There the library draws a hairline, which has no joins
-  at all, and items 1, 3 and the cap above own that geometry.
+- ~~**A stroke at or under one device pixel.** There the library draws a hairline, which has no joins
+  at all, and items 1, 3 and the cap above own that geometry.~~ **Stale, and no shape disappears
+  (ADR 5374)**: since ADR 1102 the processor's boundary is one *level* of the raster, not one pixel,
+  and a stroke above it is the stroker's outline with its joins. Measured at widths 0.3 to 0.9
+  device pixels, ratio 166.676: the processor and raster put the wedge within 0.41% of its closed
+  form and Vello within 20%, each reaching the tip. `mitre_limit.rs`'s
+  `every_backend_draws_the_mitre_of_a_stroke_under_one_device_pixel` holds it. Under one level
+  the stroke is §10.7.4's substitute and its wedge is under the quantum too.
 
 It is not reported, and ADR 0398 §3 argues why: the condition would be a prediction about a
 library's stroker made in the layer above it, and a report with no members costs gated pages (trap
