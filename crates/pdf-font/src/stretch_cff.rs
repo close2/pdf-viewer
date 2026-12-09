@@ -8,11 +8,13 @@
 //! `head`'s box and `hhea`'s three extremes, the last two from the outlines read back. The
 //! advances, and every other table, are copied byte for byte.
 //!
-//! **A bare CFF program is refused.** The reader this tree draws one with, `read-fonts`'
-//! `CffFontRef::draw` at no pixel size, states each coordinate as its whole part, so a point on
-//! the 16.16 grid is drawn at its floor and a short segment can vanish; whole units, the
-//! alternative, make two points a unit apart one point at any scale below one. The OpenType
-//! reader keeps the fraction, and every fitted face the censuses reached is OpenType.
+//! **A bare CFF program** — the shipped Foxit faces, §9.9's `/FontFile3` `/Type1C` — is given the
+//! same charstrings by [`bare_cff_outlines`], which has no tables around them to restate. The
+//! reader this tree draws one with, `read-fonts`' `CffFontRef::draw` at no pixel size, states
+//! each coordinate as its whole part; the writer states every scaled x as a whole unit and every
+//! y as it was, so the bare reader draws what it states, and a line whose ends round to one
+//! point is not stated rather than drawn as nothing (ADR 5469). Its read-back is the same proof
+//! through that reader.
 
 use skrifa::outline::OutlinePen;
 
@@ -79,7 +81,7 @@ pub fn cff_outlines(program: &[u8], scale: f32) -> Result<Vec<u8>, StretchError>
         .ok()
         .and_then(|count| u16::try_from(count).ok())
         .ok_or(StretchError::Unreadable("CFF"))?;
-    proved(program, &outlines, scale, glyphs)?;
+    proved(program, &outlines, scale, glyphs, Reader::OpenType)?;
     let pairs =
         usize::from(be16(hhea, NUMBER_OF_H_METRICS).ok_or(StretchError::Unreadable("hhea"))?);
     let mut new_hmtx = Vec::with_capacity(hmtx.len());
@@ -138,15 +140,77 @@ pub fn cff_outlines(program: &[u8], scale: f32) -> Result<Vec<u8>, StretchError>
     ))
 }
 
-/// The rewritten face read back through the OpenType reader, every glyph against the scaled
-/// original (ADR 0988: prove before writing): the same commands, each y the same, each x within
+/// `program`, a bare Compact Font Format program (§9.9's `/FontFile3` `/Type1C`), with every
+/// outline's x multiplied by `scale` about the glyph's origin: [`crate::cff::with_outlines_scaled`]'s
+/// charstrings, read back through the bare reader the viewer draws such a program with.
+///
+/// A bare program carries no `hmtx`, `head` or `hhea` to follow the outlines; its charstring
+/// widths are copied, and [`crate::restate::with_widths`] makes them the dictionary's afterwards.
+///
+/// # Errors
+///
+/// [`StretchError`]: a scale this reader never draws at; a program that does not open, or
+/// states a matrix other than the default one; a charstring that cannot be stated again; or a
+/// read-back that disagrees.
+pub fn bare_cff_outlines(program: &[u8], scale: f32) -> Result<Vec<u8>, StretchError> {
+    if !(0.5..1.0).contains(&scale) {
+        return Err(StretchError::Scale(scale));
+    }
+    let em = crate::cff::units_per_em(program).map_err(|_| StretchError::Unreadable("CFF"))?;
+    if em.to_bits() != DEFAULT_EM.to_bits() {
+        return Err(StretchError::Unreadable(
+            "its FontMatrix is not the default one, so a charstring unit is not the reader's",
+        ));
+    }
+    let scaled =
+        crate::cff::with_outlines_scaled(program, f64::from(scale)).map_err(
+            |error| match error {
+                crate::cff::CffError::AdvanceNotRestatable { glyph, .. } => {
+                    StretchError::NotRestated { glyph }
+                }
+                _ => StretchError::Unreadable("CFF"),
+            },
+        )?;
+    // not a repair: a decline, of a substitute face this program ships and not the file's: a
+    // count that does not read refuses the fitting.
+    let glyphs = crate::cff::glyph_count(program)
+        .ok()
+        .and_then(|count| u16::try_from(count).ok())
+        .ok_or(StretchError::Unreadable("CFF"))?;
+    proved(program, &scaled, scale, glyphs, Reader::Bare)?;
+    Ok(scaled)
+}
+
+/// Which reader a proof reads a program through: the OpenType one, around a `CFF ` table, or the
+/// bare one, for a program that is the table alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reader {
+    /// An sfnt whose outlines are a `CFF ` table.
+    OpenType,
+    /// A bare Compact Font Format program.
+    Bare,
+}
+
+/// The rewritten face read back through `reader`, every glyph against the scaled original (ADR
+/// 0988: prove before writing): the same commands, each y the same, each x within
 /// [`PROVED_WITHIN`] of the original's times the scale — a point stands within 2⁻¹⁷ of a unit,
 /// and an accent's offset as near — and every advance and charstring width the one it was.
-fn proved(original: &[u8], scaled: &[u8], scale: f32, glyphs: u16) -> Result<(), StretchError> {
+fn proved(
+    original: &[u8],
+    scaled: &[u8],
+    scale: f32,
+    glyphs: u16,
+    reader: Reader,
+) -> Result<(), StretchError> {
     let widths = |program: &[u8]| {
-        let tables = sfnt_tables(program)?;
-        let (at, length) = *tables.get(b"CFF ".as_slice())?;
-        let cff = program.get(at..at.checked_add(length)?)?;
+        let cff = match reader {
+            Reader::Bare => program,
+            Reader::OpenType => {
+                let tables = sfnt_tables(program)?;
+                let (at, length) = *tables.get(b"CFF ".as_slice())?;
+                program.get(at..at.checked_add(length)?)?
+            }
+        };
         // not a repair: a proof's operand, of a substitute face and not the file's: widths that
         // do not read compare as unreadable, and the rewrite must read the same.
         crate::cff::charstring_widths(cff, &(0..glyphs).collect::<Vec<_>>()).ok()
@@ -154,8 +218,12 @@ fn proved(original: &[u8], scaled: &[u8], scale: f32, glyphs: u16) -> Result<(),
     if widths(original) != widths(scaled) {
         return Err(StretchError::NotProved { glyph: 0 });
     }
+    let read = |program: &[u8], glyph: u16| match reader {
+        Reader::OpenType => drawn(program, glyph),
+        Reader::Bare => drawn_bare(program, glyph),
+    };
     for glyph in 0..glyphs {
-        let agrees = match (drawn(original, glyph), drawn(scaled, glyph)) {
+        let agrees = match (read(original, glyph), read(scaled, glyph)) {
             (Some(before), Some(after)) => drawn_alike(&before, &after, scale),
             (None, None) => true,
             _ => false,
@@ -210,6 +278,16 @@ fn drawn(program: &[u8], glyph: u16) -> Option<Commands> {
         .draw(skrifa::instance::Size::unscaled(), &mut commands)
         // not a repair: as above, an operand of the proof.
         .ok()?;
+    Some(commands)
+}
+
+/// One glyph as the bare reader draws it — the reader the viewer draws a bare CFF face with
+/// ([`crate::cff::draw`]) — in the face's units, or `None` where it does not draw.
+fn drawn_bare(program: &[u8], glyph: u16) -> Option<Commands> {
+    let mut commands = Commands::default();
+    // not a repair: a proof's operand, of a substitute face and not the file's: a glyph that does
+    // not draw is compared as one that does not, before and after.
+    crate::cff::draw(program, glyph, &mut commands).ok()?;
     Some(commands)
 }
 

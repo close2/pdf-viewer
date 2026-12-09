@@ -66,14 +66,16 @@ pub enum NotFitted {
 }
 
 /// `program`'s outlines scaled horizontally by `stretch`, by the writer for its outline format:
-/// charstrings for a bare Compact Font Format program or an `OpenType` one with a `CFF ` table
-/// (`doc/adr/2789`), points for a `glyf` one (`doc/adr/2769`).
+/// charstrings for a bare Compact Font Format program (`doc/adr/5469`) or an `OpenType` one with
+/// a `CFF ` table (`doc/adr/2789`), points for a `glyf` one (`doc/adr/2769`).
 ///
 /// # Errors
 ///
-/// [`StretchError`] from the writer; [`crate::stretch::cff_outlines`] refuses a bare program.
+/// [`StretchError`] from the writer.
 pub fn outlines(program: &[u8], format: Format, stretch: f32) -> Result<Vec<u8>, StretchError> {
-    if format == Format::BareCff || crate::embed::has_cff_outlines(program) {
+    if format == Format::BareCff {
+        crate::stretch::bare_cff_outlines(program, stretch)
+    } else if crate::embed::has_cff_outlines(program) {
         crate::stretch::cff_outlines(program, stretch)
     } else {
         crate::stretch::sfnt_outlines(program, stretch)

@@ -1,7 +1,9 @@
 //! The fitting written into whole CFF faces (`doc/adr/2789`): the compiled-in bare CFF faces, and
 //! the OpenType CFF faces of this machine's URW collection where it has one.
 
-use super::{StretchError, cff_outlines, drawn, drawn_alike, proved};
+use super::{
+    Reader, StretchError, bare_cff_outlines, cff_outlines, drawn, drawn_alike, drawn_bare, proved,
+};
 
 /// ADR 0358's scale for a face fitted to narrower widths, as the `glyf` tests use it.
 const NARROW: f32 = 0.8201;
@@ -141,15 +143,15 @@ fn shipped_cff(name: &str) -> &'static [u8] {
 }
 
 /// The plant for the read-back: a face whose outlines were not scaled is not proved to be the
-/// scaled one. A scale the window never draws at is refused before anything is written, and so is
-/// a bare CFF program, whose reader here draws a coordinate's whole part only.
+/// scaled one, through either reader. A scale the window never draws at is refused before anything
+/// is written, and the OpenType writer refuses a bare program, which [`bare_cff_outlines`] takes.
 #[test]
 fn the_read_back_refuses_a_cff_outline_that_was_not_scaled() {
     let (_, serif) = SHIPPED[0];
     let face = opentype_around(serif);
     let glyphs = u16::try_from(crate::cff::glyph_count(serif).expect("a count")).expect("u16");
     assert!(matches!(
-        proved(&face, &face, NARROW, glyphs),
+        proved(&face, &face, NARROW, glyphs, Reader::OpenType),
         Err(StretchError::NotProved { .. })
     ));
     for scale in [1.0, 0.49, f32::NAN] {
@@ -162,6 +164,51 @@ fn the_read_back_refuses_a_cff_outline_that_was_not_scaled() {
         cff_outlines(serif, NARROW),
         Err(StretchError::Unreadable(_))
     ));
+    assert!(matches!(
+        proved(serif, serif, NARROW, glyphs, Reader::Bare),
+        Err(StretchError::NotProved { .. })
+    ));
+    for scale in [1.0, 0.49, f32::NAN] {
+        assert!(matches!(
+            bare_cff_outlines(serif, scale),
+            Err(StretchError::Scale(_))
+        ));
+    }
+}
+
+/// ADR 5469: every glyph of every shipped bare CFF face is stated again and read back through the
+/// bare reader the viewer draws such a face with — whose coordinates are their whole parts — as
+/// the OpenType test reads the wrapped face: the same commands, each y the same, each x within
+/// half a unit of the window's `x × scale`, a line the rounding collapses aside.
+#[test]
+fn every_shipped_bare_cff_face_draws_its_outlines_at_the_windows_scale() {
+    for (name, face) in SHIPPED {
+        let scaled = bare_cff_outlines(face, NARROW).unwrap_or_else(|why| panic!("{name}: {why}"));
+        let glyphs = crate::cff::glyph_count(face).expect("a glyph count");
+        for glyph in 0..u16::try_from(glyphs).expect("a u16 count") {
+            let (before, after) = match (drawn_bare(face, glyph), drawn_bare(&scaled, glyph)) {
+                (Some(before), Some(after)) => (before, after),
+                (None, None) => continue,
+                _ => panic!("{name} glyph {glyph}: drawn on one side only"),
+            };
+            assert!(drawn_alike(&before, &after, NARROW), "{name} glyph {glyph}");
+            if before.0.len() == after.0.len() {
+                for (was, now) in before.0.iter().zip(&after.0) {
+                    assert!(
+                        (was.1 * NARROW - now.1).abs() <= 0.5 + 1.0 / 1024.0,
+                        "{name} glyph {glyph}: {} became {}",
+                        was.1,
+                        now.1
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            crate::cff::charstring_widths(face, &(0..10).collect::<Vec<_>>()).ok(),
+            crate::cff::charstring_widths(&scaled, &(0..10).collect::<Vec<_>>()).ok(),
+            "{name}: the widths are copied"
+        );
+    }
 }
 
 /// The faces of this machine's URW collection, OpenType with a `CFF ` table, which the viewer

@@ -214,12 +214,17 @@ pub fn sfnt_outlines(program: &[u8], scale: f32) -> Result<Vec<u8>, StretchError
     Ok(scaled)
 }
 
-/// How far a point of a program [`sfnt_outlines`] wrote may stand from the viewer's, in ems: one
-/// unit of the program's em, which is what its read-back held every glyph to, and the rounding a
-/// quadratic's elevation to a cubic adds beside it.
+/// How far a point of a program [`sfnt_outlines`], [`cff_outlines`] or [`bare_cff_outlines`]
+/// wrote may stand from the viewer's, in ems: one unit of the program's em, which is what its
+/// read-back held every glyph to, and the rounding a quadratic's elevation to a cubic adds beside
+/// it. A bare CFF program's em is its `FontMatrix`'s (ADR 5469).
 #[must_use]
 pub fn within_in_ems(program: &[u8]) -> Option<f32> {
-    let units = crate::sfnt::units_per_em(program).filter(|units| *units > 0.0)?;
+    let units = crate::sfnt::units_per_em(program)
+        // not a repair: a decline, of a program this reader wrote from a face it ships: one whose
+        //   em reads in neither format ends the chain in None, and the caller refuses to write it.
+        .or_else(|| crate::cff::units_per_em(program).ok())
+        .filter(|units| *units > 0.0)?;
     Some(PROVED_WITHIN / units + f32::EPSILON)
 }
 
@@ -688,7 +693,7 @@ fn proved(original: &[u8], scaled: &[u8], scale: f32, glyphs: u16) -> Result<(),
 
 #[path = "stretch_cff.rs"]
 mod cff_program;
-pub use cff_program::cff_outlines;
+pub use cff_program::{bare_cff_outlines, cff_outlines};
 
 #[cfg(test)]
 #[path = "stretch_tests.rs"]

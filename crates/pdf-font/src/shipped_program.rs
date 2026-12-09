@@ -18,8 +18,8 @@
 //! widths (ADR 5149). Where the file's widths are not the face's — the viewer draws the face fitted
 //! to them, or at its own shapes at the file's advances — the program embedded is a copy of the
 //! face with the window's fitting written into its outlines and its advances restated to the
-//! widths the text is laid out at, renamed as this program's own font
-//! ([`crate::fitted::face`], `doc/questions/A2116`, ADR 5341).
+//! widths the text is laid out at, renamed as this program's own font where the face's licence
+//! reserves its name ([`crate::fitted::face`], `doc/questions/A2116`, ADRs 5341, 5469).
 //!
 //! This is `pdf-font`'s because every input is: the face, the code table it is reached by, the
 //! advances and the glyph names are what this crate reads a font dictionary into, and the writers
@@ -102,9 +102,9 @@ pub enum NotEmbedded {
     ShownCodeNotDrawn,
     /// The width a shown code is laid out by is not the face's advance for it, or the viewer
     /// fits the face to the file's widths, and no copy of the face fitted to them can be written:
-    /// a face whose outlines [`crate::fitted::outlines`] does not rewrite (the bare Compact Font
-    /// Format faces), two shown codes reaching one glyph at two widths, or a program the fitting,
-    /// the restatement or the rename refuses (ADR 5341).
+    /// a face of a format [`crate::fitted::outlines`] does not rewrite, two shown codes reaching
+    /// one glyph at two widths, or a program the fitting, the restatement or the rename refuses
+    /// (ADRs 5341, 5469).
     #[error(
         "the shipped face's advance for a shown code is not the width it is laid out by, and no copy fitted to the widths can be written"
     )]
@@ -225,6 +225,9 @@ pub fn for_an_unembedded_font(
         // A fitted copy is measured as written: its box is the narrowed outlines'.
         let measured = match &bytes {
             Cow::Borrowed(_) => Measured::of(&face),
+            Cow::Owned(program) if face.format == Format::BareCff => {
+                Measured::of_cff(program, !symbolic)
+            }
             Cow::Owned(program) => Measured::of_sfnt(program, !symbolic),
         };
         measured
@@ -292,19 +295,20 @@ fn laid_out(
 /// The face fitted to the widths `laid_out` states for each shown glyph, and to the window's
 /// scale, renamed as this program's own ([`crate::fitted::face`]).
 ///
-/// Only a `glyf` face is fitted: [`crate::fitted::outlines`] refuses a bare Compact Font Format
-/// program, and the restatement of such a face's advances alone would leave its outlines wider
-/// than the window drew them wherever the window narrowed them. One program states one advance
-/// per glyph, so two shown codes reaching one glyph at two widths are refused.
+/// The two formats the faces ship in are fitted: a `glyf` face's points, and a bare Compact Font
+/// Format face's charstrings (`doc/adr/5469`), each under the Table 124 row
+/// [`for_an_unembedded_font`] states it by. One program states one advance per glyph, so two
+/// shown codes reaching one glyph at two widths are refused.
 fn fitted_copy(
     face: &ShippedFace,
     stretch: f32,
     laid_out: &[(u16, f32)],
 ) -> Result<crate::fitted::Fitted, NotEmbedded> {
-    let glyf = face.format == Format::Sfnt
-        && crate::embedding::sfnt_tables(face.program)
-            .is_some_and(|tables| tables.carries(b"glyf"));
-    if !glyf {
+    let fittable = face.format == Format::BareCff
+        || (face.format == Format::Sfnt
+            && crate::embedding::sfnt_tables(face.program)
+                .is_some_and(|tables| tables.carries(b"glyf")));
+    if !fittable {
         return Err(NotEmbedded::WidthsNotTheFaces);
     }
     let mut widths: BTreeMap<u16, f32> = BTreeMap::new();
@@ -1072,11 +1076,12 @@ impl OutlinePen for Bounds {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
     use std::collections::BTreeSet;
 
     use pdf_syntax::object::Object;
 
-    use super::{NotEmbedded, for_an_unembedded_font};
+    use super::for_an_unembedded_font;
     use crate::fixture::font_dictionary;
 
     /// Table 124's two rows for the shapes the fourteen ship in: Helvetica's `glyf` face under a
@@ -1171,18 +1176,23 @@ mod tests {
         );
     }
 
-    /// A described font whose widths are not the face's own, drawn from a face whose outlines
-    /// this program does not rewrite — Times, a bare Compact Font Format program — is refused by
-    /// name: the unmodified face would disagree with the widths, and no fitted copy is written
-    /// (ADR 5341).
+    /// A font whose widths are not the face's own, drawn from Times — a bare Compact Font Format
+    /// program — narrower than the face, is given a copy of the face with the window's fitting
+    /// written into its charstrings, under Table 124's `/FontFile3` `/Type1C` (ADR 5469).
     #[test]
-    fn a_font_whose_widths_are_not_a_fittable_faces_is_refused() {
+    fn a_times_at_widths_not_the_faces_is_given_the_face_fitted() {
         let shown = BTreeSet::from(*b"A");
         let (document, dict) =
             font_dictionary("/BaseFont /Times-Roman /FirstChar 65 /LastChar 65 /Widths [500]");
+        let program = for_an_unembedded_font(&document, &dict, "F1", &shown)
+            .expect("a fitted copy of the bare face");
+        assert!(
+            matches!(program.program, Cow::Owned(_)),
+            "a copy, not the face"
+        );
         assert_eq!(
-            for_an_unembedded_font(&document, &dict, "F1", &shown).err(),
-            Some(NotEmbedded::WidthsNotTheFaces)
+            (program.key, program.stream_subtype, program.length1),
+            ("FontFile3", Some("Type1C"), false)
         );
     }
 }
