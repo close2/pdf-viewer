@@ -62,11 +62,12 @@ use crate::surface::Surface;
 /// |---|---|---|
 /// | `GHOSTSCRIPT-695040-0.zip-99.pdf`, the witness, at 0.1 / 0.2 | 1.99 G / 7.96 G | 69 s / 363 s |
 /// | the witness at 1:1 (the spend grows as the area: 25 × 7.96 G) | ~199 G | refused |
-/// | `GHOSTSCRIPT-688696-0.pdf`, the heaviest that is not the witness | 33.00 G | 308 s |
+/// | `GHOSTSCRIPT-695040-0.zip-37.pdf`, the heaviest that is not the witness | 22.15 G | 142 s |
 ///
-/// Every page's line, the population and the commands are ADR 5405's.
+/// The population and the commands are ADR 5405's; every page's line as it spends today is ADR
+/// 5509's.
 ///
-/// `2^36` — 68.7 G — is the heaviest page that is not the witness with a factor of 2.08 over it,
+/// `2^36` — 68.7 G — is the heaviest page that is not the witness with a factor of 3.1 over it,
 /// and the witness sits a factor of 2.9 above it, so nothing here is finely balanced between the
 /// two; a power of two so that a reader can see no measurement was fitted to. Most of the census's
 /// slow pages spend under 0.5 G: what holds them is another cost, not this one.
@@ -322,6 +323,10 @@ impl Least<'_> {
     /// The pixels `command` is certainly charged: inside its reach on the device grid, as the
     /// charge reads it and as a strip culls it, and inside `region` and the part drawn.
     fn mark(&self, command: &Command, region: Option<Pixels>) -> u64 {
+        // A mark refused for its matrix is drawn as nothing and charged nothing (ADR 5509).
+        if crate::encode::refuses_mark(command) {
+            return 0;
+        }
         let page = self.whole.page.transform;
         let (Some(reach), Some(culled)) = (
             crate::encode::marks_reach(command, page).map(|reach| reach.mapped(page)),
@@ -594,6 +599,78 @@ mod tests {
                 "the list foresaw {least} of {spent}: too little to have read the marks"
             );
         }
+    }
+
+    /// `GHOSTSCRIPT-695040-0.zip-19.pdf`'s shape: thousands of marks placed by a matrix with no
+    /// inverse — not finite, as that page's 49 696 are — which ISO 32000-2 §8.3.4 NOTE 3 has
+    /// refused before any geometry is built, beside one mark that is drawn. The refused marks are
+    /// composited over nothing, so neither the list's demand nor the draw's spend counts them, and
+    /// a limit that holds the one square holds the page; the pixels are the square's alone.
+    #[test]
+    fn a_mark_refused_for_its_matrix_is_charged_nothing() {
+        let square_alone = |list: &mut DisplayList| {
+            list.push(Command::Fill {
+                path: Arc::new(square((40.0, 40.0), 8.0)),
+                transform: Transform::IDENTITY,
+                paint: Paint::Solid(Color::BLACK),
+                fill_rule: pdf_render::FillRule::NonZero,
+                clip: None,
+                mask: None,
+                blend: BlendMode::Normal,
+            });
+        };
+        let unplaced = Transform {
+            a: f32::NAN,
+            b: f32::NAN,
+            c: f32::INFINITY,
+            d: f32::NAN,
+            e: f32::INFINITY,
+            f: f32::NAN,
+        };
+        let mut list = DisplayList::new(PAGE);
+        square_alone(&mut list);
+        for _ in 0..1000 {
+            list.push(Command::Stroke {
+                path: Arc::new(line((0.0, 0.0), (100.0, 100.0))),
+                transform: unplaced,
+                stroke: Stroke {
+                    width: 27.0,
+                    ..Stroke::default()
+                },
+                paint: Paint::Solid(Color::BLACK),
+                clip: None,
+                mask: None,
+                blend: BlendMode::Normal,
+            });
+            list.push(Command::Fill {
+                path: Arc::new(square((10.0, 10.0), 80.0)),
+                transform: unplaced,
+                paint: Paint::Solid(Color::BLACK),
+                fill_rule: pdf_render::FillRule::NonZero,
+                clip: None,
+                // A computed blend mode draws onto a layer of its own first: refused, there is
+                // no layer either.
+                mask: None,
+                blend: BlendMode::Difference,
+            });
+        }
+        // The 8 × 8 square's whole pixels foreseen, and 10 × 10 spent: its box and a pixel round it.
+        assert_eq!(
+            CpuRasterizer::new().least_composited(&list, target(&list)),
+            8 * 8
+        );
+        let mut drawing = CpuRasterizer::new().with_composited_limit(10 * 10);
+        let drawn = drawing
+            .rasterize(&list, target(&list))
+            .expect("the refused marks cost nothing");
+        assert_eq!(drawing.composited(), 10 * 10);
+
+        let mut alone = DisplayList::new(PAGE);
+        square_alone(&mut alone);
+        let expected = CpuRasterizer::new()
+            .rasterize(&alone, target(&alone))
+            .expect("drawn");
+        assert!(drawn == expected, "a refused mark changed a pixel");
     }
 
     /// The bound is the draw's: the same page cut into four strips spends what it spends in one,

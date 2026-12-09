@@ -1,6 +1,6 @@
 //! A first page whose list already says it will composite past `render_cpu`'s bound on one draw is
 //! refused before it draws, and the heaviest page that finishes under that bound is not refused
-//! (ADR 5462).
+//! (ADR 5462), and a page whose heaviest marks its draw refuses is not charged for them (ADR 5509).
 //!
 //! # What the expected values come from
 //!
@@ -10,7 +10,8 @@
 //! in under, so a page it refuses is one the spend would refuse after spending it, and a page the
 //! spend lets finish is one it does not refuse. Both pages are the census's: the witness, whose
 //! sheet-wide strokes the spend refused only after near fifty minutes, and
-//! `GHOSTSCRIPT-688696-0.pdf`, the heaviest page that finishes (33.0 G in 308 s at 1:1).
+//! `GHOSTSCRIPT-695040-0.zip-37.pdf`, the heaviest page that finishes (22.15 G in 142 s at 1:1, ADR
+//! 5509's census).
 
 use std::path::Path;
 use std::time::Instant;
@@ -68,7 +69,7 @@ fn the_witness_is_refused_before_it_draws() {
 /// The heaviest page of the census that finishes under the bound is one its demand lets draw.
 #[test]
 fn the_heaviest_page_that_finishes_is_not_refused() {
-    let Some((list, target)) = first_page("GHOSTSCRIPT-688696-0.pdf") else {
+    let Some((list, target)) = first_page("GHOSTSCRIPT-695040-0.zip-37.pdf") else {
         return;
     };
     let rasterizer = CpuRasterizer::new();
@@ -79,4 +80,25 @@ fn the_heaviest_page_that_finishes_is_not_refused() {
         "the demand {least} refuses a page that finishes under {}",
         rasterizer.composited_limit()
     );
+}
+
+/// `GHOSTSCRIPT-695040-0.zip-19.pdf` places 49 696 marks by a matrix that is not finite, which
+/// ISO 32000-2 §8.3.4 NOTE 3 refuses before any geometry; they composite nothing, so they are
+/// charged nothing, and the page is drawn under the bound rather than refused at a sheet a mark
+/// (ADR 5509).
+#[test]
+fn a_page_of_marks_refused_for_their_matrix_is_drawn() {
+    let Some((list, target)) = first_page("GHOSTSCRIPT-695040-0.zip-19.pdf") else {
+        return;
+    };
+    let mut rasterizer = CpuRasterizer::new();
+    let least = rasterizer.least_composited(&list, target);
+    let drawn = rasterizer.rasterize(&list, target);
+    println!(
+        "demand {least}, spent {} of {}",
+        rasterizer.composited(),
+        rasterizer.composited_limit()
+    );
+    assert!(drawn.is_ok(), "refused: {:?}", drawn.err());
+    assert!(least <= rasterizer.composited());
 }

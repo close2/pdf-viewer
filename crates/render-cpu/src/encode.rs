@@ -158,6 +158,12 @@ impl CpuRasterizer {
             return Ok(());
         }
 
+        // A mark §8.3.4 NOTE 3 refuses is drawn as nothing by every route below, so it is neither
+        // charged, nor given a clip, nor a layer to be drawn on (ADR 5509).
+        if refuses_mark(command) {
+            return Ok(());
+        }
+
         // How far this command's marks reach, in the page's own space: what decides whether
         // §10.7.4's intersection with its clip is the mark itself, and so whether the clip
         // is composed into it at all ([`MaskCache::cuts_nothing`]).
@@ -504,6 +510,23 @@ fn composited_over(
     )]
     let pixels = area as u64;
     pixels
+}
+
+/// Whether a fill, a stroke or an image is placed by a matrix with no inverse, which ISO 32000-2
+/// §8.3.4 NOTE 3 makes a mark carried onto a line or a point: refused before any geometry, by
+/// `draw_fill`, `draw_stroke` and the image draw alike, through [`pdf_render::paint_space`] (trap 2).
+///
+/// Asked once more before the mark is charged or a layer made for it, because what is refused
+/// composites nothing: a matrix that is not finite is not invertible, and its marks' reach is
+/// `NaN`, which the composited measure's `max` and `min` pass over and read as the whole band —
+/// `GHOSTSCRIPT-695040-0.zip-19.pdf`'s 49 696 such marks were charged a sheet each (ADR 5509).
+pub(crate) fn refuses_mark(command: &Command) -> bool {
+    match command {
+        Command::Fill { transform, .. }
+        | Command::Stroke { transform, .. }
+        | Command::Image { transform, .. } => pdf_render::paint_space(*transform).is_none(),
+        _ => false,
+    }
 }
 
 /// How far a command's marks reach in the page's own space, or `None` where this cannot say.
