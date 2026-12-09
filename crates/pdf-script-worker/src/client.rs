@@ -500,7 +500,12 @@ impl ScriptWorker {
             vec![stopped]
         })?;
         let started = Instant::now();
-        match Host::start(&program, &IDENTITY, &Canceller::new()) {
+        match Host::start_under(
+            &program,
+            &IDENTITY,
+            pdf_sandbox::lockdown::Profile::Script,
+            &Canceller::new(),
+        ) {
             Ok(host) => {
                 if let Some(shortfall) = host.confinement().shortfall() {
                     report.push(format!("the script worker started: {shortfall}"));

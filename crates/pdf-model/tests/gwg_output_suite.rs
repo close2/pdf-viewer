@@ -31,7 +31,9 @@ use std::path::{Path, PathBuf};
 /// The environment variable, and the `tools/places.sh` name, of the suite's directory.
 const DIRECTORY_VARIABLE: &str = "PDF_VIEWER_GWG";
 
-/// `tools/places.sh`, which answers the default where the environment names none.
+/// `tools/places.sh`, which answers the default where the environment names none; read only on
+/// Unix, where `bash` is had to read it.
+#[cfg(unix)]
 const PLACES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/places.sh");
 
 /// 180 dots per inch: a patch's `X` arms are some fifty pixels wide, and a sample window of five

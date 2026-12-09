@@ -406,6 +406,50 @@ fn growth_past_the_ceiling_ends_the_worker_and_is_named() {
     assert_eq!(next.value.as_deref(), Some("again"), "{next:?}");
 }
 
+/// On Windows the starter lays the layers on (ADR 5309): the worker greets with every one of them
+/// and the script profile's own ceiling as its job object's.
+#[cfg(windows)]
+#[test]
+fn the_worker_reports_every_windows_layer_and_its_profile_s_ceiling() {
+    let worker = ScriptWorker::with_program(WORKER);
+    let _ = worker.run(&format_event("event.value = 'a';"));
+    let confinement = worker.confinement().expect("a worker is running");
+    assert_eq!(
+        confinement.system_calls,
+        pdf_sandbox::lockdown::SystemCalls::Windows(pdf_sandbox::lockdown::WindowsLayers {
+            app_container: true,
+            win32k_refused: true,
+            restricted_token: true,
+        }),
+        "every layer, the container where this build directory grants it (ADR 5197)"
+    );
+    assert_eq!(confinement.address_space_limit, 96 << 20);
+    assert_eq!(confinement.shortfall(), None);
+}
+
+/// Windows' twin of the growth test above: the job object refuses the commit, and the allocator's
+/// sentence is the worker's last words.
+#[cfg(windows)]
+#[test]
+fn growth_past_the_job_s_ceiling_ends_the_worker_and_is_named() {
+    let worker = ScriptWorker::with_program(WORKER).with_deadline(OUT_OF_THE_WAY);
+    let lost = worker.run(&format_event(
+        "var s = 'x'; for (var i = 0; i < 30; i++) { s += s; } event.value = String(s.length);",
+    ));
+    assert_eq!(lost.value, None, "{lost:?}");
+    let deaths = worker.deaths();
+    assert_eq!(deaths.len(), 1, "{deaths:?}");
+    let Cause::Died(detail) = &deaths[0].cause else {
+        unreachable!("the worker died rather than missing its deadline: {deaths:?}")
+    };
+    assert!(
+        detail.contains("memory allocation"),
+        "the allocator's sentence: {detail}"
+    );
+    let next = worker.run(&format_event("event.value = 'again';"));
+    assert_eq!(next.value.as_deref(), Some("again"), "{next:?}");
+}
+
 /// After as many losses as a document is allowed, no worker is started again and every trigger is
 /// told so, with the field as it was.
 #[test]

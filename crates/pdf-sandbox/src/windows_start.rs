@@ -34,7 +34,7 @@ pub const CONTAINER: &str = "quorra-sandbox-worker";
 
 /// A started worker: its process, the job object that holds it, and its identifier.
 #[derive(Debug)]
-pub(crate) struct Child {
+pub struct Child {
     process: OwnedHandle,
     /// Held for its handle: the job is made to end every process in it when the last one closes,
     /// so a worker never outlives the connection that started it.
@@ -44,26 +44,39 @@ pub(crate) struct Child {
 
 impl Child {
     /// The worker's process identifier.
-    pub(crate) fn id(&self) -> u32 {
+    #[must_use]
+    pub fn id(&self) -> u32 {
         self.id
     }
 
     /// Ends the worker and waits for it; a worker already ended is waited for alone.
-    pub(crate) fn kill(&mut self) -> std::io::Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// The system's, where the process could not be ended or waited for.
+    pub fn kill(&mut self) -> std::io::Result<()> {
         windows_sandbox::exit(&self.process, true)
             .map(|_code| ())
             .map_err(std::io::Error::other)
     }
 
     /// Waits for the worker to end, and its exit code as a status.
-    pub(crate) fn wait(&mut self) -> std::io::Result<ExitStatus> {
+    ///
+    /// # Errors
+    ///
+    /// The system's, where the process could not be waited for.
+    pub fn wait(&mut self) -> std::io::Result<ExitStatus> {
         windows_sandbox::exit(&self.process, false)
             .map(ExitStatus::from_raw)
             .map_err(std::io::Error::other)
     }
 
     /// Its exit code as a status where it has ended, `None` where it runs.
-    pub(crate) fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+    ///
+    /// # Errors
+    ///
+    /// The system's, where the process could not be asked.
+    pub fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
         windows_sandbox::exited(&self.process)
             .map(|code| code.map(ExitStatus::from_raw))
             .map_err(std::io::Error::other)
@@ -82,25 +95,55 @@ pub(crate) struct Started {
     pub(crate) output: PipeReader,
 }
 
-/// Starts `program` with `arguments` under every layer it can be given, its job's ceiling
-/// `ceiling` bytes.
+/// A worker created under every layer it can be given, before anything reads its standard error:
+/// the process, its standard input and output, and its standard error for its starter to keep.
+#[derive(Debug)]
+pub struct Layered {
+    /// The process, held in its job object.
+    pub process: Child,
+    /// Its standard input.
+    pub input: PipeWriter,
+    /// Its standard output.
+    pub output: PipeReader,
+    /// Its standard error: a host that reports a worker's last words reads them here.
+    pub errors: PipeReader,
+}
+
+/// The `AppContainer` each profile's worker runs in: the decoder's is [`CONTAINER`], and every
+/// other profile has one of its own, so that no worker shares a container's objects with a worker
+/// of another kind (ADR 5309). Each is made once and found after, as the decoder's is (ADR 5198).
+#[must_use]
+pub fn container_for(profile: Profile) -> &'static str {
+    match profile {
+        Profile::Decoder => CONTAINER,
+        Profile::Interpreter => "quorra-interpreter-worker",
+        Profile::Script => "quorra-script-worker",
+        Profile::Media => "quorra-media-worker",
+    }
+}
+
+/// Creates `program` with `arguments` under every layer `profile` can be given: win32k refused, a
+/// restricted token, `profile`'s container where the program's folder grants one (ADR 5197), and a
+/// job object whose committed-memory ceiling is `ceiling` bytes (ADR 5309).
 ///
 /// # Errors
 ///
 /// [`SandboxError::Spawn`] naming the call that refused, where the process was not created or was
 /// not held — in the second case it was ended before its first instruction.
-pub(crate) fn start(
+pub fn start_under(
+    profile: Profile,
     program: &Path,
     arguments: &[&OsStr],
     ceiling: u64,
-) -> Result<Started, SandboxError> {
-    let container = container_may_run(program).then_some(CONTAINER);
+) -> Result<Layered, SandboxError> {
+    let name = container_for(profile);
+    let container = container_may_run(program, name).then_some(name);
     let windows_sandbox::Started {
         process,
         job,
         input,
         output,
-        mut errors,
+        errors,
         profile: _,
     } = windows_sandbox::start(
         program.as_os_str(),
@@ -123,6 +166,42 @@ pub(crate) fn start(
         }))
     })?;
     let id = windows_sandbox::process_id(&process);
+    Ok(Layered {
+        process: Child {
+            process,
+            _job: job,
+            id,
+        },
+        input,
+        output,
+        errors,
+    })
+}
+
+/// The ceiling `profile`'s worker is held to, in bytes (`crate::lockdown`'s one number per
+/// profile), for a starter outside this crate to give [`start_under`].
+#[must_use]
+pub fn ceiling_of(profile: Profile) -> u64 {
+    crate::lockdown::ceiling(profile, None)
+}
+
+/// Starts the decoder's `program` with `arguments` under every layer, its job's ceiling `ceiling`
+/// bytes, its standard error copied to this process's.
+///
+/// # Errors
+///
+/// As [`start_under`].
+pub(crate) fn start(
+    program: &Path,
+    arguments: &[&OsStr],
+    ceiling: u64,
+) -> Result<Started, SandboxError> {
+    let Layered {
+        process,
+        input,
+        output,
+        mut errors,
+    } = start_under(Profile::Decoder, program, arguments, ceiling)?;
     std::thread::Builder::new()
         .name("pdf-sandbox-errors".to_owned())
         .spawn(move || {
@@ -132,11 +211,7 @@ pub(crate) fn start(
         })
         .map_err(SandboxError::Spawn)?;
     Ok(Started {
-        child: Child {
-            process,
-            _job: job,
-            id,
-        },
+        child: process,
         input,
         output,
     })
@@ -211,27 +286,43 @@ pub(crate) fn read_on_a_thread(
 ///
 /// # Errors
 ///
+/// As [`run_under`].
+pub fn run_as_a_worker(program: &Path, arguments: &[&OsStr]) -> Result<u32, SandboxError> {
+    run_under(Profile::Decoder, program, arguments)
+}
+
+/// Runs `program` with `arguments` as `profile`'s worker is run — every layer, `profile`'s
+/// container and ceiling — with nothing on its standard input, and answers its exit code: each
+/// profile's probe pairs are started by this (ADR 5309).
+///
+/// # Errors
+///
 /// As the worker's start, and [`SandboxError::Connection`] where its output or its exit could not
 /// be read.
-pub fn run_as_a_worker(program: &Path, arguments: &[&OsStr]) -> Result<u32, SandboxError> {
-    let Started {
-        mut child,
+pub fn run_under(
+    profile: Profile,
+    program: &Path,
+    arguments: &[&OsStr],
+) -> Result<u32, SandboxError> {
+    let Layered {
+        mut process,
         input,
         mut output,
-    } = start(
-        program,
-        arguments,
-        crate::lockdown::ceiling(Profile::Decoder, None),
-    )?;
+        mut errors,
+    } = start_under(profile, program, arguments, ceiling_of(profile))?;
     drop(input);
+    let copied = std::thread::spawn(move || {
+        let _ = std::io::copy(&mut errors, &mut std::io::stderr());
+    });
     std::io::copy(&mut output, &mut std::io::sink()).map_err(SandboxError::Connection)?;
-    let status = child.wait().map_err(SandboxError::Connection)?;
+    let status = process.wait().map_err(SandboxError::Connection)?;
+    let _ = copied.join();
     // The code as the system wrote it, a `NTSTATUS` past `i32::MAX` included.
     Ok(status.code().map_or(u32::MAX, i32::cast_unsigned))
 }
 
-/// Whether [`CONTAINER`] may run `program`, by the program's own access-control list (ADR 5197); a
+/// Whether `container` may run `program`, by the program's own access-control list (ADR 5197); a
 /// list that cannot be read is a container that is not asked for.
-fn container_may_run(program: &Path) -> bool {
-    windows_sandbox::container_may_run(program.as_os_str(), CONTAINER).unwrap_or(false)
+fn container_may_run(program: &Path, container: &str) -> bool {
+    windows_sandbox::container_may_run(program.as_os_str(), container).unwrap_or(false)
 }

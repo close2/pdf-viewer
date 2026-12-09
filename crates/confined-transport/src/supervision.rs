@@ -1,8 +1,8 @@
 //! The child, and the two things a host needs of it: the ability to end it, and its last words.
 
-use std::io::{Read as _, Write as _};
+use std::io::{Read, Write as _};
 use std::path::PathBuf;
-use std::process::Child;
+use std::process::{Child, ExitStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -120,7 +120,7 @@ impl Canceller {
     /// from outside it (`pdf_sandbox::Allowance`, ADR 3133); `None` once it has been reaped.
     #[must_use]
     pub fn process_id(&self) -> Option<u32> {
-        self.0.worker().as_ref().map(Child::id)
+        self.0.worker().as_ref().map(Worker::id)
     }
 
     /// Whether the worker has ended, without waiting for it to.
@@ -140,7 +140,29 @@ impl Canceller {
     /// The listening thread is what makes [`Self::reap`]'s answer a sentence rather than a signal
     /// number; a host that cannot start one still gets a worker, and is told what it has lost.
     pub(crate) fn adopt(&self, program: &str, mut child: Child) {
-        if let Some(stderr) = child.stderr.take() {
+        let stderr = child.stderr.take();
+        self.adopt_worker(program, Worker::Spawned(child), stderr);
+    }
+
+    /// As [`Self::adopt`], for a worker created under Windows' layers (ADR 5309), whose standard
+    /// error arrives beside it rather than inside it.
+    #[cfg(windows)]
+    pub(crate) fn adopt_layered(
+        &self,
+        program: &str,
+        process: pdf_sandbox::lockdown::LayeredProcess,
+        errors: std::io::PipeReader,
+    ) {
+        self.adopt_worker(program, Worker::Layered(process), Some(errors));
+    }
+
+    fn adopt_worker(
+        &self,
+        program: &str,
+        worker: Worker,
+        stderr: Option<impl Read + Send + 'static>,
+    ) {
+        if let Some(stderr) = stderr {
             let said = Arc::clone(&self.0.said);
             match std::thread::Builder::new()
                 .name(format!("{program} diagnostics"))
@@ -160,7 +182,53 @@ impl Canceller {
                 }
             }
         }
-        *self.0.worker() = Some(child);
+        *self.0.worker() = Some(worker);
+    }
+}
+
+/// The worker's process, as it was started: spawned by the standard library, or created under
+/// Windows' layers by `pdf-sandbox` (ADR 5309), which hands back a process the standard library
+/// cannot hold.
+#[derive(Debug)]
+enum Worker {
+    /// Spawned by [`std::process::Command`].
+    Spawned(Child),
+    /// Created suspended under Windows' layers and held in its job object.
+    #[cfg(windows)]
+    Layered(pdf_sandbox::lockdown::LayeredProcess),
+}
+
+impl Worker {
+    fn id(&self) -> u32 {
+        match self {
+            Self::Spawned(child) => child.id(),
+            #[cfg(windows)]
+            Self::Layered(process) => process.id(),
+        }
+    }
+
+    fn kill(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Spawned(child) => child.kill(),
+            #[cfg(windows)]
+            Self::Layered(process) => process.kill(),
+        }
+    }
+
+    fn wait(&mut self) -> std::io::Result<ExitStatus> {
+        match self {
+            Self::Spawned(child) => child.wait(),
+            #[cfg(windows)]
+            Self::Layered(process) => process.wait(),
+        }
+    }
+
+    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        match self {
+            Self::Spawned(child) => child.try_wait(),
+            #[cfg(windows)]
+            Self::Layered(process) => process.try_wait(),
+        }
     }
 }
 
@@ -181,7 +249,7 @@ struct Supervision {
     /// Set once by [`Canceller::cancel`] and never cleared.
     cancelled: AtomicBool,
     /// The worker, from the moment it is spawned until it has been waited for.
-    worker: Mutex<Option<Child>>,
+    worker: Mutex<Option<Worker>>,
     /// What the worker wrote to its standard error, and the thread collecting it.
     said: Arc<LastWords>,
     /// That thread, until it has been joined.
@@ -196,7 +264,7 @@ impl Supervision {
     /// poisoned lock would mean a panic somewhere that cannot poison it.
     /// Recovering the guard is therefore the honest reading, and it is spelled out rather than
     /// hidden behind an `unwrap` this workspace forbids.
-    fn worker(&self) -> std::sync::MutexGuard<'_, Option<Child>> {
+    fn worker(&self) -> std::sync::MutexGuard<'_, Option<Worker>> {
         self.worker.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -279,7 +347,7 @@ impl LastWords {
 /// Its own thread because the alternative is a deadlock: a host that read the worker's diagnostics
 /// only when it had already stopped would leave them in a pipe, and a worker blocked writing to a
 /// full pipe is a worker that never answers the frame the host is blocked reading.
-fn listen(mut stderr: std::process::ChildStderr, said: &Arc<LastWords>) {
+fn listen(mut stderr: impl Read, said: &Arc<LastWords>) {
     let mut buffer = [0u8; 4096];
     loop {
         match stderr.read(&mut buffer) {
@@ -311,7 +379,7 @@ fn listen(mut stderr: std::process::ChildStderr, said: &Arc<LastWords>) {
 /// before the worker's standard error became a pipe — `SIGXFSZ` for the worker's attempt to *say*
 /// so.
 #[must_use]
-pub fn describe_exit(status: std::process::ExitStatus) -> String {
+pub fn describe_exit(status: ExitStatus) -> String {
     #[cfg(unix)]
     if let Some(signal) = {
         use std::os::unix::process::ExitStatusExt as _;
@@ -371,8 +439,7 @@ pub enum ProgramMissing {
 
 #[cfg(test)]
 mod tests {
-    use super::{LastWords, listen};
-    use std::sync::Arc;
+    use super::LastWords;
 
     /// Review 2385's W02: a worker that writes an OSC 52 (the clipboard) and a right-to-left
     /// override to its standard error leaves last words with neither in them, only their escapes.
@@ -380,6 +447,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_dying_worker_s_escape_sequences_reach_its_last_words_escaped() {
+        use super::listen;
+        use std::sync::Arc;
+
         let mut child = std::process::Command::new("sh")
             .args([
                 "-c",

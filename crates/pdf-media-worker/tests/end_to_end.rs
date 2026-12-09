@@ -55,6 +55,24 @@ fn a_mu_law_sound_is_decoded_by_a_worker_started_at_the_first_sound() {
     );
 }
 
+/// On Windows the starter lays the layers on (ADR 5309): a worker in every one, its container
+/// where this build directory grants it (ADR 5197), and the media profile's ceiling, says nothing
+/// beside the samples it decodes.
+#[cfg(windows)]
+#[test]
+fn a_worker_under_every_windows_layer_decodes_and_reports_no_shortfall() {
+    let mut media = worker();
+    let sound = media
+        .decode(&MU_LAW, &[0b1000_0000, 0b1111_1111, 0b0000_0010], 16)
+        .expect("decoded under the layers");
+    assert_eq!(sound.samples, vec![8031 << 18, 0, -7519 << 18]);
+    assert!(
+        sound.notes.is_empty(),
+        "the worker said it ran short of its layers: {:?}",
+        sound.notes
+    );
+}
+
 /// A sound longer than one request is cut on frame boundaries, and what comes back is the sound
 /// decoded whole: three channels of twelve-bit samples make a frame that ends on a byte only every
 /// nine bytes, so a cut anywhere else would split a sample.
