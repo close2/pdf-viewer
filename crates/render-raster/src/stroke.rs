@@ -150,29 +150,38 @@ pub(crate) fn encode(
         &mut dots,
         &mut coverage,
     );
+    let solid: &Path = dashed.as_ref().unwrap_or(geometry);
+    // §10.7.4's substitution for the body itself, after the splits and the dashes, which are cut
+    // at the width the document states (ADR 5270).
+    let body = substituted_body(enc, (s, solid), (path_width, rest_coverage), substitute);
+    let (body_stroke, body_coverage) = body
+        .as_ref()
+        .map_or((s, rest_coverage), |body| (&body.stroke, body.coverage));
     // Asked after the splits and not before: what decides whether the clip can be left off this
     // mark is how far the mark reaches, and `reach` is where that is settled.
-    let reach = reach(path, transform, s, (&dots, coverage));
+    let reach = reach(path, transform, body_stroke, (&dots, coverage));
     let crate::scene::Admitted::Chain(clip) = enc.clip_chain(builder, clip, reach)? else {
         return Ok(()); // the clip admits nothing
     };
     let site = (path, transform, s, paint, blend);
     keep_marks(enc, site, (path_width, substitute), (&dots, coverage));
-    let solid: &Path = dashed.as_ref().unwrap_or(geometry);
 
     let at = enc.placed(transform);
     let marks = Marks {
         source: path,
         solid,
-        stroke: s,
-        path_width,
+        stroke: body_stroke,
+        path_width: body.as_ref().map_or(path_width, |body| body.stroke.width),
         to_device,
-        from_source: dashed.is_none() && split.is_none(),
+        // A substituted body is not the display list's stroke, so no expansion of it is that
+        // stroke's own.
+        from_source: dashed.is_none() && split.is_none() && body.is_none(),
         at,
         paint: raster_paint,
         dots: &dots,
         coverage,
-        rest_coverage,
+        rest_coverage: body_coverage,
+        caps: body.as_ref().and_then(|body| body.caps.as_ref()),
     };
     // §11.6.2: "\[p]ortions of an object shall not be composited with one another", and the
     // stroked rest and its dots are portions of one stroke. Where drawing one over the other
@@ -185,7 +194,7 @@ pub(crate) fn encode(
     let applied_once = !solid.is_empty()
         && !dots.is_empty()
         && coverage >= 1.0
-        && rest_coverage >= 1.0
+        && body_coverage >= 1.0
         && !enc.knockout_element()
         && !composites_as_one(paint, blend);
     if applied_once {
@@ -194,6 +203,134 @@ pub(crate) fn encode(
         })
     } else {
         draw_marks(enc, builder, &marks, (clip, mask, blend))
+    }
+}
+
+/// A stroke body §10.7.4 restates: the band one device pixel thick, its given-up width in the
+/// paint's alpha, and its caps as marks of their own (ADR 5270).
+struct SubstitutedBody {
+    /// The body's stroke at the substitute's width, butt-capped.
+    stroke: Stroke,
+    /// The coverage its paint carries, the dash rest's included.
+    coverage: f32,
+    /// The round or projecting caps, with the coverage each carries.
+    caps: Option<(Path, f32)>,
+}
+
+/// The substitute for `solid`'s body where it is under one level at this view, which consumes
+/// the view; or `None`, noting a measurable body's thickness so another view asks again.
+///
+/// `substitute` is the device transform where the encode makes §10.7.4's substitutions at all —
+/// a solid paint outside §11.4.6's knockout — and `None` where it makes none.
+fn substituted_body(
+    enc: &mut Encoder<'_>,
+    (s, solid): (&Stroke, &Path),
+    (path_width, rest_coverage): (f32, f32),
+    substitute: Option<Transform>,
+) -> Option<SubstitutedBody> {
+    let to_device = substitute?;
+    match body(s, path_width, to_device) {
+        Body::UnderOneLevel => {}
+        Body::Measurable(thickness) => {
+            enc.note_measured_body(thickness);
+            return None;
+        }
+        Body::Unasked => return None,
+    }
+    let width = pdf_render::band_substitute_width(solid, to_device)?;
+    if width <= path_width {
+        return None;
+    }
+    enc.consume_view();
+    // Butt-capped for `render-cpu`'s reason: a cap's area goes as the square of the width, so the
+    // widening would overstate it by `width / path_width` once more than the alpha takes back.
+    let caps = (s.cap != LineCap::Butt)
+        .then(|| pdf_render::enlarged_mark_at(path_width, width))
+        .flatten()
+        .and_then(|mark| {
+            pdf_render::sub_pixel_caps(solid, s.cap, mark).map(|ends| (ends, mark.coverage))
+        });
+    Some(SubstitutedBody {
+        stroke: Stroke {
+            width,
+            adjust: false,
+            cap: LineCap::Butt,
+            ..s.clone()
+        },
+        coverage: pdf_render::expressible_coverage(rest_coverage * path_width / width),
+        caps,
+    })
+}
+
+/// How a stroke's body stands at one view against ISO 32000-2 §10.7.4's purpose (ADR 5270):
+///
+/// > This ensures that no shape ever disappears as a result of unfavourable placement relative to
+/// > the device pixel grid, as might happen with other possible scan conversion rules.
+///
+/// Raster states a body's exact area in every pixel it meets, so what can still make it disappear
+/// is the eight bits each pixel holds that area in: a band under one level of a device pixel thick
+/// puts under one level into every pixel. [`pdf_render::unmeasurable_width`] is that boundary, and
+/// the one the processor substitutes at, so the two backends restate the same bodies.
+enum Body {
+    /// At or under one level of a device pixel thick, so no pixel the body meets can hold it.
+    UnderOneLevel,
+    /// Measurable, and at least this many device pixels thick at this view: the stated width
+    /// across the transform's thinnest direction, which §10.7.5's adjustment only ever widens.
+    Measurable(f32),
+    /// No width of its own to measure: §8.4.3.2's zero, which is one device pixel at every
+    /// view, or a transform with no thinnest direction.
+    Unasked,
+}
+
+/// Where a stroke of `path_width` (the width §8.4.3.2 and §10.7.5 resolve at this view, in path
+/// units) under `to_device` stands against [`Body`]'s floor.
+fn body(s: &Stroke, path_width: f32, to_device: Transform) -> Body {
+    if s.width <= 0.0 {
+        return Body::Unasked;
+    }
+    let Some(floor) = pdf_render::unmeasurable_width(to_device) else {
+        return Body::Unasked;
+    };
+    if path_width <= floor {
+        Body::UnderOneLevel
+    } else {
+        Body::Measurable(s.width * to_device.min_stretch())
+    }
+}
+
+/// The thinnest stroke body a scene measured rather than substituted, kept so that another view
+/// asks [`Body`]'s question again before it keeps the scene (ADR 5270).
+///
+/// One number for the whole scene rather than a record per stroke, because the answer at another
+/// view is bounded by it: under `view⁻¹ · view'`, every direction is stretched by at least that
+/// transform's smallest singular value, so a body this thick here is at least
+/// `thickness · min_stretch` thick there. Where that bound is above one level no body the scene
+/// measured is substituted there either, and the scene is the build that view would make; where
+/// it is not, the scene is rebuilt, which is never wrong.
+#[derive(Debug, Clone)]
+pub(crate) struct MeasuredBodies {
+    /// The view the scene was built at.
+    view: Transform,
+    /// The thinnest body it measured, in device pixels at that view.
+    thickness: f32,
+}
+
+impl MeasuredBodies {
+    /// The record for a scene built at `view` whose thinnest measured body was `thickness`.
+    pub(crate) fn new(view: Transform, thickness: f32) -> Self {
+        Self { view, thickness }
+    }
+
+    /// Whether every body the scene measured is measurable at `view` too.
+    fn hold_at(&self, view: Transform) -> bool {
+        // One level of a device pixel, which is `unmeasurable_width` at a transform that
+        // stretches nothing.
+        let Some(one_level) = pdf_render::unmeasurable_width(Transform::IDENTITY) else {
+            return false;
+        };
+        self.view.invert().is_some_and(|back| {
+            self.thickness * back.then(view).min_stretch() > one_level * (1.0 + SIMILARITY_ROUNDING)
+        })
     }
 }
 
@@ -232,6 +369,8 @@ struct Marks<'a> {
     /// not a solid colour has no alpha this builder can carry it in, and is drawn at its whole
     /// coverage, as §10.7.4's substituted dots are.
     rest_coverage: f32,
+    /// A substituted body's round or projecting caps and the coverage they carry (ADR 5270).
+    caps: Option<&'a (Path, f32)>,
 }
 
 /// Draws `marks` under one clip, mask and blend.
@@ -257,6 +396,7 @@ fn draw_marks(
         dots,
         coverage,
         rest_coverage,
+        caps,
     } = *marks;
     let rest_paint = faint(raster_paint, rest_coverage);
     if !solid.is_empty() {
@@ -343,6 +483,17 @@ fn draw_marks(
         dots,
         at,
         faint(raster_paint, coverage),
+        (clip, mask, blend),
+    )?;
+    let Some((ends, cap_coverage)) = caps else {
+        return Ok(());
+    };
+    fill_dots(
+        enc,
+        builder,
+        ends,
+        at,
+        faint(raster_paint, *cap_coverage),
         (clip, mask, blend),
     )
 }
@@ -445,6 +596,17 @@ fn thin_line(
     if !is_view_free_line(transform, s, blend, (from, to)) {
         return Ok(false);
     }
+    // A line states its exact area, and a body thinner than one level of a device pixel has none
+    // a pixel can hold: `encode`'s substitution draws it instead, where it reads this view. Inside
+    // §11.4.6's knockout no substitution is made at any view, so nothing there is asked.
+    if from != to && !enc.inside_knockout() {
+        let to_device = transform.then(enc.target().transform);
+        match body(s, s.device_width(to_device), to_device) {
+            Body::UnderOneLevel => return Ok(false),
+            Body::Measurable(thickness) => enc.note_measured_body(thickness),
+            Body::Unasked => {}
+        }
+    }
     if from == to {
         // Under the other two caps a dot paints nothing (§8.5.3.2), which `split_degenerate`
         // states; a line of no length has no direction to put such an end along.
@@ -526,6 +688,8 @@ pub(crate) enum KeptMark {
     Stated(StatedMarks),
     /// A dashed stroke whose §10.7.5 fit the scene's view declined.
     Unfitted(UnfittedDashes),
+    /// The thinnest stroke body the scene drew as the document states it.
+    Measured(MeasuredBodies),
 }
 
 impl KeptMark {
@@ -536,6 +700,7 @@ impl KeptMark {
             Self::Line(dot) => dot.is_line_at(view),
             Self::Stated(marks) => marks.holds_at(view),
             Self::Unfitted(dashes) => dashes.declines_at(view),
+            Self::Measured(bodies) => bodies.hold_at(view),
         }
     }
 }

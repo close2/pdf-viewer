@@ -615,13 +615,14 @@ fn a_zero_width_rule_is_one_device_pixel_wide_on_both_backends() {
 /// original shape". This therefore checks that ink exists rather than what it comes to; the ladder
 /// is `sub_pixel_marks`' seventh section.
 ///
-/// **The processor only, and the device's answer is the reason.** raster takes no substitution
-/// here — it strokes the document's own width and its rasteriser's coverage is what runs out — so
-/// at 0.002 and 0.001 of a device pixel it draws nothing, measured on that ladder. That is
-/// `doc/todo/11`'s, not this test's, and holding the device to a rule it has not been given would
-/// only say so twice.
+/// **Both backends, by one construction.** The device's own rasteriser states a rule's exact area,
+/// and at 0.002 and 0.001 of a device pixel that area is under one level in every pixel it meets,
+/// so the device takes the processor's substitution for a body under
+/// `pdf_render::unmeasurable_width`: the band one device pixel thick, its given-up width in the
+/// paint's alpha (ADR 5270). A straight rule of a solid colour is a raster line, which is the
+/// route that drew nothing, so this rule is the witness for both of the device's stroke routes.
 #[test]
-fn a_rule_under_one_level_of_alpha_still_marks_the_processors_raster() {
+fn a_rule_under_one_level_of_alpha_still_marks_both_rasters() {
     for degrees in [0.0_f32, 30.0] {
         for width in [0.002_f32, 0.001] {
             let list = turned_rule(degrees, width);
@@ -629,17 +630,14 @@ fn a_rule_under_one_level_of_alpha_still_marks_the_processors_raster() {
                 println!("skipped: no adapter on this machine");
                 return;
             };
-            let (backend, ink) = drawn[0];
-            assert_eq!(
-                backend, "processor",
-                "the processor is the first of the two"
-            );
-            assert!(
-                ink > 0.0,
-                "§10.7.4: no shape ever disappears, and a {width}-unit rule at {degrees} \
-                 degrees did on the {backend} — run `cargo run --release -p render-raster \
-                 --example sub_pixel_marks` for both backends' ladders"
-            );
+            for (backend, ink) in drawn {
+                assert!(
+                    ink > 0.0,
+                    "§10.7.4: no shape ever disappears, and a {width}-unit rule at {degrees} \
+                     degrees did on the {backend} — run `cargo run --release -p render-raster \
+                     --example sub_pixel_marks` for both backends' ladders"
+                );
+            }
         }
     }
 }

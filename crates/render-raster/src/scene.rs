@@ -60,6 +60,9 @@ pub(crate) struct Encoder<'a> {
     /// drew as lines (ADR 1877) and the marks §8.5.3.2's splits stated (ADR 2884) — each true at
     /// another view only where that view answers it the same ([`crate::stroke::KeptMark`]).
     marks: Vec<crate::stroke::KeptMark>,
+    /// The thinnest stroke body, in device pixels, this scene drew as stated rather than
+    /// substituting it under ISO 32000-2 §10.7.4 (ADR 5270).
+    thinnest_body: Option<f32>,
     /// Whether the scene is built in page space (ADR 0702): geometry placed without
     /// the target, the viewport carrying it — and the one behavioural fork, §14.11.2.1's
     /// crop, emitted unconditionally because its early-out reads the view.
@@ -249,6 +252,7 @@ impl<'a> Encoder<'a> {
             },
             consumed_view: false,
             marks: Vec::new(),
+            thinnest_body: None,
             page_space,
             caches,
             transient,
@@ -273,7 +277,22 @@ impl<'a> Encoder<'a> {
     /// The questions this scene answered at its view (ADRs 1877, 2884), handed to the scene that
     /// keeps them.
     pub(crate) fn take_marks(&mut self) -> Vec<crate::stroke::KeptMark> {
-        std::mem::take(&mut self.marks)
+        let mut marks = std::mem::take(&mut self.marks);
+        if let Some(thickness) = self.thinnest_body.take() {
+            marks.push(crate::stroke::KeptMark::Measured(
+                crate::stroke::MeasuredBodies::new(self.target.transform, thickness),
+            ));
+        }
+        marks
+    }
+
+    /// Notes a stroke body drawn as stated at this view, `thickness` device pixels thick, which
+    /// another view asks again about before it keeps the scene (ADR 5270).
+    pub(crate) fn note_measured_body(&mut self, thickness: f32) {
+        self.thinnest_body = Some(
+            self.thinnest_body
+                .map_or(thickness, |thinnest| thinnest.min(thickness)),
+        );
     }
 
     /// Notes a question answered at this view, which a later view asks again before it keeps the

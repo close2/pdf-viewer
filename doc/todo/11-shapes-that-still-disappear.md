@@ -24,7 +24,8 @@ anti-aliased one §10.7.1's NOTE permits instead, beyond "no shape ever disappea
 meets at the very bottom of the range. **One of the two marks that were left
 there is paid** — §8.5.3.2's dot, on all three rasterisers, by stating it as the device pixel the
 clause's own flooring identifies rather than as a circle no placement lets a raster hold (ADR 0420)
-— and what remains is the body of a sub-pixel rule on `render-raster` alone.
+— and the other, the body of a sub-pixel rule on `render-raster`, is paid by the processor's
+own construction (ADR 5270).
 **And a seventh comes from the other end of the same sentence**: this file is about marks the coverage quantum *loses*, and item 7 is what the same
 quantum does to a mark it keeps — an edge's coverage rounded to a quarter on `render-cpu` alone
 (ADR 0474), **paid for the shape §10.7.4's own closed form covers** (ADR 0476).
@@ -231,15 +232,13 @@ level, 0.0000 and nothing at scale 1 and are byte-identical at 4×.
 
 **What is left, each with what it needs:**
 
-- **`render-raster` still loses a sub-pixel *rule***, at 0.002 and 0.001 on an axis and at 0.001
-  turned. It takes no substitution for a stroke's body — it hands quorra the document's own width,
-  and that rasteriser's coverage is what runs out — so the floor has nowhere to be applied. Either
-  `render-raster` adopts the widen-and-scale-the-alpha construction `render-cpu` has, or it is
-  `doc/QUORRA_FEEDBACK.md`'s ask; nothing on this disk states a width that reaches it, so it is
-  unwitnessed either way. `sub_pixel_coverage.rs`'s test holds the processor only and says why.
-  **This no longer covers §8.5.3.2's marks**: since ADR 0420 the dot and the zero-length dash's mark
-  are stated in `pdf_render::split_degenerate` itself, which all three backends call, so those two
-  are answered on every backend and only the *body* of a thin rule is left one-sided.
+- ~~**`render-raster` still loses a sub-pixel *rule***, at 0.002 and 0.001 on an axis and at 0.001
+  turned.~~ **Paid (ADR 5270).** `render-raster` takes the processor's widen-and-scale-the-alpha
+  construction for a body under `pdf_render::unmeasurable_width`, its caps as marks of their own,
+  and `sub_pixel_coverage.rs` holds both backends to it. A raster line states its exact area and
+  was the route that lost it, so `thin_line` declines such a body. A scene kept across views keeps
+  the thinnest body it measured and is rebuilt wherever another view could take it under one level.
+  Unwitnessed still: nothing on this disk states a width that reaches it.
 - ~~**§8.5.3.2's dot is worse than ADR 0290 recorded, and the alpha floor does not recover it.**~~
   **Closed (ADR 0420), and the diagnosis above was half wrong.** The alpha did survive: at 0.1 of a
   device pixel it is 2.55 levels. What took the mark was **placement**, which is the thing §10.7.4's
