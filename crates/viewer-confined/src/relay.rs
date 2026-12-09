@@ -90,10 +90,14 @@ impl Relay {
                 .map_err(|error| error.to_string())?;
         // A script's answer carries no descriptor, and dropping one would kill this process:
         // `OwnedFd::drop` asks `fcntl(F_GETFD)` first, which is off the allow-list (trap 32, ADR
-        // 0880). One a window should never have sent is leaked, bounded by `RLIMIT_NOFILE`.
+        // 0880). One a window should never have sent is leaked, bounded by `RLIMIT_NOFILE`. Off
+        // Unix nothing can arrive, and the vector is empty by construction.
+        #[cfg(unix)]
         for arrived in descriptors {
             std::mem::forget(arrived);
         }
+        #[cfg(not(unix))]
+        drop(descriptors);
         if kind == FRAME_REFUSAL {
             return Err(String::from_utf8_lossy(&bytes).into_owned());
         }

@@ -194,7 +194,7 @@ pub struct Layers<'a> {
     pub container: Option<&'a str>,
 }
 
-/// [`created`]'s safe face: `program` started with `arguments`, its standard streams piped, held
+/// `created`'s safe face: `program` started with `arguments`, its standard streams piped, held
 /// in a job object whose ceiling is `ceiling` bytes before it runs, and under each of `layers`.
 ///
 /// # Errors
@@ -231,7 +231,7 @@ pub fn start(
     }
 }
 
-/// [`container_reads`]' safe face: whether the file `program` grants `ALL APPLICATION PACKAGES`
+/// `container_reads`' safe face: whether the file `program` grants `ALL APPLICATION PACKAGES`
 /// (`S-1-15-2-1`) or the `AppContainer` named `container` read and execute (ADR 5197), as its own
 /// access-control list states it.
 ///
@@ -246,7 +246,7 @@ pub fn container_may_run(program: &OsStr, container: &str) -> Result<bool, Error
     unsafe { container_reads(&name, &container) }
 }
 
-/// [`peak_memory`]'s safe face: the most memory any process in the job has committed.
+/// `peak_memory`'s safe face: the most memory any process in the job has committed.
 ///
 /// # Errors
 ///
@@ -256,7 +256,7 @@ pub fn peak(job: &Job) -> Result<u64, Error> {
     unsafe { peak_memory(HANDLE(job.0.as_raw_handle())) }
 }
 
-/// [`exit_of`]'s safe face: the worker's exit code, after it has ended; with `end`, it is
+/// `exit_of`'s safe face: the worker's exit code, after it has ended; with `end`, it is
 /// terminated first.
 ///
 /// # Errors
@@ -267,7 +267,7 @@ pub fn exit(process: &OwnedHandle, end: bool) -> Result<u32, Error> {
     unsafe { exit_of(HANDLE(process.as_raw_handle()), end) }
 }
 
-/// [`system_calls_refused`]'s safe face: whether win32k's system calls are refused to this process.
+/// `system_calls_refused`'s safe face: whether win32k's system calls are refused to this process.
 ///
 /// # Errors
 ///
@@ -278,7 +278,7 @@ pub fn win32k_refused() -> Result<(), Error> {
     unsafe { system_calls_refused() }
 }
 
-/// [`token_in_container`]'s safe face: whether this process's token is an `AppContainer`'s.
+/// `token_in_container`'s safe face: whether this process's token is an `AppContainer`'s.
 ///
 /// # Errors
 ///
@@ -289,7 +289,7 @@ pub fn in_app_container() -> Result<bool, Error> {
     unsafe { token_in_container() }
 }
 
-/// [`token_restricted`]'s safe face: whether this process's token holds no privilege but
+/// `token_restricted`'s safe face: whether this process's token holds no privilege but
 /// `SeChangeNotifyPrivilege` and no `BUILTIN\Administrators` it may be granted by (ADR 5221).
 ///
 /// # Errors
@@ -301,7 +301,7 @@ pub fn token_is_restricted() -> Result<(), Error> {
     unsafe { token_restricted() }
 }
 
-/// [`privilege_enabled`]'s safe face: whether this process may enable the privilege whose
+/// `privilege_enabled`'s safe face: whether this process may enable the privilege whose
 /// `winnt.h` value is `privilege` on its own token — the probe's question (ADR 5221).
 ///
 /// # Errors
@@ -313,7 +313,7 @@ pub fn enables_privilege(privilege: u32) -> Result<(), Error> {
     unsafe { privilege_enabled(privilege) }
 }
 
-/// [`device_context`]'s safe face: whether this process may open a device context of `driver` on
+/// `device_context`'s safe face: whether this process may open a device context of `driver` on
 /// `device` — `WINSPOOL` and a printer for the print worker's probe, `DISPLAY` and none for the
 /// decoder's. A GUI call, so a process with win32k refused is refused it.
 ///
@@ -1050,7 +1050,7 @@ pub fn process_id(process: &OwnedHandle) -> u32 {
     unsafe { GetProcessId(HANDLE(process.as_raw_handle())) }
 }
 
-/// [`exit_now`]'s safe face: the process's exit code where it has ended, `None` where it runs.
+/// `exit_now`'s safe face: the process's exit code where it has ended, `None` where it runs.
 ///
 /// # Errors
 ///
@@ -1060,7 +1060,7 @@ pub fn exited(process: &OwnedHandle) -> Result<Option<u32>, Error> {
     unsafe { exit_now(HANDLE(process.as_raw_handle())) }
 }
 
-/// [`own_job_ceiling`]'s safe face: the committed-memory ceiling of the job object this process is
+/// `own_job_ceiling`'s safe face: the committed-memory ceiling of the job object this process is
 /// in, read from inside it (ADR 5285) — `None` where the process is in no job, or in one that
 /// sets no per-process ceiling.
 ///
