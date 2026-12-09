@@ -1021,6 +1021,12 @@ fn an_annotation_refusal(detail: &str) -> Option<(Whose, &'static str)> {
             Whose::ThisReader,
             "a /DA font stood in for that cannot draw the value's script",
         ),
+        // ADR 3121: the value is laid out in the substitute the font dictionary describes, and
+        // the program it could not use is the file's bytes (ADR 5590).
+        _ if has("a font program its value is set in is unusable") => (
+            Whose::TheFile,
+            "a value whose font program is unusable, set in its substitute (§9.5)",
+        ),
         _ if has("/DR does not define") => (
             Whose::TheFile,
             "a /DA naming a font the form's /DR does not define (§12.7.4.3)",
@@ -1848,6 +1854,29 @@ fn the_classification_declines_a_report_it_has_no_row_for() {
         .map(|(whose, _)| whose),
         Some(Whose::TheFile),
         "and the message `pdf-font` does write is placed, or the test above proves nothing"
+    );
+}
+
+/// A widget whose value's font program is unusable is placed, as the file's (ADR 5590).
+///
+/// ADR 3121 lays such a value out in the substitute the font dictionary describes and says so in
+/// a sentence of its own, which no row read: `PDFBOX-3148-2-fuzzed.pdf`, whose `/Verdana` has a
+/// `/FontFile2` that does not decode, stopped the corpus gate on `unplaced` with it. The sentence
+/// below is the one `variable_text.rs` writes for that document, so this fails if either side
+/// drifts.
+#[test]
+fn a_widget_set_in_the_substitute_of_an_unusable_program_is_the_files() {
+    let report = Unsupported::Annotation {
+        object: None,
+        detail: "Widget: a font program its value is set in is unusable (font /Verdana could not \
+                 be parsed: /FontFile2 did not decode), so what is set in it is laid out in the \
+                 substitute face its font dictionary describes (§9.5)"
+            .to_owned(),
+    };
+    assert_eq!(
+        whose_defect(&report).map(|(whose, _)| whose),
+        Some(Whose::TheFile),
+        "the program is the file's bytes, and the substitute is drawn and said"
     );
 }
 

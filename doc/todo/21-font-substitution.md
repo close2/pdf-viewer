@@ -1,6 +1,6 @@
 # What is left of font substitution
 
-Status: reported at runtime; seven distinct gaps — the first still **empty of witnesses for a face, and its other half — the clause's own per-code fallback between §9.10.2's methods — taken** (ADR 1002), the second unchanged, the third **characterised, fixed and re-measured** (ADR 0270), the fourth **half taken — the width on Table 109's own sentence (ADR 0358), the cap height still declined** (ADR 0267), the fifth **refused on the clause's own words, counted, split by cause, one population of it closed out of Annex D, and the rest given a voice outside `pdf-model` rather than a report** (ADR 0311, ADR 0318, ADR 0422), the sixth **closed** — the compiled-in fourteen no longer disagree with themselves about contour direction (ADR 0396) — the seventh **taken, with its remainder priced below — the first of those remainders closed by an instrument rather than a decision, and the two that followed it settled by measuring this machine's font catalogue rather than by arguing about a feature** (ADRs 0763, 0764, 0765).
+Status: reported at runtime; seven distinct gaps — the first still **empty of witnesses for a face, and its other half — the clause's own per-code fallback between §9.10.2's methods — taken** (ADR 1002), the second **closed on a re-read: the file's, in §9.7.5.2's words** (ADR 5589), the third **characterised, fixed and re-measured** (ADR 0270), the fourth **half taken — the width on Table 109's own sentence (ADR 0358), the cap height still declined** (ADR 0267), the fifth **refused on the clause's own words, counted, split by cause, one population of it closed out of Annex D, and the rest given a voice outside `pdf-model` rather than a report** (ADR 0311, ADR 0318, ADR 0422), the sixth **closed** — the compiled-in fourteen no longer disagree with themselves about contour direction (ADR 0396) — the seventh **taken, with its remainder priced below — the first of those remainders closed by an instrument rather than a decision, and the two that followed it settled by measuring this machine's font catalogue rather than by arguing about a feature** (ADRs 0763, 0764, 0765).
 Priority: 21
 Corpus: 40 documents. **The corpus gate's own four silence lines are where the counts are, and
 this file does not repeat them** (ADR 0281): `codes reaching no glyph *in silence*` and `codes
@@ -90,12 +90,15 @@ silence line moves and the pin is a fixture calibrated both ways rather than a c
 this closes is the *reading*; what §1 above still owes — a second face — is untouched by it, and
 the two are now written down apart so that neither is mistaken for the other again.
 
-## 2. A substitute that cannot be addressed — 40 fonts
+## 2. A substitute that cannot be addressed — **closed: the file's, in the clause's words** (ADR 5589)
 
-Composite fonts naming an `Identity` ordering, where the codes are indices into a font nobody
-supplied and §9.10.2's third method has nothing to read. §9.7.4.2 leaves such a font reachable
-only through `/ToUnicode`, which addresses by character; without one there is no question to ask.
-Honest refusals. The `-UCS2` `CMap`s close the rest of this population (ADR 0140).
+Composite fonts whose codes are indices into a font nobody supplied. §9.7.5.2 forbids the shape
+outright — "[t]he Identity-H and Identity-V CMaps shall not be used with a non-embedded font" — and
+§9.7.4.2 says why: with the program absent, "CIDs shall not participate in glyph selection".
+`composite::collection_gap` gives each of the four facts its own sentence (ADR 0433), one carrying
+a `/ToUnicode` with a mapping in it is drawn by character, and the `-UCS2` `CMap`s close the
+registered collections (ADR 0140). **The count is the corpus gate's composition, not this file**:
+its §9.7.5.2 row under *the file*, its §9.7.3 row under *neither one* — empty on the re-read.
 
 ## 3. A font is reported as a whole — measured, and the silence was half spaces
 
@@ -165,7 +168,11 @@ closed-by-decision list; `poppler` draws them from a face this machine has.
 
 **What this section still owes** is §1's chain: the superset rule takes one face or none, so a
 document whose encoding no single face of its family covers still loses whatever the face in hand
-lacks.
+lacks. **No document on the first silence line is one** (ADR 5589, each traced with
+`PDFVIEWER_TRACE_MISSING_GLYPH=1`): control codes and code 0 that no encoding names, `.notdef` by
+code, an embedded subset, and `issue12963.pdf` — an OCR layer's embedded `HiddenHorzOCR`, a
+241-byte program of nothing but glyph 0, reused by its producer for visible field text. So the
+chain waits on §1's condition, a document or a face this binary carries addressable by character.
 
 ## 4. A fourth gap, half closed — the substitute's cap height, and its width
 
@@ -258,9 +265,19 @@ quoting ISO 32000-1 would have been the error. This tree had implemented both si
 and this file is still no witness for it (`/CapHeight 922` is its `/Ascent 922`; Arial's is 716).
 And a substituted **composite** font is deliberately outside the new rule: §9.7.4.2 leaves it
 reachable only by character through `/ToUnicode`, so no code has a `/W` entry and a face advance
-that are two statements about one glyph. **The witness that would open it** is a document with a
-`/W` array, a `/ToUnicode` and a non-embedded descendant whose collection a face on this machine
-covers. There is also a known failure of the estimator with its own witness — `issue20489.pdf`,
+that are two statements about one glyph. **Measured, and the restriction stands for a sharper reason** (ADR 5590):
+
+```sh
+cargo run --release -p pdf-font --example composite_width_census -- doc/pdf.js doc/corpora
+```
+
+compares each substituted composite font's own `/W` entries against the chosen face's advances.
+Every Latin-named one agrees; every one below 1 is a CJK font whose `/W` states only its
+proportional or half-width *ranges*, so ADR 0358's single median would condense a page's
+ideographs to fit its half-width Latin — the wrong construction, not merely an unwitnessed one —
+and no such page draws heavier than a reference. **The witness that would open it** is a page that
+*shows* codes from a `/W` range its substitute draws wider than stated; the census reads capacity
+and names the candidates. There is also a known failure of the estimator with its own witness — `issue20489.pdf`,
 whose `/Widths` is a third filler, so the median lands below the cluster its own letters are in —
 and what would settle *that* is a file whose array says which of its codes it means; ADR 0358 has
 both, with the mode that was measured and not taken.
