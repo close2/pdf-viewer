@@ -465,6 +465,17 @@ fn open(
         wire::decode_open(payload).map_err(|error| WorkerError::Refused(error.to_string()))?;
     let bytes = match opening.document {
         Held::Bytes(bytes) => FileBytes::from(bytes),
+        // Off Unix the pipe carries no descriptor, so a broker there sends the bytes (ADR 5389),
+        // and a frame that claims otherwise is refused by name rather than read as a handle.
+        #[cfg(not(unix))]
+        Held::OnDisk { .. } => {
+            let _ = descriptors;
+            return Err(WorkerError::Refused(String::from(
+                "the broker said the document was on disk, and on this platform no descriptor \
+                 crosses the pipe",
+            )));
+        }
+        #[cfg(unix)]
         Held::OnDisk { length } => {
             if descriptors.is_empty() {
                 return Err(WorkerError::Refused(String::from(

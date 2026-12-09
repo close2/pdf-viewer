@@ -1,0 +1,25 @@
+[package]
+name = "windows-projection"
+description = "Windows' Projected File System behind a safe face: a directory whose entries and bytes a provider answers on demand, for RFC 0003's Windows face. Reads no PDF byte."
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+# Microsoft's own bindings, for Windows alone, at the version the lock already holds for
+# `windows-sandbox`. `Win32_Storage_ProjectedFileSystem` is taken for its *types* only: every
+# `Prj*` function is resolved at run time from `ProjectedFSLib.dll` (`src/windows.rs` says why),
+# so no import of that library is written into a program that links this crate.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Storage_ProjectedFileSystem",
+    "Win32_System_LibraryLoader",
+] }
+
+[lints]
+workspace = true

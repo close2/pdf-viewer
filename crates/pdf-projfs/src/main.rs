@@ -1,0 +1,120 @@
+//! `quorrafs-projected <document.pdf> <root>`: a document as a folder on Windows (ADR 5477).
+//!
+//! The root must not exist; the program makes it, projects the document's tree into it, and when
+//! its standard input ends — Enter, or the end of a pipe — stops and removes it, placeholders and
+//! hydrated files with it, so that no answer outlives the projection that gave it. A run killed
+//! before that leaves the root behind, and the next run over it is refused until it is removed.
+//!
+//! Every question about the document is asked of a confined worker started under
+//! `Profile::Interpreter` (RFC 0003 section 6, ADR 5389): there is no flag for whether it is
+//! confined.
+
+#![forbid(unsafe_code)]
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use pdf_projfs::Projected;
+use pdf_vfs::{ConfinedWorkers, FileBacking, Vfs};
+use windows_projection::Projection;
+
+/// How often the document's generation is asked, as the FUSE face's invalidation thread asks.
+const POLL: Duration = Duration::from_secs(1);
+
+fn main() -> std::process::ExitCode {
+    let mut arguments = std::env::args_os().skip(1);
+    let (Some(document), Some(root), None) = (arguments.next(), arguments.next(), arguments.next())
+    else {
+        eprintln!("usage: quorrafs-projected <document.pdf> <root>");
+        return std::process::ExitCode::from(2);
+    };
+    match run(&PathBuf::from(document), &PathBuf::from(root)) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("quorrafs-projected: {why}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(document: &std::path::Path, root: &std::path::Path) -> Result<(), String> {
+    if !document.is_file() {
+        return Err(format!("{} is not a file", document.display()));
+    }
+    windows_projection::available().map_err(|why| why.to_string())?;
+    let named = document.display().to_string();
+    let vfs = Vfs::new(
+        Box::new(FileBacking::new(document.to_path_buf())),
+        Box::new(ConfinedWorkers::default()),
+        pdf_vfs::Config::default(),
+    );
+    for shortfall in vfs.shortfalls() {
+        eprintln!(
+            "quorrafs-projected: not done: {}: {}",
+            shortfall.pattern, shortfall.detail
+        );
+    }
+    eprintln!(
+        "quorrafs-projected: not done: this face writes nothing yet; RFC 0003 section 5.2's writes \
+         are the FUSE face's (ADR 5477)"
+    );
+    let face = Arc::new(Projected::new(
+        vfs,
+        Box::new(move |sentence: &str| eprintln!("quorrafs-projected: {named}: {sentence}")),
+    ));
+    let projection = Arc::new(
+        Projection::start(
+            root,
+            Arc::clone(&face) as Arc<dyn windows_projection::Provider>,
+        )
+        .map_err(|why| why.to_string())?,
+    );
+    eprintln!(
+        "quorrafs-projected: {} is projected; press Enter to stop",
+        root.display()
+    );
+
+    // RFC 0003 section 5.4's separate task: a generation that moved is forgotten by name.
+    let stop = Arc::new(AtomicBool::new(false));
+    let watcher = {
+        let (face, projection, stop) = (
+            Arc::clone(&face),
+            Arc::clone(&projection),
+            Arc::clone(&stop),
+        );
+        std::thread::Builder::new()
+            .name(String::from("quorrafs-forget"))
+            .spawn(move || {
+                let mut seen = face.generation();
+                while !stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(POLL);
+                    let now = face.generation();
+                    if now != seen {
+                        if let Err(why) = face.forget_all(&projection) {
+                            eprintln!("quorrafs-projected: {why}");
+                        }
+                        seen = now;
+                    }
+                }
+            })
+            .map_err(|why| format!("the watching thread could not be started: {why}"))?
+    };
+
+    let mut line = String::new();
+    let waited = std::io::stdin().read_line(&mut line);
+    stop.store(true, Ordering::Relaxed);
+    let _ = watcher.join();
+    // Emptied while the provider still runs: once it stops, Windows refuses to delete a
+    // placeholder, and the root could not go.
+    let forgotten = face.clear(root, &projection);
+    // The last holder: the watcher has been joined, so this drop is the one that stops it.
+    drop(projection);
+    forgotten.map_err(|why| why.to_string())?;
+    std::fs::remove_dir_all(root)
+        .map_err(|why| format!("{} could not be removed: {why}", root.display()))?;
+    waited
+        .map(|_| ())
+        .map_err(|why| format!("standard input could not be read: {why}"))
+}

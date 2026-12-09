@@ -1,6 +1,8 @@
 # Confinement on macOS and Windows
 
-Status: **open for `pdf-vfs`'s Windows face alone; macOS is done (ADR 4521).** The viewer builds and ships
+Status: **open for the Windows face's writes and a person at the notebook; macOS is done (ADR 4521).**
+`pdf-vfs`'s Windows face is Windows' Projected File System, `pdf-projfs` over `windows-projection`,
+its worker started under `Profile::Interpreter`'s layers (ADR 5477). The viewer builds and ships
 on all three platforms (ADR 0194). The printer's worker reads every document `quorra-print` prints
 on Windows, in an AppContainer, a job object, with win32k refused and under a restricted token
 (ADRs 5077 to 5081, 5157, 5159, 5197 to 5199, 5221), the image decoder's worker is started under
@@ -13,7 +15,8 @@ Priority: 35 — capability. Nothing is wrong here; something does not exist.
 Corpus: — (this is not a question about any document)
 Clauses: none. Principle 3, not the standard.
 Code: `crates/print-windows/src/confined/`, `crates/print-windows/src/abi/confine.rs`,
-`crates/windows-sandbox`, `crates/pdf-sandbox/src/windows_start.rs`,
+`crates/windows-sandbox`, `crates/windows-projection`, `crates/pdf-projfs`,
+`crates/pdf-sandbox/src/windows_start.rs`,
 `crates/confined-transport/src/host.rs`,
 `crates/pdf-sandbox/src/lockdown_windows.rs`,
 `crates/pdf-sandbox/src/lockdown.rs`, `crates/pdf-sandbox/src/lockdown_linux.rs`,
@@ -94,10 +97,16 @@ through the worker.
 The three ways out are in ADR 0194's context; option 3 was taken. Option 1 is what closes this
 file. macOS's half is built (ADR 4521); Windows' decoder and print worker are built (ADRs 5285 to
 5289), the script's and the media's (ADR 5309), the page worker's (ADR 5350), the transform
-suite's (ADR 5389) and the media worker's ring (ADR 5390). What is left:
+suite's (ADR 5389), the media worker's ring (ADR 5390) and `pdf-vfs`'s Windows face, whose worker
+is started under `Profile::Interpreter` (ADR 5477). What is left:
 
-1. `pdf-vfs`'s worker serves RFC 0003's file-system faces — FUSE and macOS's File Provider — and
-   no Windows face ships; it moves to `Profile::Interpreter`'s start when one does.
+1. **The Windows face's writes.** RFC 0003 section 5.2's five writes are the FUSE face's; the
+   projection refuses every write it is asked about, with a sentence, until a closed-and-modified
+   file is mapped onto `Vfs::create` and `Vfs::flush`.
+2. **Q2160**: whether the face may need Windows' optional `Client-ProjFS` feature, or moves to the
+   Cloud Files API, which is on in every Windows without an administrator. Until it is answered,
+   a machine without the feature is told the command that turns it on, and CI's Windows job,
+   whose runner lacks it, does not run `pdf-projfs`'s `projected` tests.
 
 **Windows.** A *job object* gives the ceiling (`JOB_OBJECT_LIMIT_PROCESS_MEMORY`), and the
 AppContainer, win32k's refusal and a restricted token give the rest. `#![forbid(unsafe_code)]` was

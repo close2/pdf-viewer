@@ -866,6 +866,13 @@ pub(crate) enum Held {
     /// A descriptor arrived, and this is what the host said its file is.
     OnDisk {
         /// The stated length.
+        #[cfg_attr(
+            all(not(unix), not(test)),
+            expect(
+                dead_code,
+                reason = "off Unix the frame is refused before a handle is read"
+            )
+        )]
         length: u64,
     },
 }

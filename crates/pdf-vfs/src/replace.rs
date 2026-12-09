@@ -49,6 +49,13 @@ pub struct Unkept {
 #[derive(Debug)]
 pub(crate) enum Failed {
     /// An attribute the document carries could not be carried.
+    #[cfg_attr(
+        not(unix),
+        expect(
+            dead_code,
+            reason = "off Unix no attribute is carried but the mode, whose refusal is `Io`"
+        )
+    )]
     Unkept(Unkept),
     /// The file system's.
     Io(io::Error),
@@ -364,6 +371,13 @@ fn value_of(file: &File, attribute: &std::ffi::CStr) -> Result<Vec<u8>, rustix::
 }
 
 /// The refusal for `attribute`.
+#[cfg_attr(
+    not(unix),
+    expect(
+        dead_code,
+        reason = "off Unix no attribute is carried but the mode, whose refusal is `Io`"
+    )
+)]
 fn unkept(place: &Place<'_>, attribute: String, error: io::Error) -> Failed {
     Failed::Unkept(Unkept {
         document: place.directory.join(&place.name).display().to_string(),
