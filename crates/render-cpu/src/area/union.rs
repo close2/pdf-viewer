@@ -248,6 +248,10 @@ pub(super) struct Union {
     queue: Vec<usize>,
     /// The last ray cast, which is what [`Union::stamps`] are marked with.
     ray: u32,
+    /// Per contour, how its walk starts where no crossing enters it, planned before any walk.
+    planned: Vec<Option<Entry>>,
+    /// What the starting windings cost the last mark: edges examined and sums taken.
+    pub(super) ray_work: usize,
     /// Per vertex count and sums of coordinates, the last contour with them, while twins are
     /// merged: what a contour is compared with before its vertices are.
     twin_keys: std::collections::HashMap<(usize, i64, i64), u32>,
@@ -323,11 +327,18 @@ impl Union {
         self.stamps.clear();
         self.stamps.resize(self.chunks.len(), 0);
         self.ray = 0;
+        self.ray_work = 0;
+        self.plan_entries(&grid);
         for seed in 0..self.contours.len() {
             if self.entries.get(seed).is_some_and(Option::is_some) {
                 continue;
             }
-            match self.ray_entry(seed, &grid) {
+            let planned = self.planned.get_mut(seed).and_then(Option::take);
+            debug_assert!(
+                planned.is_some(),
+                "contour {seed} is walked from a ray its plan did not cast (ADR 5277)"
+            );
+            match planned.unwrap_or(Entry::Degenerate) {
                 Entry::Found(edge, winding) => {
                     if let Some(entry) = self.entries.get_mut(seed) {
                         *entry = Some((edge, winding));
@@ -716,111 +727,445 @@ impl Union {
         }
     }
 
-    /// Where a walk of `contour` starts, from a ray to a point on one of its edges that is not
-    /// horizontal: the winding beside the point, counted along a horizontal ray from outside the
-    /// mark, less every crossing between the edge's start and the point.
+    /// Plans how every contour that no crossing enters starts its walk, before any walk is taken:
+    /// which contours [`Union::settle_as`] reads a starting winding for, and that winding.
     ///
-    /// The ray's own end is the point moved by the smallest infinitesimal of all, so it lies
-    /// beside the edge, and the winding it reads is that side's only where no other edge passes
-    /// through the unmoved point. So the point is tried at the edge's midpoint and then at its
-    /// quarters, eighths and so on to [`RAY_DEPTH`], on a grid that much finer, where two pieces'
-    /// edges along one line — which the pieces of a straight stretch are — leave the point on
-    /// one of them; and then at the next edge.
+    /// Which contours those are depends on no winding. A walk enters a contour across a crossing
+    /// wherever the crossing is separated from its neighbours on both edges
+    /// ([`Union::enters_across`]), so a walk from a ray reaches every contour joined to its own by
+    /// such crossings, and the next ray is for the first contour none of them reached. So the
+    /// clusters are found first, from the crossings alone, and every cluster's winding is then read
+    /// in one sweep ([`Union::windings_from_the_left`]). A ray of its own for each crossed every
+    /// cell between its point and the side of the mark, which is quadratic in contours that cross
+    /// nothing: `poppler-490-0`'s marks of ten thousand of them examined twenty million edges each
+    /// (ADR 5277).
+    fn plan_entries(&mut self, grid: &Grid) {
+        let count = self.contours.len();
+        self.planned.clear();
+        self.planned.resize(count, None);
+        let mut entered = vec![false; count];
+        let mut reached = Vec::new();
+        let mut seeds = Vec::new();
+        for seed in 0..count {
+            if entered.get(seed).copied().unwrap_or(true) {
+                continue;
+            }
+            if !self.has_upright_edge(seed) {
+                // A contour of horizontal edges alone encloses nothing; a later walk may still
+                // enter it.
+                if let Some(slot) = self.planned.get_mut(seed) {
+                    *slot = Some(Entry::Nothing);
+                }
+                continue;
+            }
+            seeds.push(seed);
+            if let Some(mark) = entered.get_mut(seed) {
+                *mark = true;
+            }
+            reached.push(seed);
+            while let Some(contour) = reached.pop() {
+                let Some(&(first, end)) = self.contours.get(contour) else {
+                    continue;
+                };
+                for edge in first..end {
+                    let (from, until) = self.crossings_of(edge);
+                    for index in from..until {
+                        let Some(&crossing) = self.crossings.get(index) else {
+                            continue;
+                        };
+                        let Some(other) = self.edges.get(crossing.other as usize) else {
+                            continue;
+                        };
+                        let other = other.contour as usize;
+                        if entered.get(other).copied().unwrap_or(true)
+                            || self.enters_across(crossing, (index, from, until)).is_none()
+                        {
+                            continue;
+                        }
+                        if let Some(mark) = entered.get_mut(other) {
+                            *mark = true;
+                        }
+                        reached.push(other);
+                    }
+                }
+            }
+        }
+        let mut asked = Vec::new();
+        for &seed in &seeds {
+            match self.starting_point(seed, grid) {
+                Start::Across(ask) => asked.push((seed, ask)),
+                Start::Known(entry) => {
+                    if let Some(slot) = self.planned.get_mut(seed) {
+                        *slot = Some(entry);
+                    }
+                }
+            }
+        }
+        let windings = self.windings_from_the_left(&asked, grid);
+        for (&(seed, ask), beside) in asked.iter().zip(windings) {
+            let entry = self.entry_from(ask, beside);
+            if let Some(slot) = self.planned.get_mut(seed) {
+                *slot = Some(entry);
+            }
+        }
+    }
+
+    /// Whether a contour has an edge that is not horizontal, which is what it needs to enclose
+    /// anything.
+    fn has_upright_edge(&self, contour: usize) -> bool {
+        let Some(&(first, end)) = self.contours.get(contour) else {
+            return false;
+        };
+        self.edges
+            .get(first..end)
+            .unwrap_or_default()
+            .iter()
+            .any(|edge| edge.from.y != edge.to.y)
+    }
+
+    /// Where the walk of `contour` starts where no crossing enters it: a point on one of its edges
+    /// that is not horizontal, read from a horizontal ray, or its entry read from a vertical one.
+    ///
+    /// The point is tried at the edge's midpoint and then at its quarters, eighths and so on to
+    /// [`RAY_DEPTH`], on a grid that much finer, until one is found that no other edge passes
+    /// through — where two pieces' edges along one line, which the pieces of a straight stretch
+    /// are, leave the point on one of them — and then on the next edge. The ray's own end is the
+    /// point moved by the smallest infinitesimal of all, so it lies beside the edge, and the
+    /// winding it reads is that side's only where no other edge passes through the unmoved point.
     ///
     /// A piece whose every upright edge lies along other pieces' edges — a thin one between two
     /// neighbours — has no such point on them, so its horizontal edges are tried after them, each
     /// from a vertical ray, in the same way (ADR 2281). Only after: a mark the horizontal rays
     /// enter is entered as it was.
-    fn ray_entry(&mut self, contour: usize, grid: &Grid) -> Entry {
+    fn starting_point(&mut self, contour: usize, grid: &Grid) -> Start {
         let Some(&(first, end)) = self.contours.get(contour) else {
-            return Entry::Nothing;
+            return Start::Known(Entry::Nothing);
         };
-        let upright = |edge: &Edge| edge.from.y != edge.to.y;
-        if !self
-            .edges
-            .get(first..end)
-            .unwrap_or_default()
-            .iter()
-            .any(upright)
-        {
-            return Entry::Nothing;
-        }
-        for across in [Ray::Across, Ray::Down] {
-            for reference in first..end {
-                let Some(&e) = self.edges.get(reference) else {
-                    continue;
-                };
-                // A ray is never along the edge it reads the winding beside.
-                if upright(&e) != (across == Ray::Across) {
-                    continue;
-                }
-                if let Some(entry) = self.entry_beside((reference, e), across, grid) {
-                    return entry;
+        for reference in first..end {
+            let Some(&e) = self.edges.get(reference) else {
+                continue;
+            };
+            if e.from.y == e.to.y {
+                continue;
+            }
+            for depth in 1..=RAY_DEPTH {
+                let denominator = 1_i64 << depth;
+                for numerator in (1..denominator).step_by(2) {
+                    let along = (numerator, denominator);
+                    let point = self.along(e, along);
+                    if !self.through_another(reference, (point, depth), grid) {
+                        return Start::Across(Ask {
+                            reference,
+                            point,
+                            depth,
+                            along,
+                        });
+                    }
                 }
             }
         }
-        Entry::Degenerate
+        for reference in first..end {
+            let Some(&e) = self.edges.get(reference) else {
+                continue;
+            };
+            // A ray is never along the edge it reads the winding beside.
+            if e.from.y != e.to.y {
+                continue;
+            }
+            if let Some(entry) = self.entry_beside((reference, e), grid) {
+                return Start::Known(entry);
+            }
+        }
+        Start::Known(Entry::Degenerate)
     }
 
-    /// [`Union::ray_entry`] on one edge, from rays `across` it: the first point tried that no other
-    /// edge passes through.
-    fn entry_beside(
+    /// The point `along = (p, q)` of the way along `e`, on the grid `q` times finer, with the
+    /// index of a ray's own end.
+    fn along(&self, e: Edge, (numerator, denominator): (i64, i64)) -> Site {
+        Site {
+            x: e.from
+                .x
+                .wrapping_mul(denominator.wrapping_sub(numerator))
+                .wrapping_add(e.to.x.wrapping_mul(numerator)),
+            y: e.from
+                .y
+                .wrapping_mul(denominator.wrapping_sub(numerator))
+                .wrapping_add(e.to.y.wrapping_mul(numerator)),
+            index: self.vertices.len(),
+        }
+    }
+
+    /// Whether an edge other than `reference` passes through `point`, on the grid `depth` binary
+    /// places finer. Every such edge's box holds the point, so its chunk is filed under the point's
+    /// own cell, and that cell is the only one looked in.
+    fn through_another(
         &mut self,
-        (reference, e): (usize, Edge),
-        across: Ray,
+        reference: usize,
+        (point, depth): (Site, u32),
         grid: &Grid,
-    ) -> Option<Entry> {
+    ) -> bool {
+        let (column, row) = grid.at(point.x >> depth, point.y >> depth);
+        let cell = grid.cell(column as usize, row as usize);
+        let (Some(&from), Some(&until)) = (
+            self.cell_starts.get(cell),
+            self.cell_starts.get(cell.saturating_add(1)),
+        ) else {
+            return false;
+        };
+        let alone = Bounds::of(point, point);
+        for slot in from..until {
+            let Some(chunk) = self
+                .filed
+                .get(slot)
+                .and_then(|&index| self.chunks.get(index as usize))
+            else {
+                continue;
+            };
+            for edge in chunk.first..chunk.end {
+                let Some(f) = self.edges.get(edge as usize) else {
+                    continue;
+                };
+                self.ray_work = self.ray_work.saturating_add(1);
+                if edge as usize != reference && through(f, (point, depth), alone) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// The windings a horizontal ray from the mark's left reads at every point asked about, in
+    /// one sweep down the mark (ADR 5277).
+    ///
+    /// The winding at a point is the sum of what every edge the ray crosses adds, and it does not
+    /// depend on which side the ray comes from: every point the predicates are asked about,
+    /// the ray's ends included, is moved by its own infinitesimal, the moved point lies off every
+    /// edge, and every ray from outside the mark to it crosses the edges round it as often net.
+    /// So the edges are taken in three kinds, by their boxes on the grid [`RAY_DEPTH`] places
+    /// finer, `(x, y)` the point:
+    ///
+    /// - an edge whose box lies wholly left of `x` and spans `y` strictly: the ray crosses it, by
+    ///   no predicate's tie, and adds its weight where the edge runs down the page and takes it
+    ///   away where it runs up. These are summed by a tally of the spanning edges' right ends,
+    ///   each edge added as the sweep passes its top and taken off as it passes its bottom;
+    /// - an edge whose box holds the point: its chunk is filed under the point's cell, and each
+    ///   is asked exactly, as a ray of its own would ask it;
+    /// - an edge wholly left of `x` with an end on the ray's line: asked exactly too, from a list
+    ///   of the ends by their row.
+    ///
+    /// No other edge can meet the ray.
+    fn windings_from_the_left(&mut self, asked: &[(usize, Ask)], grid: &Grid) -> Vec<i32> {
+        let finest = |value: i64, depth: u32| value << RAY_DEPTH.saturating_sub(depth);
+        let mut spans: Vec<Span> = self
+            .edges
+            .iter()
+            .filter(|edge| edge.from.y != edge.to.y)
+            .map(|edge| Span {
+                top: finest(edge.bounds.top, 0),
+                bottom: finest(edge.bounds.bottom, 0),
+                right: finest(edge.bounds.right, 0),
+                rank: 0,
+                step: if edge.to.y > edge.from.y {
+                    i32::from(edge.weight)
+                } else {
+                    i32::from(edge.weight).saturating_neg()
+                },
+            })
+            .collect();
+        let mut rights: Vec<i64> = spans.iter().map(|span| span.right).collect();
+        rights.sort_unstable();
+        rights.dedup();
+        for span in &mut spans {
+            span.rank = rights.partition_point(|&right| right < span.right);
+        }
+        let mut by_bottom = spans.clone();
+        spans.sort_unstable_by_key(|span| span.top);
+        by_bottom.sort_unstable_by_key(|span| span.bottom);
+        let mut ends: Vec<(i64, u32)> = Vec::with_capacity(self.edges.len().saturating_mul(2));
+        for (index, edge) in self.edges.iter().enumerate() {
+            let Ok(index) = u32::try_from(index) else {
+                break;
+            };
+            ends.push((edge.from.y, index));
+            if edge.to.y != edge.from.y {
+                ends.push((edge.to.y, index));
+            }
+        }
+        ends.sort_unstable();
+        let mut order: Vec<usize> = (0..asked.len()).collect();
+        order.sort_unstable_by_key(|&slot| {
+            asked
+                .get(slot)
+                .map_or(0, |(_, ask)| finest(ask.point.y, ask.depth))
+        });
+        let mut tally = Tally::new(rights.len());
+        let (mut added, mut taken) = (0_usize, 0_usize);
+        let mut windings = vec![0_i32; asked.len()];
+        for slot in order {
+            let Some(&(_, ask)) = asked.get(slot) else {
+                continue;
+            };
+            let (point, depth) = (ask.point, ask.depth);
+            let (x, y) = (finest(point.x, depth), finest(point.y, depth));
+            while let Some(span) = spans.get(added).filter(|span| span.top < y) {
+                tally.add(span.rank, span.step);
+                added = added.saturating_add(1);
+            }
+            while let Some(span) = by_bottom.get(taken).filter(|span| span.bottom <= y) {
+                tally.add(span.rank, span.step.saturating_neg());
+                taken = taken.saturating_add(1);
+            }
+            let (near, examined) = self.asked_exactly(ask, (x, y), &ends, grid);
+            let winding = tally
+                .below(rights.partition_point(|&right| right < x))
+                .saturating_add(near);
+            self.ray_work = self.ray_work.saturating_add(examined.saturating_add(1));
+            if let Some(out) = windings.get_mut(slot) {
+                *out = winding;
+            }
+        }
+        self.ray_work = self.ray_work.saturating_add(added.saturating_add(taken));
+        windings
+    }
+
+    /// What the edges [`Union::windings_from_the_left`] asks exactly add to the winding at
+    /// `ask.point`, `(x, y)` on the finest grid: those whose box holds the point, from its cell,
+    /// and those wholly left of it with an end on the ray's line, from `ends`, every edge's ends by
+    /// their row; with how many edges were looked at.
+    fn asked_exactly(
+        &self,
+        ask: Ask,
+        (x, y): (i64, i64),
+        ends: &[(i64, u32)],
+        grid: &Grid,
+    ) -> (i32, usize) {
+        let finest = |value: i64| value << RAY_DEPTH;
+        let (point, depth) = (ask.point, ask.depth);
+        let outside = Site {
+            x: (grid.left.wrapping_sub(2)) << depth,
+            y: point.y,
+            index: point.index.saturating_add(1),
+        };
+        let (column, row) = grid.at(point.x >> depth, point.y >> depth);
+        let cell = grid.cell(column as usize, row as usize);
+        let (from, until) = (
+            self.cell_starts.get(cell).copied().unwrap_or(0),
+            self.cell_starts
+                .get(cell.saturating_add(1))
+                .copied()
+                .unwrap_or(0),
+        );
+        let (mut winding, mut examined) = (0_i32, 0_usize);
+        for chunk in self
+            .filed
+            .get(from..until)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|&index| self.chunks.get(index as usize))
+        {
+            for f in self
+                .edges
+                .get(chunk.first as usize..chunk.end as usize)
+                .unwrap_or_default()
+            {
+                examined = examined.saturating_add(1);
+                if finest(f.bounds.left) <= x
+                    && finest(f.bounds.right) >= x
+                    && finest(f.bounds.top) <= y
+                    && finest(f.bounds.bottom) >= y
+                {
+                    winding = winding.saturating_add(crossed(f, (outside, point), depth));
+                }
+            }
+        }
+        if y & ((1 << RAY_DEPTH) - 1) == 0 {
+            let row = y >> RAY_DEPTH;
+            let first = ends.partition_point(|&(end, _)| end < row);
+            for &(_, index) in ends
+                .get(first..)
+                .unwrap_or_default()
+                .iter()
+                .take_while(|&&(end, _)| end == row)
+            {
+                let Some(f) = self.edges.get(index as usize) else {
+                    continue;
+                };
+                examined = examined.saturating_add(1);
+                if finest(f.bounds.right) < x {
+                    winding = winding.saturating_add(crossed(f, (outside, point), depth));
+                }
+            }
+        }
+        (winding, examined)
+    }
+
+    /// [`Union::starting_point`] on a horizontal edge, from vertical rays across it: the entry
+    /// from the first point tried that no other edge passes through.
+    fn entry_beside(&mut self, (reference, e): (usize, Edge), grid: &Grid) -> Option<Entry> {
         for depth in 1..=RAY_DEPTH {
             let denominator = 1_i64 << depth;
             for numerator in (1..denominator).step_by(2) {
                 let along = (numerator, denominator);
-                let point = Site {
-                    x: e.from
-                        .x
-                        .wrapping_mul(denominator.wrapping_sub(numerator))
-                        .wrapping_add(e.to.x.wrapping_mul(numerator)),
-                    y: e.from
-                        .y
-                        .wrapping_mul(denominator.wrapping_sub(numerator))
-                        .wrapping_add(e.to.y.wrapping_mul(numerator)),
-                    index: self.vertices.len(),
-                };
-                let Some(beside) = self.winding_at((point, depth), (reference, across), grid)
-                else {
+                let point = self.along(e, along);
+                let Some(beside) = self.winding_at((point, depth), reference, grid) else {
                     continue;
                 };
-                let (from, to) = (finer(e.from, depth), finer(e.to, depth));
-                // The negative side of an edge winds its weight more than its positive side.
-                let mut winding = if positive(from, to, point) {
-                    beside
-                } else {
-                    beside.saturating_sub(i32::from(e.weight))
-                };
-                let (start, until) = self.crossings_of(reference);
-                for index in start..until {
-                    let Some(&crossing) = self.crossings.get(index) else {
-                        continue;
-                    };
-                    let Some(&f) = self.edges.get(crossing.other as usize) else {
-                        continue;
-                    };
-                    if before_the_point(e, f, (point, depth), along) {
-                        winding = winding.saturating_sub(i32::from(crossing.step));
-                    }
-                }
-                return Some(Entry::Found(reference, winding));
+                return Some(self.entry_from(
+                    Ask {
+                        reference,
+                        point,
+                        depth,
+                        along,
+                    },
+                    beside,
+                ));
             }
         }
         None
     }
 
+    /// The entry a winding read beside a point on an edge gives: the winding on the edge's
+    /// positive side at its start, which is the winding beside the point less every crossing
+    /// between the edge's start and the point.
+    fn entry_from(&self, ask: Ask, beside: i32) -> Entry {
+        let Ask {
+            reference,
+            point,
+            depth,
+            along,
+        } = ask;
+        let Some(&e) = self.edges.get(reference) else {
+            return Entry::Degenerate;
+        };
+        let (from, to) = (finer(e.from, depth), finer(e.to, depth));
+        // The negative side of an edge winds its weight more than its positive side.
+        let mut winding = if positive(from, to, point) {
+            beside
+        } else {
+            beside.saturating_sub(i32::from(e.weight))
+        };
+        let (start, until) = self.crossings_of(reference);
+        for index in start..until {
+            let Some(&crossing) = self.crossings.get(index) else {
+                continue;
+            };
+            let Some(&f) = self.edges.get(crossing.other as usize) else {
+                continue;
+            };
+            if before_the_point(e, f, (point, depth), along) {
+                winding = winding.saturating_sub(i32::from(crossing.step));
+            }
+        }
+        Entry::Found(reference, winding)
+    }
+
     /// The winding at `point`, on the grid `depth` binary places finer, moved by the smallest
-    /// infinitesimal: the crossings of a ray `across` the mark to it from outside, from the nearer
+    /// infinitesimal: the crossings of a vertical ray to it from outside the mark, from the nearer
     /// side; `None` where an edge other than `reference` passes through the unmoved point.
     fn winding_at(
         &mut self,
         (point, depth): (Site, u32),
-        (reference, across): (usize, Ray),
+        reference: usize,
         grid: &Grid,
     ) -> Option<i32> {
         // A ray of its own for every attempt, so that one declined at a point another edge passes
@@ -828,34 +1173,18 @@ impl Union {
         self.ray = self.ray.saturating_add(1);
         let ray = self.ray;
         let coarse = (point.x >> depth, point.y >> depth);
-        let side = Side::nearer(across, coarse, grid);
-        let outside = match side {
-            Side::Left => Site {
-                x: (grid.left.wrapping_sub(2)) << depth,
-                ..point
-            },
-            Side::Right => Site {
-                x: (grid.right.wrapping_add(2)) << depth,
-                ..point
-            },
-            Side::Top => Site {
-                y: (grid.top.wrapping_sub(2)) << depth,
-                ..point
-            },
-            Side::Bottom => Site {
-                y: (grid.bottom.wrapping_add(2)) << depth,
-                ..point
-            },
-        };
+        let side = Side::nearer(coarse, grid);
         let outside = Site {
+            y: match side {
+                Side::Top => (grid.top.wrapping_sub(2)) << depth,
+                Side::Bottom => (grid.bottom.wrapping_add(2)) << depth,
+            },
             index: point.index.saturating_add(1),
-            ..outside
+            ..point
         };
         let (column, row) = grid.at(coarse.0, coarse.1);
         let (column, row) = (column as usize, row as usize);
         let reached = match side {
-            Side::Left => column.saturating_add(1),
-            Side::Right => grid.columns.saturating_sub(column),
             Side::Top => row.saturating_add(1),
             Side::Bottom => grid.rows.saturating_sub(row),
         };
@@ -863,8 +1192,6 @@ impl Union {
         let mut winding = 0_i32;
         for step in 0..reached {
             let cell = match side {
-                Side::Left => grid.cell(column.saturating_sub(step), row),
-                Side::Right => grid.cell(column.saturating_add(step), row),
                 Side::Top => grid.cell(column, row.saturating_sub(step)),
                 Side::Bottom => grid.cell(column, row.saturating_add(step)),
             };
@@ -892,32 +1219,17 @@ impl Union {
                     continue;
                 }
                 for edge in chunk.first..chunk.end {
-                    let Some(&f) = self.edges.get(edge as usize) else {
+                    let Some(f) = self.edges.get(edge as usize) else {
                         continue;
                     };
+                    self.ray_work = self.ray_work.saturating_add(1);
                     if !reaches(f.bounds, coarse, side) {
                         continue;
                     }
-                    let (f0, f1) = (finer(f.from, depth), finer(f.to, depth));
-                    if edge as usize != reference
-                        && Bounds::of(f0, f1).meets(alone)
-                        && determinant(f0, f1, point) == 0
-                    {
+                    if edge as usize != reference && through(f, (point, depth), alone) {
                         return None;
                     }
-                    if positive(outside, point, f0) == positive(outside, point, f1) {
-                        continue;
-                    }
-                    let (from_outside, at_point) =
-                        (positive(f0, f1, outside), positive(f0, f1, point));
-                    if from_outside != at_point {
-                        let weight = i32::from(f.weight);
-                        winding = if from_outside {
-                            winding.saturating_add(weight)
-                        } else {
-                            winding.saturating_sub(weight)
-                        };
-                    }
+                    winding = winding.saturating_add(crossed(f, (outside, point), depth));
                 }
             }
         }
@@ -1000,22 +1312,13 @@ impl Union {
             return;
         };
         let contour = f.contour as usize;
-        if !self.entries.get(contour).is_some_and(Option::is_none)
-            || !separated(&self.crossings, (index, first, until))
-        {
+        if !self.entries.get(contour).is_some_and(Option::is_none) {
             return;
         }
-        let (from, until_f) = self.crossings_of(crossing.other as usize);
-        let Some(twin) = (from..until_f).find(|&slot| {
-            self.crossings
-                .get(slot)
-                .is_some_and(|other| other.other == crossing.edge)
-        }) else {
+        let Some(twin) = self.enters_across(crossing, (index, first, until)) else {
             return;
         };
-        if !separated(&self.crossings, (twin, from, until_f)) {
-            return;
-        }
+        let from = self.crossings_of(crossing.other as usize).0;
         let Some(&twin_crossing) = self.crossings.get(twin) else {
             return;
         };
@@ -1041,6 +1344,26 @@ impl Union {
             *entry = Some((crossing.other as usize, beside));
             self.queue.push(contour);
         }
+    }
+
+    /// Whether a walk along `crossing.edge` enters the contour of `crossing.other` across it: where
+    /// the crossing is separated from its neighbours on both edges, its slot among the other
+    /// edge's crossings.
+    fn enters_across(
+        &self,
+        crossing: Crossing,
+        (index, first, until): (usize, usize, usize),
+    ) -> Option<usize> {
+        if !separated(&self.crossings, (index, first, until)) {
+            return None;
+        }
+        let (from, until_f) = self.crossings_of(crossing.other as usize);
+        let twin = (from..until_f).find(|&slot| {
+            self.crossings
+                .get(slot)
+                .is_some_and(|other| other.other == crossing.edge)
+        })?;
+        separated(&self.crossings, (twin, from, until_f)).then_some(twin)
     }
 }
 
@@ -1263,6 +1586,7 @@ fn same_round(here: &[Vertex], there: &[Vertex]) -> bool {
 }
 
 /// How a walk of a contour is started.
+#[derive(Clone, Copy, Debug)]
 enum Entry {
     /// From this edge, with this winding beside its start.
     Found(usize, i32),
@@ -1289,61 +1613,132 @@ fn separated(crossings: &[Crossing], (index, first, until): (usize, usize, usize
     !(before || after)
 }
 
-/// Whether a box reaches a ray from `(x, y)` out to `side`.
+/// Whether a box reaches a vertical ray from `(x, y)` out to `side`.
 fn reaches(bounds: Bounds, (x, y): (i64, i64), side: Side) -> bool {
-    match side {
-        Side::Left | Side::Right => {
-            bounds.top <= y
-                && bounds.bottom >= y
-                && if side == Side::Left {
-                    bounds.left <= x
-                } else {
-                    bounds.right >= x
-                }
+    bounds.left <= x
+        && bounds.right >= x
+        && match side {
+            Side::Top => bounds.top <= y,
+            Side::Bottom => bounds.bottom >= y,
         }
-        Side::Top | Side::Bottom => {
-            bounds.left <= x
-                && bounds.right >= x
-                && if side == Side::Top {
-                    bounds.top <= y
-                } else {
-                    bounds.bottom >= y
-                }
-        }
-    }
 }
 
-/// Which way a ray runs to the point it reads the winding at.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Ray {
-    /// Horizontally, beside an edge that is not horizontal.
-    Across,
-    /// Vertically, beside a horizontal edge.
-    Down,
-}
-
-/// The side of the mark a ray comes in from.
+/// The side of the mark a vertical ray comes in from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Side {
-    /// From the left, horizontally.
-    Left,
-    /// From the right, horizontally.
-    Right,
-    /// From above, vertically.
+    /// From above.
     Top,
-    /// From below, vertically.
+    /// From below.
     Bottom,
 }
 
 impl Side {
-    /// The nearer side for a ray `across` to the grid point `(x, y)`, which crosses fewer cells.
-    fn nearer(across: Ray, (x, y): (i64, i64), grid: &Grid) -> Self {
-        match across {
-            Ray::Across if x.wrapping_sub(grid.left) <= grid.right.wrapping_sub(x) => Self::Left,
-            Ray::Across => Self::Right,
-            Ray::Down if y.wrapping_sub(grid.top) <= grid.bottom.wrapping_sub(y) => Self::Top,
-            Ray::Down => Self::Bottom,
+    /// The nearer side for a vertical ray to the grid point `(x, y)`, which crosses fewer cells.
+    fn nearer((_, y): (i64, i64), grid: &Grid) -> Self {
+        if y.wrapping_sub(grid.top) <= grid.bottom.wrapping_sub(y) {
+            Self::Top
+        } else {
+            Self::Bottom
         }
+    }
+}
+
+/// Whether the edge `f` passes through `point`, on the grid `depth` binary places finer, whose
+/// box is `alone`.
+fn through(f: &Edge, (point, depth): (Site, u32), alone: Bounds) -> bool {
+    let (f0, f1) = (finer(f.from, depth), finer(f.to, depth));
+    Bounds::of(f0, f1).meets(alone) && determinant(f0, f1, point) == 0
+}
+
+/// What the edge `f` adds to the winding a ray from `outside` to `point` reads, both on the grid
+/// `depth` binary places finer: its weight where the ray crosses it from its positive side, less
+/// its weight where from its negative side, and nothing where the ray does not cross it.
+fn crossed(f: &Edge, (outside, point): (Site, Site), depth: u32) -> i32 {
+    let (f0, f1) = (finer(f.from, depth), finer(f.to, depth));
+    if positive(outside, point, f0) == positive(outside, point, f1) {
+        return 0;
+    }
+    let (from_outside, at_point) = (positive(f0, f1, outside), positive(f0, f1, point));
+    if from_outside == at_point {
+        0
+    } else if from_outside {
+        i32::from(f.weight)
+    } else {
+        i32::from(f.weight).saturating_neg()
+    }
+}
+
+/// How [`Union::starting_point`] starts a walk: from a point a horizontal ray is still to read,
+/// or from what is already known.
+enum Start {
+    /// From the winding beside this point, which the sweep reads.
+    Across(Ask),
+    /// From this.
+    Known(Entry),
+}
+
+/// A point on an edge whose winding a horizontal ray is asked for.
+#[derive(Clone, Copy, Debug)]
+struct Ask {
+    /// The edge.
+    reference: usize,
+    /// The point, on the grid `depth` binary places finer.
+    point: Site,
+    /// How much finer.
+    depth: u32,
+    /// How far along the edge, as `(p, q)`.
+    along: (i64, i64),
+}
+
+/// An edge that is not horizontal, as [`Union::windings_from_the_left`]'s tally sees it: its box's
+/// top, bottom and right on the finest grid a ray's point is placed on, and what a ray from the
+/// left that crosses it adds.
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    /// Its top.
+    top: i64,
+    /// Its bottom.
+    bottom: i64,
+    /// Its right.
+    right: i64,
+    /// Its right's rank among every span's, which is its slot in the tally.
+    rank: usize,
+    /// What a ray from the left crossing it adds.
+    step: i32,
+}
+
+/// Sums of steps by rank, each prefix summed in steps logarithmic in the ranks: a Fenwick tree.
+struct Tally {
+    /// Slot `i` holds the sum of the `i + 1 & -(i + 1)` ranks ending at rank `i`.
+    sums: Vec<i32>,
+}
+
+impl Tally {
+    /// A tally of `ranks` ranks, every one zero.
+    fn new(ranks: usize) -> Self {
+        Self {
+            sums: vec![0; ranks],
+        }
+    }
+
+    /// Adds `step` at `rank`.
+    fn add(&mut self, rank: usize, step: i32) {
+        let mut at = rank.saturating_add(1);
+        while let Some(sum) = self.sums.get_mut(at.wrapping_sub(1)) {
+            *sum = sum.saturating_add(step);
+            at = at.saturating_add(at.isolate_lowest_one());
+        }
+    }
+
+    /// The sum at every rank below `rank`.
+    fn below(&self, rank: usize) -> i32 {
+        let mut at = rank.min(self.sums.len());
+        let mut total = 0_i32;
+        while at > 0 {
+            total = total.saturating_add(self.sums.get(at.wrapping_sub(1)).copied().unwrap_or(0));
+            at &= at.wrapping_sub(1);
+        }
+        total
     }
 }
 
@@ -1567,8 +1962,6 @@ struct Grid {
     left: i64,
     /// The smallest `y`.
     top: i64,
-    /// The largest `x`.
-    right: i64,
     /// The largest `y`.
     bottom: i64,
     /// A cell's side.
@@ -1624,7 +2017,6 @@ impl Grid {
         Some(Self {
             left: bounds.left,
             top: bounds.top,
-            right: bounds.right,
             bottom: bounds.bottom,
             side,
             columns,
@@ -1661,7 +2053,7 @@ impl Grid {
 
 #[cfg(test)]
 mod tests {
-    use super::{Twins, Union, UnionCondition, approximate};
+    use super::{Ask, Site, Twins, Union, UnionCondition, approximate, crossed};
 
     /// A square's `(left, top, right, bottom)`, and whether it is wound clockwise.
     type Square = ((f32, f32, f32, f32), bool);
@@ -1699,6 +2091,122 @@ mod tests {
             at,
         )
         .map(|()| target)
+    }
+
+    /// Every contour of a mark that crosses no other starts its walk from a ray, and the windings
+    /// those rays read are found in one sweep down the mark (ADR 5277): a ray of its own for each
+    /// crossed every cell between its point and the side of the mark, so a row of a thousand
+    /// squares examined 1 002 000 edges for their 4000. What a walk is owed is the
+    /// same either way, so the cost asked of it is linear: a few looks at each edge.
+    #[test]
+    fn a_row_of_squares_reads_its_starting_windings_in_one_sweep() {
+        let row: Vec<Square> = (0..1000_u16)
+            .map(|index| {
+                let left = f32::from(index) * 2.0 + 0.5;
+                ((left, 0.5, left + 1.0, 1.5), true)
+            })
+            .collect();
+        let mut union = Union::default();
+        union.start();
+        super::super::trace(&mut union, &squares(&row), tiny_skia::Transform::identity());
+        assert_eq!(union.settle(), Ok(()));
+        assert_eq!(union.boundary.len(), 4000);
+        let edges = union.edges.len();
+        assert!(
+            union.ray_work <= 8 * edges,
+            "{} edges examined for {edges}",
+            union.ray_work
+        );
+    }
+
+    /// The winding the sweep reads at a point is the one a ray from either side reads, edge by edge
+    /// with the same predicates, at every point a walk could start from on marks whose vertices
+    /// lie on one another's edges and rows — the ties the simulation of simplicity answers.
+    #[test]
+    fn the_sweep_reads_the_winding_a_ray_from_either_side_reads() {
+        let mut seed = 0x2634_u64;
+        let mut next = move |range: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            u16::try_from((seed >> 33) % range).expect("under the range")
+        };
+        let mut nonzero = 0_usize;
+        for _ in 0..24 {
+            let mut builder = tiny_skia::PathBuilder::new();
+            for _ in 0..12 {
+                let mut corner = || f32::from(next(48)) * 0.25 + 1.0;
+                let (x0, y0, x1, y1, x2, y2) =
+                    (corner(), corner(), corner(), corner(), corner(), corner());
+                builder.move_to(x0, y0);
+                builder.line_to(x1, y1);
+                builder.line_to(x2, y2);
+                builder.close();
+            }
+            for _ in 0..6 {
+                let (left, top) = (f32::from(next(10)) + 1.0, f32::from(next(10)) + 1.0);
+                builder.push_rect(
+                    tiny_skia::Rect::from_xywh(left, top, 2.0, 1.0 + f32::from(next(3)))
+                        .expect("a rectangle"),
+                );
+            }
+            let path = builder.finish().expect("a mark");
+            let mut union = Union::default();
+            union.start();
+            super::super::trace(&mut union, &path, tiny_skia::Transform::identity());
+            if union.settle_as(Twins::Apart).is_err() {
+                continue;
+            }
+            let grid = union.chunk().expect("a mark with contours");
+            assert!(union.file(&grid));
+            let mut asked = Vec::new();
+            for reference in 0..union.edges.len() {
+                let e = union.edges[reference];
+                if e.from.y == e.to.y {
+                    continue;
+                }
+                for depth in 1..=3 {
+                    let denominator = 1_i64 << depth;
+                    for numerator in (1..denominator).step_by(2) {
+                        let along = (numerator, denominator);
+                        let point = union.along(e, along);
+                        if !union.through_another(reference, (point, depth), &grid) {
+                            asked.push((
+                                0,
+                                Ask {
+                                    reference,
+                                    point,
+                                    depth,
+                                    along,
+                                },
+                            ));
+                        }
+                    }
+                }
+            }
+            let swept = union.windings_from_the_left(&asked, &grid);
+            let (left, right) = union.edges.iter().fold((i64::MAX, i64::MIN), |(l, r), e| {
+                (l.min(e.from.x), r.max(e.from.x))
+            });
+            for (&(_, ask), winding) in asked.iter().zip(swept) {
+                let ray = |x: i64| {
+                    let outside = Site {
+                        x: x << ask.depth,
+                        y: ask.point.y,
+                        index: ask.point.index + 1,
+                    };
+                    union
+                        .edges
+                        .iter()
+                        .map(|f| crossed(f, (outside, ask.point), ask.depth))
+                        .sum::<i32>()
+                };
+                assert_eq!(winding, ray(left - 2), "{ask:?}");
+                assert_eq!(winding, ray(right + 2), "{ask:?}");
+                nonzero += usize::from(winding != 0);
+            }
+        }
+        assert!(nonzero > 100, "{nonzero} points wound");
     }
 
     /// A piece the path states twice is measured as one piece of twice the weight (ADR 2281):
