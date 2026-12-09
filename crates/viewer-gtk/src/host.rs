@@ -82,7 +82,7 @@ mod pictures;
 mod played_here;
 mod preferences;
 mod presentation;
-mod printing;
+pub(crate) mod printing;
 mod questions;
 mod react;
 mod requests;

@@ -159,8 +159,18 @@ pub fn counted(viewer: &Viewer, pages: impl IntoIterator<Item = usize>) -> Vec<L
 /// so that a job is spooled whole or not at all.
 #[must_use]
 pub fn hold(viewer: &Viewer, pages: impl IntoIterator<Item = usize>, level: PrintLosses) -> Held {
+    hold_counted(counted(viewer, pages), level)
+}
+
+/// [`hold`] over losses a window counted itself: the same decision, worded the same way.
+///
+/// The confined window's viewer is behind a pipe, so its losses are counted on the thread that
+/// holds the pipe as each page's `Query::PrintPage` answer crosses, and that answer's display list
+/// is let go at its count rather than kept for the job (ADR 5261).
+#[must_use]
+pub fn hold_counted(losses: Vec<Loss>, level: PrintLosses) -> Held {
     held(print_job::job::decide(
-        counted(viewer, pages),
+        losses,
         Some(level.level()),
         Mode::Dialog,
     ))

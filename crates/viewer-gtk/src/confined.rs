@@ -97,6 +97,7 @@ mod files;
 mod filling;
 mod heard;
 mod panels;
+mod printing;
 mod saving;
 mod speaking;
 mod tabs;
@@ -268,6 +269,9 @@ pub struct Confining {
     pub remote_documents: viewer_host::RemoteDocuments,
     /// The level §12.7.6.4's import of a file beside the document is at (ADR 3991, ADR 5190).
     pub import_data: viewer_host::ImportedData,
+    /// The level a print job that would leave out a mark is held at, as `--print-losses=` set
+    /// it: the in-process window's (ADR 4797, ADR 5261).
+    pub print_losses: viewer_host::printing::PrintLosses,
 }
 
 /// The GTK window whose pages come from the confined worker.
@@ -394,6 +398,11 @@ pub struct ConfinedWindow {
     /// How many draws came back by their interrupt rather than with a picture: what the abort
     /// test reads to know the interrupt, and not the draw's end, took the thread back.
     interrupted: usize,
+    /// The print job running through the worker, from its grant to its end (ADR 5261).
+    print: Option<printing::PrintJob>,
+    /// Whether a grant runs GTK's print dialogue, or a test drives the job's signals itself
+    /// (ADR 5261).
+    print_dialogue: printing::Dialogue,
     /// This window, weakly, for the callbacks it installs.
     me: Weak<RefCell<Self>>,
 }
@@ -536,6 +545,8 @@ impl ConfinedWindow {
                 on_the_device: 0,
                 workers: 0,
                 interrupted: 0,
+                print: None,
+                print_dialogue: printing::Dialogue::Run,
                 me: me.clone(),
             })
         });
@@ -779,6 +790,7 @@ impl ConfinedWindow {
             dirty: false,
             panels: false,
             reading: false,
+            printing: None,
         };
         if let Err(problem) = courier::start(canceller.clone(), opening, asked, tell, wake) {
             self.stop(format!(
@@ -873,6 +885,7 @@ impl ConfinedWindow {
             dirty: self.dirty,
             panels: std::mem::take(&mut self.side.wanted),
             reading: std::mem::take(&mut self.speaking.wanted),
+            printing: self.print.as_mut().and_then(|job| job.asking.take()),
         };
         if worker.asks.send(batch).is_err() {
             // The courier has ended; what it said on the way out is in `told`, and `look` takes it.
@@ -886,8 +899,17 @@ impl ConfinedWindow {
     /// key its own three rows do not take ([`tabs::Strip`]).
     fn pressed(&mut self, key: gtk4::gdk::Key, modifiers: gtk4::gdk::ModifierType) -> bool {
         use gtk4::gdk::Key;
+        // A print job holds every key but the one that stops it (ADR 4351, ADR 5261).
+        if let Some(held) = self.print_holding()
+            && key != Key::Escape
+        {
+            self.say(held);
+            return true;
+        }
         if modifiers.contains(gtk4::gdk::ModifierType::CONTROL_MASK) {
             match key {
+                // `viewer_host::WindowAct::Print`'s key, through the worker (ADR 5261).
+                Key::p => self.ask_to_print(),
                 Key::a => self.dispatch(Command::Select(Selection::All)),
                 Key::c => self.copy(),
                 Key::f => {
@@ -923,8 +945,11 @@ impl ConfinedWindow {
                 self.save();
                 return true;
             }
+            // A page drawing for the printer is stopped first, and the worker kept (ADR 4127).
             Key::Escape => {
-                self.abort();
+                if !self.stop_the_printing() {
+                    self.abort();
+                }
                 return true;
             }
             // `viewer_host::WindowAct::Panel`'s key (ADR 5189).
@@ -953,6 +978,13 @@ impl ConfinedWindow {
     pub(crate) fn pointer(&mut self, x: f64, y: f64, action: PointerAction) {
         // A window that takes no more commands says so for a press, and a move is not news.
         if self.stopped.is_some() && action != PointerAction::Pressed {
+            return;
+        }
+        // A print job holds a press, said, and the rest of the pointer with it (ADR 4351).
+        if let Some(held) = self.print_holding() {
+            if action == PointerAction::Pressed {
+                self.say(held);
+            }
             return;
         }
         let at = self.in_device_pixels(x, y);
@@ -1098,6 +1130,7 @@ impl ConfinedWindow {
     /// The window takes no more commands, and says why — escaped and bounded, because the sentence
     /// can carry the worker's words (ADR 4040).
     fn stop(&mut self, said: String) {
+        self.print_lost(&said);
         let said = of_the_worker(said);
         eprintln!("{said}");
         self.stopped = Some(said);
@@ -1110,6 +1143,7 @@ impl ConfinedWindow {
     /// [`Resuming`] says it is worth one; anything else ends the window's reading.
     fn died(&mut self, problem: &ConfinedError) {
         self.worker = None;
+        self.print_lost(&problem.to_string());
         if self.stopped.is_some() {
             // The reader's own abort, arriving as the cancelled exchange it caused.
             return;
@@ -1180,8 +1214,11 @@ impl ConfinedWindow {
             frames,
             view,
             heard,
+            printing,
         } = exchanged;
         self.heard = heard;
+        // Before the events: `Event::Printing` opens the dialogue on what this carried.
+        self.print_answered(printing);
         self.mark();
         self.show_what_is_under();
         self.place_fields();
@@ -1287,6 +1324,12 @@ impl ConfinedWindow {
             Event::Dirty { dirty, .. } => self.dirty = dirty,
             Event::Saved { bytes, .. } => self.saved(&bytes),
             Event::ListOpens { field, .. } => self.open_list(field),
+            Event::Printing {
+                pages,
+                fidelity,
+                scaling_held,
+                ..
+            } => self.print_granted(pages, fidelity, scaling_held),
             other => {
                 let what = unserved(&other);
                 if self.unserved.insert(what) {
@@ -1703,7 +1746,6 @@ fn unserved(event: &Event) -> &'static str {
         | Event::ScriptQuestionWithdrawn { .. }
         | Event::Console { .. } => "a script's question",
         Event::Beep { .. } => "a script's beep",
-        Event::Printing { .. } => "printing",
         Event::Archiving { .. } => "an archival conversion",
         Event::AttachmentsChanged { .. } => "the attachments panel",
         Event::Opened { .. }
@@ -1714,6 +1756,7 @@ fn unserved(event: &Event) -> &'static str {
         | Event::Dirty { .. }
         | Event::Saved { .. }
         | Event::ListOpens { .. }
+        | Event::Printing { .. }
         | Event::Refused { .. }
         | Event::Warned { .. }
         | Event::Reported { .. }

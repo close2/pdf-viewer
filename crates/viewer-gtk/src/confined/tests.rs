@@ -47,6 +47,9 @@ mod panels;
 /// A file the document names, opened by this side and supplied to the worker (ADR 5190).
 mod files;
 
+/// Printing through the worker, driven at the job's signals (ADR 5261).
+mod printing;
+
 /// §14.7's reading through the worker, and a client's click, beside the in-process viewer (ADR
 /// 5214).
 mod speaking;
@@ -114,6 +117,7 @@ fn nothing_restricted() -> Confining {
         links: viewer_host::Links::Refuse,
         remote_documents: viewer_host::RemoteDocuments::Refuse,
         import_data: viewer_host::ImportedData::Refuse,
+        print_losses: viewer_host::printing::PrintLosses::Print,
         fragment: None,
     }
 }

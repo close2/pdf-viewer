@@ -19,6 +19,7 @@ use viewer_confined::{Canceller, Confined, ConfinedError, Framed, Reply};
 use viewer_core::{Command, Event, Query, Viewing};
 
 use super::heard::Heard;
+use super::printing::{self, PrintAsk, Printed};
 
 /// What one batch of commands came to in the worker.
 #[derive(Debug)]
@@ -32,6 +33,9 @@ pub(crate) struct Exchanged {
     pub view: Option<Viewing>,
     /// The answers the window reads until the next exchange (ADR 5069).
     pub heard: Heard,
+    /// What a print job was answered with this exchange, where one was asked or granted (ADR
+    /// 5261).
+    pub printing: Option<Printed>,
 }
 
 /// What the window sends the courier: the reader's commands, and the find bar's needle and the
@@ -49,6 +53,8 @@ pub(crate) struct Batch {
     pub panels: bool,
     /// Whether §14.7's reading answers are wanted with this exchange (ADR 5214).
     pub reading: bool,
+    /// What a running print job asks of the worker after the commands (ADR 5261).
+    pub printing: Option<PrintAsk>,
 }
 
 /// What the courier tells the window.
@@ -142,10 +148,12 @@ fn exchange(confined: &mut Confined, batch: &Batch) -> Result<Exchanged, Confine
         _ => dirty,
     });
     let heard = Heard::ask(confined, batch, dirty)?;
+    let printing = printing::ask(confined, batch.printing.as_ref(), &events)?;
     Ok(Exchanged {
         events,
         frames,
         view,
         heard,
+        printing,
     })
 }

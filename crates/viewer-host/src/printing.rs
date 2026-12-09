@@ -26,8 +26,9 @@ mod losses;
 mod sheet_drawing;
 
 pub use losses::{
-    Held, PRINT_LOSSES, PRINT_LOSSES_TITLE, PrintLosses, counted, hold, print_losses,
+    Held, PRINT_LOSSES, PRINT_LOSSES_TITLE, PrintLosses, counted, hold, hold_counted, print_losses,
 };
+pub use print_job::job::Loss;
 pub use print_job::sheet::{Cell, PagePaper, PagesPerSheet, Scaling, cell, paper_for_page};
 pub use sheet_drawing::{Drawn, POLL, PrintedSheet, PrintingPage, SheetDrawing};
 

@@ -488,7 +488,10 @@ after, and §12.5.6.22's fixed print watermarks are placed against the sheet rat
 media box. The window shows the same thing while the operation stands, so what a reader sees is
 what would print. **Two windows print.** `quorra-gtk` spools through `GtkPrintOperation` and
 `quorra-qt` through a `QPrintDialog` and a `QPrinter` its own C++ names, each painting the page the
-processor backend drew — the same backend the oracle certifies — into the toolkit's context; the
+processor backend drew — the same backend the oracle certifies — into the toolkit's context;
+`quorra-gtk --confined` runs the same GTK dialogue over its worker, the page sizes and Table 147
+crossing with the grant, the job held over the losses its courier counts at the first deferred page,
+and each page's marks drawn on this side (ADR 5261); the
 winit host has no toolkit dialogue at all and shows what would print, saying so (ADRs 1179, 1180,
 1203). The resolution is the printer's, clamped to 150–600 dots per inch with 300 where none is
 reported, and §12.2's half of Table 147 — scaling, duplex, tray, page range, copies — is what a

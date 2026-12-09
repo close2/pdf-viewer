@@ -1116,14 +1116,25 @@ impl PrintPage {
     /// A field its own rectangle clipped is said among [`Self::reports`] and is not a loss.
     #[must_use]
     pub fn losses(&self) -> Vec<String> {
-        self.annotations_lost
+        Self::losses_of(self.page, &self.fields, &self.annotations_lost)
+    }
+
+    /// [`Self::losses`] of the three parts of an answer that decide them, for a host that holds
+    /// them without the answer: the confined window, whose answer crossed a pipe (ADR 5261).
+    #[must_use]
+    pub fn losses_of(
+        page: usize,
+        fields: &[pdf_model::printed::FieldOnPaper],
+        annotations_lost: &[String],
+    ) -> Vec<String> {
+        annotations_lost
             .iter()
             .cloned()
             .chain(
-                self.fields
+                fields
                     .iter()
                     .filter(|field| field.is_loss())
-                    .filter_map(|field| field.sentence(self.page)),
+                    .filter_map(|field| field.sentence(page)),
             )
             .collect()
     }

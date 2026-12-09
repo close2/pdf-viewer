@@ -147,27 +147,18 @@ file and the worker is given its bytes as `Command::Supply`; a remote go-to's do
 the tab's in its worker, and the tab names it. **It publishes §14.7's reading** (ADR 5214):
 `viewer_accessibility::Reading::of` over the worker's answers, asked with the exchange after the
 page, the viewport or the tree moved, through the in-process window's bridge; a client's click is
-decided by the worker's `FieldAt` at its point. **It is off by default** because the rest of what
+decided by the worker's `FieldAt` at its point. **It prints** (ADR 5261): the grant brings `Preferences` and every
+page's `PrintSize` with it, the dialogue is the in-process window's (`run_the_print_dialogue`), the
+job's hold is the worker's losses counted on the courier's thread at the first deferred `draw-page`
+with no display list kept past its count, a refusal cancels and *then* finishes the deferred page —
+GTK 4.18.6 reads its cancel only once that page is finished and then sends nothing — and each page's
+marks cross and are drawn on this side. What a type 1 shading's programs met while this side drew a
+page, for the screen or the printer, is not asked: that record is the worker's interpretation's.
+**It is off by default** because the rest of what
 the window does is not on it yet; each stays in process, by name, in this order (ADR 5006 has the
 messages each already has on the wire):
 
-1. Printing (`Command::Print` and `Query::PrintSize`/`PrintPage`, the marks drawn on this side and
-   handed to the print path the in-process window uses). GTK's print operation asks three things
-   synchronously that only the worker answers: `request-page-setup` wants `PrintSize` of the page,
-   `begin-print` wants the job held (`viewer_host::printing::hold`, every chosen page's
-   `PrintPage` losses, ADR 4797) before it returns, and the dialogue opens on `Preferences`.
-   GTK's thread never waits on the pipe (ADR 5005). So these answers cross before they are asked
-   for — `Preferences` and every page's `PrintSize` with the batch that carried `Event::Printing`, the
-   dialogue opened on their answer — and the hold moves to the first `draw-page`, which may defer
-   (`set_defer_drawing`). Each chosen page's losses are counted on the courier's thread so that no
-   display list is held past its count. **A job cancelled from a deferred first page spools
-   nothing**, as one cancelled in `begin-print` does (ADR 4797), on one condition: GTK 4.18.6's
-   `gtk_print_operation_cancel` only sets `cancelled`, `print_pages_idle` reads it once the page is
-   finished, and `unix_end_run` returns before `gtk_print_job_send` when it is set. So the hold
-   that refuses calls `cancel` *and then* `draw_page_finish`, as the in-process Escape already
-   does. Without `draw_page_finish` the operation waits on the deferred page indefinitely (round
-   2630 read `gtkprintoperation.c` and `gtkprintoperation-unix.c` at tag 4.18.6; the run of a
-   `PrintOperationAction::Print` to the file backend found no printer under Xvfb). Then §12.3.4's miniatures and §7.11.4's files
+1. §12.3.4's miniatures and §7.11.4's files
    panel (`Command::Extract` and `Event::Extracted` with them); a launched file that is not a PDF
    handed to this machine's handler at the launched-documents level, and Annex O.4's import named
    by a URL fetched at the submissions level.

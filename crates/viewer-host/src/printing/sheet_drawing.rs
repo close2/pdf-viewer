@@ -139,8 +139,14 @@ impl Drop for SheetDrawing {
 /// windows share.
 #[derive(Debug)]
 pub struct PrintingPage {
-    /// The core's answer for the page: its marks, its target and what it already reports.
-    printed: Box<viewer_core::PrintPage>,
+    /// Which page, zero-based.
+    page: usize,
+    /// What the page already reports, before its draw.
+    reports: Vec<String>,
+    /// The core's answer for the page, where this process holds the core: what a type 1
+    /// shading's programs met in the draw is asked of it afterwards (ADR 3122). `None` for a page
+    /// whose marks crossed from a confined worker ([`Self::crossed`]).
+    asked_after: Option<Box<viewer_core::PrintPage>>,
     /// The draw, where the page has a target to draw onto.
     drawing: Option<SheetDrawing>,
 }
@@ -166,7 +172,35 @@ impl PrintingPage {
         let drawing = printed
             .target
             .map(|target| SheetDrawing::start(Arc::clone(&printed.list), target));
-        Self { printed, drawing }
+        Self {
+            page: printed.page,
+            reports: printed.reports.clone(),
+            asked_after: Some(printed),
+            drawing,
+        }
+    }
+
+    /// Starts drawing a page whose `Query::PrintPage` answer crossed from a confined worker: its
+    /// marks, its target and its reports, as `viewer_confined::Reply::PrintPage` carries them
+    /// (ADR 5261).
+    ///
+    /// **What this side cannot ask afterwards** is what a type 1 shading's programs met in the
+    /// draw ([`viewer_core::PrintPage::faults_after_drawing`]): that record is the interpretation's,
+    /// and the interpretation stayed in the worker. The confined window's screen draws the same
+    /// marks under the same limit, and `doc/todo/15` names it for both.
+    #[must_use]
+    pub fn crossed(
+        page: usize,
+        list: Arc<DisplayList>,
+        target: Option<TargetSpec>,
+        reports: Vec<String>,
+    ) -> Self {
+        Self {
+            page,
+            reports,
+            asked_after: None,
+            drawing: target.map(|target| SheetDrawing::start(list, target)),
+        }
     }
 
     /// Asks the draw to stop at its next command.
@@ -186,9 +220,12 @@ impl PrintingPage {
     /// The page once its draw is over, waiting for it where it is still drawing.
     #[must_use]
     pub fn finish(self) -> PrintedSheet {
-        let Self { printed, drawing } = self;
-        let page = printed.page;
-        let mut reports = printed.reports.clone();
+        let Self {
+            page,
+            mut reports,
+            asked_after,
+            drawing,
+        } = self;
         let Some(drawing) = drawing else {
             // No target: the core's reports already say why (`viewer_core::PrintPage::target`).
             return PrintedSheet {
@@ -209,7 +246,9 @@ impl PrintingPage {
         }
         // A type 1 shading's grid is evaluated in that draw, a refused one's in part, after the
         // reports were worded, so what its programs met is asked of the page now (ADR 3122).
-        reports.extend(printed.faults_after_drawing());
+        if let Some(printed) = asked_after {
+            reports.extend(printed.faults_after_drawing());
+        }
         let raster = match drawn {
             Drawn::Drawn(raster) => Some(raster),
             Drawn::Refused(refusal) => {
