@@ -1354,7 +1354,7 @@ impl Interpreter<'_> {
         self.list_budget.absorb(
             run.budget,
             returned,
-            self.list.command_count(),
+            self.list.commands_pushed(),
             self.list.clip_count(),
         );
         Ok(())

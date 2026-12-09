@@ -727,8 +727,25 @@ impl Document {
                 found.insert(stream.number);
             }
         };
+        // Each offset is read once, however many entries name it: a cross-reference stream of a
+        // few kilobytes can name one offset 2^23 times (review 2490's N04, ADR 5606). The object
+        // there is the one the table names at it — the entry for its own number — or none.
+        let mut offsets_read = BTreeSet::new();
         for number in self.xref.object_numbers() {
-            let Some(Object::Dictionary(dict)) = self.plain_object(number) else {
+            let object = match self.xref.location(number) {
+                Some(Location::Offset(offset)) => {
+                    if !offsets_read.insert(offset) {
+                        continue;
+                    }
+                    self.parse_plain_dictionary_at(offset)
+                        .filter(|(found, _)| {
+                            self.xref.location(found.number) == Some(Location::Offset(offset))
+                        })
+                        .map(|(_, object)| object)
+                }
+                _ => self.plain_object(number),
+            };
+            let Some(Object::Dictionary(dict)) = object else {
                 continue;
             };
             if let Some(Object::Dictionary(files)) = dict.get("EF").map(|ef| self.plain(ef)) {
@@ -745,12 +762,14 @@ impl Document {
         found
     }
 
-    /// One indirect object as the file holds it: at an offset without decryption, or out of
-    /// its object stream, whose members §7.6.2 already leaves alone.
+    /// One indirect object as the file holds it, unless it is a stream at an offset: at an offset
+    /// without decryption, or out of its object stream, whose members §7.6.2 already leaves
+    /// alone. A stream is no file specification nor a value of one this pass reads, so its data is
+    /// left unread (ADR 5606).
     fn plain_object(&self, number: u32) -> Option<Object> {
         match self.xref.location(number)? {
             Location::Offset(offset) => self
-                .parse_plain_at(offset)
+                .parse_plain_dictionary_at(offset)
                 .filter(|(found, _)| found.number == number)
                 .map(|(_, object)| object),
             Location::InStream { stream, .. } => {

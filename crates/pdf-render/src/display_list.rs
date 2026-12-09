@@ -762,6 +762,22 @@ pub struct DisplayList {
     /// part of this list already handed to another thread is still this list's. See
     /// [`DisplayList::taken_back_since_asked`].
     taken_back: TakenBack,
+    /// How many commands have ever been pushed, which wrapping them never lowers. See
+    /// [`DisplayList::commands_pushed`].
+    pushed: Pushed,
+}
+
+/// How many commands a list has ever been given, wherever they now are (ADR 5607).
+///
+/// A record of the building, invisible to equality for [`TakenBack`]'s reason.
+#[derive(Debug, Clone, Copy, Default)]
+struct Pushed(usize);
+
+impl PartialEq for Pushed {
+    /// Always equal: the record is of the building, and the list compares what was built.
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// The lowest command index [`DisplayList::split_off_commands`] has taken from, since asked.
@@ -928,6 +944,7 @@ impl DisplayList {
             press_conversion: None,
             bounds: crate::reach::KeptBounds::default(),
             taken_back: TakenBack::default(),
+            pushed: Pushed::default(),
         }
     }
 
@@ -1071,6 +1088,7 @@ impl DisplayList {
             press_conversion: None,
             bounds: crate::reach::KeptBounds::default(),
             taken_back: TakenBack::default(),
+            pushed: Pushed::default(),
         }
     }
 
@@ -1100,6 +1118,7 @@ impl DisplayList {
             press_conversion: self.press_conversion.clone(),
             bounds: crate::reach::KeptBounds::default(),
             taken_back: TakenBack::default(),
+            pushed: Pushed::default(),
         }
     }
 
@@ -1440,7 +1459,19 @@ impl DisplayList {
     /// Appends a drawing command.
     pub fn push(&mut self, command: Command) {
         self.bounds.forget();
+        self.pushed.0 = self.pushed.0.saturating_add(1);
         self.commands.push(command);
+    }
+
+    /// Returns commands [`Self::split_off_commands`] took, in order, to the end of the list —
+    /// what as many [`Self::push`]es would, but not counted again by
+    /// [`Self::commands_pushed`], which counted them when they were first pushed (ADR 5607).
+    ///
+    /// For a builder that took a run back to restate it in place, one for one.
+    pub fn put_back(&mut self, commands: Vec<Command>) {
+        self.bounds.forget();
+        let mut commands = commands;
+        self.commands.append(&mut commands);
     }
 
     /// Appends the commands of every one of `pieces`, in order — what as many
@@ -1453,6 +1484,7 @@ impl DisplayList {
         self.bounds.forget();
         let more = pieces.iter().map(Vec::len).fold(0, usize::saturating_add);
         self.commands.reserve_exact(more);
+        self.pushed.0 = self.pushed.0.saturating_add(more);
         for mut piece in pieces {
             self.commands.append(&mut piece);
         }
@@ -1466,6 +1498,18 @@ impl DisplayList {
     #[must_use]
     pub fn command_count(&self) -> usize {
         self.commands.len()
+    }
+
+    /// How many commands have ever been pushed or appended to this list, wherever they now are.
+    ///
+    /// [`Self::command_count`] is the top level now, and a run wrapped into one group by
+    /// [`Self::split_off_commands`] counts there as one; this count never falls, so a budget that
+    /// charges from it charges every command a run made, the group's elements as they were drawn
+    /// and the group as it is pushed (review 2491's Q03, ADR 5607). A list cloned — a checkpoint —
+    /// carries the count with it.
+    #[must_use]
+    pub fn commands_pushed(&self) -> usize {
+        self.pushed.0
     }
 
     /// Removes and returns every command pushed after `at`, leaving the clips behind.

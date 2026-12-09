@@ -2538,3 +2538,133 @@ fn type3_fonts_are_charged_what_they_hold_by_the_font_cache() {
         "a font charged what it holds is evicted like any other: {report:?}"
     );
 }
+
+/// Review 2491's budget findings are asked at a list bound lowered to 32 MiB
+/// (`pdf_model::content::ListBound`, ADR 5607), so that what the bound does at its edge is asked of
+/// a fixture of megabytes rather than gibibytes. The page is read whole, since the lowered bound is
+/// this thread's and a divided read's pieces run on others.
+const LOWERED: usize = 32 << 20;
+
+/// Interprets page one of `document`, whole, under [`LOWERED`].
+fn interpreted_under_a_lowered_bound(document: &Document) -> pdf_model::Interpretation {
+    let page = pdf_model::Pages::new(document)
+        .get(0)
+        .expect("the fixture has a page");
+    pdf_model::content::ListBound(LOWERED).during(|| {
+        pdf_model::content::divide::Division::NEVER.during(|| pdf_model::interpret(document, &page))
+    })
+}
+
+/// Whether `interpretation` was refused by the list's bound.
+fn refused_by_the_list(interpretation: &pdf_model::Interpretation) -> bool {
+    interpretation
+        .unsupported
+        .iter()
+        .any(|refusal| matches!(refusal, pdf_model::Unsupported::ListBytes { .. }))
+}
+
+/// 2491-Q01: one `TJ` showing 2^21 glyphs is stopped by the list's bound inside the operator.
+///
+/// ISO 32000-2 §9.4.3 Table 107 lets one `TJ` hold any number of strings and a string any number
+/// of codes, and each code shown is a mark. The bound was asked between operators only, so the
+/// whole operator's glyphs were made before it was asked once: 2^21 commands against a bound
+/// that admits a few hundred thousand. A show asks it every few dozen glyphs now (ADR 5607). The
+/// glyphs are thirty-two strings of 2^16, each under the lexer's token bound.
+#[test]
+fn one_show_string_is_stopped_by_the_list_bound_inside_the_operator() {
+    const GLYPHS: usize = 1 << 21;
+    let strings = format!("({}) ", "a".repeat(GLYPHS / 32)).repeat(32);
+    let text = format!("BT /F1 1 Tf 0 0 Td [{strings}] TJ ET\n");
+    let document = page(
+        &text,
+        "<< /Font << /F1 5 0 R >> >>",
+        "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+    );
+    let interpretation = interpreted_under_a_lowered_bound(&document);
+    assert!(
+        refused_by_the_list(&interpretation),
+        "the show passes the bound and is refused by name: {:?}",
+        interpretation.unsupported
+    );
+    let commands = interpretation.display_list.commands().len();
+    assert!(
+        commands < GLYPHS / 4,
+        "the show stopped near the bound rather than after its last glyph: {commands} commands"
+    );
+}
+
+/// 2491-Q02's path: 2^18 `re` and an `n`, a path that is never painted.
+///
+/// §8.5.2.1's `re` appends a closed subpath of five segments, and nothing charges a path until a
+/// painting operator — which `n` is not (§8.5.3.1: it "shall end the path object without filling
+/// or stroking it"). The path under construction is asked of the bound at every check now, as
+/// bytes it is about to add (ADR 5607): 2^18 rectangles are 1.3 million segments, past the lowered bound.
+#[test]
+fn a_path_never_painted_is_asked_of_the_list_bound_as_it_grows() {
+    let text = format!("{}n\n", "0 0 1 1 re\n".repeat(1 << 18));
+    let interpretation = interpreted_under_a_lowered_bound(&page(&text, "<< >>", ""));
+    assert!(
+        refused_by_the_list(&interpretation),
+        "the path under construction passes the bound and is refused by name: {:?}",
+        interpretation.unsupported
+    );
+}
+
+/// 2491-Q02's text clip: one string of 2^16 codes shown in rendering mode 7.
+///
+/// §9.3.6 Table 104's mode 7 adds each glyph's outline to the clipping path, which becomes a clip
+/// only at `ET`, and each outline is a copy transformed into page space. The clip under
+/// construction is asked of the bound at every check now (ADR 5607).
+#[test]
+fn a_text_clip_under_construction_is_asked_of_the_list_bound_as_it_grows() {
+    let text = format!("BT /F1 12 Tf 7 Tr 0 0 Td ({}) Tj ET\n", "a".repeat(1 << 16));
+    let document = page(
+        &text,
+        "<< /Font << /F1 5 0 R >> >>",
+        "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+    );
+    let interpretation = interpreted_under_a_lowered_bound(&document);
+    assert!(
+        refused_by_the_list(&interpretation),
+        "the clip under construction passes the bound and is refused by name: {:?}",
+        interpretation.unsupported
+    );
+}
+
+/// 2491-Q03: a group's elements are charged whether or not a check fell while they were drawn.
+///
+/// A transparency group (§11.6.6) is drawn into the list and then wrapped into one command, and
+/// the budget counted the list's top level at its checks, so marks wrapped between two checks were
+/// never charged. The fixture's knockout group form (§11.4.6, `/K true`, which keeps the group as
+/// one) makes 63 glyph marks from one `TJ` in five operators, so a check every 64 operators falls
+/// inside few of its 2^12 readings; every one of its marks is charged now, from a count of the
+/// commands the list was ever given (ADR 5607).
+#[test]
+fn the_elements_of_a_group_are_charged_as_drawn() {
+    const READS: usize = 1 << 12;
+    const GLYPHS: usize = 63;
+    let form = format!("BT /F1 1 Tf 0 0 Td [({})] TJ ET", "a".repeat(GLYPHS));
+    let objects = format!(
+        "5 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] \
+         /Group << /S /Transparency /K true >> /Resources << /Font << /F1 6 0 R >> >> \
+         /Length {} >>\nstream\n{form}\nendstream\nendobj\n\
+         6 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+        form.len()
+    );
+    let document = page(
+        &"/G0 Do\n".repeat(READS),
+        "<< /XObject << /G0 5 0 R >> >>",
+        &objects,
+    );
+    let page = pdf_model::Pages::new(&document)
+        .get(0)
+        .expect("the fixture has a page");
+    let interpretation = pdf_model::content::divide::Division::NEVER
+        .during(|| pdf_model::interpret(&document, &page));
+    let floor = READS * GLYPHS * size_of::<pdf_render::Command>();
+    assert!(
+        interpretation.list_bytes >= floor,
+        "every mark inside every group is charged: {} < {floor}",
+        interpretation.list_bytes
+    );
+}

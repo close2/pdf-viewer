@@ -236,7 +236,13 @@ impl Interpreter<'_> {
             // 1507), and a charge past it stops the run: no operator after it is dispatched, here
             // or in any stream enclosing this one.
             if self.operations >= self.list_budget.next_check() {
-                if self.list_spent(machine.state.stroke.dash_array.len()) || self.abandoned() {
+                let held = super::list_budget::held_bytes(
+                    machine.path.commands().len(),
+                    machine.text_object.clip.commands().len(),
+                    machine.text_object.composited.len(),
+                );
+                if self.list_spent(machine.state.stroke.dash_array.len(), held) || self.abandoned()
+                {
                     self.release_saved_state(initial.saturating_add(machine.saved_bytes()));
                     return None;
                 }

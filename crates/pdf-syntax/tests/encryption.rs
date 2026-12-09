@@ -59,6 +59,9 @@ use std::path::{Path, PathBuf};
 
 use pdf_syntax::{Document, Limits, Object, RecipientKey, SyntaxError};
 
+#[path = "../../../tools/conformance/test-support/hostile_shapes.rs"]
+mod hostile_shapes;
+
 #[path = "../../pdf-model/tests/support/corpus_passwords.rs"]
 #[expect(
     dead_code,
@@ -1343,4 +1346,97 @@ fn an_encrypt_entry_naming_an_unparseable_object_is_refused_by_name() {
         "the repaired document's page one should decrypt to a content stream, which is what \
          says the refusal above is about the dictionary rather than about AESV3"
     );
+}
+
+/// How many cross-reference entries name one stream's offset in the 2490-N04 fixture.
+const ENTRIES_AT_ONE_OFFSET: usize = 1 << 20;
+
+/// 2490-N04: the pass that finds the embedded file streams reads each offset once, and reads no
+/// stream's data.
+///
+/// ISO 32000-2 Table 20's `/EFF` decides an embedded file stream's filter, and what makes a stream
+/// one is a file specification's `/EF` naming it (Table 43), so the first untyped stream decrypted
+/// where `/EFF` departs from `/StmF` asks a pass over every object (ADR 3234). Here 2^20 entries all
+/// name one stream of a mebibyte whose `/Length` is indirect, so a reader that parsed each entry's
+/// object searched the mebibyte for `endstream` once per entry — a tebibyte before page one's
+/// content is read. Each offset is read once now, and a stream only as far as its `stream` keyword
+/// (ADR 5606); the revision-5 fixture's content stream is the untyped stream that asks.
+#[test]
+fn the_embedded_file_pass_reads_one_offset_once_and_no_stream_data() {
+    let content = hex(CONTENT);
+    let mut stream = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+    stream.extend_from_slice(&content);
+    stream.extend_from_slice(b"\nendstream");
+    let mut large = b"<< /Length 8 0 R >>\nstream\n".to_vec();
+    large.extend(std::iter::repeat_n(b'x', 1 << 20));
+    large.extend_from_slice(b"\nendstream");
+    let pad = |entry: &str| -> String {
+        let mut bytes = hex(entry);
+        bytes.resize(48, 0);
+        hex_string(&bytes)
+    };
+    let objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 460 200] /Contents 4 0 R >>".to_vec(),
+        stream,
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        format!(
+            "<< /Filter /Standard /V 5 /R 5 /Length 256 \
+             /CF << /StdCF << /CFM /AESV3 /Length 32 /AuthEvent /DocOpen >> >> \
+             /StmF /StdCF /StrF /StdCF /EFF /Identity \
+             /O {} /U {} /OE {} /UE {} /Perms {} /P -1084 /EncryptMetadata true >>",
+            pad(OWNER_ENTRY),
+            pad(USER_ENTRY),
+            hex_string(&hex(OWNER_ENCRYPTION)),
+            hex_string(&hex(USER_ENCRYPTION)),
+            hex_string(&hex(PERMS)),
+        )
+        .into_bytes(),
+        large,
+        b"1048576".to_vec(),
+    ];
+    let mut bytes: Vec<u8> = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
+    let mut offsets = Vec::with_capacity(objects.len());
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+        bytes.extend_from_slice(body);
+        bytes.extend_from_slice(b"\nendobj\n");
+    }
+    let table_at = bytes.len();
+    let first_extra = objects.len() + 1;
+    let size = first_extra + ENTRIES_AT_ONE_OFFSET;
+    bytes.extend_from_slice(format!("xref\n0 {first_extra}\n0000000000 65535 f \n").as_bytes());
+    for offset in &offsets {
+        bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    bytes.extend_from_slice(format!("{first_extra} {ENTRIES_AT_ONE_OFFSET}\n").as_bytes());
+    let large_at = format!("{:010} 00000 n \n", offsets[6]);
+    for _ in 0..ENTRIES_AT_ONE_OFFSET {
+        bytes.extend_from_slice(large_at.as_bytes());
+    }
+    bytes.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {size} /Root 1 0 R /Encrypt 6 0 R >>\nstartxref\n{table_at}\n%%EOF\n"
+        )
+        .as_bytes(),
+    );
+
+    let bounds = hostile_shapes::Bounds::new(std::time::Duration::from_secs(10), 1 << 30);
+    let outcome = hostile_shapes::in_a_child(bounds, move || {
+        let document = Document::open_with_password(bytes, Limits::DEFAULT, USER_PASSWORD)
+            .expect("the user password authenticates");
+        let content = document.get(pdf_syntax::ObjectId::new(4, 0));
+        let data = &content.as_stream().expect("object 4 is a stream").data;
+        assert!(
+            String::from_utf8_lossy(data).contains(CONTENT_PLAINTEXT),
+            "the untyped stream decrypts under /StmF"
+        );
+        assert!(
+            document.embedded_file_streams_collected(),
+            "an untyped stream under an /EFF that departs from /StmF asks the pass"
+        );
+    });
+    outcome.assert_within_bounds();
 }

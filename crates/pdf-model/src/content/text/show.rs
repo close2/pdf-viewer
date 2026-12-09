@@ -85,6 +85,11 @@ impl Interpreter<'_> {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one show is one pass over its codes, and the list's ask inside it (ADR 5607) is \
+                  the line past the bound; splitting the loop would split the pass"
+    )]
     pub(in crate::content) fn show_text(
         &mut self,
         bytes: &[u8],
@@ -226,6 +231,9 @@ impl Interpreter<'_> {
         }
 
         for &code in &codes {
+            if self.glyph_spent_the_list(state, text) {
+                break;
+            }
             let advance_em = font.advance(code);
             // §9.7.4.3's second set of metrics, which decide where the glyph is drawn
             // relative to the current text position and where that position goes next.
@@ -258,6 +266,28 @@ impl Interpreter<'_> {
             self.count_stand_ins(&state.text.font_name, program, &codes);
         }
         self.append_reversed(&show.pieces, show.reversed_quads);
+    }
+
+    /// Counts one glyph about to be shown, and every few dozen asks the list's bound and the
+    /// person's stop, answering whether the show is to stop here. One operator can show any number
+    /// of glyphs, so the bound is asked inside it as the loop asks it every few dozen operators
+    /// (review 2491's Q01, ADR 5607), with the text clip under construction as bytes it holds.
+    ///
+    /// A show after the bound was spent inside an earlier string of the same `TJ` draws nothing:
+    /// no operator after the one that spent it is to run.
+    fn glyph_spent_the_list(&mut self, state: &GraphicsState, text: &TextObject) -> bool {
+        if self.list_budget.reached() {
+            return true;
+        }
+        if !self.list_budget.glyph_due() {
+            return false;
+        }
+        let held = crate::content::list_budget::held_bytes(
+            0,
+            text.clip.commands().len(),
+            text.composited.len(),
+        );
+        self.list_spent(state.stroke.dash_array.len(), held) || self.abandoned()
     }
 
     /// Counts into `name`'s page-wide tally the codes of one show string that drew `.notdef` in

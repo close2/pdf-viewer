@@ -258,9 +258,19 @@ impl Document {
         // A look at every header reads every byte, so a file on disk is asked for whole here
         // and a file the process cannot hold whole yields nothing, by name (ADR 0809).
         if let Some(input) = self.whole_for_a_scan() {
-            for offset in crate::xref::object_header_offsets(input) {
-                let mut parser = Parser::at(input, offset, self.limits);
-                if let Some(damaged) = parser.parse_damaged_dictionary() {
+            // Each header's dictionary is read up to the next header, and past it only from the
+            // scan's allowance, so that `1 0 obj << /A (` repeated is read once rather than once
+            // per header (ADR 5605).
+            let mut stretches = crate::xref::Stretches::of(input);
+            for offset in stretches.starts() {
+                let damaged = stretches.read(offset, |end| {
+                    // not a repair: a stretch ends at a header in the input or at its end.
+                    let mut parser =
+                        Parser::at(input.get(..end).unwrap_or(input), offset, self.limits);
+                    let damaged = parser.parse_damaged_dictionary();
+                    (damaged, parser.examined(), false)
+                });
+                if let Some(damaged) = damaged {
                     found.insert(damaged.id.number, damaged);
                 }
             }

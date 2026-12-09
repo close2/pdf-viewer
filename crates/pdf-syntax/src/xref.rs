@@ -26,6 +26,7 @@ use crate::file::FileBytes;
 use crate::object::{Dictionary, Object, ObjectId};
 use crate::parser::{Limits, Parser};
 use crate::repair::{self, Repair, RepairClass, RepairLog, Site};
+use crate::shared_bytes::SharedBytes;
 
 /// Where an object's bytes are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1048,7 +1049,7 @@ pub fn rebuild(file: &FileBytes, limits: Limits, had_header: bool) -> SyntaxResu
     // refusing on the header alone rejects documents both poppler and mupdf recover and
     // read. The header is a diagnosis, not a gate: it only decides which error is reported
     // when nothing is found.
-    let (mut table, stream_data) = scan(input, limits);
+    let (mut table, stream_data) = scan(input, limits, file.shared_from(0));
     table.recovered_by_scan = true;
     table.note(&repair::XREF_REBUILT, Site::WholeFile);
 
@@ -2486,7 +2487,16 @@ fn find_catalog_by_scan(input: &[u8], limits: Limits, table: &XrefTable) -> Opti
 /// the rule (review 2326 F01, ADR 4015).
 #[must_use]
 pub fn scan_for_objects(input: &[u8], limits: Limits) -> XrefTable {
-    scan(input, limits).0
+    scan(input, limits, None).0
+}
+
+/// [`scan_for_objects`] where the caller holds the buffer `input` is: streams are views of it.
+pub(crate) fn scan_for_objects_in(
+    input: &[u8],
+    limits: Limits,
+    buffer: Option<SharedBytes>,
+) -> XrefTable {
+    scan(input, limits, buffer).0
 }
 
 /// One candidate header the scan parsed, kept until every stream's extent is known.
@@ -2527,19 +2537,58 @@ struct Candidate {
 ///
 /// Two passes rather than one because an indirect `/Length` is usually written after its
 /// stream, so its value is not known when the stream's header is met.
-fn scan(input: &[u8], limits: Limits) -> (XrefTable, Vec<(usize, usize)>) {
+///
+/// **Linear in the file's length** (ADR 5605): each candidate's tokens are read over its own
+/// stretch ([`Stretches`]), a stream's data is a view of `buffer` rather than a copy, and where an
+/// `endstream` is comes from one index of them all ([`crate::parser::EndstreamIndex`]).
+fn scan(
+    input: &[u8],
+    limits: Limits,
+    buffer: Option<SharedBytes>,
+) -> (XrefTable, Vec<(usize, usize)>) {
+    if let Some(buffer) = buffer {
+        scan_over(input, limits, &buffer)
+    } else {
+        // A caller with only a slice: one copy, so that every stream after it is a view.
+        let buffer = SharedBytes::from(input);
+        scan_over(&buffer, limits, &buffer)
+    }
+}
+
+/// [`scan`] over `input`, which is `buffer`'s memory or a range of it.
+fn scan_over(
+    input: &[u8],
+    limits: Limits,
+    buffer: &SharedBytes,
+) -> (XrefTable, Vec<(usize, usize)>) {
+    let endstreams = crate::parser::EndstreamIndex::of(input);
+    let mut stretches = Stretches::of(input);
     let mut candidates = Vec::new();
-    for start in object_header_offsets(input) {
-        let mut parser = Parser::at(input, start, limits);
-        let Ok((id, object)) = parser.parse_indirect_object() else {
+    for start in stretches.starts() {
+        let parsed = stretches.read(start, |end| {
+            // not a repair: a stretch ends at a header in the input or at its end.
+            let mut parser = Parser::at(input.get(..end).unwrap_or(input), start, limits)
+                .sharing(buffer.clone())
+                .delimiting(crate::parser::Delimiting {
+                    whole: input,
+                    endstreams: &endstreams,
+                });
+            let parsed = parser.parse_indirect_object().map(|(id, object)| {
+                let from = parser.stream_data_at();
+                (id, object, from)
+            });
+            // A stream's tokens ended at its `stream` keyword, before the stretch's end; its data
+            // was cut over the whole file, so nothing about it waits on a wider stretch.
+            let settled = matches!(&parsed, Ok((_, Object::Stream(_), _)));
+            (parsed, parser.examined(), settled)
+        });
+        let Ok((id, object, from)) = parsed else {
             continue;
         };
         let data = object.as_stream().and_then(|stream| {
-            let from = parser.stream_data_at()?;
+            let from = from?;
             let end = from.saturating_add(stream.data.len());
-            crate::parser::endstream_examined(input, end)
-                .0
-                .then_some((from, end))
+            endstreams.follows(end).then_some((from, end))
         });
         candidates.push(Candidate {
             start,
@@ -2573,7 +2622,7 @@ fn scan(input: &[u8], limits: Limits) -> (XrefTable, Vec<(usize, usize)>) {
             continue;
         };
         let stated_end = from.saturating_add(*length);
-        if stated_end <= input.len() && crate::parser::endstream_examined(input, stated_end).0 {
+        if stated_end <= input.len() && endstreams.follows(stated_end) {
             candidate.data = Some((from, stated_end));
         }
     }
@@ -2662,6 +2711,73 @@ pub(crate) fn object_header_offsets(input: &[u8]) -> Vec<usize> {
         }
     }
     found
+}
+
+/// The header candidates of one input, each read over its own stretch: from its start to the
+/// next candidate's (ADR 5605).
+///
+/// A candidate parsed over the whole file reads as far as its tokens run, and a hostile file
+/// makes that the file's end for every candidate — `1 0 obj (` repeated, each string open to the
+/// end; review 2490's N02. Read up to the next header instead, the stretches do not overlap, and
+/// all of them together are the file once.
+///
+/// **An object may run past a header**, because `obj` after two numbers inside a string or a
+/// comment looks like one; such a read examines its stretch's end, and is read again over a
+/// wider one. The widening is paid from an allowance of the input's length, charged with what
+/// each wider read examined past its stretch, so the scan as a whole reads at most about three
+/// times the file. Once it is spent, a candidate is answered over its own stretch: what a file
+/// of such candidates loses is objects whose values hold what looks like a header, which is a
+/// rebuild's guess failing, never a document the cross-reference table describes.
+pub(crate) struct Stretches {
+    headers: Vec<usize>,
+    length: usize,
+    allowance: usize,
+}
+
+impl Stretches {
+    /// Finds every header candidate in `input`.
+    pub(crate) fn of(input: &[u8]) -> Self {
+        Self {
+            headers: object_header_offsets(input),
+            length: input.len(),
+            allowance: input.len(),
+        }
+    }
+
+    /// Where each candidate starts, earliest first.
+    pub(crate) fn starts(&self) -> Vec<usize> {
+        self.headers.clone()
+    }
+
+    /// Where the stretch of the candidate at `start` ends: the next candidate's start.
+    fn end_of(&self, start: usize) -> usize {
+        let next = self.headers.partition_point(|&header| header <= start);
+        // not a repair: the last candidate's stretch runs to the input's end, which is where it ends.
+        self.headers.get(next).copied().unwrap_or(self.length)
+    }
+
+    /// Reads the candidate at `start` with `read`, which parses over the input up to the end it
+    /// is given and returns its answer, how far the parse examined, and whether the answer is
+    /// settled whatever that end — and reads it once more, over a wider end, where it is not.
+    pub(crate) fn read<T>(
+        &mut self,
+        start: usize,
+        mut read: impl FnMut(usize) -> (T, usize, bool),
+    ) -> T {
+        let end = self.end_of(start);
+        let (answer, examined, settled) = read(end);
+        // `examined` is one past the furthest byte the parse depended on (`Lexer::examined`), so
+        // a parse that stayed short of the stretch's end is the answer any wider stretch gives.
+        if settled || examined < end || end >= self.length || self.allowance == 0 {
+            return answer;
+        }
+        let wider = end.saturating_add(self.allowance).min(self.length);
+        let (answer, examined, _) = read(wider);
+        self.allowance = self
+            .allowance
+            .saturating_sub(examined.min(wider).saturating_sub(end));
+        answer
+    }
 }
 
 fn header_start(input: &[u8], keyword_at: usize) -> Option<usize> {

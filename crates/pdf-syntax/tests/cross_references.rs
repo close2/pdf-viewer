@@ -2205,3 +2205,18 @@ fn an_explicit_current_entry_past_size_is_retained_by_the_chosen_departure() {
         );
     }
 }
+
+/// A string that holds what looks like a header is read whole by the rebuild scan (ADR 5605).
+///
+/// Each candidate is read up to the next one first, and `(see 2 0 obj)` puts a candidate inside
+/// object 1's value; the read that reaches that candidate is read again over a wider stretch, so
+/// object 1 is still found — and `2 0 obj)`, which is no object, is not.
+#[test]
+fn the_rebuild_scan_reads_an_object_past_a_header_inside_its_string() {
+    let table = pdf_syntax::xref::scan_for_objects(
+        b"1 0 obj\n(see 2 0 obj) endobj\n",
+        pdf_syntax::Limits::default(),
+    );
+    assert_eq!(table.location(1), Some(pdf_syntax::Location::Offset(0)));
+    assert_eq!(table.location(2), None);
+}

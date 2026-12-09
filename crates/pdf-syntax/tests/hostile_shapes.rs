@@ -230,3 +230,76 @@ fn bounds_of(memory: usize) -> Bounds {
         counting_allocator::peak,
     )
 }
+
+/// How many times a 2490-N02 shape is repeated: the finding's own count.
+const HEADERS: usize = 1 << 16;
+
+/// Scans `bytes` for its object headers in a child under [`bounds`], and returns how many
+/// objects the table holds.
+fn scanned_in_a_child(bytes: Vec<u8>, expect: impl Fn(&pdf_syntax::XrefTable) + Send + 'static) {
+    let outcome = hostile_shapes::in_a_child(bounds(), move || {
+        let table = pdf_syntax::xref::scan_for_objects(&bytes, pdf_syntax::Limits::default());
+        expect(&table);
+    });
+    outcome.assert_within_bounds();
+}
+
+/// 2490-N02: `1 0 obj<<>>stream` and a line end, 2^16 times, with no `endstream` anywhere.
+///
+/// ISO 32000-2 Annex C.4 lets a reader rebuild a damaged table "by scanning all the objects in the
+/// file", and each candidate here is a stream whose data runs to the file's end. Searched for from
+/// each candidate, that end is a pass over the rest of the file per candidate — about forty
+/// gigabytes over this file of 1.2 MB, far past ten seconds — where one index of the file's
+/// `endstream` keywords answers each in a lookup (ADR 5605).
+#[test]
+fn streams_with_no_endstream_are_scanned_in_one_pass() {
+    let bytes = b"1 0 obj<<>>stream\n".repeat(HEADERS);
+    scanned_in_a_child(bytes, |table| {
+        assert_eq!(table.len(), 1, "every candidate is object 1");
+    });
+}
+
+/// 2490-N02's second shape: `1 0 obj (` 2^16 times, each string open to the end of the file.
+///
+/// §7.3.4.2 ends a literal string at its balancing `)`, and none comes, so each candidate's
+/// string runs over every candidate after it, and is read to the input's end as a repair. Each is
+/// read up to the next header instead, and past it only from an allowance of one file length
+/// (ADR 5605), so the scan reads the file a bounded number of times rather than once per candidate.
+#[test]
+fn strings_open_to_the_end_are_scanned_in_one_pass() {
+    let bytes = b"1 0 obj (".repeat(HEADERS);
+    scanned_in_a_child(bytes, |table| {
+        assert_eq!(table.len(), 1, "every candidate is object 1");
+    });
+}
+
+/// N02's shape after the data: 2^16 streams whose data all ends at one `endstream`, followed by a
+/// string open for a mebibyte. A candidate that read on past its data for `endstream` and `endobj`
+/// would read that string once per candidate; past its data a candidate reads only its own stretch.
+#[test]
+fn streams_ending_at_one_keyword_do_not_each_read_past_it() {
+    let mut bytes = b"1 0 obj<<>>stream\n".repeat(HEADERS);
+    bytes.extend_from_slice(b"\nendstream (");
+    bytes.extend(std::iter::repeat_n(b'x', 1 << 20));
+    scanned_in_a_child(bytes, |table| {
+        assert_eq!(
+            table.len(),
+            1,
+            "the first stream's data holds every other candidate"
+        );
+    });
+}
+
+/// N02's third site, `Document::damaged_dictionaries`: `1 0 obj << /A (` 2^16 times, each
+/// dictionary's first value a string open to the end of the file, read per header.
+#[test]
+fn damaged_dictionaries_open_to_the_end_are_read_in_one_pass() {
+    let bytes = b"1 0 obj << /A (".repeat(HEADERS);
+    let outcome = hostile_shapes::in_a_child(bounds(), move || {
+        // The file has no table and no catalog, so it may not open; the scan is what is asked.
+        if let Ok(document) = Document::open(bytes) {
+            let _ = document.damaged_dictionaries();
+        }
+    });
+    outcome.assert_within_bounds();
+}

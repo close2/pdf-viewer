@@ -22,8 +22,10 @@
 //! (ADR 1507 section 2). The slow path charges, from the list's and the readback's own counts:
 //!
 //! - **each command added since the last check**, at a command's own size plus the dash array the
-//!   graphics state then carries — a stroke clones it. A group's elements were counted as they were
-//!   drawn, so a list that shrank because they were wrapped is taken where it now stands;
+//!   graphics state then carries — a stroke clones it. What is counted is every command the list
+//!   was ever given (`DisplayList::commands_pushed`), so a run wrapped into one group, a soft mask
+//!   or a knockout is charged for each of its elements and for the group, whether or not a check
+//!   fell while they were drawn (ADR 5607);
 //! - **each clip added since**, at its own size and its path's, which it owns and which a
 //!   tiling's copy clones — walking the table from where the last check stopped, so neither the
 //!   places that add one nor the copies a cell's replication makes can miss a route;
@@ -35,10 +37,18 @@
 //! Two charges are made where the thing is made rather than at the check, because one operator can
 //! be the whole budget: **a painted path's segments**, at the painting operator, once however many
 //! commands share the path (`Interpreter::charge_painted`); and **a tiling's copies**, every
-//! command and every element inside each, before the next copy is made.
+//! command and every element inside each, before the next copy is made. A third operator can be
+//! the whole budget too — **a show string**, one `TJ` holding any number of glyphs — so a show asks
+//! the bound every [`CHECK_EVERY`] glyphs, counted across its strings, and stops where it is spent
+//! (ADR 5607).
 //!
-//! A run may therefore pass the bound by what [`CHECK_EVERY`] operators add before it is asked —
-//! one tiling copy at most, since replication asks before every copy.
+//! **What the run holds outside the list is asked at every check** ([`held_bytes`]): the path under
+//! construction and the text object's clip, which become marks or a clip only at an operator that
+//! may never come. They are asked as bytes about to be added, not charged, since a path ended by
+//! `n` keeps nothing.
+//!
+//! A run may therefore pass the bound by what [`CHECK_EVERY`] operators or glyphs add before it is
+//! asked — one tiling copy at most, since replication asks before every copy.
 //!
 //! **The presses a page names are charged to the same bound** (ADR 2532). A press is a megabyte
 //! and a half of grids ([`crate::colour::PRESS_BYTES`]) and, for a profile that converts in, whatever
@@ -96,6 +106,54 @@ use super::report::Unsupported;
 /// the charge and the bound.
 pub const MAX_LIST_BYTES: usize = 2 << 30;
 
+thread_local! {
+    /// The bound a caller lowered for the interpretations it makes on this thread.
+    static LOWERED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// A bound on the list below [`MAX_LIST_BYTES`], in force for every interpretation a caller makes
+/// on its own thread inside [`ListBound::during`] (ADR 5607).
+///
+/// **It can only lower the bound**: a value above [`MAX_LIST_BYTES`] is that bound, so nothing a
+/// host does with it admits a list the worker could not hold. What it is for is a test that asks
+/// what the bound does at its edge with a fixture of megabytes rather than gibibytes — the shape
+/// of [`super::divide::Division::during`]. A divided read's pieces run on other threads and do
+/// not see it, so such a test reads the page whole ([`super::divide::Division::NEVER`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListBound(pub usize);
+
+impl ListBound {
+    /// Runs `run` with this bound in force on this thread, and restores the one before after.
+    pub fn during<T>(self, run: impl FnOnce() -> T) -> T {
+        struct Restore(Option<usize>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let previous = self.0;
+                // A thread being torn down has no slot to restore.
+                let _ = LOWERED.try_with(|slot| slot.set(previous));
+            }
+        }
+        // not a repair: a thread being torn down has no previous bound, and none is restored.
+        let _restore = Restore(
+            LOWERED
+                .try_with(|slot| slot.replace(Some(self.0)))
+                .ok()
+                .flatten(),
+        );
+        run()
+    }
+}
+
+/// The bound in force: [`MAX_LIST_BYTES`], or what a [`ListBound`] lowered it to.
+fn bound() -> usize {
+    // not a repair: a thread-local setting of this reader's caller, not a value the file states.
+    LOWERED
+        .try_with(std::cell::Cell::get)
+        .ok()
+        .flatten()
+        .map_or(MAX_LIST_BYTES, |lowered| lowered.min(MAX_LIST_BYTES))
+}
+
 /// A command's own size, before anything it carries.
 pub(super) const COMMAND_BYTES: usize = size_of::<Command>();
 
@@ -114,8 +172,14 @@ const CHECK_EVERY: usize = 64;
 pub(super) struct ListBudget {
     /// Bytes charged so far.
     charged: usize,
-    /// How many top-level commands the list held when it was last charged.
+    /// How many commands the list had ever been given ([`pdf_render::DisplayList::commands_pushed`])
+    /// when it was last charged — a count that wrapping a run into a group never lowers, so a
+    /// group's elements are charged whether or not a check fell while they were drawn (ADR 5607).
     commands_seen: usize,
+    /// Glyphs shown since the last check, so that one show string — or one `TJ` of many — asks
+    /// the bound every [`CHECK_EVERY`] glyphs as the loop asks it every [`CHECK_EVERY`] operators
+    /// (ADR 5607).
+    glyphs_since_check: usize,
     /// How many entries of the list's clip table have been charged — the table only grows.
     clips_charged: usize,
     /// The operator count at which the loop next asks this bound.
@@ -160,12 +224,23 @@ impl ListBudget {
 
     /// Whether this charge, the share the other pieces hold back, the `presses` the page has
     /// named and `more` bytes about to be added pass [`MAX_LIST_BYTES`] (ADR 2532).
-    const fn passes(self, presses: usize, more: usize) -> bool {
+    fn passes(self, presses: usize, more: usize) -> bool {
         self.charged
             .saturating_add(self.held_back)
             .saturating_add(presses)
             .saturating_add(more)
-            > MAX_LIST_BYTES
+            > bound()
+    }
+
+    /// Counts one glyph shown, and answers whether the bound is to be asked before the next:
+    /// once every [`CHECK_EVERY`] glyphs, however the show strings divide them.
+    pub(super) const fn glyph_due(&mut self) -> bool {
+        self.glyphs_since_check = self.glyphs_since_check.saturating_add(1);
+        if self.glyphs_since_check < CHECK_EVERY {
+            return false;
+        }
+        self.glyphs_since_check = 0;
+        true
     }
 
     /// Whether the bound was reached.
@@ -212,6 +287,16 @@ struct Readback {
 const ARC_COUNTS: usize = elements(2, size_of::<usize>());
 
 /// `count` elements of `size` bytes each.
+/// What a run holds outside its list between two checks: a path under construction, and a text
+/// object's clip with one entry per glyph it composited (ADR 5607) — `path` and `clip` in
+/// segments, `composited` in glyphs.
+pub(super) const fn held_bytes(path: usize, clip: usize, composited: usize) -> usize {
+    elements(path.saturating_add(clip), size_of::<PathCommand>()).saturating_add(elements(
+        composited,
+        size_of::<Option<pdf_render::geom::Rect>>(),
+    ))
+}
+
 const fn elements(count: usize, size: usize) -> usize {
     count.saturating_mul(size)
 }
@@ -292,10 +377,16 @@ impl Interpreter<'_> {
     /// The loop's slow path: charges what the list gained since the last check and says whether
     /// it has spent [`MAX_LIST_BYTES`], reporting the refusal the first time it has. `dash` is
     /// the dash array's length in the graphics state the commands were drawn under.
-    pub(super) fn list_spent(&mut self, dash: usize) -> bool {
+    ///
+    /// `held` is what the run holds that is not in the list yet ([`held_bytes`]): the path under
+    /// construction and the text object's clip, each of which grows by an operator or a glyph and
+    /// is charged only when it is painted or becomes a clip — an operator that may never come.
+    /// They are asked as bytes about to be added rather than charged, because a path ended by `n`
+    /// is freed and keeps nothing (review 2491's Q02, ADR 5607).
+    pub(super) fn list_spent(&mut self, dash: usize, held: usize) -> bool {
         self.charge_gained(dash);
         self.list_budget.next_check = self.operations.saturating_add(CHECK_EVERY);
-        self.list_past(0)
+        self.list_past(held)
     }
 
     /// Whether the read ahead this run is ([`crate::progress::Speculation`]) has been cancelled,
@@ -319,7 +410,7 @@ impl Interpreter<'_> {
 
     /// Charges the commands and clips the list gained since the last charge.
     fn charge_gained(&mut self, dash: usize) {
-        let count = self.list.command_count();
+        let count = self.list.commands_pushed();
         let budget = &mut self.list_budget;
         let added = count.saturating_sub(budget.commands_seen);
         let each = COMMAND_BYTES.saturating_add(elements(dash, size_of::<f32>()));
@@ -432,7 +523,7 @@ impl Interpreter<'_> {
             if list_spent {
                 self.note(Unsupported::ListBytes {
                     charged: budget.charged.saturating_add(presses).saturating_add(more),
-                    bound: MAX_LIST_BYTES,
+                    bound: bound(),
                 });
             } else {
                 self.refuse_resident(lines);

@@ -83,6 +83,25 @@ impl Document {
         Some((found, object))
     }
 
+    /// [`Self::parse_plain_at`] for a reader that wants no stream: `None` at a stream as at an
+    /// object that does not parse, its data never searched for nor held (ADR 5606).
+    ///
+    /// For `Document::scan_embedded_file_streams`, which reads every object for Table 43's file
+    /// specifications — dictionaries — and nothing else.
+    pub(super) fn parse_plain_dictionary_at(&self, offset: usize) -> Option<(ObjectId, Object)> {
+        let (parsed, repairs) =
+            self.bytes
+                .parse_from(offset, crate::file::FIRST_WINDOW, |input, _| {
+                    let mut parser = Parser::at(input, 0, self.limits);
+                    // not a repair: a stream, or an object that does not parse, is no file
+                    // specification, and is `Document::get`'s to read or to record.
+                    let parsed = parser.parse_indirect_object_short_of_data().ok().flatten();
+                    ((parsed, parser.repairs().to_vec()), parser.examined())
+                });
+        self.record_repairs(repairs, offset, None);
+        parsed
+    }
+
     /// Applies a `/Length` the parser could not follow, §7.3.8.2.
     ///
     /// > Every stream dictionary shall have a Length entry that indicates how many bytes of the

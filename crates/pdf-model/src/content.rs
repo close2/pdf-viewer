@@ -74,7 +74,7 @@ mod xobject;
 pub use document_memo::{DocumentMemoReport, MEMO_BUDGET};
 pub use font::{FONT_BUDGET, FontCache, FontCacheReport};
 pub use ledger::Ledger;
-pub use list_budget::MAX_LIST_BYTES;
+pub use list_budget::{ListBound, MAX_LIST_BYTES};
 pub use report::{
     AfterDrawing, AnnotationMarks, ArtifactSource, ArtifactSpan, ContentStream, DamagedStream,
     Interpretation, MarkedSpan, ObjectItem, ObjectSpan, Placed, Shortfall, StreamSyntaxFault,

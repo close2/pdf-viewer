@@ -256,9 +256,7 @@ struct Sealed {
 pub(in crate::content) fn unseal_list(list: &mut pdf_render::DisplayList) {
     let mut commands = list.split_off_commands(0);
     unseal(&mut commands, false);
-    for command in commands {
-        list.push(command);
-    }
+    list.put_back(commands);
 }
 
 /// [`unseal_list`]'s walk over one list of elements, `in_knockout` saying whether they are the
@@ -414,9 +412,7 @@ impl Interpreter<'_> {
             .map(|elements| seal(elements, alpha, self.image_masks.shape_masks()));
         // Put back one for one, so that every mark a caller holds into the list still names
         // the command it named.
-        for command in tail {
-            self.list.push(command);
-        }
+        self.list.put_back(tail);
         self.readings.sealed |= sealed.is_some_and(|sealed| sealed.any);
         sealed.is_none_or(|sealed| sealed.every)
     }

@@ -129,6 +129,24 @@ pub struct Parser<'a> {
     /// The buffer the input is a range of, where the caller holds one: a stream's data is then a
     /// view of it rather than a copy (ISO 32000-2 §7.3.8.1; ADR 4593). See [`Self::sharing`].
     shared: Option<SharedBytes>,
+    /// Where a header scan reads a stream's data from, when its tokens are read over a stretch
+    /// shorter than the file. See [`Self::delimiting`].
+    delimiting: Option<Delimiting<'a>>,
+    /// Whether an indirect object that is a stream is to be left at its `stream` keyword, its
+    /// data unread. See [`Self::parse_indirect_object_short_of_data`].
+    short_of_data: bool,
+    /// Whether the object [`Self::short_of_data`] asked about turned out to be a stream.
+    stopped_at_data: bool,
+}
+
+/// The whole file and its `endstream` keywords, for a parser whose tokens are read over a stretch
+/// of it (ADR 5605).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Delimiting<'a> {
+    /// The file the stretch is the start of: a stream's data is cut from it.
+    pub(crate) whole: &'a [u8],
+    /// Every `endstream` in `whole`, found once.
+    pub(crate) endstreams: &'a EndstreamIndex,
 }
 
 impl<'a> Parser<'a> {
@@ -156,6 +174,9 @@ impl<'a> Parser<'a> {
             stream_data_at: None,
             stream_keyword_padding: None,
             shared: None,
+            delimiting: None,
+            short_of_data: false,
+            stopped_at_data: false,
         }
     }
 
@@ -169,6 +190,9 @@ impl<'a> Parser<'a> {
             stream_data_at: None,
             stream_keyword_padding: None,
             shared: None,
+            delimiting: None,
+            short_of_data: false,
+            stopped_at_data: false,
         }
     }
 
@@ -182,6 +206,20 @@ impl<'a> Parser<'a> {
     #[must_use]
     pub fn sharing(mut self, buffer: SharedBytes) -> Self {
         self.shared = Some(buffer);
+        self
+    }
+
+    /// Delimits each stream's data over `delimiting.whole`, which the input is the start of, and
+    /// answers where an `endstream` is from its index rather than by searching the bytes.
+    ///
+    /// For the header scans (ADR 5605): each candidate's tokens are read over the stretch up to
+    /// the next header, so no token is read twice by two candidates, while a stream's data — which
+    /// may hold headers of its own, an attached file's — is still cut where the whole file ends it.
+    /// The index makes that cut a lookup, so a thousand candidates whose data ends at one keyword
+    /// do not search the bytes between them and it a thousand times.
+    #[must_use]
+    pub(crate) fn delimiting(mut self, delimiting: Delimiting<'a>) -> Self {
+        self.delimiting = Some(delimiting);
         self
     }
 
@@ -516,6 +554,10 @@ impl<'a> Parser<'a> {
         let rewind = self.lexer.position();
         let mark = self.lexer.mark();
         if self.lexer.next_token() == Some(Token::Keyword(b"stream")) {
+            if self.short_of_data && self.depth == 0 {
+                self.stopped_at_data = true;
+                return Ok(Object::Dictionary(dict));
+            }
             // ISO 32000-2 §7.3.8.1:
             //
             // > All streams shall be indirect objects (see 7.3.10, "Indirect objects") and the
@@ -555,7 +597,17 @@ impl<'a> Parser<'a> {
     /// is one of the most common corruptions in real files.
     fn parse_stream_data(&mut self, dict: Dictionary) -> SyntaxResult<Object> {
         let keyword_end = self.lexer.position();
-        let input = self.lexer.input();
+        // The bytes the data is cut from: the lexer's own, or the whole file a header scan reads
+        // its tokens a stretch of (ADR 5605).
+        let delimiting = self.delimiting;
+        let input = delimiting.map_or(self.lexer.input(), |delimiting| delimiting.whole);
+        let follows = |offset: usize| match delimiting {
+            Some(delimiting) => {
+                let follows = delimiting.endstreams.follows(offset);
+                (follows, offset)
+            }
+            None => endstream_examined(input, offset),
+        };
 
         // ISO 32000-2 §7.3.8.1:
         //
@@ -609,7 +661,7 @@ impl<'a> Parser<'a> {
         let confirmed = |from: usize, lexer: &mut Lexer<'a>| {
             declared.and_then(|length| {
                 let stated_end = from.saturating_add(length);
-                let (follows, looked) = endstream_examined(input, stated_end);
+                let (follows, looked) = follows(stated_end);
                 lexer.note_examined(looked);
                 (stated_end <= input.len() && follows).then_some(stated_end)
             })
@@ -643,7 +695,10 @@ impl<'a> Parser<'a> {
                 .note(&repair::STREAM_EXTENT_FROM_ENDSTREAM, start);
         }
         let end = stated.unwrap_or_else(|| {
-            let found = find_endstream(input, start);
+            let found = match delimiting {
+                Some(delimiting) => delimiting.endstreams.find(input, start),
+                None => find_endstream(input, start),
+            };
             self.lexer
                 .note_examined(found.map_or(input.len(), |end| end.saturating_add(ENDSTREAM_SPAN)));
             found.unwrap_or_else(|| {
@@ -701,7 +756,34 @@ impl<'a> Parser<'a> {
     pub fn parse_indirect_object(&mut self) -> SyntaxResult<(ObjectId, Object)> {
         let id = self.parse_object_header()?;
         let object = self.parse_object()?;
+        self.read_endobj();
+        Ok((id, object))
+    }
 
+    /// [`Self::parse_indirect_object`] for a reader that wants no stream: `None` where the object
+    /// is a stream, read only as far as its `stream` keyword, so that its data is neither searched
+    /// for its end nor held (review 2490's N04, ADR 5606).
+    ///
+    /// For a pass over every object that looks for dictionaries — the embedded-file scan, which
+    /// wants Table 43's file specifications and their `/EF` and `/RF`, all of them dictionaries
+    /// and arrays.
+    pub(crate) fn parse_indirect_object_short_of_data(
+        &mut self,
+    ) -> SyntaxResult<Option<(ObjectId, Object)>> {
+        let id = self.parse_object_header()?;
+        self.short_of_data = true;
+        let object = self.parse_object();
+        self.short_of_data = false;
+        let object = object?;
+        if std::mem::take(&mut self.stopped_at_data) {
+            return Ok(None);
+        }
+        self.read_endobj();
+        Ok(Some((id, object)))
+    }
+
+    /// Reads the `endobj` that closes an indirect object, recording its absence.
+    fn read_endobj(&mut self) {
         // `endobj` is frequently missing or misplaced. The object is already complete, so
         // its absence is tolerated.
         let rewind = self.lexer.position();
@@ -709,8 +791,6 @@ impl<'a> Parser<'a> {
             self.lexer.seek(rewind);
             self.lexer.note(&repair::ENDOBJ_MISSING, rewind);
         }
-
-        Ok((id, object))
     }
 
     /// Reads `<number> <generation> obj` at the cursor, leaving it on the object's value.
@@ -929,15 +1009,96 @@ fn find_endstream(input: &[u8], from: usize) -> Option<usize> {
         at = hit.saturating_add(1);
     };
 
-    let mut end = from.saturating_add(found);
-    // Trim one end-of-line sequence.
+    Some(data_end(input, from, from.saturating_add(found)))
+}
+
+/// Where data that starts at `from` ends when the `endstream` keyword is at `keyword_at`: one
+/// end-of-line sequence before the keyword belongs to the delimiter, not the data.
+fn data_end(input: &[u8], from: usize, keyword_at: usize) -> usize {
+    let mut end = keyword_at;
     if end > from && input.get(end.saturating_sub(1)) == Some(&b'\n') {
         end = end.saturating_sub(1);
     }
     if end > from && input.get(end.saturating_sub(1)) == Some(&b'\r') {
         end = end.saturating_sub(1);
     }
-    Some(end)
+    end
+}
+
+/// Every `endstream` keyword of one input, found in one pass, for the header scans (ADR 5605).
+///
+/// A scan parses every `N G obj` candidate, and a candidate that is a stream asks where its data
+/// ends. Searched from each candidate, that is a pass over the rest of the file per candidate —
+/// review 2490's N02, a megabyte of `1 0 obj<<>>stream` repeated with no `endstream` costing tens
+/// of gigabytes. Here the search is made once, and each question is a binary search.
+///
+/// Each keyword is kept beside where the white-space run before it begins, so that "does
+/// `endstream` follow this offset, past white-space" is answered without walking the run: the
+/// question [`endstream_examined`] answers for one stream, asked once per candidate.
+#[derive(Debug)]
+pub(crate) struct EndstreamIndex {
+    /// `(where the white-space before the keyword begins, where the keyword begins)`, in order.
+    keywords: Vec<(usize, usize)>,
+}
+
+impl EndstreamIndex {
+    /// Finds every `endstream` in `input`, exactly the positions [`find_endstream`] would find.
+    pub(crate) fn of(input: &[u8]) -> Self {
+        const NEEDLE: &[u8] = b"endstream";
+        let mut keywords = Vec::new();
+        let mut at = 0usize;
+        // Where the last keyword ended: a white-space run is walked back no further, so the walks
+        // together read each byte at most once.
+        let mut previous_end = 0usize;
+        while let Some(hit) = input
+            .get(at..)
+            .and_then(|rest| rest.iter().position(|&byte| byte == b'e'))
+        {
+            let keyword_at = at.saturating_add(hit);
+            at = keyword_at.saturating_add(1);
+            if !input
+                .get(keyword_at..)
+                .is_some_and(|tail| tail.starts_with(NEEDLE))
+            {
+                continue;
+            }
+            let mut space_from = keyword_at;
+            while space_from > previous_end
+                && input
+                    .get(space_from.saturating_sub(1))
+                    .is_some_and(|&byte| crate::lexer::is_whitespace(byte))
+            {
+                space_from = space_from.saturating_sub(1);
+            }
+            keywords.push((space_from, keyword_at));
+            previous_end = keyword_at.saturating_add(NEEDLE.len());
+            at = previous_end;
+        }
+        Self { keywords }
+    }
+
+    /// The first keyword at or after `from`, as [`find_endstream`] answers it.
+    fn first_from(&self, from: usize) -> Option<(usize, usize)> {
+        let index = self
+            .keywords
+            .partition_point(|&(_, keyword_at)| keyword_at < from);
+        self.keywords.get(index).copied()
+    }
+
+    /// [`find_endstream`]'s answer for data that starts at `from` in `input`, the input this
+    /// index was built over.
+    pub(crate) fn find(&self, input: &[u8], from: usize) -> Option<usize> {
+        let (_, keyword_at) = self.first_from(from)?;
+        Some(data_end(input, from, keyword_at))
+    }
+
+    /// [`endstream_examined`]'s first answer: whether `endstream` follows `offset`, past
+    /// white-space. It does exactly where the first keyword at or after `offset` has nothing but
+    /// white-space between `offset` and it.
+    pub(crate) fn follows(&self, offset: usize) -> bool {
+        self.first_from(offset)
+            .is_some_and(|(space_from, _)| space_from <= offset)
+    }
 }
 
 /// ISO 32000-2 §7.3.7's dictionary, on the two rules a reader can get wrong.
