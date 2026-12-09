@@ -66,8 +66,9 @@ pub struct Verdict {
     pub composited: u64,
     /// How long the first page's draw took, apart from opening and interpreting it.
     pub drawn: Duration,
-    /// The backend's refusal of the draw for passing its bound on composited pixels, said rather
-    /// than dropped with the other rasteriser errors: a page refused here shows the reader nothing.
+    /// The backend's refusal of the draw for passing its bound on composited pixels — once spent,
+    /// or demanded by the list before it is drawn — said rather than dropped with the other
+    /// rasteriser errors: a page refused here shows the reader nothing.
     pub refused: Option<String>,
 }
 
@@ -185,7 +186,11 @@ fn read_and_draw(path: &Path, scale: f32, noted: &mut Noted) -> Outcome {
         let drawn = rasterizer.rasterize(&interpretation.display_list, target);
         noted.drawn = drawing.elapsed();
         noted.composited = rasterizer.composited();
-        if let Err(refusal @ CpuRasterError::CompositedArea { .. }) = drawn {
+        if let Err(
+            refusal @ (CpuRasterError::CompositedArea { .. }
+            | CpuRasterError::CompositedDemand { .. }),
+        ) = drawn
+        {
             noted.refused = Some(refusal.to_string());
         }
     }

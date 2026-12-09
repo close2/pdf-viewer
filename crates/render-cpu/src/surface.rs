@@ -4,7 +4,7 @@
 //! [`ToDevice`] the page transform with that band's first row — and a window's first column —
 //! subtracted last, which is what makes a strip's pixels and a window's the page's.
 
-use pdf_render::{Command, TargetSpec, Transform};
+use pdf_render::{Command, MAX_GROUP_DEPTH, TargetSpec, Transform};
 
 /// A contiguous run of **page** rows: the only rows a command is allowed to mark.
 ///
@@ -320,6 +320,49 @@ pub(crate) fn band_pixels(surface: Surface, band: Band) -> core::ops::Range<usiz
     let first = (band.top.saturating_sub(surface.rows.top) as usize).saturating_mul(width);
     let last = first.saturating_add((band.height as usize).saturating_mul(width));
     first..last
+}
+
+/// Accumulates the device rectangle the leaves of `commands` can mark, on the page's own grid.
+///
+/// `true` when every leaf answered; `false` the moment one cannot — an extent
+/// [`Command::device_bounds`] does not state, one that overflowed past `f32`, or nesting
+/// past [`MAX_GROUP_DEPTH`] — at which point the caller must read the answer as
+/// "anywhere". The depth bound mirrors [`crate::CpuRasterizer::encode`]'s rather than trusting
+/// it: a group whose clip admits nothing is skipped there without its elements ever being
+/// walked, so this walk can meet nesting the draw never did.
+///
+/// The extents are the ones [`misses_surface`] culls by, so a caller that takes the same margin
+/// it takes reads a pixel outside the answer as a pixel no command of the list can mark.
+pub(crate) fn marks_extent(
+    commands: &[Command],
+    to_device: Transform,
+    extent: &mut Option<pdf_render::Rect>,
+    depth: usize,
+) -> bool {
+    if depth > MAX_GROUP_DEPTH {
+        return false;
+    }
+    for command in commands {
+        // A group's own extent is its elements' — the documented `None` of
+        // `device_bounds` — so the elements are what get asked.
+        if let Command::Group { commands, .. } = command {
+            if !marks_extent(commands, to_device, extent, depth.saturating_add(1)) {
+                return false;
+            }
+            continue;
+        }
+        let Some(bounds) = command.device_bounds(to_device) else {
+            return false;
+        };
+        let finite = [bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y]
+            .iter()
+            .all(|edge| edge.is_finite());
+        if !finite {
+            return false;
+        }
+        *extent = Some(extent.map_or(bounds, |extent| extent.union(bounds)));
+    }
+    true
 }
 
 /// Whether a command's own extent lies wholly above or below `surface`'s rows.

@@ -349,6 +349,23 @@ impl CpuRasterizer {
         self.composited.spent()
     }
 
+    /// Pixels a draw of `list` onto `target` cannot composite fewer than, read off the list
+    /// without drawing it: what [`CpuRasterError::CompositedDemand`] refuses a draw by, readable
+    /// here so that a census can hold it under [`CpuRasterizer::composited`]'s spend page by page
+    /// (ADR 5462).
+    #[must_use]
+    pub fn least_composited(&self, list: &DisplayList, target: TargetSpec) -> u64 {
+        let window = list.reaching(target);
+        let drawn = Selection::drawn(list, window.as_ref());
+        composited::least_spend(drawn, Surface::whole(target), u64::MAX)
+    }
+
+    /// The most one draw of this rasteriser may composite before it is refused.
+    #[must_use]
+    pub fn composited_limit(&self) -> u64 {
+        self.composited.limit()
+    }
+
     /// The same rasteriser, refusing a draw past `limit` composited pixels rather than the
     /// backend's own bound — a test's way to stand either side of it without drawing that much.
     #[cfg(test)]
@@ -585,6 +602,16 @@ impl CpuRasterizer {
         // see `pdf_render::group_cost` for the measure, the census that sized it and the page
         // that made it necessary.
         pdf_render::check_selected_blit(drawn, target)?;
+        // And for the same reason the composited bound is asked of the list before it is spent:
+        // a draw whose least spend is already past it is refused in the time a walk of the list
+        // takes, rather than after minutes of compositing (`composited::least_spend`, ADR 5462).
+        let limit = self.composited.limit();
+        if composited::may_pass(drawn, whole, limit) {
+            let demanded = composited::least_spend(drawn, whole, limit);
+            if demanded > limit {
+                return Err(CpuRasterError::CompositedDemand { demanded, limit });
+            }
+        }
 
         let mut pixmap = tiny_skia::Pixmap::new(target.width, target.height).ok_or(
             CpuRasterError::Allocation {
@@ -794,6 +821,20 @@ pub enum CpuRasterError {
     CompositedArea {
         /// Pixels composited, the charge that passed the limit included.
         spent: u64,
+        /// The most one draw may composite.
+        limit: u64,
+    },
+    /// The draw would composite more pixels than [`CpuRasterError::CompositedArea`]'s bound
+    /// allows, which the list says before anything is drawn: `demanded` is a number of pixels
+    /// the draw cannot come in under, so a draw refused here is one that bound would refuse
+    /// later, after spending it (ADR 5462). See `composited`'s module.
+    #[error(
+        "the draw would composite at least {demanded} pixels, past this backend's bound of \
+         {limit} for one draw"
+    )]
+    CompositedDemand {
+        /// Pixels the draw cannot composite fewer than, read off the display list.
+        demanded: u64,
         /// The most one draw may composite.
         limit: u64,
     },

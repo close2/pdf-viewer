@@ -240,6 +240,11 @@ pub(crate) struct MaskCache {
     /// so that a test can hold the narrow conversion to the wide one byte for byte.
     #[cfg(test)]
     whole_width: bool,
+    /// Composites every transparency group back across its whole band, as this backend did
+    /// before ADR 5461, so that a test can hold a group brought back over its window to it byte
+    /// for byte.
+    #[cfg(test)]
+    pub(crate) whole_groups: bool,
 }
 
 /// Largest total size of the masks a [`MaskCache`] holds, in bytes.
@@ -288,6 +293,8 @@ impl MaskCache {
             converted: 0,
             #[cfg(test)]
             whole_width: false,
+            #[cfg(test)]
+            whole_groups: false,
         }
     }
 

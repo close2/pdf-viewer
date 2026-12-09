@@ -16,6 +16,7 @@
 //! either way), so a module sets no environment variable and changes no working directory.
 
 mod compatibility_operator_pixels_spec_audit;
+mod composited_demand;
 mod content_resources_audit;
 mod content_streams;
 mod content_window;

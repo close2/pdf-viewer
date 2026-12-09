@@ -534,7 +534,7 @@ fn composited_over(
 ///   does §11.4.6's shaped element, and so does every variant [`Command`] gains after this.
 ///
 /// [`Stroke::device_width`]: pdf_render::Stroke::device_width
-fn marks_reach(command: &Command, page: Transform) -> Option<pdf_render::Rect> {
+pub(crate) fn marks_reach(command: &Command, page: Transform) -> Option<pdf_render::Rect> {
     match command {
         Command::Fill {
             path, transform, ..

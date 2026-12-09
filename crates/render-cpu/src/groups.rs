@@ -8,7 +8,7 @@ use pdf_render::{BackendError, ClipId, Command, DisplayList, MAX_GROUP_DEPTH, So
 
 use crate::compose::Compose;
 use crate::mask_cache::{Admitted, MaskCache};
-use crate::surface::{Band, Surface, band_pixels};
+use crate::surface::{Band, Shown, Surface, band_pixels, marks_extent};
 use crate::{CpuRasterError, CpuRasterizer, blend, scan};
 
 impl CpuRasterizer {
@@ -23,7 +23,9 @@ impl CpuRasterizer {
     /// The buffer covers the whole surface rather than the group's band because the elements'
     /// clips are resolved against the surface, so their bands are its rows; a band-sized
     /// buffer would need every one of them shifted, and one coordinate system that is right
-    /// beats two that have to agree.
+    /// beats two that have to agree. What comes back from it is only the part the group can
+    /// change — its window ([`group_window`], ADR 5461) — and a group that can change nothing
+    /// is not drawn.
     ///
     /// # The two backdrops, and the two ways the buffer comes back
     ///
@@ -68,14 +70,32 @@ impl CpuRasterizer {
 
         // The band is taken first so that a group whose clip admits no row costs nothing at
         // all — not even the buffer.
-        let Some(Admitted { band, .. }) = masks.group_admits(list, group.clip, group.mask)? else {
+        let Some(Admitted { band, admits, .. }) =
+            masks.group_admits(list, group.clip, group.mask)?
+        else {
             return Ok(());
         };
-        // The buffer is the band across the whole surface, made, drawn into and composited back,
-        // so that is what the group is charged — before any of it (`crate::composited`).
-        masks
-            .composited
-            .charge(u64::from(band.height).saturating_mul(u64::from(surface.width())))?;
+        let reach = group_window(&group, surface, band, admits);
+        #[cfg(test)]
+        let reach = if masks.whole_groups {
+            Reach::Surface
+        } else {
+            reach
+        };
+        let window = match reach {
+            Reach::Nothing => return Ok(()),
+            Reach::Window(window) => Some(window),
+            Reach::Surface => None,
+        };
+
+        // What the group composites back is its window where it has one, and the band across
+        // the surface where it has not, so that is what it is charged — before any of it
+        // (`crate::composited`).
+        let charged = window.map_or(
+            u64::from(band.height).saturating_mul(u64::from(surface.width())),
+            |window| u64::from(window.height).saturating_mul(u64::from(window.width)),
+        );
+        masks.composited.charge(charged)?;
 
         // §11.6.6, §11.7.2: a group with a blending colour space of its own is composited
         // in it and converted out at the end — two passes over the same geometry, resolved
@@ -99,16 +119,6 @@ impl CpuRasterizer {
             return Ok(());
         };
 
-        let paint = tiny_skia::PixmapPaint {
-            opacity: group.alpha.clamp(0.0, 1.0),
-            // `Compose::mode` reads the group's own blend where the group composites
-            // ordinarily, and §11.4.6's operator where it is half of a shaped element —
-            // whose blend mode the clause leaves nothing to blend against.
-            blend_mode: group.into.mode(group.blend),
-            // The buffer is drawn at 1:1 with no transform, so no sample is ever
-            // interpolated and the quality setting cannot change a pixel.
-            quality: tiny_skia::FilterQuality::Nearest,
-        };
         // Negative, because the buffer covers the whole surface and the rows drawn into
         // start at the band's first row. Both are page rows, so the difference is what the
         // buffer has to be shifted by.
@@ -123,85 +133,145 @@ impl CpuRasterizer {
         // folded it into the buffer — see `group_blit_mask`.
         let blit_mask = group_blit_mask(&mut buffer, &group, (surface, band, top), clip);
 
-        // §11.4.4's own model, for a group whose elements were drawn onto a copy of the
-        // page: `(1 − w) × page + w × buffer`, with `w` the group's constant alpha times its
-        // soft mask at the pixel. One pass over the band rather than two Porter-Duff draws,
-        // for the rounding reason `blend::interpolate` records. The whole band is walked
-        // because outside the group's marks the buffer *is* the page and the interpolation
-        // has to put it back unchanged — which it does, exactly, and cheaply.
-        // Only under §11.3.3's Normal blend function: the interpolation *is* the removal
-        // composited back, and a group whose `Do` states another mode had its backdrop
-        // removed above and is composited as one object by the blit below.
-        if !group.isolated && group.blend == pdf_render::BlendMode::Normal {
-            let from_row = band.top.saturating_sub(surface.rows.top);
-            let mut rows = band
-                .rows(pixmap, surface)
-                .ok_or(CpuRasterError::Allocation {
-                    width: surface.width(),
-                    height: band.height,
-                })?;
-            // A **non-isolated** group's raster is still composited through its clip as a
-            // product, and here that is the buffer's own construction rather than a reading
-            // of §10.7.4: §8.5.4 does give a group a shape for the clip to intersect — "the
-            // shape of a transparency group … shall be influenced … by the [clipping path] in
-            // effect at the time the group's results are painted onto its backdrop" — and this
-            // buffer started as a copy of the page, so what its alpha holds is the backdrop's
-            // unioned with the group's and not that shape. The interpolation buries the
-            // group's own shape inside `E(B)` besides, where no factor can reach it.
-            // `doc/todo/11` item 4 carries it; ADR 0492 pays the isolated case above.
-            blend::interpolate(&mut rows, &buffer, from_row, paint.opacity, clip.mask());
-            return Ok(());
-        }
-
-        // §11.3.5.3's four modes are this backend's own (ADR 0047) and §11.7.4.3's is in no
-        // rasteriser at all, and a group reaches both by the same two steps a command does:
-        // the group's clip, alpha and offset are applied onto transparency, and the result is
-        // composited by `blend`. The extra buffer is the price of the mode, not of every group.
-        if let Some(mode) = group.into.computed(group.blend) {
-            let mut layer = tiny_skia::Pixmap::new(surface.width(), band.height).ok_or(
-                CpuRasterError::Allocation {
-                    width: surface.width(),
-                    height: band.height,
-                },
-            )?;
-            layer.as_mut().draw_pixmap(
-                0,
-                top.saturating_neg(),
-                buffer.as_ref(),
-                &tiny_skia::PixmapPaint {
-                    blend_mode: tiny_skia::BlendMode::SourceOver,
-                    ..paint
-                },
-                tiny_skia::Transform::identity(),
-                blit_mask,
-            );
-            let mut rows = band
-                .rows(pixmap, surface)
-                .ok_or(CpuRasterError::Allocation {
-                    width: surface.width(),
-                    height: band.height,
-                })?;
-            blend::composite(&mut rows, &layer, mode);
-            return Ok(());
-        }
-
         let mut rows = band
             .rows(pixmap, surface)
             .ok_or(CpuRasterError::Allocation {
                 width: surface.width(),
                 height: band.height,
             })?;
-        rows.draw_pixmap(
-            0,
-            top.saturating_neg(),
-            buffer.as_ref(),
-            &paint,
-            tiny_skia::Transform::identity(),
-            blit_mask,
+        let Some(window) = window else {
+            return composite_back(&mut rows, &buffer, top, &group, blit_mask);
+        };
+
+        // Only the window comes back (ADR 5461): its pixels of the band, the buffer and the
+        // mask are cut out, composited by the very per-pixel arithmetic the band would have
+        // been, and the band's are put back. Every pixel outside it is one the composite would
+        // have left as it found it ([`group_window`]), and inside it each pixel is computed
+        // from the same three values as before, so the page is the same to the byte.
+        let in_band = Shown {
+            top: window.top.saturating_sub(band.top),
+            ..window
+        };
+        let at_band = Surface::showing(
+            surface.page,
+            Shown {
+                left: surface.shown.left,
+                top: 0,
+                width: surface.width(),
+                height: band.height,
+            },
         );
-        Ok(())
+        let mut part = cut_window(&rows.as_ref(), at_band, in_band)?;
+        let drawn = cut_window(
+            &buffer.as_ref(),
+            Surface::showing(
+                surface.page,
+                Shown {
+                    left: surface.shown.left,
+                    top: 0,
+                    width: surface.width(),
+                    height: surface.rows.height,
+                },
+            ),
+            Shown {
+                top: window.top.saturating_sub(surface.rows.top),
+                ..window
+            },
+        )?;
+        let mask = blit_mask
+            .map(|mask| cut_mask(mask, at_band, in_band))
+            .transpose()?;
+        composite_back(&mut part.as_mut(), &drawn, 0, &group, mask.as_ref())?;
+        put_window(&mut rows, at_band, in_band, &part)
+    }
+}
+
+/// Composites a group's finished `buffer` onto `rows`, whose first row is the buffer's row
+/// `from_row`, through `mask` — the three ways [`CpuRasterizer::draw_group`] brings a buffer back.
+///
+/// # Errors
+///
+/// [`CpuRasterError::Allocation`] if the layer a computed blend mode is composited through does
+/// not fit.
+fn composite_back(
+    rows: &mut tiny_skia::PixmapMut<'_>,
+    buffer: &tiny_skia::Pixmap,
+    from_row: i32,
+    group: &Group<'_>,
+    mask: Option<&tiny_skia::Mask>,
+) -> Result<(), CpuRasterError> {
+    let paint = tiny_skia::PixmapPaint {
+        opacity: group.alpha.clamp(0.0, 1.0),
+        // `Compose::mode` reads the group's own blend where the group composites
+        // ordinarily, and §11.4.6's operator where it is half of a shaped element —
+        // whose blend mode the clause leaves nothing to blend against.
+        blend_mode: group.into.mode(group.blend),
+        // The buffer is drawn at 1:1 with no transform, so no sample is ever
+        // interpolated and the quality setting cannot change a pixel.
+        quality: tiny_skia::FilterQuality::Nearest,
+    };
+
+    // §11.4.4's own model, for a group whose elements were drawn onto a copy of the
+    // page: `(1 − w) × page + w × buffer`, with `w` the group's constant alpha times its
+    // soft mask at the pixel. One pass over the band rather than two Porter-Duff draws,
+    // for the rounding reason `blend::interpolate` records. The whole band is walked
+    // because outside the group's marks the buffer *is* the page and the interpolation
+    // has to put it back unchanged — which it does, exactly, and cheaply.
+    // Only under §11.3.3's Normal blend function: the interpolation *is* the removal
+    // composited back, and a group whose `Do` states another mode had its backdrop
+    // removed above and is composited as one object by the blit below.
+    if !group.isolated && group.blend == pdf_render::BlendMode::Normal {
+        // A **non-isolated** group's raster is still composited through its clip as a
+        // product, and here that is the buffer's own construction rather than a reading
+        // of §10.7.4: §8.5.4 does give a group a shape for the clip to intersect — "the
+        // shape of a transparency group … shall be influenced … by the [clipping path] in
+        // effect at the time the group's results are painted onto its backdrop" — and this
+        // buffer started as a copy of the page, so what its alpha holds is the backdrop's
+        // unioned with the group's and not that shape. The interpolation buries the
+        // group's own shape inside `E(B)` besides, where no factor can reach it.
+        // `doc/todo/11` item 4 carries it; ADR 0492 pays the isolated case above.
+        blend::interpolate(rows, buffer, from_row.unsigned_abs(), paint.opacity, mask);
+        return Ok(());
     }
 
+    // §11.3.5.3's four modes are this backend's own (ADR 0047) and §11.7.4.3's is in no
+    // rasteriser at all, and a group reaches both by the same two steps a command does:
+    // the group's clip, alpha and offset are applied onto transparency, and the result is
+    // composited by `blend`. The extra buffer is the price of the mode, not of every group.
+    if let Some(mode) = group.into.computed(group.blend) {
+        let mut layer = tiny_skia::Pixmap::new(rows.width(), rows.height()).ok_or(
+            CpuRasterError::Allocation {
+                width: rows.width(),
+                height: rows.height(),
+            },
+        )?;
+        layer.as_mut().draw_pixmap(
+            0,
+            from_row.saturating_neg(),
+            buffer.as_ref(),
+            &tiny_skia::PixmapPaint {
+                blend_mode: tiny_skia::BlendMode::SourceOver,
+                ..paint
+            },
+            tiny_skia::Transform::identity(),
+            mask,
+        );
+        blend::composite(rows, &layer, mode);
+        return Ok(());
+    }
+
+    rows.draw_pixmap(
+        0,
+        from_row.saturating_neg(),
+        buffer.as_ref(),
+        &paint,
+        tiny_skia::Transform::identity(),
+        mask,
+    );
+    Ok(())
+}
+
+impl CpuRasterizer {
     /// The buffer a group's elements are composited into, drawn and ready to be painted onto
     /// the parent.
     ///
@@ -659,6 +729,187 @@ fn group_blit_mask<'a>(
     if composed { None } else { clip.mask() }
 }
 
+/// What of a surface a transparency group can change ([`group_window`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// No pixel: its elements mark nothing its band and clip admit.
+    Nothing,
+    /// This window of the surface, narrower or shorter than the band across it.
+    Window(Shown),
+    /// Anything in its band: the band comes back across the surface, as it always did.
+    Surface,
+}
+
+/// The part of `surface` a group can change: the rows of its `band` and the columns its clip
+/// admits, both narrowed to the device rectangle its elements can mark (ADR 5461). It is what
+/// [`CpuRasterizer::draw_group`] composites back; the elements are still drawn on the surface,
+/// under the masks the rest of the page is drawn under.
+///
+/// # Why no pixel outside it changes
+///
+/// And so why a group whose window is empty is not drawn at all. A pixel the group changes is one where what it composites back differs from what is there,
+/// through its clip. Outside the band and outside `admits` the clip is zero, so nothing is
+/// composited there at all. Outside its elements' marks the buffer is what it started as —
+/// transparency for an isolated group, which every way the buffer comes back (an Over-family
+/// mode, `blend::composite`'s computed ones, Destination-Out and Plus for a shaped element's two
+/// halves) composites as the backdrop unchanged; and the page for a non-isolated one, which
+/// `blend::interpolate` puts back as itself and §11.4.4's removal turns into that same
+/// transparency. The elements' marks are bounded by [`marks_extent`] with [`Band::covering`]'s
+/// pixel of margin on every side — the extents every cull in this backend reads
+/// ([`crate::surface::misses_surface`]).
+///
+/// **The benchmark that justifies it**, per `CLAUDE.md`'s rule: `poppler-57-0.pdf`, whose 978
+/// groups each composited back a band the width of the sheet — `blend::composite`, `memset`,
+/// `tiny-skia`'s `gather` and `source_over` were 44% of its draw at 1:1 (ADR 5461). What it costs
+/// is three copies of the window's pixels, each a fraction of the band they replace.
+fn group_window(
+    group: &Group<'_>,
+    surface: Surface,
+    band: Band,
+    admits: Option<tiny_skia::Rect>,
+) -> Reach {
+    let mut extent = None;
+    if !marks_extent(group.commands, surface.page.transform, &mut extent, 0) {
+        return Reach::Surface;
+    }
+    // A group with nothing in it marks nothing, and is left to the construction that has always
+    // drawn it rather than given a case of its own.
+    let Some(marks) = extent else {
+        return Reach::Surface;
+    };
+    let shown = surface.shown;
+    let mut left = f64::from(shown.left).max(f64::from(marks.min.x).floor() - 1.0);
+    let mut right =
+        f64::from(shown.left.saturating_add(shown.width)).min(f64::from(marks.max.x).ceil() + 1.0);
+    let top = f64::from(band.top).max(f64::from(marks.min.y).floor() - 1.0);
+    let bottom =
+        f64::from(band.top.saturating_add(band.height)).min(f64::from(marks.max.y).ceil() + 1.0);
+    if let Some(admits) = admits {
+        left = left.max(f64::from(admits.left()).floor());
+        right = right.min(f64::from(admits.right()).ceil());
+    }
+    if right <= left || bottom <= top {
+        return Reach::Nothing;
+    }
+    let (width, height) = (right - left, bottom - top);
+    if width * height >= f64::from(surface.width()) * f64::from(band.height) {
+        return Reach::Surface;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "whole numbers clamped to the surface's own columns and the band's rows, each \
+                  below MAX_EXTENT = 2^24, which f64 holds exactly"
+    )]
+    let window = Shown {
+        left: left as u32,
+        top: top as u32,
+        width: width as u32,
+        height: height as u32,
+    };
+    Reach::Window(window)
+}
+
+/// The byte ranges of each row of `window`: in a buffer covering `surface`, and in one covering
+/// the window alone.
+fn window_rows(
+    surface: Surface,
+    window: Shown,
+) -> impl Iterator<Item = (core::ops::Range<usize>, core::ops::Range<usize>)> {
+    let stride = (surface.width() as usize).saturating_mul(4);
+    let across = (window.width as usize).saturating_mul(4);
+    let first = window.left.saturating_sub(surface.shown.left) as usize * 4;
+    let top = window.top.saturating_sub(surface.rows.top) as usize;
+    (0..window.height as usize).map(move |row| {
+        let from = top
+            .saturating_add(row)
+            .saturating_mul(stride)
+            .saturating_add(first);
+        let to = row.saturating_mul(across);
+        (
+            from..from.saturating_add(across),
+            to..to.saturating_add(across),
+        )
+    })
+}
+
+/// `window` of `pixmap`, which covers `surface`, as a pixmap of its own.
+///
+/// # Errors
+///
+/// [`CpuRasterError::Allocation`] if the window does not fit or does not lie inside `surface`.
+fn cut_window(
+    pixmap: &tiny_skia::PixmapRef<'_>,
+    surface: Surface,
+    window: Shown,
+) -> Result<tiny_skia::Pixmap, CpuRasterError> {
+    let refused = || CpuRasterError::Allocation {
+        width: window.width,
+        height: window.height,
+    };
+    let mut part = tiny_skia::Pixmap::new(window.width, window.height).ok_or_else(refused)?;
+    for (from, to) in window_rows(surface, window) {
+        let source = pixmap.data().get(from).ok_or_else(refused)?;
+        part.data_mut()
+            .get_mut(to)
+            .ok_or_else(refused)?
+            .copy_from_slice(source);
+    }
+    Ok(part)
+}
+
+/// `window` of `mask`, which covers `surface`, as a mask of its own: [`cut_window`] for one byte a
+/// pixel.
+///
+/// # Errors
+///
+/// [`CpuRasterError::Allocation`] if the window does not lie inside `surface`.
+fn cut_mask(
+    mask: &tiny_skia::Mask,
+    surface: Surface,
+    window: Shown,
+) -> Result<tiny_skia::Mask, CpuRasterError> {
+    let refused = || CpuRasterError::Allocation {
+        width: window.width,
+        height: window.height,
+    };
+    let mut values =
+        Vec::with_capacity((window.width as usize).saturating_mul(window.height as usize));
+    for (from, _) in window_rows(surface, window) {
+        let (first, last) = (from.start / 4, from.end / 4);
+        values.extend_from_slice(mask.data().get(first..last).ok_or_else(refused)?);
+    }
+    tiny_skia::IntSize::from_wh(window.width, window.height)
+        .and_then(|size| tiny_skia::Mask::from_vec(values, size))
+        .ok_or_else(refused)
+}
+
+/// Writes `part`, cut from `window` of `pixmap` by [`cut_window`], back where it came from.
+///
+/// # Errors
+///
+/// [`CpuRasterError::Allocation`] if the window does not lie inside `surface`.
+fn put_window(
+    pixmap: &mut tiny_skia::PixmapMut<'_>,
+    surface: Surface,
+    window: Shown,
+    part: &tiny_skia::Pixmap,
+) -> Result<(), CpuRasterError> {
+    let refused = || CpuRasterError::Allocation {
+        width: window.width,
+        height: window.height,
+    };
+    for (to, from) in window_rows(surface, window) {
+        let source = part.data().get(from).ok_or_else(refused)?;
+        pixmap
+            .data_mut()
+            .get_mut(to)
+            .ok_or_else(refused)?
+            .copy_from_slice(source);
+    }
+    Ok(())
+}
+
 /// # Errors
 ///
 /// [`CpuRasterError::Allocation`] if the buffer does not fit or `band` lies outside it, and
@@ -714,12 +965,211 @@ fn initial_backdrop(
 #[cfg(test)]
 mod tests {
 
+    use std::sync::Arc;
+
     use super::{Group, initial_backdrop};
 
+    use crate::CpuRasterizer;
     use crate::compose::Compose;
-    use crate::surface::{Band, Surface};
+    use crate::mask_cache::{MASK_BUDGET, MaskCache};
+    use crate::surface::{Band, Shown, Surface};
 
-    use pdf_render::{DisplayList, Size, TargetSpec};
+    use pdf_render::{
+        BlendMode, Clip, ClipId, Color, Command, DisplayList, FillRule, Paint, Path, PathCommand,
+        Point, Rasterizer as _, Size, TargetSpec, Transform,
+    };
+
+    fn quad(corners: [(f32, f32); 4]) -> Path {
+        let mut path = Path::new();
+        let [first, rest @ ..] = corners;
+        path.push(PathCommand::MoveTo(Point::new(first.0, first.1)));
+        for (x, y) in rest {
+            path.push(PathCommand::LineTo(Point::new(x, y)));
+        }
+        path.push(PathCommand::Close);
+        path
+    }
+
+    fn fill(path: Path, color: Color, clip: Option<ClipId>) -> Command {
+        Command::Fill {
+            path: Arc::new(path),
+            transform: Transform::IDENTITY,
+            paint: Paint::Solid(color),
+            fill_rule: FillRule::NonZero,
+            clip,
+            mask: None,
+            blend: BlendMode::Normal,
+        }
+    }
+
+    fn group(commands: Vec<Command>, blend: BlendMode, isolated: bool) -> Command {
+        Command::Group {
+            commands,
+            alpha: 0.7,
+            clip: None,
+            mask: None,
+            blend,
+            isolated,
+            knockout: false,
+            alpha_is_shape: false,
+            blending: None,
+        }
+    }
+
+    /// `count` small transparency groups strewn across a sheet two thousand pixels wide, each
+    /// holding one turned square at fractional coordinates — `poppler-57-0`'s groups, each of
+    /// which made, cleared and composited a buffer the width of the sheet (ADR 5461). The modes
+    /// cycle through every way a buffer comes back: an isolated group under Normal, under a
+    /// separable mode `tiny-skia` composites and under a non-separable one this backend computes,
+    /// a non-isolated group interpolated under Normal and one whose backdrop is removed under
+    /// Multiply, a clipped group, and a group nested in another. Over a page-wide backdrop, so
+    /// that every mode has something to blend with.
+    fn groups_across_a_wide_sheet(count: u16) -> (DisplayList, TargetSpec) {
+        let mut list = DisplayList::new(Size::new(2000.0, 300.0));
+        list.push(fill(
+            quad([(0.0, 20.3), (2000.0, 41.7), (2000.0, 280.2), (0.0, 259.9)]),
+            Color::rgb(0.2, 0.5, 0.8),
+            None,
+        ));
+        let band = list
+            .add_clip(Clip {
+                path: quad([(0.0, 90.4), (2000.0, 90.4), (2000.0, 170.6), (0.0, 170.6)]),
+                transform: Transform::IDENTITY,
+                fill_rule: FillRule::NonZero,
+                parent: None,
+            })
+            .expect("under the clip limit");
+        for index in 0..count {
+            let at = f32::from(index);
+            let (x, y) = (7.3 + at * 9.71, 60.2 + (at * 13.37) % 180.0);
+            let mark = fill(
+                quad([
+                    (x, y),
+                    (x + 4.6, y + 2.1),
+                    (x + 2.5, y + 6.7),
+                    (x - 2.1, y + 4.6),
+                ]),
+                Color::rgb(0.9, 0.3 + (at % 7.0) / 10.0, 0.1),
+                (index % 5 == 0).then_some(band),
+            );
+            let command = match index % 7 {
+                0 => group(vec![mark], BlendMode::Normal, true),
+                1 => group(vec![mark], BlendMode::Multiply, true),
+                2 => group(vec![mark], BlendMode::Hue, true),
+                3 => group(vec![mark], BlendMode::Normal, false),
+                4 => group(vec![mark], BlendMode::Multiply, false),
+                5 => {
+                    let Command::Group { commands, .. } =
+                        group(vec![mark], BlendMode::Screen, true)
+                    else {
+                        unreachable!("`group` builds a group")
+                    };
+                    Command::Group {
+                        commands,
+                        alpha: 0.6,
+                        clip: Some(band),
+                        mask: None,
+                        blend: BlendMode::Screen,
+                        isolated: true,
+                        knockout: false,
+                        alpha_is_shape: false,
+                        blending: None,
+                    }
+                }
+                _ => group(
+                    vec![group(vec![mark], BlendMode::Darken, true)],
+                    BlendMode::Normal,
+                    true,
+                ),
+            };
+            list.push(command);
+        }
+        let target = TargetSpec::for_page(&list, 1.0, 1 << 30).expect("valid target");
+        (list, target)
+    }
+
+    /// A group's buffer comes back over its own window, and not across the surface.
+    ///
+    /// The draw's spend counts what each group composites back (`crate::composited`): across
+    /// the band, every group paid the whole sheet; over its window, the few pixels round its
+    /// square. `poppler-57-0`'s 978 groups each brought back a band the width of its 3371-pixel
+    /// sheet (ADR 5461).
+    #[test]
+    fn a_groups_buffer_is_held_to_the_pixels_it_can_change() {
+        let (list, target) = groups_across_a_wide_sheet(140);
+        let mut rasterizer = CpuRasterizer::new().with_strips(1);
+        rasterizer
+            .rasterize(&list, target)
+            .expect("drawn within the bound");
+        let sheet = u64::from(target.width) * u64::from(target.height);
+        let spent = rasterizer.composited();
+        // The backdrop is charged a sheet; every square, its buffer and its nesting a few dozen
+        // pixels each.
+        assert!(
+            spent < sheet + 140 * 400,
+            "140 groups of one small square spent {spent} pixels on a sheet of {sheet}: {} \
+             sheets",
+            spent / sheet
+        );
+    }
+
+    /// A group composited back over its window is the group composited back across its band,
+    /// byte for byte, on a page, a strip of it and a window of it alike: inside the window each
+    /// pixel is the same function of the same three values, and outside it the group leaves every
+    /// pixel as it found it (ADR 5461).
+    #[test]
+    fn a_group_drawn_on_its_window_is_the_group_drawn_across_the_surface() {
+        let (list, target) = groups_across_a_wide_sheet(98);
+        let surfaces = [
+            Surface::whole(target),
+            Surface {
+                rows: Band {
+                    top: 101,
+                    height: 57,
+                },
+                ..Surface::whole(target)
+            },
+            Surface::showing(
+                target,
+                Shown {
+                    left: 211,
+                    top: 47,
+                    width: 389,
+                    height: 160,
+                },
+            ),
+        ];
+        let rasterizer = CpuRasterizer::new();
+        for surface in surfaces {
+            let draw = |whole_groups: bool| {
+                let mut pixmap = tiny_skia::Pixmap::new(surface.width(), surface.rows.height)
+                    .expect("a small surface");
+                let mut masks = MaskCache::new(surface, true, MASK_BUDGET);
+                masks.whole_groups = whole_groups;
+                rasterizer
+                    .encode(
+                        &mut pixmap.as_mut(),
+                        &list,
+                        list.commands(),
+                        surface,
+                        &mut masks,
+                        0,
+                        Compose::Over,
+                    )
+                    .expect("the list draws");
+                (pixmap, masks.composited.spent())
+            };
+            let ((windowed, narrow), (whole, wide)) = (draw(false), draw(true));
+            assert!(
+                narrow < wide,
+                "no group was drawn on a window of {surface:?}: {narrow} against {wide}"
+            );
+            assert!(
+                windowed.data() == whole.data(),
+                "a group drawn on its window differs on {surface:?}"
+            );
+        }
+    }
 
     /// The backdrop buffer holds the band's rows of the page and transparency elsewhere.
     ///
@@ -749,7 +1199,7 @@ mod tests {
         let group = Group {
             commands: &[],
             alpha: 1.0,
-            blend: pdf_render::BlendMode::Normal,
+            blend: BlendMode::Normal,
             clip: None,
             mask: None,
             isolated: false,

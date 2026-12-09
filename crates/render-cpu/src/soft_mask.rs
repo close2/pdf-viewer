@@ -12,7 +12,7 @@ use pdf_render::{ClipId, Command, DisplayList, MAX_GROUP_DEPTH, Selection, SoftM
 
 use crate::compose::Compose;
 use crate::mask_cache::MaskCache;
-use crate::surface::{Band, Surface};
+use crate::surface::{Band, Surface, marks_extent};
 use crate::{CpuRasterError, CpuRasterizer, convert};
 
 impl CpuRasterizer {
@@ -197,17 +197,17 @@ impl CpuRasterizer {
 /// [`misses_surface`]: crate::surface::misses_surface
 fn marked_rows(commands: &[Command], surface: Surface) -> Band {
     let mut extent = None;
-    if !vertical_extent(commands, surface.page.transform, &mut extent, 0) {
+    if !marks_extent(commands, surface.page.transform, &mut extent, 0) {
         return surface.rows;
     }
     let one_row = Band {
         top: surface.rows.top,
         height: 1,
     };
-    let Some((low, high)) = extent else {
+    let Some(extent) = extent else {
         return one_row;
     };
-    tiny_skia::Rect::from_ltrb(0.0, low, 1.0, high)
+    tiny_skia::Rect::from_ltrb(0.0, extent.min.y, 1.0, extent.max.y)
         .and_then(|bounds| Band::covering(bounds, surface))
         // Off the surface entirely, so nothing was marked; the degenerate answer above.
         .unwrap_or(one_row)
@@ -316,46 +316,6 @@ fn mask_values(
         tiny_skia::IntSize::from_wh(width, reach.height).ok_or_else(short)?,
     )
     .ok_or_else(short)
-}
-
-/// Accumulates the least and greatest device row the leaves of `commands` can mark.
-///
-/// `true` when every leaf answered; `false` the moment one cannot — an extent
-/// [`Command::device_bounds`] does not state, one that overflowed past `f32`, or nesting
-/// past [`MAX_GROUP_DEPTH`] — at which point the caller must read the answer as
-/// "anywhere". The depth bound mirrors [`CpuRasterizer::encode`]'s rather than trusting
-/// it: a group whose clip admits nothing is skipped there without its elements ever being
-/// walked, so this walk can meet nesting the draw never did.
-fn vertical_extent(
-    commands: &[Command],
-    to_device: Transform,
-    extent: &mut Option<(f32, f32)>,
-    depth: usize,
-) -> bool {
-    if depth > MAX_GROUP_DEPTH {
-        return false;
-    }
-    for command in commands {
-        // A group's own extent is its elements' — the documented `None` of
-        // `device_bounds` — so the elements are what get asked.
-        if let Command::Group { commands, .. } = command {
-            if !vertical_extent(commands, to_device, extent, depth.saturating_add(1)) {
-                return false;
-            }
-            continue;
-        }
-        let Some(bounds) = command.device_bounds(to_device) else {
-            return false;
-        };
-        if !bounds.min.y.is_finite() || !bounds.max.y.is_finite() {
-            return false;
-        }
-        *extent = Some(match *extent {
-            None => (bounds.min.y, bounds.max.y),
-            Some((low, high)) => (low.min(bounds.min.y), high.max(bounds.max.y)),
-        });
-    }
-    true
 }
 
 /// The device rows a set of commands can *read* of a soft mask, before any is built.
