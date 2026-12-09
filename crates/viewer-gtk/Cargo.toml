@@ -60,6 +60,9 @@ pdf-sandbox.workspace = true
 # `src/host/shown_here.rs` plays `pdf-media-worker`'s hand-built `I_PCM` clip, whose builder is
 # that crate's test support, and decodes it with that crate's worker program (ADR 3545).
 pdf-media-worker.workspace = true
+# `tools/conformance/test-support/keyed_on_no_id.rs`, which the confined window's copy encrypted
+# afresh saves into, keys the file by §7.6.4.3.2 Algorithm 2's MD5 (ADR 5414).
+md-5.workspace = true
 
 [lints]
 workspace = true

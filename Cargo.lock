@@ -6480,6 +6480,7 @@ version = "0.1.0"
 dependencies = [
  "gate-ratchet",
  "gtk4",
+ "md-5",
  "pango",
  "pdf-media-worker",
  "pdf-model",

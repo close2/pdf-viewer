@@ -41,6 +41,10 @@ mod tabs;
 /// A save written by this side from the worker's bytes, with the language question (ADR 5167).
 mod saving;
 
+/// ISO 19005's conversion and the copy encrypted afresh, from the worker's grant and bytes (ADRs
+/// 5413, 5414).
+mod archiving;
+
 /// The panels of one answer each, beside the in-process viewer's (ADR 5189).
 mod panels;
 

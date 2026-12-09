@@ -70,10 +70,15 @@
 //! `viewer_host::scripting` made while it waits on the command, since the worker can start no
 //! process. *Ask*'s question and a script's own are put in the in-process window's dialogues.
 //!
-//! What the in-process window does beyond that — a script's console and its beep, the archival
-//! conversion and a copy encrypted afresh — is **not** served here yet, and each is said by name on
-//! standard error when the worker's viewer asks for it rather than dropped; `doc/todo/15` lists
-//! each in order (ADR 5006). That is why the switch is off by default.
+//! **ISO 19005's conversion and §7.6's copy encrypted afresh are the in-process window's**
+//! ([`archiving`], ADRs 5413, 5414): the worker's viewer grants the one and writes the other, the
+//! conversion runs in `quorra-transform-worker` over this side's copy of the file, and both are
+//! written beside the document here.
+//!
+//! What the in-process window does beyond that — a script's console and its beep — is **not**
+//! served here yet, and each is said by name on standard error when the worker's viewer asks for
+//! it rather than dropped; `doc/todo/15` lists each in order (ADR 5006). That is why the switch is
+//! off by default.
 //!
 //! # What the boundary costs the launch
 //!
@@ -106,6 +111,7 @@ use viewer_device::renderer::ReadBack;
 use viewer_host::drawing::{DrawRequest, Drawing, Finished, PageLane, SETTLE};
 use viewer_host::trace::{Topic, Trace};
 
+mod archiving;
 mod courier;
 mod files;
 mod filling;
@@ -330,6 +336,9 @@ pub struct ConfinedWindow {
     column: gtk4::Box,
     /// The panels beside the page (ADR 5189).
     side: panels::Side,
+    /// The archival conversion this document asked for, run in `quorra-transform-worker` (ADR
+    /// 5413). A tab's, as its worker is (ADR 5166): closing the tab ends it.
+    converter: viewer_host::archiving::Converter,
     /// The imports named by a URL this window fetches, each on a thread of its own, made at the
     /// first (ADR 5303).
     fetches: Option<viewer_host::submit::Submitter>,
@@ -572,6 +581,7 @@ impl ConfinedWindow {
                 unserved: BTreeSet::new(),
                 script_dialogue: None,
                 fetches: None,
+                converter: viewer_host::archiving::Converter::new(),
                 heard: Heard::default(),
                 asking: viewer_host::password::Asking::new(),
                 kept: viewer_host::password::Kept::new(),
@@ -1001,6 +1011,10 @@ impl ConfinedWindow {
                 Key::g => self.find_next(modifiers.contains(gtk4::gdk::ModifierType::SHIFT_MASK)),
                 // §7.5.6's save, on the key every window binds it to (ADR 5167).
                 Key::s => self.save(),
+                // The archive chooser again, `viewer_host::WindowAct::ChooseArchive` (ADR 5413).
+                Key::A if modifiers.contains(gtk4::gdk::ModifierType::SHIFT_MASK) => {
+                    self.archive_key(true);
+                }
                 _ => return false,
             }
             return true;
@@ -1028,6 +1042,18 @@ impl ConfinedWindow {
             },
             Key::s => {
                 self.save();
+                return true;
+            }
+            // ISO 19005's conversion, `viewer_host::WindowAct::Archive`, and Shift+Escape's stop
+            // of one running (ADR 5413).
+            Key::A => {
+                self.archive_key(false);
+                return true;
+            }
+            Key::Escape
+                if modifiers.contains(gtk4::gdk::ModifierType::SHIFT_MASK)
+                    && self.stop_archiving() =>
+            {
                 return true;
             }
             // A page drawing for the printer is stopped first, and the worker kept (ADR 4127).
@@ -1278,6 +1304,7 @@ impl ConfinedWindow {
     /// on the screen.
     fn look(&mut self) {
         self.take_the_fetches();
+        self.take_the_conversions();
         self.take_the_sounds();
         loop {
             let Some(told) = self
@@ -1445,6 +1472,13 @@ impl ConfinedWindow {
             Event::Damage(_) => {}
             Event::Dirty { dirty, .. } => self.dirty = dirty,
             Event::Saved { bytes, .. } => self.saved(&bytes),
+            // ADR 4219's offer and its copy, and ISO 19005's grant, each the in-process window's
+            // from here on (ADRs 5413, 5414).
+            Event::FreshCopyOffered {
+                refusal, carried, ..
+            } => self.fresh_copy_offered(&refusal, carried),
+            Event::FreshCopy { bytes, .. } => self.fresh_copy(&bytes),
+            Event::Archiving { asked, .. } => self.archiving_granted(asked),
             Event::ListOpens { field, .. } => self.open_list(field),
             Event::Extracted {
                 asked,
@@ -1907,13 +1941,9 @@ fn unserved(event: &Event) -> &'static str {
         Event::Submit { .. } => "a form sent to a server (§12.7.6.2)",
         Event::SignaturePoliciesPublished { .. } => "a signature policy fetched",
         Event::Transition { .. } => "a presentation's transition (§12.4.4.2)",
-        Event::FreshCopyOffered { .. } | Event::FreshCopy { .. } => {
-            "a copy encrypted afresh (§7.6)"
-        }
         Event::Asking { .. } => "a question about a restriction",
         Event::Console { .. } => "a script's console",
         Event::Beep { .. } => "a script's beep",
-        Event::Archiving { .. } => "an archival conversion",
         Event::Opened { .. }
         | Event::OpenFailed { .. }
         | Event::PasswordRequired { .. }
@@ -1921,6 +1951,9 @@ fn unserved(event: &Event) -> &'static str {
         | Event::Damage(_)
         | Event::Dirty { .. }
         | Event::Saved { .. }
+        | Event::FreshCopyOffered { .. }
+        | Event::FreshCopy { .. }
+        | Event::Archiving { .. }
         | Event::ListOpens { .. }
         | Event::AttachmentsChanged { .. }
         | Event::Extracted { .. }

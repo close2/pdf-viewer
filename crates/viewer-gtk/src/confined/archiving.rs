@@ -1,0 +1,171 @@
+//! ISO 19005's conversion and §7.6's copy encrypted afresh, from the confined window (ADRs 5413,
+//! 5414).
+//!
+//! **Both are the in-process window's, run from this side.** The worker's viewer is asked, so the
+//! reader's level over Table 22's bit 11 and §7.5.6's refused update are decided where the document
+//! is; what comes back is a grant or the bytes, and from there each is the in-process window's
+//! steps: the archive key is [`viewer_host::archiving::pressed`], the choice is the in-process
+//! dialogue ([`crate::host::archive_choice`]) and kept for the window's life, the grant is
+//! [`viewer_host::archiving::Converter::start`] — `quorra-transform-worker`, confined, never this
+//! process — and the file is written by [`viewer_host::archiving::write_beside`]. The refused
+//! update's offer is [`viewer_host::saving::fresh_copy_question`] in the in-process chooser
+//! ([`crate::host::fresh_copy_chooser`]), the answer is `Command::SaveFreshCopy` to the worker, and
+//! its copy is written by [`viewer_host::saving::fresh_copy`].
+//!
+//! **The bytes converted are this side's, not the worker's.** `Event::Archiving` crosses without
+//! the file (ADR 4444), and the conversion reads the document from the path this window opened, or
+//! from the bytes it holds for a document that came out of another (§O.2.1) — what the in-process
+//! window holds of the same document, and no more. A worker that is missing is refused rather than
+//! asked about: the in-process window's question offers to convert in its own process, which parses
+//! the document, and this window's process parses none (`quorra-confined`'s answer, ADR 4444).
+
+use gtk4::prelude::*;
+use viewer_core::{Archiving, Command, CopyProtection, HandlerCipher, Secret};
+use viewer_host::archiving::{
+    Arrived, CHOOSING, CHOOSING_TITLE, Choosing, NOT_CHOSEN, NotStarted, Pressed,
+};
+
+use super::filling::later;
+use super::{ConfinedWindow, DOCUMENT};
+
+impl ConfinedWindow {
+    /// The archive key: Shift+A converts as the window has chosen, or puts the choice where nothing
+    /// is chosen yet; with `again` (Control+Shift+A) the choice is put up whatever is held, starting
+    /// on it (`viewer_host::WindowAct::Archive` and `ChooseArchive`, ADRs 1966, 1985).
+    pub(super) fn archive_key(&mut self, again: bool) {
+        let held = self.strip.archive.borrow().clone();
+        let pressed = if again {
+            Pressed::Choose(Choosing::starting_on(held.as_ref()))
+        } else {
+            viewer_host::archiving::pressed(held.as_ref())
+        };
+        match pressed {
+            Pressed::Convert(command) => self.dispatch(command),
+            Pressed::Choose(choosing) => self.offer_to_archive(choosing),
+        }
+    }
+
+    /// The six targets and the shipped profiles, in the in-process window's dialogue.
+    fn offer_to_archive(&mut self, choosing: Choosing) {
+        let (me, me_too) = (self.me.clone(), self.me.clone());
+        crate::host::archive_choice(
+            self.window.upcast_ref(),
+            choosing,
+            move |asked| later(&me, move |window| window.archive_chosen(asked)),
+            move || later(&me_too, |window| window.say(NOT_CHOSEN)),
+        );
+        self.say(&format!("{CHOOSING_TITLE}: {CHOOSING}"));
+    }
+
+    /// The person chose: the window keeps the choice for its life, says so, and asks the worker's
+    /// viewer for the conversion (`NativeWindow::archive_chosen`'s steps).
+    fn archive_chosen(&mut self, asked: Archiving) {
+        self.say(&viewer_host::archiving::remembered(&asked));
+        *self.strip.archive.borrow_mut() = Some(asked.clone());
+        self.dispatch(Command::Archive(asked));
+    }
+
+    /// `Event::Archiving`, the worker's grant: the conversion starts in `quorra-transform-worker`
+    /// over this side's copy of the document, and wakes this window as the courier does.
+    pub(super) fn archiving_granted(&mut self, asked: Archiving) {
+        let bytes = match &self.embedded {
+            Some(held) => pdf_syntax::FileBytes::from(held.to_vec()),
+            None => match pdf_syntax::FileBytes::on_disk(&self.path) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    self.say(&format!("cannot convert {}: {error}", self.path.display()));
+                    return;
+                }
+            },
+        };
+        let password = self.kept.lend(DOCUMENT);
+        let started = self.converter.start(
+            DOCUMENT,
+            self.path.clone(),
+            bytes,
+            asked,
+            password,
+            Some(Box::new(super::wake)),
+        );
+        match started {
+            Ok(said) | Err(NotStarted::Busy(said) | NotStarted::NoThread(said)) => self.say(&said),
+            Err(NotStarted::Refused(lines)) => {
+                for line in &lines {
+                    self.say(line);
+                }
+            }
+            Err(NotStarted::WorkerMissing(question)) => {
+                let said = self.converter.answer_unconfined(false, None);
+                self.say(&format!(
+                    "{} This window's process parses no document, so it does not offer to \
+                     convert in itself: {said}",
+                    question.reasons
+                ));
+            }
+        }
+    }
+
+    /// Shift+Escape: the conversion running is stopped and nothing written; `false` where none
+    /// runs, and the key is Escape's own.
+    pub(super) fn stop_archiving(&mut self) -> bool {
+        match self.converter.stop() {
+            Some(said) => {
+                self.say(&said);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// What the conversion said since the last look, in order, and the file written beside the
+    /// document once it finishes.
+    pub(super) fn take_the_conversions(&mut self) {
+        for arrived in self.converter.collect() {
+            match arrived {
+                Arrived::Started(_) => {}
+                Arrived::Said(line) | Arrived::Stopped(line) => self.say(&line),
+                Arrived::Finished { path, converted } => {
+                    let written = viewer_host::archiving::write_beside(&path, &converted);
+                    self.say(&written);
+                }
+            }
+        }
+    }
+
+    /// `Event::FreshCopyOffered`: the worker's viewer refused §7.5.6's update, and the in-process
+    /// window's chooser offers the two copies, each answered to the worker.
+    pub(super) fn fresh_copy_offered(&mut self, refusal: &str, carried: Option<HandlerCipher>) {
+        let question = viewer_host::saving::fresh_copy_question(refusal, carried);
+        self.say(&question.words);
+        let (me, me_too) = (self.me.clone(), self.me.clone());
+        crate::host::fresh_copy_chooser(
+            self.window.upcast_ref(),
+            &question,
+            move || {
+                later(&me, |window| {
+                    window.fresh_copy_chosen(CopyProtection::Carried);
+                });
+            },
+            move |user: Secret, owner: Secret| {
+                later(&me_too, move |window| {
+                    window.fresh_copy_chosen(CopyProtection::Revision6 {
+                        user_password: user,
+                        owner_password: owner,
+                    });
+                });
+            },
+        );
+    }
+
+    /// The person chose a copy: the worker's viewer writes it, under `protection`.
+    fn fresh_copy_chosen(&mut self, protection: CopyProtection) {
+        self.dispatch(Command::SaveFreshCopy { protection });
+    }
+
+    /// `Event::FreshCopy`: the whole copy the worker's viewer wrote, written beside the document by
+    /// [`viewer_host::saving::fresh_copy`] on this side.
+    pub(super) fn fresh_copy(&mut self, bytes: &[u8]) {
+        let said = viewer_host::saving::fresh_copy(&self.path, bytes);
+        self.say(&said.unwrap_or_else(|refusal| refusal));
+    }
+}

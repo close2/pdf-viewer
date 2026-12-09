@@ -10,8 +10,10 @@
 //! each exchange while the document holds an unsaved edit.
 //!
 //! **The broker writes, the worker never opens a path.** `Event::Saved` carries the update's bytes
-//! across the pipe, and [`viewer_host::saving::saved`] — the one writer every window uses —
-//! writes them beside the document on this side, never over it (ADR 4031). The worker's
+//! across the pipe, and [`viewer_host::saving::saved_update`] writes them beside the document on
+//! this side, never over it (ADR 4031) — and only where they begin with the document's own bytes as
+//! they are on disk, which §7.5.6 makes every update do (review 2385's W01, ADR 4039): a worker's
+//! answer is untrusted, and `quorra-confined` checks it the same way (ADR 5415). The worker's
 //! confinement is unchanged: it can name no file and was given none.
 
 use gtk4::prelude::*;
@@ -93,9 +95,9 @@ impl ConfinedWindow {
     }
 
     /// `Event::Saved`: the update the worker's viewer wrote, written beside the document by
-    /// [`viewer_host::saving::saved`] on this side.
+    /// [`viewer_host::saving::saved_update`] on this side once it is checked to extend the file.
     pub(super) fn saved(&mut self, bytes: &[u8]) {
-        let said = viewer_host::saving::saved(&self.path, bytes);
+        let said = viewer_host::saving::saved_update(&self.path, bytes);
         self.say(&said.unwrap_or_else(|refusal| refusal));
     }
 }

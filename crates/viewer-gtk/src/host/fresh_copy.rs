@@ -64,86 +64,17 @@ impl Host {
         &mut self,
         question: &viewer_host::saving::FreshCopyQuestion,
     ) {
-        let dialog = gtk4::Window::new();
-        dialog.set_title(Some("This file cannot take an update"));
-        dialog.set_modal(true);
-        dialog.set_transient_for(Some(&self.ui.window));
-        dialog.set_default_size(480, -1);
-        let column = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-        column.set_margin_top(12);
-        column.set_margin_bottom(12);
-        column.set_margin_start(12);
-        column.set_margin_end(12);
-        let words = gtk4::Label::new(Some(&question.words));
-        words.set_wrap(true);
-        words.set_xalign(0.0);
-        words.set_max_width_chars(64);
-        column.append(&words);
-        let carried = gtk4::Button::with_label(&question.carried);
-        carried.add_css_class("suggested-action");
-        column.append(&carried);
-
-        let grid = gtk4::Grid::new();
-        grid.set_row_spacing(4);
-        grid.set_column_spacing(8);
-        let passwords = NewPasswords::in_grid(&grid);
-        column.append(&grid);
-        let why_not = gtk4::Label::new(passwords.refusal());
-        why_not.set_xalign(0.0);
-        why_not.add_css_class("dim-label");
-        column.append(&why_not);
-        let revision6 = gtk4::Button::with_label(&question.revision6);
-        revision6.set_sensitive(false);
-        column.append(&revision6);
-
-        let cancel = gtk4::Button::with_label("Cancel");
-        cancel.set_halign(gtk4::Align::End);
-        column.append(&cancel);
-        dialog.set_child(Some(&column));
-
-        for entry in passwords.each() {
-            let typed = passwords.clone();
-            let why_not = why_not.clone();
-            let revision6 = revision6.clone();
-            entry.connect_changed(move |_| {
-                let refusal = typed.refusal();
-                why_not.set_text(refusal.unwrap_or(""));
-                revision6.set_sensitive(refusal.is_none());
-            });
-        }
-        {
-            let dialogue = dialog.clone();
-            cancel.connect_clicked(move |_| dialogue.close());
-        }
-        {
-            let me = self.me.clone();
-            let dialogue = dialog.clone();
-            carried.connect_clicked(move |_| {
-                dialogue.close();
-                with(&me, Self::fresh_copy_from_the_chooser);
-            });
-        }
-        {
-            let me = self.me.clone();
-            let dialogue = dialog.clone();
-            let typed = passwords.clone();
-            revision6.connect_clicked(move |_| {
-                if typed.refusal().is_some() {
-                    return;
-                }
-                let user = taken_from(&typed.user);
-                let owner = taken_from(&typed.owner);
-                typed.user_again.set_text("");
-                typed.owner_again.set_text("");
-                dialogue.close();
-                with(&me, |host| {
+        let (me, me_too) = (self.me.clone(), self.me.clone());
+        fresh_copy_chooser(
+            self.ui.window.upcast_ref(),
+            question,
+            move || with(&me, Self::fresh_copy_from_the_chooser),
+            move |user, owner| {
+                with(&me_too, |host| {
                     host.fresh_copy_at_revision6_from_the_chooser(user, owner);
                 });
-            });
-        }
-        closes_on_escape(&dialog);
-        dialog.present();
-        carried.grab_focus();
+            },
+        );
     }
 
     /// The chooser's copy under the document's own handler, answered as every window answers it.
@@ -161,4 +92,92 @@ impl Host {
         use viewer_host::native_window::NativeWindow;
         self.fresh_copy_at_revision6_chosen(user, owner);
     }
+}
+
+/// The chooser itself, over `parent`, for both GTK windows: `carried` is called for the copy under
+/// the document's own handler and `revision6` with the two passwords typed for the other, each
+/// after the dialogue has closed; "Cancel", Escape and the close button call neither. The confined
+/// window puts the same dialogue for the worker's offer (ADR 5414).
+pub(crate) fn fresh_copy_chooser(
+    parent: &gtk4::Window,
+    question: &viewer_host::saving::FreshCopyQuestion,
+    carried_chosen: impl Fn() + 'static,
+    revision6_chosen: impl Fn(viewer_core::Secret, viewer_core::Secret) + 'static,
+) {
+    let dialog = gtk4::Window::new();
+    dialog.set_title(Some("This file cannot take an update"));
+    dialog.set_modal(true);
+    dialog.set_transient_for(Some(parent));
+    dialog.set_default_size(480, -1);
+    let column = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    column.set_margin_top(12);
+    column.set_margin_bottom(12);
+    column.set_margin_start(12);
+    column.set_margin_end(12);
+    let words = gtk4::Label::new(Some(&question.words));
+    words.set_wrap(true);
+    words.set_xalign(0.0);
+    words.set_max_width_chars(64);
+    column.append(&words);
+    let carried = gtk4::Button::with_label(&question.carried);
+    carried.add_css_class("suggested-action");
+    column.append(&carried);
+
+    let grid = gtk4::Grid::new();
+    grid.set_row_spacing(4);
+    grid.set_column_spacing(8);
+    let passwords = NewPasswords::in_grid(&grid);
+    column.append(&grid);
+    let why_not = gtk4::Label::new(passwords.refusal());
+    why_not.set_xalign(0.0);
+    why_not.add_css_class("dim-label");
+    column.append(&why_not);
+    let revision6 = gtk4::Button::with_label(&question.revision6);
+    revision6.set_sensitive(false);
+    column.append(&revision6);
+
+    let cancel = gtk4::Button::with_label("Cancel");
+    cancel.set_halign(gtk4::Align::End);
+    column.append(&cancel);
+    dialog.set_child(Some(&column));
+
+    for entry in passwords.each() {
+        let typed = passwords.clone();
+        let why_not = why_not.clone();
+        let revision6 = revision6.clone();
+        entry.connect_changed(move |_| {
+            let refusal = typed.refusal();
+            why_not.set_text(refusal.unwrap_or(""));
+            revision6.set_sensitive(refusal.is_none());
+        });
+    }
+    {
+        let dialogue = dialog.clone();
+        cancel.connect_clicked(move |_| dialogue.close());
+    }
+    {
+        let dialogue = dialog.clone();
+        carried.connect_clicked(move |_| {
+            dialogue.close();
+            carried_chosen();
+        });
+    }
+    {
+        let dialogue = dialog.clone();
+        let typed = passwords.clone();
+        revision6.connect_clicked(move |_| {
+            if typed.refusal().is_some() {
+                return;
+            }
+            let user = taken_from(&typed.user);
+            let owner = taken_from(&typed.owner);
+            typed.user_again.set_text("");
+            typed.owner_again.set_text("");
+            dialogue.close();
+            revision6_chosen(user, owner);
+        });
+    }
+    closes_on_escape(&dialog);
+    dialog.present();
+    carried.grab_focus();
 }

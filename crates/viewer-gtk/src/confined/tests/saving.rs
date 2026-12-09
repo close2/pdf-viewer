@@ -82,7 +82,10 @@ fn the_question() -> gtk4::Window {
 }
 
 /// The first descendant of `root` that is a `W` and answers `wanted`.
-fn descendant<W: IsA<gtk4::Widget>>(root: &gtk4::Widget, wanted: &dyn Fn(&W) -> bool) -> Option<W> {
+pub(super) fn descendant<W: IsA<gtk4::Widget>>(
+    root: &gtk4::Widget,
+    wanted: &dyn Fn(&W) -> bool,
+) -> Option<W> {
     let mut child = root.first_child();
     while let Some(widget) = child {
         if let Some(found) = widget.downcast_ref::<W>().filter(|found| wanted(found)) {

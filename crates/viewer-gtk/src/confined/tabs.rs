@@ -57,6 +57,9 @@ pub(crate) struct Strip {
     /// The language the person types in, as their word stated it or their answer gave it: the
     /// window's for its life, whichever of its documents asked (ADRs 5125, 5167).
     pub(super) typing: RefCell<viewer_host::typing::Typing>,
+    /// ISO 19005's target and profile, as `--archive` stated them or the chooser gave them: the
+    /// window's for its life, whichever of its documents is converted (ADRs 1966, 5413).
+    pub(super) archive: RefCell<Option<viewer_core::Archiving>>,
 }
 
 /// Not derived: each document holds its strip, so a derived form would print the strip inside
@@ -88,6 +91,7 @@ impl Strip {
             spare: RefCell::new(None),
             behind: RefCell::new(Vec::new()),
             typing: RefCell::new(confining.reader.typing_language.clone()),
+            archive: RefCell::new(confining.reader.archive.clone()),
             confining,
             trace,
             closed: Cell::new(false),

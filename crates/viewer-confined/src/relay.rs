@@ -11,9 +11,16 @@
 //! **Only while the window waits.** The command loop marks its exchanges
 //! (`confined_transport::link::while_the_host_waits`), and a viewer runs a script only inside a
 //! command, so a call is written only to a window that is reading for that command's answer.
+//!
+//! **A relay that has asked for no run polls nothing** (ADR 5416). The viewer polls each scripted
+//! document's runner after every command, and each poll was a call: six per page turned, each a
+//! round trip, which made a turn three to five times dearer at `on` than at `off`
+//! (`examples/relay_cost.rs`). The window makes a runner only at a number's first run and answers
+//! every other call on a number with none as a runner that holds nothing, so until this relay has
+//! asked for a run it already knows each poll's answer, and gives it without asking.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use pdf_model::view::{Resumed, ScriptEvent, ScriptResult, ScriptRunner};
 use viewer_core::{ScriptAnswer, ScriptAsks, ScriptQuestion, ScriptRunners};
@@ -55,6 +62,7 @@ impl ScriptRunners for Relays {
     fn runner_that_asks(&self) -> (Arc<dyn ScriptRunner>, Option<Arc<dyn ScriptAsks>>) {
         let relay = Arc::new(Relay {
             number: NEXT.fetch_add(1, Ordering::Relaxed),
+            ran: AtomicBool::new(false),
         });
         let desk: Arc<dyn ScriptAsks> = Arc::clone(&relay) as Arc<dyn ScriptAsks>;
         (relay, Some(desk))
@@ -67,6 +75,9 @@ impl ScriptRunners for Relays {
 pub(crate) struct Relay {
     /// Which of the window's runners answers this document's calls.
     number: u64,
+    /// Whether this relay has asked the window for a run: before it has, the window holds no
+    /// runner for [`Self::number`], and every other call's answer is a runner that holds nothing.
+    ran: AtomicBool,
 }
 
 impl Relay {
@@ -91,6 +102,16 @@ impl Relay {
         }
         decode_answered(call, &bytes).map_err(|error| error.to_string())
     }
+
+    /// Asks the window `call`, a poll or an answer, and gives `take` of what it answered; or, where
+    /// this relay has asked for no run, gives what the window would answer without asking — a
+    /// runner that holds nothing, `T::default()` (ADR 5416).
+    fn polled<T: Default>(&self, call: &Call, take: impl FnOnce(Answered) -> T) -> T {
+        if !self.ran.load(Ordering::Acquire) {
+            return T::default();
+        }
+        holds_nothing(self.ask(call), take)
+    }
 }
 
 /// What a call that could not be asked answers with, where the call is not a run.
@@ -114,6 +135,8 @@ impl ScriptRunner for Relay {
     /// the offset `Date` reads are the window's runner's to state, since it builds its own request
     /// from the event this one carries, so they cross as zero.
     fn run(&self, event: &ScriptEvent<'_>) -> ScriptResult {
+        // Before the call, so that a run whose call fails still has every later poll asked.
+        self.ran.store(true, Ordering::Release);
         match self.ask(&Call::Run(Box::new(pdf_script::Request::of(event, 0, 0)))) {
             Ok(Answered::Ran(result)) => result,
             Ok(other) => not_run(&format!("the window answered another call: {other:?}")),
@@ -122,13 +145,13 @@ impl ScriptRunner for Relay {
     }
 
     fn waiting(&self) -> bool {
-        holds_nothing(self.ask(&Call::Waiting), |answered| {
+        self.polled(&Call::Waiting, |answered| {
             matches!(answered, Answered::Waiting(true))
         })
     }
 
     fn take_resumed(&self) -> Option<Resumed> {
-        holds_nothing(self.ask(&Call::TakeResumed), |answered| match answered {
+        self.polled(&Call::TakeResumed, |answered| match answered {
             Answered::Resumed(resumed) => resumed,
             _ => None,
         })
@@ -137,7 +160,7 @@ impl ScriptRunner for Relay {
 
 impl ScriptAsks for Relay {
     fn take_question(&self) -> Option<ScriptQuestion> {
-        holds_nothing(self.ask(&Call::TakeQuestion), |answered| match answered {
+        self.polled(&Call::TakeQuestion, |answered| match answered {
             Answered::Question(question) => question,
             _ => None,
         })
@@ -147,11 +170,11 @@ impl ScriptAsks for Relay {
         // An answer that could not be delivered is the failed socket `holds_nothing` describes:
         // the window's runner withdraws the question when its wait runs out, as it does for an
         // answer nobody gave.
-        holds_nothing(self.ask(&Call::Answer(answer)), |_| ());
+        self.polled(&Call::Answer(answer), |_| ());
     }
 
     fn withdrawn(&self) -> bool {
-        holds_nothing(self.ask(&Call::Withdrawn), |answered| {
+        self.polled(&Call::Withdrawn, |answered| {
             matches!(answered, Answered::Withdrawn(true))
         })
     }

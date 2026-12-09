@@ -59,6 +59,7 @@ mod annotating;
 #[cfg(test)]
 mod archive_in_the_worker;
 mod archiving;
+pub(crate) use archiving::archive_choice;
 #[cfg(test)]
 mod chrome_tests;
 mod commands;
@@ -75,6 +76,7 @@ pub use drawing::device_lane;
 mod find;
 mod forms;
 mod fresh_copy;
+pub(crate) use fresh_copy::fresh_copy_chooser;
 mod input;
 pub(crate) mod media_window;
 mod notes;

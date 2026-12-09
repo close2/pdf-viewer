@@ -276,3 +276,35 @@ fn at_off_the_worker_calls_nothing() {
         "nothing calculated"
     );
 }
+
+/// **At `on` a document whose scripts have not run is polled without a call** (ADR 5416): the
+/// window holds no runner for a relay that has asked for no run, so each of the viewer's polls
+/// after a command is answered in the worker, and a key typed into a field and a scroll cross with
+/// no call. Once the calculation has run, the polls are the window's to answer again, and the run's
+/// result is the in-process one.
+#[test]
+fn at_on_a_document_whose_scripts_have_not_run_is_polled_without_a_call() {
+    let mut through = confined(&form(DOUBLED), Scripts::On);
+    let [typed, _] = filling("21");
+    through.handle(&typed).expect("the key crosses");
+    through
+        .handle(&Command::Scroll { dx: 0.0, dy: 1.0 })
+        .expect("the scroll crosses");
+    assert_eq!(through.script_calls(), 0, "no poll was asked of the window");
+    if !script_worker_is_built() {
+        return;
+    }
+    let said = fill_through(&mut through, "21");
+    assert!(
+        total(&fields_through(&mut through)).contains("\"42\""),
+        "the calculation ran: {said:?}"
+    );
+    let ran = through.script_calls();
+    through
+        .handle(&Command::Scroll { dx: 0.0, dy: 1.0 })
+        .expect("the scroll crosses");
+    assert!(
+        through.script_calls() > ran,
+        "after a run, the polls are asked of the window"
+    );
+}
