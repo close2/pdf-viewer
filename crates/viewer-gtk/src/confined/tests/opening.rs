@@ -69,6 +69,7 @@ fn a_window_with(path: &std::path::Path, fragment: Option<&str>) -> Rc<RefCell<C
             embedded_documents: viewer_host::EmbeddedDocuments::Refuse,
             submissions: viewer_host::Submissions::Refuse,
             print_losses: viewer_host::printing::PrintLosses::Print,
+            media_files: viewer_host::MediaFiles::Refuse,
             fragment: fragment.map(str::to_owned),
         },
         None,

@@ -63,11 +63,12 @@ mod commands;
 mod drawing;
 mod observation;
 #[cfg(test)]
+mod opening_panel_tests;
+#[cfg(test)]
 mod print_losses_tests;
 /// The check a test makes before it spawns another package's worker program (trap 10, ADR 4750).
 #[cfg(test)]
-#[path = "../../../tools/conformance/test-support/worker_programs.rs"]
-mod worker_programs;
+use crate::worker_programs;
 pub use drawing::device_lane;
 mod find;
 mod forms;
@@ -547,6 +548,15 @@ pub struct Host {
     /// reader had rather than what the document last permitted. `o` is the key, in all three hosts
     /// since ADR 0526.
     panel_wanted: bool,
+    /// Table 29's `/PageMode` of the document that has just opened in front, waiting for the panels
+    /// to be built from its answers.
+    ///
+    /// The panel a document opens on is `viewer_host::panel::Tab::at_opening`'s, which needs the
+    /// collection as well as the mode, and [`Self::build_panels`] asks `Query::Collection` straight
+    /// after the catalog is obeyed — so the mode waits here for that one answer rather than asking
+    /// the collection a second time (ADR 5333). Taken once, so a tab brought back to the front
+    /// keeps the panel its reader left it with.
+    opening_mode: Option<pdf_model::viewer_preferences::PageMode>,
     /// The one-shot waiting to turn the clock, so that it can be moved when the interval changes.
     ///
     /// One source at a time, removed and re-armed rather than repeating: a transition wants a
@@ -648,8 +658,10 @@ impl Host {
                 access_interval: None,
                 access_draining: None,
                 fit_magnification: None,
-                // The panel is what this window opens with, and `o` is what takes it away.
-                panel_wanted: true,
+                // Nothing is shown beside the page until the document says which panel it opens
+                // on (`Tab::at_opening`, ADR 5333); `o` is the reader's own way in.
+                panel_wanted: false,
+                opening_mode: None,
                 // Table 147's and Table 29's own defaults, replaced by what the catalog states
                 // the moment the document opens.
                 armed: None,
@@ -764,7 +776,10 @@ impl NativeWindow for Host {
         self.retitle();
     }
 
+    /// The panel itself is chosen when the panels are built from the same opening's answers
+    /// (`Host::open_on_the_asked_panel`), because the rule reads the collection too.
     fn show_the_page_mode(&mut self, mode: pdf_model::viewer_preferences::PageMode) {
+        self.opening_mode = Some(mode);
         self.show_page_mode(mode);
         self.apply_chrome();
     }

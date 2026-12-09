@@ -101,6 +101,7 @@ mod courier;
 mod files;
 mod filling;
 mod heard;
+mod media;
 mod panels;
 mod printing;
 mod saving;
@@ -286,6 +287,9 @@ pub struct Confining {
     /// The level a print job that would leave out a mark is held at, as `--print-losses=` set
     /// it: the in-process window's (ADR 4797, ADR 5261).
     pub print_losses: viewer_host::printing::PrintLosses,
+    /// The level a media clip is played here or handed to this machine's player at, as
+    /// `--media-files=` set it: the in-process window's (ADR 3202, ADR 5334).
+    pub media_files: viewer_host::MediaFiles,
 }
 
 /// The GTK window whose pages come from the confined worker.
@@ -426,6 +430,11 @@ pub struct ConfinedWindow {
     /// Whether a grant runs GTK's print dialogue, or a test drives the job's signals itself
     /// (ADR 5261).
     print_dialogue: printing::Dialogue,
+    /// §13.3's sounds this document plays, and nothing — no thread, worker or helper — until the
+    /// first (ADR 5334).
+    sounds: viewer_host::sound::Sounds,
+    /// The desktop portal's calls a clip handed over is out on, whose failures are said at a look.
+    portal_calls: viewer_host::policy::PortalCalls,
     /// This window, weakly, for the callbacks it installs.
     me: Weak<RefCell<Self>>,
 }
@@ -570,6 +579,8 @@ impl ConfinedWindow {
                 interrupted: 0,
                 print: None,
                 print_dialogue: printing::Dialogue::Run,
+                sounds: media::sounds(),
+                portal_calls: viewer_host::policy::PortalCalls::new(),
                 me: me.clone(),
             })
         });
@@ -712,6 +723,9 @@ impl ConfinedWindow {
         opening.push(Command::Restrict(viewer_core::RestrictionScope::Window(
             self.confining.restrictions,
         )));
+        // §13.2.2's viability is judged for the player a clip reaches, so the worker's viewer is
+        // told before the document whether this window plays a sound itself (ADR 3417, ADR 5334).
+        opening.push(Command::PlaysHere(self.sounds.hearing().plays_here()));
         opening.push(Command::Open {
             id: DOCUMENT,
             bytes,
@@ -981,8 +995,9 @@ impl ConfinedWindow {
                 return true;
             }
             // A page drawing for the printer is stopped first, and the worker kept (ADR 4127).
+            // A sound that sounds is stopped first, as in the in-process window (ADR 3329).
             Key::Escape => {
-                if !self.stop_the_printing() {
+                if !self.stop_the_printing() && !self.stop_the_sound() {
                     self.abort();
                 }
                 return true;
@@ -1218,6 +1233,7 @@ impl ConfinedWindow {
     /// on the screen.
     fn look(&mut self) {
         self.take_the_fetches();
+        self.take_the_sounds();
         loop {
             let Some(told) = self
                 .worker
@@ -1398,15 +1414,7 @@ impl ConfinedWindow {
                 scaling_held,
                 ..
             } => self.print_granted(pages, fidelity, scaling_held),
-            other => {
-                let what = unserved(&other);
-                if self.unserved.insert(what) {
-                    eprintln!(
-                        "note: the document asked for {what}, which the confined GTK window does \
-                         not yet serve (doc/todo/15); open it without --confined for it"
-                    );
-                }
-            }
+            other => self.media_or_unserved(other),
         }
     }
 
@@ -1706,6 +1714,11 @@ impl ConfinedWindow {
             title.push_str(" — ");
             title.push_str(lane);
         }
+        // A sound sounding, with the key that stops it, or one refused (ADR 3329).
+        if let Some(sounds) = self.sounds.title() {
+            title.push_str(" — ");
+            title.push_str(sounds);
+        }
         if self.strip.is_front(self.column.upcast_ref()) {
             self.window.set_title(Some(&title));
         }
@@ -1747,6 +1760,7 @@ impl ConfinedWindow {
         let wanted = self.worker.as_ref().is_some_and(|worker| worker.busy)
             || self.drawing.interval().is_some()
             || self.drawing.inside().is_some()
+            || self.portal_calls.interval().is_some()
             || self
                 .lane
                 .as_ref()
@@ -1815,9 +1829,7 @@ fn unserved(event: &Event) -> &'static str {
         Event::FreshCopyOffered { .. } | Event::FreshCopy { .. } => {
             "a copy encrypted afresh (§7.6)"
         }
-        Event::Media { .. } | Event::OperateMedia { .. } | Event::Poster { .. } => {
-            "a media clip (clause 13)"
-        }
+        Event::Poster { .. } => "a movie's poster (§13.4)",
         Event::Asking { .. } => "a question about a restriction",
         Event::AskingToRunScripts { .. }
         | Event::ScriptAsking { .. }
@@ -1842,6 +1854,8 @@ fn unserved(event: &Event) -> &'static str {
         | Event::Copied { .. }
         | Event::Searched { .. }
         | Event::OpenUri { .. }
+        | Event::Media { .. }
+        | Event::OperateMedia { .. }
         | Event::NeedsFile { .. } => "nothing — served",
     }
 }

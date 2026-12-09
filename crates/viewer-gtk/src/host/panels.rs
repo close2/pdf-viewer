@@ -229,10 +229,12 @@ impl Host {
     /// file. The panel is opened and the files tab selected, because a window dedicated to a view
     /// a person cannot see would be obeying the letter of the sentence and none of it (ADR 1252).
     fn dedicate_to_the_collection(&mut self) {
-        let whole = match self.state.viewer.query(Query::Collection) {
-            Answer::Collection { collection, .. } => panel::whole_window(&collection),
-            _ => false,
+        let collection = match self.state.viewer.query(Query::Collection) {
+            Answer::Collection { collection, .. } => Some(collection),
+            _ => None,
         };
+        self.open_on_the_asked_panel(collection.as_ref());
+        let whole = collection.as_ref().is_some_and(panel::whole_window);
         if whole {
             self.panel_wanted = true;
             self.ui
@@ -247,6 +249,25 @@ impl Host {
             self.ui.split.set_position(PANEL_WIDTH);
         }
         self.apply_chrome();
+    }
+
+    /// Opens the panel a document that has just come to the front asks for, or leaves the panels
+    /// hidden where it asks for none.
+    ///
+    /// The rule is `viewer_host::panel::Tab::at_opening`'s, the confined window's too (ADR 5317):
+    /// Table 29's `/PageMode` where it names a panel, and otherwise §12.3.5's files panel wherever
+    /// the collection's Table 153 `/View` is not `H`, which states that the view "shall be initially
+    /// hidden". `UseNone`'s "\[n]either document outline nor thumbnail images visible" leaves the
+    /// notebook out. Runs once per opening, so `o` decides from then on (ADR 5333).
+    fn open_on_the_asked_panel(&mut self, collection: Option<&pdf_model::collection::Collection>) {
+        let Some(mode) = self.opening_mode.take() else {
+            return;
+        };
+        let tab = Tab::at_opening(mode, collection);
+        self.panel_wanted = tab.is_some();
+        if let Some(tab) = tab {
+            self.ui.tabs.set_current_page(Some(notebook_page(tab)));
+        }
     }
 
     /// Whether the files panel is drawing §12.3.6's `FreeForm` scatter rather than a list.

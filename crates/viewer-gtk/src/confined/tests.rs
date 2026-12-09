@@ -50,6 +50,9 @@ mod files;
 /// Printing through the worker, driven at the job's signals (ADR 5261).
 mod printing;
 
+/// Clause 13's sound through the worker, played by this side's player (ADR 5334).
+mod media;
+
 /// §14.7's reading through the worker, and a client's click, beside the in-process viewer (ADR
 /// 5214).
 mod speaking;
@@ -121,6 +124,7 @@ fn nothing_restricted() -> Confining {
         embedded_documents: viewer_host::EmbeddedDocuments::Refuse,
         submissions: viewer_host::Submissions::Refuse,
         print_losses: viewer_host::printing::PrintLosses::Print,
+        media_files: viewer_host::MediaFiles::Refuse,
         fragment: None,
     }
 }

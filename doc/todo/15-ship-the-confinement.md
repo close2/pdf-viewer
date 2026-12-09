@@ -165,15 +165,24 @@ worker's viewer's to check. **It hands a launched file that is not a PDF to this
 reader's launched-documents level (ADR 5302), and **it fetches Annex O.4's import named by a URL** at
 the submissions level, answered as `Command::Respond` (ADR 5303). **It opens a document on the panel
 it asks for** (ADR 5317): Table 29's `/PageMode`, or a §12.3.5 collection whose `/View` is not `H`, by
-`viewer_host::panel::Tab::at_opening`, asked once page one is on the screen — the in-process GTK window
-does not read that rule yet, and opens a collection on its contents tab. **It opens §O.2.1's `ef` in a
-tab of its own** (ADR 5318), from the extracted bytes held on this side, at the embedded-documents level.
+`viewer_host::panel::Tab::at_opening`, asked once page one is on the screen; the in-process GTK window reads the same rule from the
+answer its panels are built from (ADR 5333). **It opens §O.2.1's `ef` in a
+tab of its own** (ADR 5318), from the extracted bytes held on this side, at the embedded-documents level. **It plays
+§13.3's sound** (ADR 5334): `Event::Media` is decided at the reader's media-files level by the
+in-process window's `handing_here`, played by the in-process window's `viewer_host::sound::Sounds` —
+`pdf-media-worker` confined, the `quorra-sound` helper — or handed through the desktop portal, a
+rendition's stop, pause and resume reach the sound, and Escape stops a sound first.
 **It is off by default** because the rest of what
 the window does is not on it yet; each stays in process, by name, in this order (ADR 5006 has the
 messages each already has on the wire):
 
-1. Media, scripts, the archival conversion and a copy encrypted afresh, which `quorra-confined`
-   serves and this window names.
+1. A clip's pictures: `Command::ShowsVideoHere`, `viewer_host::video::Pictures` held up over Table
+   294's `/W` 3 rectangle as the in-process `host/pictures.rs` does (`Query::Screen` is already on
+   the wire), its controller bar, and a floating or full-screen media window
+   (`Command::OpensMediaWindows`).
+2. §13.4's poster (`Event::Poster`, decoded by the media worker and drawn over the movie annotation).
+3. Scripts, the archival conversion and a copy encrypted afresh, which `quorra-confined` serves and
+   this window names.
 
 Then `--confined` becomes the default, `viewer-qt` follows on the same `viewer-host` work, and only
 when all three are confined does `doc/todo/10` §6 let the counting bounds relax.

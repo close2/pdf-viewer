@@ -133,6 +133,7 @@ impl Strip {
                 for document in documents {
                     if let Ok(mut document) = document.try_borrow_mut() {
                         document.worker = None;
+                        document.sounds.end();
                         lanes.push(document.lose_the_front());
                     }
                 }
@@ -347,6 +348,7 @@ impl Strip {
             Ok(mut closing) => {
                 // The courier's end let go: the worker is killed and reaped as the thread ends.
                 closing.worker = None;
+                closing.sounds.end();
                 (closing.name.clone(), closing.lose_the_front())
             }
             Err(_) => (String::new(), None),
@@ -362,6 +364,20 @@ impl Strip {
             && let Ok(mut front) = front.try_borrow_mut()
         {
             front.say(&said);
+        }
+    }
+
+    /// Stops the sound of every document but the one whose page is `keeping`: one window plays one
+    /// sound in place of whatever sounds, as the in-process window's single player does (ADR
+    /// 5334). A document borrowed is the one asking.
+    pub(super) fn hush_all_but(&self, keeping: &gtk4::Box) {
+        for document in self.documents.borrow().iter() {
+            if let Ok(mut document) = document.try_borrow_mut()
+                && document.column != *keeping
+                && document.sounds.stop()
+            {
+                document.retitle();
+            }
         }
     }
 

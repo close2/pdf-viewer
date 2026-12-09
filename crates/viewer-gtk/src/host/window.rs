@@ -413,7 +413,7 @@ pub(super) fn build_window(
     tabs.set_size_request(PANEL_WIDTH - 20, -1);
 
     let split = gtk4::Paned::new(gtk4::Orientation::Horizontal);
-    split.set_start_child(Some(&tabs));
+    // No start child yet: the panel goes in once the document names one to open on (ADR 5333).
     split.set_end_child(Some(&overlay.clone()));
     split.set_position(PANEL_WIDTH);
     split.set_resize_start_child(false);

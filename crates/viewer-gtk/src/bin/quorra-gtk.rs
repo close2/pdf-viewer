@@ -204,6 +204,7 @@ fn confined(arguments: &Arguments, trace: Trace) -> glib::ExitCode {
         embedded_documents: arguments.settings.embedded_documents,
         submissions: arguments.settings.submissions,
         print_losses: arguments.settings.print_losses,
+        media_files: arguments.settings.media_files,
         fragment: arguments.document.fragment.clone(),
     };
     // The graphics device comes up beside the worker's start and GTK's, and the marks that cross

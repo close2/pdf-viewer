@@ -1,0 +1,99 @@
+//! The panel the in-process window opens a document on (ADR 5333): `viewer_host::panel::Tab::at_opening`,
+//! the rule the confined window reads too (ADR 5317). Built on a display, under `Xvfb` in the gates.
+
+use std::path::PathBuf;
+
+use viewer_host::panel::Tab;
+
+use super::chrome_tests::a_window_on;
+use super::panels::notebook_page;
+use super::print_losses_tests::written;
+
+/// One page of 300 by 200 points, a §12.3.3 outline of one item, and `catalog` written into the
+/// catalog — Table 29's `/PageMode`, §12.3.5's `/Collection`, or nothing.
+fn a_document(name: &str, catalog: &str) -> PathBuf {
+    let catalog = format!("<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R{catalog} >>");
+    let bytes = written(&[
+        &catalog,
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>",
+        "<< /Type /Outlines /First 5 0 R /Last 5 0 R /Count 1 >>",
+        "<< /Title (Opening) /Parent 4 0 R /Dest [3 0 R /Fit] >>",
+    ]);
+    let path = std::env::temp_dir().join(format!(
+        "viewer-gtk-opening-panel-{}-{name}.pdf",
+        std::process::id()
+    ));
+    std::fs::write(&path, bytes).expect("the temporary directory takes a test's document");
+    path
+}
+
+/// The panel the window is showing on `document` once it has opened, where it shows one.
+fn opens_on(document: &std::path::Path) -> Option<Tab> {
+    let host = a_window_on(document);
+    let host = host.borrow();
+    host.ui.split.start_child()?;
+    let page = host.ui.tabs.current_page()?;
+    Tab::ALL
+        .iter()
+        .copied()
+        .find(|tab| notebook_page(*tab) == page)
+}
+
+/// `catalog`'s document, opened, shows `expected`.
+fn opens(name: &str, catalog: &str, expected: Option<Tab>) {
+    let document = a_document(name, catalog);
+    let shown = opens_on(&document);
+    let _ = std::fs::remove_file(&document);
+    assert_eq!(shown, expected, "the {name} document opens on {expected:?}");
+}
+
+/// Table 29's default `UseNone`: "\[n]either document outline nor thumbnail images visible" — and
+/// no other panel, since the document names none.
+#[gtk4::test]
+fn a_document_that_asks_for_no_panel_opens_with_none() {
+    opens("none", "", None);
+}
+
+/// Table 29's `UseOutlines`: "\[d]ocument outline visible".
+#[gtk4::test]
+fn use_outlines_opens_on_the_contents_panel() {
+    opens("outlines", " /PageMode /UseOutlines", Some(Tab::Contents));
+}
+
+/// Table 29's `UseThumbs`: "\[t]humbnail images visible".
+#[gtk4::test]
+fn use_thumbs_opens_on_the_pages_panel() {
+    opens("thumbs", " /PageMode /UseThumbs", Some(Tab::Pages));
+}
+
+/// §12.3.5's collection under Table 153's default `/View` `D` opens on the files panel.
+#[gtk4::test]
+fn a_collection_opens_on_the_files_panel() {
+    opens(
+        "collection",
+        " /Collection << /Type /Collection >>",
+        Some(Tab::Files),
+    );
+}
+
+/// Table 153's `H`: "the collection view shall be initially hidden".
+#[gtk4::test]
+fn a_collection_whose_view_is_h_opens_with_no_panel() {
+    opens(
+        "collection-hidden",
+        " /Collection << /Type /Collection /View /H >>",
+        None,
+    );
+}
+
+/// A `/PageMode` that names a panel is taken before the collection's files — the choice ADR 5317
+/// states, since the standard ranks neither.
+#[gtk4::test]
+fn a_page_mode_naming_a_panel_comes_before_the_collection() {
+    opens(
+        "collection-outlines",
+        " /PageMode /UseOutlines /Collection << /Type /Collection >>",
+        Some(Tab::Contents),
+    );
+}

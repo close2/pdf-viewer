@@ -60,5 +60,15 @@ mod page;
 mod pages;
 mod tree;
 
+/// The recording audio device and the sounding documents both windows' tests play to (ADR 5334).
+#[cfg(test)]
+#[path = "../../../tools/conformance/test-support/sounding.rs"]
+mod sounding;
+/// The check a test makes before it spawns another package's worker program (trap 10, ADR 4750).
+/// Included once, at the root, so both windows' tests reach its items (ADR 5334).
+#[cfg(test)]
+#[path = "../../../tools/conformance/test-support/worker_programs.rs"]
+mod worker_programs;
+
 pub use confined::{ConfinedDevice, ConfinedWindow, Confining};
 pub use host::{Host, HostError, Opening, device_lane};

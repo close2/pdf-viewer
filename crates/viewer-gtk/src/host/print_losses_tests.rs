@@ -18,7 +18,7 @@ use super::printing::pages_to_print;
 use super::{Host, Opening};
 
 /// A file of `objects`, numbered from 1, with a cross-reference table and the first as root.
-fn written(objects: &[&str]) -> Vec<u8> {
+pub(super) fn written(objects: &[&str]) -> Vec<u8> {
     use std::fmt::Write as _;
     let mut out = String::from("%PDF-1.7\n");
     let mut offsets = Vec::new();

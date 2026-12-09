@@ -25,8 +25,7 @@ use viewer_host::{ReaderWords, Scripts, Settings, trace::Trace};
 
 use super::{Host, Opening};
 
-#[path = "../../../../tools/conformance/test-support/sounding.rs"]
-mod sounding;
+use crate::sounding;
 
 fn temporary(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("pdf-viewer-gtk-{name}-{}", std::process::id()))
