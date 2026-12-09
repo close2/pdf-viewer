@@ -45,6 +45,12 @@ rustix = { workspace = true, features = ["net", "fs"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 darwin-sandbox.workspace = true
 
+# Windows' confinement: the worker created under a job object, win32k refused, an `AppContainer`
+# and a restricted token, and each read back from inside it. The calls are a crate of their own,
+# shared with the print worker, so that this one stays `forbid(unsafe_code)` (ADR 5285).
+[target.'cfg(windows)'.dependencies]
+windows-sandbox.workspace = true
+
 # `poll` on the worker's pipe, which is what gives a request a deadline. POSIX, so every unix
 # has it; Windows reads on a thread instead and the reason is written in `lib.rs`.
 [target.'cfg(unix)'.dependencies]
@@ -56,6 +62,11 @@ rustix.workspace = true
 [dev-dependencies]
 # A private directory for the program-location plant (`src/beside.rs`).
 tempfile.workspace = true
+
+# `tests/confinement_windows.rs` asks the layers' probes of a process started as a worker is
+# (ADR 5285).
+[target.'cfg(windows)'.dev-dependencies]
+windows-sandbox.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 libc.workspace = true

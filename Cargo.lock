@@ -4196,6 +4196,7 @@ dependencies = [
  "seccompiler",
  "tempfile",
  "thiserror 2.0.21",
+ "windows-sandbox",
  "zune-jpeg 0.5.15 (git+https://github.com/close2/zune-image?rev=1c7d01b815932b3722766ee88f59b4d61f91771d)",
 ]
 
@@ -4675,6 +4676,7 @@ dependencies = [
  "flate2",
  "pdf-model",
  "pdf-render",
+ "pdf-sandbox",
  "pdf-syntax",
  "print-job",
  "raster-compare",
@@ -4684,6 +4686,7 @@ dependencies = [
  "viewer-core",
  "windows",
  "windows-core",
+ "windows-sandbox",
 ]
 
 [[package]]
@@ -7288,6 +7291,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7781fa89eaf60850ac3d2da7af8e5242a5ea78d1a11c49bf2910bb5a73853eb5"
 dependencies = [
  "windows-link",
+]
+
+[[package]]
+name = "windows-sandbox"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+ "windows",
 ]
 
 [[package]]

@@ -157,10 +157,11 @@ fn the_exemption_is_one_line_and_it_is_the_bridge() {
 /// And no crate the workspace does not name gained the permission alongside it.
 ///
 /// `doc/todo/30`'s rule is about the tree rather than about one crate, so the check that matters is
-/// the one that would notice another exemption appearing somewhere else. The list has **seven**
+/// the one that would notice another exemption appearing somewhere else. The list has **eight**
 /// names on it — this crate, `viewer-ffi` (ADR 0247), `pdf-vfs-ffi` (ADR 0868),
 /// `inherited-descriptors` (ADRs 1945, 3361), `viewer-display-link` (ADR 2857),
-/// `print-windows` (ADR 4525) and `darwin-sandbox` (ADRs 4521, 4522) — the first six each with a
+/// `print-windows` (ADR 4525), `darwin-sandbox` (ADRs 4521, 4522) and `windows-sandbox` (ADR
+/// 5285) — the first six each with a
 /// test of its own on where its `unsafe` sits: this file, `crates/viewer-ffi/tests/unsafe_position.rs`,
 /// which additionally asserts that every crate touching PDF bytes still *forbids* the permission,
 /// `crates/pdf-vfs-ffi/tests/unsafe_position.rs`, `crates/inherited-descriptors/tests/callers.rs`
@@ -203,8 +204,15 @@ fn the_exemption_is_one_line_and_it_is_the_bridge() {
 /// `proc_pid_rusage` — have no crate written for them, as Linux's have in `seccompiler`, `landlock`
 /// and `rustix`, so they are bound here, and `pdf-sandbox`, which decodes, keeps its `forbid`
 /// (ADR 4521). Its root denies the permission and its `macos` module alone lifts it, as
-/// `viewer-display-link`'s does; it reads no PDF byte. An eighth name is a change to a rule the
-/// project owner stated, and it belongs in an ADR rather than in a commit that widens this list.
+/// `viewer-display-link`'s does; it reads no PDF byte.
+///
+/// **The eighth name is `windows-sandbox`, and ADR 5285 is its record**: the Windows layers a
+/// confined worker is started under — a job object, win32k refused, an `AppContainer` and a
+/// restricted token — and the read-backs it asks of itself, which `print-windows`' `abi` module
+/// made for the print worker alone until `pdf-sandbox`'s decoder needed the same ones and could
+/// not depend on that crate. Its root denies the permission and its `windows` module alone lifts
+/// it; it reads no PDF byte. A ninth name is a change to a rule the project owner stated, and it
+/// belongs in an ADR rather than in a commit that widens this list.
 #[test]
 fn only_the_named_crates_in_the_tree_lift_the_denial() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -258,8 +266,10 @@ fn only_the_named_crates_in_the_tree_lift_the_denial() {
             "viewer-display-link".to_owned(),
             "viewer-ffi".to_owned(),
             "viewer-qt".to_owned(),
+            "windows-sandbox".to_owned(),
         ],
         "only the two C ABIs, the crate with the C++ bridge, the helpers' shared close, the \
-         macOS display link, Windows' print calls and the macOS confinement's two calls lift it"
+         macOS display link, Windows' print calls, the macOS confinement's two calls and the \
+         Windows confinement's layers lift it"
     );
 }
