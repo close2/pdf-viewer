@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use pdf_render::{Rasterizer as _, TargetSpec};
 use pdf_syntax::{Document, SyntaxError};
-use render_cpu::CpuRasterizer;
+use render_cpu::{CpuRasterError, CpuRasterizer};
 
 /// Pixel budget per page, the same one `tests/corpus.rs` uses.
 const PIXEL_BUDGET: u64 = 64 << 20;
@@ -61,6 +61,14 @@ pub struct Verdict {
     /// Separate from the count above, because only one of the two is a mark the reader loses.
     /// ADR 0270.
     pub codes_reaching_a_blank_glyph: usize,
+    /// Pixels the first page's draw composited ([`CpuRasterizer::composited`]): the measure the
+    /// backend's bound on one draw counts, which `composited` censuses.
+    pub composited: u64,
+    /// How long the first page's draw took, apart from opening and interpreting it.
+    pub drawn: Duration,
+    /// The backend's refusal of the draw for passing its bound on composited pixels, said rather
+    /// than dropped with the other rasteriser errors: a page refused here shows the reader nothing.
+    pub refused: Option<String>,
 }
 
 impl Verdict {
@@ -90,30 +98,42 @@ pub fn survey(files: &[PathBuf]) -> Vec<Verdict> {
         files,
         rayon::current_num_threads(),
         || (),
-        |(), _, path| examine(path),
+        |(), _, path| examine(path, 1.0),
     )
     .unwrap_or_else(|error| {
         eprintln!("safedocs: no thread could be started ({error}); surveying on this one");
-        files.iter().map(|path| examine(path)).collect()
+        files.iter().map(|path| examine(path, 1.0)).collect()
     })
 }
 
-/// Opens, interprets and rasterises one document's first page.
-fn examine(path: &Path) -> Verdict {
+/// Opens, interprets and rasterises one document's first page at `scale`.
+fn examine(path: &Path, scale: f32) -> Verdict {
     let name = path.file_name().map_or_else(
         || path.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     );
     let started = Instant::now();
     let mut noted = Noted::default();
-    let outcome = read_and_draw(path, &mut noted);
+    let outcome = read_and_draw(path, scale, &mut noted);
     Verdict {
         name,
         outcome,
         taken: started.elapsed(),
         codes_without_a_glyph: noted.without_a_glyph,
         codes_reaching_a_blank_glyph: noted.blank,
+        composited: noted.composited,
+        drawn: noted.drawn,
+        refused: noted.refused,
     }
+}
+
+/// Opens, interprets and rasterises each document's first page at `scale` **one at a time**, so
+/// that each draw's time is its own and not a share of a loaded pool: the census `render_cpu`'s
+/// bound on composited pixels is sized from (`composited`). The bound is sized at 1:1; a smaller
+/// scale is for a page that cannot finish there.
+#[must_use]
+pub fn census(files: &[PathBuf], scale: f32) -> Vec<Verdict> {
+    files.iter().map(|path| examine(path, scale)).collect()
 }
 
 /// What one document's page one said that its [`Outcome`] does not carry.
@@ -123,10 +143,16 @@ struct Noted {
     without_a_glyph: usize,
     /// Codes that reached a glyph the program describes as empty.
     blank: usize,
+    /// [`Verdict::composited`].
+    composited: u64,
+    /// [`Verdict::drawn`].
+    drawn: Duration,
+    /// [`Verdict::refused`].
+    refused: Option<String>,
 }
 
 /// The body of [`examine`], separated so that the timing wraps every path out of it.
-fn read_and_draw(path: &Path, noted: &mut Noted) -> Outcome {
+fn read_and_draw(path: &Path, scale: f32, noted: &mut Noted) -> Outcome {
     // On disk rather than whole, as the viewer opens it (ADR 0809): what a document costs to
     // survey is then what page one reads, and a six-gigabyte file is measured by its page.
     let bytes = match pdf_syntax::FileBytes::on_disk(path) {
@@ -150,10 +176,18 @@ fn read_and_draw(path: &Path, noted: &mut Noted) -> Outcome {
         noted.without_a_glyph = interpretation.codes_without_a_glyph;
         noted.blank = interpretation.codes_reaching_a_blank_glyph;
     }
-    if let Ok(target) = TargetSpec::for_page(&interpretation.display_list, 1.0, PIXEL_BUDGET) {
-        // Discarded deliberately: an unsupported command is already counted below. What this
-        // call proves is that the rasteriser returns rather than panicking or looping.
-        drop(CpuRasterizer::new().rasterize(&interpretation.display_list, target));
+    if let Ok(target) = TargetSpec::for_page(&interpretation.display_list, scale, PIXEL_BUDGET) {
+        // Every other error is discarded deliberately: an unsupported command is already counted
+        // below. What this call proves is that the rasteriser returns rather than panicking or
+        // looping — and the one refusal that leaves the page blank is kept, to be said.
+        let mut rasterizer = CpuRasterizer::new();
+        let drawing = Instant::now();
+        let drawn = rasterizer.rasterize(&interpretation.display_list, target);
+        noted.drawn = drawing.elapsed();
+        noted.composited = rasterizer.composited();
+        if let Err(refusal @ CpuRasterError::CompositedArea { .. }) = drawn {
+            noted.refused = Some(refusal.to_string());
+        }
     }
     if interpretation.is_complete() {
         Outcome::Complete

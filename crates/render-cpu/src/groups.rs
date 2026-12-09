@@ -71,6 +71,11 @@ impl CpuRasterizer {
         let Some(Admitted { band, .. }) = masks.group_admits(list, group.clip, group.mask)? else {
             return Ok(());
         };
+        // The buffer is the band across the whole surface, made, drawn into and composited back,
+        // so that is what the group is charged — before any of it (`crate::composited`).
+        masks
+            .composited
+            .charge(u64::from(band.height).saturating_mul(u64::from(surface.width())))?;
 
         // §11.6.6, §11.7.2: a group with a blending colour space of its own is composited
         // in it and converted out at the end — two passes over the same geometry, resolved

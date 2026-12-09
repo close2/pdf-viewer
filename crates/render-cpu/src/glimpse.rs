@@ -431,6 +431,11 @@ impl Underway {
         let budget = crate::mask_cache::MASK_BUDGET
             .checked_div(pairs)
             .unwrap_or(crate::mask_cache::MASK_BUDGET);
+        // One count for the whole draw, as `rasterize` keeps one: the bound is the draw's, and a
+        // page drawn in more strips is not given more of it (`crate::composited`).
+        let composited = Arc::new(crate::composited::Composited::new(
+            rasterizer.composited.limit(),
+        ));
         let strips = cuts
             .windows(2)
             .map(|pair| {
@@ -450,7 +455,8 @@ impl Underway {
                         surface,
                         rasterizer.anti_alias,
                         budget,
-                    ),
+                    )
+                    .with_composited(Arc::clone(&composited)),
                 })
             })
             .collect::<Option<Vec<_>>>()?;

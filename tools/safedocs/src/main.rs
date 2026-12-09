@@ -6,6 +6,7 @@
 //! safedocs fetch --archive 0000 --count 16 --download  # the same, and then transfer it
 //! safedocs list                                        # what the cache holds
 //! safedocs survey                                      # run this tree over the cache
+//! safedocs composited --dir <a>,<b> [--scale 1]        # each first page drawn alone, its spend
 //! ```
 //!
 //! **A survey runs under `tools/bounded.sh`**, which caps its memory and its rayon pool and says
@@ -58,8 +59,11 @@ enum Refused {
     #[error("{0}")]
     Fetch(#[from] Error),
     /// A word in the first position that names no command.
-    #[error("no such command: {0:?} — try corpora, plan, fetch, list or survey")]
+    #[error("no such command: {0:?} — try corpora, plan, fetch, list, survey or composited")]
     Command(String),
+    /// A command that reads a directory was given none.
+    #[error("{0} expects --dir <directory>[,<directory>…]")]
+    NoDirectory(&'static str),
     /// An argument that should have been a number.
     #[error("{0} expects a number and was given {1:?}")]
     NotANumber(&'static str, String),
@@ -116,6 +120,20 @@ fn run() -> Result<(), Refused> {
                 },
             );
             survey_documents(&roots);
+            Ok(())
+        }
+        "composited" => {
+            let named = text("--dir").ok_or(Refused::NoDirectory("composited"))?;
+            let mut found = Vec::new();
+            for directory in named.split(',') {
+                found.extend(Cache::at(PathBuf::from(directory)).documents());
+            }
+            let scale = text("--scale").map_or(Ok(1.0), |given| {
+                given
+                    .parse::<f32>()
+                    .map_err(|_| Refused::NotANumber("--scale", given))
+            })?;
+            census_documents(&found, scale);
             Ok(())
         }
         "plan" | "fetch" => {
@@ -348,6 +366,32 @@ fn survey_documents(documents: &[PathBuf]) {
         if verdict.is_slow() {
             println!("  slow: {}: {:?}", verdict.name, verdict.taken);
         }
+        if let Some(refusal) = &verdict.refused {
+            println!("  refused: {}: {refusal}", verdict.name);
+        }
+    }
+}
+
+/// `render_cpu`'s census of composited pixels: each first page drawn alone at 1:1, one line
+/// apiece — the spend, the draw's own time and the refusal if the bound refused it — heaviest
+/// first, so the head of the list is the page the bound is sized against.
+fn census_documents(documents: &[PathBuf], scale: f32) {
+    if let Err(why) = survey::sandbox_available() {
+        println!("note: the sandboxed image decoder is unavailable ({why})");
+    }
+    let mut verdicts = survey::census(documents, scale);
+    println!("scale {scale}");
+    verdicts.sort_by_key(|verdict| std::cmp::Reverse(verdict.composited));
+    println!("composited pixels\tdrawn in s\ttaken in s\tfirst page\trefused");
+    for verdict in &verdicts {
+        println!(
+            "{}\t{:.2}\t{:.2}\t{}\t{}",
+            verdict.composited,
+            verdict.drawn.as_secs_f64(),
+            verdict.taken.as_secs_f64(),
+            verdict.name,
+            verdict.refused.as_deref().unwrap_or("-"),
+        );
     }
 }
 

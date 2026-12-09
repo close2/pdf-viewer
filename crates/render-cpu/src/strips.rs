@@ -183,7 +183,9 @@ impl CpuRasterizer {
         let bounds = list.mark_bounds(page.transform);
         if strips < 2 {
             let surface = whole;
-            let mut masks = MaskCache::new(surface, self.anti_alias, MASK_BUDGET).with_reach(reach);
+            let mut masks = MaskCache::new(surface, self.anti_alias, MASK_BUDGET)
+                .with_reach(reach)
+                .with_composited(Arc::clone(&self.composited));
             self.encode_page(
                 &mut pixmap.as_mut(),
                 (drawn, &bounds, 0),
@@ -239,7 +241,8 @@ impl CpuRasterizer {
                         },
                     )?;
                     let mut masks = MaskCache::new(surface, self.anti_alias, budget)
-                        .with_reach(Arc::clone(&reach));
+                        .with_reach(Arc::clone(&reach))
+                        .with_composited(Arc::clone(&self.composited));
                     self.encode_page(
                         &mut piece,
                         (drawn, &bounds, 0),

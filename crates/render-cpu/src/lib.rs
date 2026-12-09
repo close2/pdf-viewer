@@ -39,6 +39,7 @@
 mod area;
 mod blend;
 mod compose;
+mod composited;
 mod convert;
 mod encode;
 mod fill;
@@ -134,6 +135,9 @@ pub struct CpuRasterizer {
     reduced_images: Arc<reduced_images::ReducedImages>,
     /// What the last draw declined to the library's converter — [`Self::declined`].
     declined: Vec<UnionDecline>,
+    /// What the draw under way, or the last one, has composited — [`Self::composited`]. A new
+    /// counter for each draw, shared by its strips and its nested masks (`composited`'s module).
+    composited: Arc<composited::Composited>,
 }
 
 impl CpuRasterizer {
@@ -160,6 +164,7 @@ impl CpuRasterizer {
             showing: None,
             reduced_images: Arc::default(),
             declined: Vec::new(),
+            composited: Arc::new(composited::Composited::new(composited::COMPOSITED_LIMIT)),
         }
     }
 
@@ -330,6 +335,26 @@ impl CpuRasterizer {
     #[must_use]
     pub fn declined(&self) -> &[UnionDecline] {
         &self.declined
+    }
+
+    /// The pixels the last draw composited: each mark's rectangle — the rows its clip admits by
+    /// the columns its marks reach — and each transparency group's band of the surface, summed
+    /// over the draw's strips and the masks drawn inside it.
+    ///
+    /// The measure a draw is refused by once it passes the backend's limit
+    /// ([`CpuRasterError::CompositedArea`]), readable here so that a census can size that limit
+    /// from the pages that finish. It counts up to the refusal on a draw that is refused.
+    #[must_use]
+    pub fn composited(&self) -> u64 {
+        self.composited.spent()
+    }
+
+    /// The same rasteriser, refusing a draw past `limit` composited pixels rather than the
+    /// backend's own bound — a test's way to stand either side of it without drawing that much.
+    #[cfg(test)]
+    pub(crate) fn with_composited_limit(mut self, limit: u64) -> Self {
+        self.composited = Arc::new(composited::Composited::new(limit));
+        self
     }
 
     /// Whether a caller has asked for this draw to be abandoned.
@@ -533,6 +558,9 @@ impl CpuRasterizer {
     fn draw_shown(&mut self, list: &DisplayList, whole: Surface) -> Result<Raster, CpuRasterError> {
         let target = whole.shown.target(whole.page);
         self.declined.clear();
+        // A new count for every draw, at the limit this rasteriser was given; a clone that is
+        // still drawing keeps the counter it started with.
+        self.composited = Arc::new(composited::Composited::new(self.composited.limit()));
         // Before the pixmap, because a target may be a gibibyte and an interrupt already raised
         // is an allocation nobody wants the answer to.
         if self.interrupted() {
@@ -754,6 +782,20 @@ pub enum CpuRasterError {
         height: u32,
         /// Actual buffer length.
         bytes: usize,
+    },
+    /// The draw composited more pixels than this backend allows one draw.
+    ///
+    /// Said rather than cut short: a page drawn partly would be a plausible wrong image. What the
+    /// measure is, the census that sized the limit and the page that made it necessary are in
+    /// `composited`'s module.
+    #[error(
+        "the draw composited {spent} pixels, past this backend's bound of {limit} for one draw"
+    )]
+    CompositedArea {
+        /// Pixels composited, the charge that passed the limit included.
+        spent: u64,
+        /// The most one draw may composite.
+        limit: u64,
     },
     /// A failure originating in the shared backend layer.
     #[error(transparent)]

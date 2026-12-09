@@ -11,7 +11,7 @@ use crate::compose::Compose;
 use crate::groups::Group;
 use crate::image::ImagePlacement;
 use crate::mask_cache::{Admitted, MaskCache};
-use crate::surface::{Surface, ToDevice, misses_surface};
+use crate::surface::{Band, Surface, ToDevice, misses_surface};
 use crate::{CpuRasterError, CpuRasterizer, blend, scan};
 
 impl CpuRasterizer {
@@ -162,6 +162,8 @@ impl CpuRasterizer {
         // §10.7.4's intersection with its clip is the mark itself, and so whether the clip
         // is composed into it at all ([`MaskCache::cuts_nothing`]).
         let reach = marks_reach(command, surface.page.transform);
+        // Held apart from the cache, which the mask below borrows from until the draw is done.
+        let composited = std::sync::Arc::clone(&masks.composited);
         // Resolved before the match so that every arm shares one code path for
         // clip handling; a per-arm lookup would be a place for them to diverge.
         // The clip admits no row of the target, so nothing this command draws can
@@ -174,6 +176,10 @@ impl CpuRasterizer {
         else {
             return Ok(());
         };
+
+        // Charged before it is drawn, so that a draw past the bound is refused before the work
+        // rather than after it (`crate::composited`).
+        composited.charge(composited_over(reach, command, surface, band, admits))?;
 
         // Everything below draws into the band rather than the page, which is what
         // keeps a command's cost proportional to the pixels its clip can admit.
@@ -449,6 +455,55 @@ fn coverage_twin(command: &Command) -> Option<Command> {
         _ => return None,
     }
     Some(twin)
+}
+
+/// The pixels of `surface` a command is composited over: the rows of `band` its clip admits and
+/// the surface's columns, both narrowed to its marks' device reach grown by a pixel, and the
+/// columns to the rectangle `admits` outside which the clip is zero.
+///
+/// `reach` is [`marks_reach`]'s answer in the page's space, mapped here onto the page's device
+/// grid — the grid the band's rows and the surface's columns are counted on; a command it cannot
+/// bound falls back to [`Command::device_bounds`], and one that neither bounds is charged its whole
+/// band. A bound throughout, so the charge errs upward (`crate::composited`).
+fn composited_over(
+    reach: Option<pdf_render::Rect>,
+    command: &Command,
+    surface: Surface,
+    band: Band,
+    admits: Option<tiny_skia::Rect>,
+) -> u64 {
+    let page = surface.page.transform;
+    let marks = reach
+        .map(|reach| reach.mapped(page))
+        .or_else(|| command.device_bounds(page));
+    let shown = surface.shown;
+    let (mut left, mut right) = (
+        f64::from(shown.left),
+        f64::from(shown.left.saturating_add(shown.width)),
+    );
+    let (mut top, mut bottom) = (
+        f64::from(band.top),
+        f64::from(band.top.saturating_add(band.height)),
+    );
+    if let Some(marks) = marks {
+        left = left.max(f64::from(marks.min.x).floor() - 1.0);
+        right = right.min(f64::from(marks.max.x).ceil() + 1.0);
+        top = top.max(f64::from(marks.min.y).floor() - 1.0);
+        bottom = bottom.min(f64::from(marks.max.y).ceil() + 1.0);
+    }
+    if let Some(admits) = admits {
+        left = left.max(f64::from(admits.left()).floor());
+        right = right.min(f64::from(admits.right()).ceil());
+    }
+    let area = (right - left).max(0.0) * (bottom - top).max(0.0);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a product of two non-negative whole numbers each at most MAX_EXTENT = 2^24, \
+                  which f64 holds exactly"
+    )]
+    let pixels = area as u64;
+    pixels
 }
 
 /// How far a command's marks reach in the page's own space, or `None` where this cannot say.

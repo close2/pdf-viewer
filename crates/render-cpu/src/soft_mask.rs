@@ -104,7 +104,8 @@ impl CpuRasterizer {
                 // evaluation was narrowed to, so the rebuild costs a fraction of what the
                 // narrowing saves.
                 let mut own = MaskCache::new(draw, self.anti_alias, masks.budget)
-                    .with_reach(Arc::clone(&masks.reach));
+                    .with_reach(Arc::clone(&masks.reach))
+                    .with_composited(Arc::clone(&masks.composited));
                 self.encode(
                     &mut buffer.as_mut(),
                     list,

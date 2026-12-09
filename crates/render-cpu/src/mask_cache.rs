@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use pdf_render::{ClipId, DisplayList, Path, SoftMaskId, Transform};
 
+use crate::composited::{COMPOSITED_LIMIT, Composited};
 use crate::fill::rectangular_mark;
 use crate::soft_mask::MaskReach;
 use crate::surface::{Band, Placed, Shown, Surface, ToDevice};
@@ -224,6 +225,10 @@ pub(crate) struct MaskCache {
     ///
     /// [`mask_consumer_reach`]: crate::soft_mask::mask_consumer_reach
     pub(crate) reach: Arc<HashMap<SoftMaskId, MaskReach>>,
+    /// What the draw this cache serves has composited, shared by every cache of the draw so that
+    /// the bound is the draw's (`crate::composited`). A cache built alone counts against the
+    /// backend's own limit by itself.
+    pub(crate) composited: Arc<Composited>,
     /// The marks a clip chain's own buffers declined to the library's converter, kept until the
     /// draw asks (ADR 2280); the marks [`MaskCache::scratch`]'s buffers declined are kept there.
     declined: Vec<area::UnionDecline>,
@@ -277,6 +282,7 @@ impl MaskCache {
             admits_wholly: HashMap::new(),
             scratch: scan::Scratch::for_page(surface.page.width, surface.page.height),
             reach: Arc::new(HashMap::new()),
+            composited: Arc::new(Composited::new(COMPOSITED_LIMIT)),
             declined: Vec::new(),
             #[cfg(test)]
             converted: 0,
@@ -298,6 +304,13 @@ impl MaskCache {
     pub(crate) fn absorb(&mut self, other: &mut Self) {
         let declined = other.take_declined();
         self.declined.extend(declined);
+    }
+
+    /// The same cache, charging what it composites to `composited`, the counter of the draw it
+    /// is one of the caches of.
+    pub(crate) fn with_composited(mut self, composited: Arc<Composited>) -> Self {
+        self.composited = composited;
+        self
     }
 
     /// The same cache, restricting each soft mask to the rows its consumers can read.
