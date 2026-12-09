@@ -17,3 +17,4 @@
 # standing of every requirement, which is the list to work from.
 #
 # One identifier a line, sorted, no blank lines. Lines starting with `#` are comments.
+metadata/file-identifier-changes-with-history

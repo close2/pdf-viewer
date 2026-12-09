@@ -106,15 +106,15 @@
 //! in principle for the part then being drafted. A published standard outranks a note about an
 //! intention.
 //!
-//! # section 6.6.5 and section 6.7.4, which are not unchecked for the reason they used to say
+//! # section 6.6.5 and section 6.7.4, two revisions of one file
 //!
-//! The file-identifier rule compares one revision of a file against the previous one, and the
-//! previous one is *in the file*: ISO 32000-2 §7.5.6's incremental update appends, so an updated
-//! document still carries its earlier cross-reference sections, trailers and `/ID` arrays.
-//! `pdf_syntax::xref::sections` names each of those sections' own trailers, so the earlier `/ID`
-//! arrays are reachable and the old reason — that this crate is handed a document with no earlier
-//! state — was wrong. What is still out of reach is the earlier revision's *packet*, which is what
-//! the clause's condition needs; `doc/adr/0929` has the reading and what would close it.
+//! The file-identifier rule compares one revision of a file with the one before it, and the earlier
+//! one is *in the file*: ISO 32000-2 §7.5.6's incremental update appends, so an updated document
+//! still carries its earlier cross-reference sections, trailers, catalogs and packets.
+//! `pdf_syntax::Document::each_revision` reads each revision through the table it had, so the
+//! clause's condition — a history entry *added* — and its obligation — the changing half of `ID`
+//! moved — are both read with the accessors every other row uses. ADR 0929 had the blocker and
+//! ADR 5581 has the check.
 //!
 //! # The clause that binds a reader, and the one that binds nobody
 //!
@@ -397,27 +397,7 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
                trailer's file identifier.",
         clauses: Clauses::both("6.6.5", "6.7.4"),
         applies: Applies::Always,
-        check: Check::Unchecked(
-            "the packet of the previous revision, and not the trailer of it. A file that has \
-             been incrementally updated (ISO 32000-2 §7.5.6) contains its previous revisions, \
-             and `pdf_syntax::xref::sections` now names each section's own trailer — so the \
-             earlier `/ID` arrays are reachable and the reason this row used to give, that this \
-             crate is handed a single document with no earlier state, was wrong. What is still \
-             out of reach is the clause's *condition*: whether an `xmpMM:History` entry was \
-             **added** is a comparison of two revisions' metadata packets, and resolving the \
-             earlier one's `/Metadata` needs an object resolved as of an earlier section. The \
-             route that exists is §7.5.6's own prefix property, which `pdf-transform` and \
-             `pdf-vfs` already read off a file: bytes 0 to the end of an earlier revision are \
-             themselves a document, so `Document::open` over that prefix would resolve its \
-             catalog and its `/Metadata` with no new resolver at all. What blocks it is one \
-             number. `pdf_syntax::xref::SectionRecord` states where a section *begins* and not \
-             where its revision ends, and the end is what a prefix has to be cut at — so \
-             unblocking this row is a field on that record (or the scan for the `%%EOF` after \
-             the section's own `startxref`) rather than a resolver keyed on revisions. A check \
-             firing on the trailers alone would report a revision that added no history entry, \
-             which section 6.6.5 does not bind at all (`doc/adr/0929`, and ADR 0964 for the \
-             prefix route)",
-        ),
+        check: Check::Implemented(file_identifier_changes_with_history),
     },
     Requirement {
         id: "metadata/provenance-recorded-action-fields",
@@ -4010,6 +3990,85 @@ fn for_each_recorded_action(document: &Document, mut visit: impl FnMut(usize, &D
     }
 }
 
+/// ISO 19005-2 section 6.6.5, ISO 19005-4 section 6.7.4: a revision that adds an `xmpMM:History`
+/// entry moves the changing half of the trailer's `ID`.
+///
+/// Both subclauses state it in one conditional sentence, and both halves of it are about two
+/// revisions of one file: the condition is that an entry was *added* — the history after the
+/// update holds one the history before it did not — and the obligation is that the second string
+/// of `ID`, which section 6.1.3 of each part sends to ISO 32000-2 §14.4, is then not the one the
+/// earlier revision stated. ISO 32000-2 §7.5.6's incremental update keeps every earlier revision in
+/// the file, and [`Document::each_revision`] reads each one through the table it had, so both
+/// revisions' packets and trailers are read with the accessors every other row uses (ADR 5581).
+///
+/// **Three cases state nothing, and each is passed over rather than failed.**
+///
+/// - A revision with no catalog is not a document anybody could open at its `%%EOF`, so it has no
+///   history to compare. The walk meets one in every linearised file: Annex F makes the first-page
+///   section an update over the main one, whose trailer F.3.11 leaves stating `Size` alone.
+/// - A revision whose `ID` is not two entries is section 6.1.3's row to report, and a missing
+///   earlier identifier that the update then states has been modified rather than kept.
+/// - A history that is not a sequence is [`properties_use_known_schemas`]'s to report, through
+///   [`for_each_recorded_action`].
+///
+/// **Why part 2's sentence is not outside validation with section 6.6.6.** `TechNote 0010`'s A021
+/// names section 6.6.6 as the subclause it pertains to and resolves that requirements *on the
+/// `xmpMM:History` property* are the writing application's. This sentence requires nothing of the
+/// property: it reads the property to decide whether a requirement on the trailer binds, and
+/// section 6.6.5 is not among the subclauses A021 names.
+fn file_identifier_changes_with_history(exam: &Examination<'_>, findings: &mut Findings) {
+    let mut previous: Option<(Vec<Detail>, Option<Object>)> = None;
+    let mut ordinal = 0usize;
+    exam.document.each_revision(|revision| {
+        ordinal = ordinal.saturating_add(1);
+        if revision.catalog().is_err() {
+            return;
+        }
+        let mut history = Vec::new();
+        for_each_recorded_action(revision, |_, action| history.push(action.clone()));
+        let changing = revision
+            .trailer()
+            .get("ID")
+            .and_then(Object::as_array)
+            .filter(|parts| parts.len() == 2)
+            .and_then(|parts| parts.get(1))
+            .map(|part| revision.resolve(part));
+        if let Some((earlier_history, earlier_changing)) = &previous
+            && adds_an_entry(earlier_history, &history)
+            && let (Some(was), Some(now)) = (earlier_changing, &changing)
+            && was == now
+        {
+            findings.record(
+                Where::file().named("ID"),
+                format!(
+                    "revision {ordinal} of the file adds an xmpMM:History entry and states the \
+                     same changing identifier, the second string of the trailer's ID, as the \
+                     revision before it"
+                ),
+            );
+        }
+        previous = Some((history, changing));
+    });
+}
+
+/// Whether `after` holds an entry `before` does not, each entry of `before` matching one of
+/// `after` at most once.
+///
+/// Matched as a multiset rather than by length or by position: an update that removes one entry
+/// and adds another has added one, and one that reorders the sequence has added none.
+fn adds_an_entry(before: &[Detail], after: &[Detail]) -> bool {
+    let mut unmatched: Vec<&Detail> = before.iter().collect();
+    after.iter().any(
+        |entry| match unmatched.iter().position(|earlier| *earlier == entry) {
+            Some(at) => {
+                unmatched.swap_remove(at);
+                false
+            }
+            None => true,
+        },
+    )
+}
+
 /// Every action recorded in the history states the fields the part requires of it.
 ///
 /// **This used to be the shared body of two rows and is now part 4's alone.** Part 2's row is a
@@ -4151,12 +4210,12 @@ mod tests {
         Findings, Lexical, PREDEFINED, REQUIREMENTS, catalog_metadata_stream,
         extension_property_value_types_are_defined, extension_schema_container_fields,
         extension_schema_structure_fields, extension_schemas_embedded,
-        identification_amendment_form, identification_conformance_level,
-        identification_declares_flavour_f, identification_declares_level_a,
-        identification_part_four, identification_part_two, identification_revision_year,
-        identification_states_no_flavour, packet_header, properties_use_known_schemas,
-        provenance_recorded_action_fields_four, states_attribute, value_type_is_defined,
-        xmp_packet_header_attributes, xmp_packets_meet_the_xmp_data_model,
+        file_identifier_changes_with_history, identification_amendment_form,
+        identification_conformance_level, identification_declares_flavour_f,
+        identification_declares_level_a, identification_part_four, identification_part_two,
+        identification_revision_year, identification_states_no_flavour, packet_header,
+        properties_use_known_schemas, provenance_recorded_action_fields_four, states_attribute,
+        value_type_is_defined, xmp_packet_header_attributes, xmp_packets_meet_the_xmp_data_model,
         xmp_packets_state_one_rdf_element, xmp_packets_well_formed,
     };
     use super::{
@@ -4219,6 +4278,115 @@ mod tests {
              {properties}\n\
              </rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>"
         )
+    }
+
+    /// A catalog packet whose `xmpMM:History` records one `ResourceEvent` per action named.
+    fn history_of(actions: &[&str]) -> String {
+        let mut items = String::new();
+        for action in actions {
+            let _ = write!(
+                items,
+                "<rdf:li rdf:parseType=\"Resource\"><stEvt:action>{action}</stEvt:action>\
+                 <stEvt:when>2026-12-09T10:00:00Z</stEvt:when></rdf:li>"
+            );
+        }
+        format!(
+            "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n\
+             <x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n\
+             <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n\
+             <rdf:Description rdf:about=\"\" \
+             xmlns:xmpMM=\"http://ns.adobe.com/xap/1.0/mm/\" \
+             xmlns:stEvt=\"http://ns.adobe.com/xap/1.0/sType/ResourceEvent#\">\n\
+             <xmpMM:History><rdf:Seq>{items}</rdf:Seq></xmpMM:History>\n\
+             </rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>"
+        )
+    }
+
+    /// A file written once with `first` as its catalog's packet and `ID [<AA> <first_id>]`, then
+    /// updated incrementally (ISO 32000-2 §7.5.6) to carry `second` and `ID [<AA> <second_id>]`:
+    /// the update appends a new object 4, a one-entry section and a trailer naming the first.
+    fn updated(first: &str, first_id: &str, second: &str, second_id: &str) -> Document {
+        let metadata = |packet: &str| {
+            format!(
+                "4 0 obj\n<< /Type /Metadata /Subtype /XML /Length {} >>\n\
+                 stream\n{packet}\nendstream\nendobj\n",
+                packet.len()
+            )
+        };
+        let body = format!(
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R >>\nendobj\n\
+             2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+             3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n{}",
+            metadata(first)
+        );
+        let mut out = String::from("%PDF-1.7\n");
+        let mut offsets = Vec::new();
+        for object in body.split_inclusive("endobj\n") {
+            offsets.push(out.len());
+            out.push_str(object);
+        }
+        let first_xref = out.len();
+        let _ = writeln!(out, "xref\n0 5\n0000000000 65535 f ");
+        for offset in &offsets {
+            let _ = writeln!(out, "{offset:010} 00000 n ");
+        }
+        let _ = write!(
+            out,
+            "trailer\n<< /Size 5 /Root 1 0 R /ID [<AA> <{first_id}>] >>\n\
+             startxref\n{first_xref}\n%%EOF\n"
+        );
+        let replaced = out.len();
+        out.push_str(&metadata(second));
+        let second_xref = out.len();
+        let _ = write!(
+            out,
+            "xref\n0 1\n0000000000 65535 f \n4 1\n{replaced:010} 00000 n \n\
+             trailer\n<< /Size 5 /Root 1 0 R /Prev {first_xref} /ID [<AA> <{second_id}>] >>\n\
+             startxref\n{second_xref}\n%%EOF\n"
+        );
+        Document::open(out.into_bytes()).expect("the fixture is a valid PDF")
+    }
+
+    /// ISO 19005-2 section 6.6.5 and ISO 19005-4 section 6.7.4: an update that adds a history
+    /// entry and keeps the changing identifier fails at both parts, and the same update with the
+    /// identifier moved does not.
+    #[test]
+    fn a_history_entry_added_without_a_new_changing_identifier_fails() {
+        let one = history_of(&["created"]);
+        let two = history_of(&["created", "saved"]);
+        for target in [Target::Two(Level::B), Target::Four(Flavour::Plain)] {
+            let kept = updated(&one, "BB", &two, "BB");
+            assert_eq!(
+                found_at(file_identifier_changes_with_history, &kept, target),
+                1
+            );
+            let moved = updated(&one, "BB", &two, "CC");
+            assert_eq!(
+                found_at(file_identifier_changes_with_history, &moved, target),
+                0
+            );
+        }
+    }
+
+    /// The condition is an entry *added*: an update that changes no history binds nothing, and one
+    /// that replaces an entry with another has added one, however long the sequence stays.
+    #[test]
+    fn only_an_added_history_entry_binds_the_identifier() {
+        let one = history_of(&["created"]);
+        let unchanged = updated(&one, "BB", &one, "BB");
+        assert_eq!(found(file_identifier_changes_with_history, &unchanged), 0);
+        let replaced = updated(&one, "BB", &history_of(&["converted"]), "BB");
+        assert_eq!(found(file_identifier_changes_with_history, &replaced), 1);
+        let first_written = updated("", "BB", &one, "BB");
+        assert_eq!(
+            found(file_identifier_changes_with_history, &first_written),
+            1
+        );
+        // A file written once has no earlier revision to compare with.
+        assert_eq!(
+            found(file_identifier_changes_with_history, &document(&one)),
+            0
+        );
     }
 
     /// How many places a predicate found, which is all most of these assertions need.

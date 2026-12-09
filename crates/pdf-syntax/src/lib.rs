@@ -36,6 +36,7 @@ pub mod linearize;
 pub mod object;
 pub mod parser;
 pub mod repair;
+mod revision;
 pub mod serialize;
 pub mod shared_bytes;
 pub mod text_string;
