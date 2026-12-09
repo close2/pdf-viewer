@@ -2,8 +2,8 @@
 //! confined worker writes it, and neither holds a reference the other can invalidate (ADR 5390).
 //!
 //! `confined_transport::ring` says who may touch which slot when (ADR 3513); this module is the
-//! part of the Windows half that needs `unsafe`, as `inherited_descriptors::shared_mapping` is
-//! Linux's, and its soundness argument is that module's:
+//! part of the Windows half that needs `unsafe`, as the shared mapping of ADR 3515 is
+//! Linux's, and its soundness argument is that mapping's:
 //!
 //! - The **host** maps the section read-only ([`SharedSection`]) and copies a slot out through a
 //!   raw pointer into memory it owns, never forming a `&[u8]` into memory the worker may be
