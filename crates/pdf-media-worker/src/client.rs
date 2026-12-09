@@ -677,7 +677,12 @@ impl MediaWorker {
     /// Starts a worker, the one this player's next request goes to.
     fn start(&mut self) -> Result<(), MediaError> {
         let program = self.program()?;
-        let host = Host::start(&program, &IDENTITY, &Canceller::new())?;
+        let host = Host::start_under(
+            &program,
+            &IDENTITY,
+            pdf_sandbox::lockdown::Profile::Media,
+            &Canceller::new(),
+        )?;
         self.starts = self.starts.saturating_add(1);
         self.host = Some(host);
         Ok(())

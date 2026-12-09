@@ -95,9 +95,10 @@ fn confined(here: &mut Here, arguments: &Arguments, given: &[String]) -> u8 {
             }
         };
     let fences = fences(here, arguments);
-    let mut host = match confined_transport::Host::start(
+    let mut host = match confined_transport::Host::start_under(
         &worker,
         &IDENTITY,
+        pdf_sandbox::lockdown::Profile::Interpreter,
         &confined_transport::Canceller::new(),
     ) {
         Ok(host) => host,

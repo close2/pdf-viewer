@@ -1,13 +1,15 @@
-//! How long a decoder worker's start costs with Windows' layers and without them (ADR 5285).
+//! How long a worker's start costs with Windows' layers and without them (ADRs 5285, 5309).
 //!
-//! Each run starts `pdf-sandbox-worker` beside this example's directory, gives it nothing on its
+//! Each run starts `pdf-sandbox-worker` beside this example's directory — or the program named
+//! after a profile, under that profile's layers and ceiling — gives it nothing on its
 //! standard input and waits for its end: created, confined, greeted and gone, which is the start a
 //! page's first image pays before its decode. The confined start is
-//! `pdf_sandbox::lockdown::run_as_a_worker`, the start the crate gives its own worker; the other is
+//! `pdf_sandbox::lockdown::run_under`, the start every worker is given; the other is
 //! an ordinary process. Interleaved, so that a machine's drift reaches both alike; the first of
 //! each is a cold start and is printed apart.
 //!
-//! `cargo run --release -p pdf-sandbox --example worker_start -- [runs]`; Windows only.
+//! `cargo run --release -p pdf-sandbox --example worker_start -- [runs [profile program]]`, the
+//! profile one of `decoder`, `interpreter`, `script` and `media`; Windows only.
 
 #[cfg(windows)]
 fn main() {
@@ -19,18 +21,31 @@ fn main() {
         .and_then(|runs| runs.parse().ok())
         .unwrap_or(21)
         .max(2);
-    let Some(worker) = std::env::current_exe()
-        .ok()
-        .and_then(|example| Some(example.parent()?.parent()?.join("pdf-sandbox-worker.exe")))
-    else {
+    let profile = match std::env::args().nth(2).as_deref() {
+        None | Some("decoder") => pdf_sandbox::lockdown::Profile::Decoder,
+        Some("interpreter") => pdf_sandbox::lockdown::Profile::Interpreter,
+        Some("script") => pdf_sandbox::lockdown::Profile::Script,
+        Some("media") => pdf_sandbox::lockdown::Profile::Media,
+        Some(other) => {
+            eprintln!("no profile is called {other}");
+            std::process::exit(2);
+        }
+    };
+    let named = std::env::args().nth(3).map(std::path::PathBuf::from);
+    let Some(worker) = named.or_else(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|example| Some(example.parent()?.parent()?.join("pdf-sandbox-worker.exe")))
+    }) else {
         eprintln!("this example's own path is not readable");
         std::process::exit(2);
     };
+    println!("{} as {profile:?}", worker.display());
     let mut confined = Vec::with_capacity(runs);
     let mut open = Vec::with_capacity(runs);
     for _ in 0..runs {
         let asked = Instant::now();
-        if let Err(error) = pdf_sandbox::lockdown::run_as_a_worker(&worker, &[]) {
+        if let Err(error) = pdf_sandbox::lockdown::run_under(profile, &worker, &[]) {
             eprintln!("the confined worker did not start: {error}");
             std::process::exit(1);
         }

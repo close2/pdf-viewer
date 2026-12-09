@@ -1,11 +1,12 @@
-//! The host's end of the worker's standard input, where the platform passes no descriptor.
+//! The host's end of the worker's standard input, where the platform passes no descriptor:
+//! Windows'.
 //!
 //! A pipe, and nothing crosses it but bytes. The encoders above this crate say so by name rather
 //! than by silence: a document that would have crossed as a descriptor crosses as its bytes, or
 //! is refused with a sentence.
 
-use std::io::Write;
-use std::process::{Child, ChildStdin, Stdio};
+use std::io::{PipeWriter, Write};
+use std::process::{Child, Stdio};
 
 /// A descriptor as the sender holds it — on a platform that passes none, a type nothing can
 /// construct, so that the sending code reads the same on both and compiles on both.
@@ -16,7 +17,7 @@ pub struct SentDescriptor<'a>(std::convert::Infallible, std::marker::PhantomData
 #[derive(Debug)]
 pub struct Channel {
     /// The pipe, which the child holds until it has been spawned.
-    pipe: Option<ChildStdin>,
+    pipe: Option<PipeWriter>,
 }
 
 impl Channel {
@@ -32,7 +33,18 @@ impl Channel {
     /// This side's end of the pipe, which the child holds until it has been spawned.
     #[must_use]
     pub fn attach(self, child: &mut Child) -> Option<Self> {
-        child.stdin.take().map(|pipe| Self { pipe: Some(pipe) })
+        child.stdin.take().map(|pipe| Self {
+            pipe: Some(PipeWriter::from(std::os::windows::io::OwnedHandle::from(
+                pipe,
+            ))),
+        })
+    }
+
+    /// The worker's standard input where its starter made the pipe itself: a worker created under
+    /// Windows' layers (ADR 5309).
+    #[cfg(windows)]
+    pub(crate) fn from_pipe(pipe: PipeWriter) -> Self {
+        Self { pipe: Some(pipe) }
     }
 
     /// Writes a frame's header. No descriptor crosses here, and no encoder ever offers one.

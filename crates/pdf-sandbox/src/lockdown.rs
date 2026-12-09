@@ -429,15 +429,19 @@ pub enum LockdownError {
 }
 
 #[cfg(windows)]
-pub use crate::windows_start::{CONTAINER, run_as_a_worker};
+pub use crate::windows_start::{
+    CONTAINER, Child as LayeredProcess, Layered, ceiling_of, container_for, run_as_a_worker,
+    run_under, start_under,
+};
 
 /// Whether every worker of this build confines itself, by [`apply_for`].
 ///
 /// A property of the *build* rather than of a worker, and therefore knowable before anything
 /// is spawned — which is what a host needs, because `CLAUDE.md`'s startup rules forbid starting
 /// a worker to find out. `false` on Windows, where a worker cannot confine itself: its layers are
-/// laid on by the process that starts it, which only the decoder's starter does (ADR 5285), and
-/// whether its `AppContainer` holds depends on the program's folder.
+/// laid on by the process that starts it — this crate's for the decoder (ADR 5285),
+/// `confined-transport`'s `Host::start_under` for the others (ADR 5309) — and whether its
+/// `AppContainer` holds depends on the program's folder.
 ///
 /// [`Confinement::is_enforced`] is the same question asked of a worker that exists, and is the
 /// one to trust: a kernel can refuse what a build offers.

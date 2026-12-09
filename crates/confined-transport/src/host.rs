@@ -1,10 +1,10 @@
 //! The privileged side of the boundary: start a worker, exchange frames with it, end it.
 
-use std::io::{Read as _, Write as _};
+use std::io::{PipeReader, Read as _, Write as _};
 use std::path::Path;
-use std::process::{ChildStdout, Command as OsCommand, Stdio};
+use std::process::{Command as OsCommand, Stdio};
 
-use pdf_sandbox::lockdown::Confinement;
+use pdf_sandbox::lockdown::{Confinement, Profile};
 
 use std::num::NonZeroU32;
 
@@ -126,7 +126,7 @@ pub struct Host {
     /// The worker's standard input: a socket where a descriptor can cross.
     to_worker: Channel,
     /// The worker's standard output: bytes only.
-    from_worker: ChildStdout,
+    from_worker: PipeReader,
     /// What the worker reported it reached.
     confinement: Confinement,
     /// What this host answers a resource request with, if it answers one at all.
@@ -170,6 +170,9 @@ impl Host {
     /// obtained afterwards cannot: this call blocks reading the greeting, and a handle taken from
     /// its result does not exist while it is blocked.
     ///
+    /// On Windows, where only the starter can lay a worker's layers on, a worker started here has
+    /// none and its greeting says so; [`Self::start_under`] is the start that gives them.
+    ///
     /// # Errors
     ///
     /// See [`TransportError`]. A worker that cannot confine itself never sends a greeting, so it
@@ -180,58 +183,58 @@ impl Host {
         identity: &greeting::Identity,
         canceller: &Canceller,
     ) -> Result<Self, TransportError> {
+        Self::started(program, *identity, None, canceller)
+    }
+
+    /// Starts `program` as [`Self::start`] does, the worker confined for `profile`'s work.
+    ///
+    /// On Linux and macOS the worker confines itself, and `profile` is the one its program applies
+    /// before it greets. **On Windows the layers are the starter's to lay on** (ADR 5285), so the
+    /// worker is created suspended under `pdf-sandbox`'s: win32k refused, a restricted token,
+    /// `profile`'s own `AppContainer` where the program's folder grants it, and a job object at
+    /// `profile`'s ceiling, held before its first instruction runs (ADR 5309). What held is read
+    /// back by the worker and is in its greeting either way.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::start`].
+    pub fn start_under(
+        program: &Path,
+        identity: &greeting::Identity,
+        profile: Profile,
+        canceller: &Canceller,
+    ) -> Result<Self, TransportError> {
+        Self::started(program, *identity, Some(profile), canceller)
+    }
+
+    fn started(
+        program: &Path,
+        identity: greeting::Identity,
+        profile: Option<Profile>,
+        canceller: &Canceller,
+    ) -> Result<Self, TransportError> {
         if canceller.is_cancelled() {
             return Err(TransportError::Cancelled);
         }
 
-        let (to_worker, worker_end) = Channel::pair().map_err(TransportError::Spawn)?;
-        let mut child = OsCommand::new(program)
-            // **One allocator arena, and it is a finding rather than a tuning knob.** `glibc`
-            // creates a per-thread arena at a thread's *first* allocation, and sizes the number
-            // of arenas from `__get_nprocs`, which reads `/sys/devices/system/cpu/online` — an
-            // `openat` every confined profile here kills the process for. So a worker that
-            // dispatches any work onto a second thread dies on that thread's first `malloc`,
-            // whatever the work was: `pdf-vfs-worker` extracting the two images on page 60 of
-            // `doc/Tagged-PDF-Best-Practice-Guide.pdf` was killed with `SIGSYS`, `syscall=257`
-            // in the kernel's own audit line, while every page with one image was fine —
-            // `rayon` runs a single item on the calling thread and hands two to the pool
-            // (ADR 0865).
-            //
-            // `MALLOC_ARENA_MAX` is read by `glibc` at start-up, so it has to be set *here*,
-            // by whoever spawns: the worker itself is already past it by `main`, and the
-            // confinement cannot be moved after the pool because the Landlock domain is
-            // per-thread. With the limit set, both workers build a pool as wide as the machine
-            // inside their confinement, and no thread of it asks the kernel (ADRs 1554, 1804).
-            .env("MALLOC_ARENA_MAX", "1")
-            .stdin(worker_end)
-            .stdout(Stdio::piped())
-            // A pipe rather than the inherited descriptor: `RLIMIT_FSIZE` is 0 in the confinement,
-            // so a worker whose standard error is a *file* — every logged deployment — is killed
-            // by `SIGXFSZ` the moment it tries to explain itself. It is still written on to this
-            // process's standard error, so an operator sees what they saw before.
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(TransportError::Spawn)?;
-
-        let (Some(to_worker), Some(from_worker)) =
-            (to_worker.attach(&mut child), child.stdout.take())
-        else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(TransportError::Spawn(std::io::Error::other(
-                "the worker was started without pipes",
-            )));
-        };
-
-        // Published before the blocking read below, so that a cancel arriving during the greeting
-        // has something to signal — and re-checked after publishing, because one arriving between
-        // the check above and this line would otherwise have found an empty slot and been lost.
-        let pid = child.id();
         let name = program.file_name().map_or_else(
             || String::from("the confined worker"),
             |name| name.to_string_lossy().into_owned(),
         );
-        canceller.adopt(&name, child);
+        #[cfg(windows)]
+        let (to_worker, from_worker, pid) = match profile {
+            Some(profile) => Self::create_layered(program, profile, &name, canceller)?,
+            None => Self::spawn(program, &name, canceller)?,
+        };
+        // The worker applies its profile itself, before it greets.
+        #[cfg(not(windows))]
+        let (to_worker, from_worker, pid) = {
+            let _ = profile;
+            Self::spawn(program, &name, canceller)?
+        };
+        // Adopted before the blocking read below, so that a cancel arriving during the greeting
+        // has something to signal — and re-checked after adopting, because one arriving between
+        // the check above and this line would otherwise have found an empty slot and been lost.
         if canceller.is_cancelled() {
             canceller.kill();
         }
@@ -243,7 +246,7 @@ impl Host {
         let mut said = [0u8; greeting::LEN];
         let mut from_worker = from_worker;
         let confinement = match from_worker.read_exact(&mut said) {
-            Ok(()) => greeting::parse(identity, &said),
+            Ok(()) => greeting::parse(&identity, &said),
             Err(_) => Err(greeting::Unlike::NotAGreeting),
         };
         let confinement = match confinement {
@@ -290,6 +293,87 @@ impl Host {
             requests_brokered: 0,
             watch,
         })
+    }
+
+    /// Spawns `program` with the standard library, and hands it to `canceller`.
+    fn spawn(
+        program: &Path,
+        name: &str,
+        canceller: &Canceller,
+    ) -> Result<(Channel, PipeReader, u32), TransportError> {
+        let (to_worker, worker_end) = Channel::pair().map_err(TransportError::Spawn)?;
+        let mut child = OsCommand::new(program)
+            // **One allocator arena, and it is a finding rather than a tuning knob.** `glibc`
+            // creates a per-thread arena at a thread's *first* allocation, and sizes the number
+            // of arenas from `__get_nprocs`, which reads `/sys/devices/system/cpu/online` — an
+            // `openat` every confined profile here kills the process for. So a worker that
+            // dispatches any work onto a second thread dies on that thread's first `malloc`,
+            // whatever the work was: `pdf-vfs-worker` extracting the two images on page 60 of
+            // `doc/Tagged-PDF-Best-Practice-Guide.pdf` was killed with `SIGSYS`, `syscall=257`
+            // in the kernel's own audit line, while every page with one image was fine —
+            // `rayon` runs a single item on the calling thread and hands two to the pool
+            // (ADR 0865).
+            //
+            // `MALLOC_ARENA_MAX` is read by `glibc` at start-up, so it has to be set *here*,
+            // by whoever spawns: the worker itself is already past it by `main`, and the
+            // confinement cannot be moved after the pool because the Landlock domain is
+            // per-thread. With the limit set, both workers build a pool as wide as the machine
+            // inside their confinement, and no thread of it asks the kernel (ADRs 1554, 1804).
+            .env("MALLOC_ARENA_MAX", "1")
+            .stdin(worker_end)
+            .stdout(Stdio::piped())
+            // A pipe rather than the inherited descriptor: `RLIMIT_FSIZE` is 0 in the confinement,
+            // so a worker whose standard error is a *file* — every logged deployment — is killed
+            // by `SIGXFSZ` the moment it tries to explain itself. It is still written on to this
+            // process's standard error, so an operator sees what they saw before.
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(TransportError::Spawn)?;
+
+        let (Some(to_worker), Some(from_worker)) =
+            (to_worker.attach(&mut child), child.stdout.take())
+        else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(TransportError::Spawn(std::io::Error::other(
+                "the worker was started without pipes",
+            )));
+        };
+
+        let pid = child.id();
+        canceller.adopt(name, child);
+        // One type of pipe for both starts, the standard library's child's and the layered one's.
+        #[cfg(unix)]
+        let from_worker = PipeReader::from(std::os::fd::OwnedFd::from(from_worker));
+        #[cfg(windows)]
+        let from_worker = PipeReader::from(std::os::windows::io::OwnedHandle::from(from_worker));
+        Ok((to_worker, from_worker, pid))
+    }
+
+    /// Creates `program` under Windows' layers for `profile` (ADR 5309), and hands it to
+    /// `canceller`.
+    #[cfg(windows)]
+    fn create_layered(
+        program: &Path,
+        profile: Profile,
+        name: &str,
+        canceller: &Canceller,
+    ) -> Result<(Channel, PipeReader, u32), TransportError> {
+        let pdf_sandbox::lockdown::Layered {
+            process,
+            input,
+            output,
+            errors,
+        } = pdf_sandbox::lockdown::start_under(
+            profile,
+            program,
+            &[],
+            pdf_sandbox::lockdown::ceiling_of(profile),
+        )
+        .map_err(|error| TransportError::Spawn(std::io::Error::other(error)))?;
+        let pid = process.id();
+        canceller.adopt_layered(name, process, errors);
+        Ok((Channel::from_pipe(input), output, pid))
     }
 
     /// States what this host will answer the worker's resource requests with.
