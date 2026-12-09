@@ -6,6 +6,7 @@
 //! get their own strings, leaving legal notices and language-tag records untouched.
 
 use crate::sfnt;
+use crate::substitute::Format;
 
 /// Renames Liberation identity records to `QuorraText`, preserving styles and legal notices.
 ///
@@ -61,14 +62,29 @@ pub fn own(program: &[u8]) -> Option<Vec<u8>> {
         // Unicode platform and the Windows Unicode encodings state UTF-16BE (OpenType's `name`
         // table, its platform and encoding IDs).
         let single_byte = platform == 1 || (platform == 3 && (2..=6).contains(&encoding));
-        let replacement: Vec<u8> = if single_byte {
-            b"QuorraText".to_vec()
-        } else {
-            "QuorraText"
-                .encode_utf16()
-                .flat_map(u16::to_be_bytes)
-                .collect()
+        let text = |ours: &[u8]| -> Vec<u8> {
+            if single_byte {
+                ours.to_vec()
+            } else {
+                ours.iter().flat_map(|byte| [0, *byte]).collect()
+            }
         };
+        // A §9.9.2 subset tag names the subset rather than the face, and stays in front.
+        let tag = (0..7)
+            .map(|at: usize| {
+                if single_byte {
+                    bytes.get(at).copied()
+                } else {
+                    match bytes.get(at.checked_mul(2)?..at.checked_mul(2)?.checked_add(2)?) {
+                        Some(&[0, byte]) => Some(byte),
+                        _ => None,
+                    }
+                }
+            })
+            .collect::<Option<Vec<u8>>>()
+            .filter(|head| is_subset_tag(head));
+        let mut replacement = tag.map_or_else(Vec::new, |head| text(&head));
+        replacement.extend(text(b"QuorraText"));
         (replacement != bytes).then_some(replacement)
     })? {
         replacements.push((b"name", names));
@@ -86,13 +102,64 @@ pub fn own(program: &[u8]) -> Option<Vec<u8>> {
     sfnt::with_tables(program, &replacements)
 }
 
+/// [`own`] for a modified program of `format`: an `sfnt` as [`own`] states it, and a bare Compact
+/// Font Format program — the archive's CID-keyed subset of a machine's `CFF ` face (ADR 2828) — by
+/// the same strings of its own table (ADR 5517). Returns `None` where [`own`] would, or where the
+/// bare program's indexes cannot be read.
+#[must_use]
+pub fn own_as(program: &[u8], format: Format) -> Option<Vec<u8>> {
+    match format {
+        Format::Sfnt => own(program),
+        Format::BareCff => cff_own(program),
+    }
+}
+
+/// [`own_as`] for a §9.9.2 subset its dictionaries name `name`, and the name they are to state of
+/// the renamed copy (ADR 5517).
+///
+/// The subset's tag stays in front of every renamed identity, since it names the subset and not the
+/// face. A bare compact font's dictionaries state its Name INDEX entry, which Table 117 makes a Type
+/// 0 `CIDFont`'s `/BaseFont` ("the value of the `CIDFontName` entry in the `CIDFont` program"); an
+/// `sfnt`'s state the tag and its renamed PostScript name, §9.6.3's derivation that Table 117 gives
+/// a Type 2 `CIDFont`. Returns `None` where [`own_as`] would, or a renamed Name INDEX does not read.
+#[must_use]
+pub fn own_subset(program: &[u8], format: Format, name: &str) -> Option<(Vec<u8>, String)> {
+    let renamed = own_as(program, format)?;
+    let stated = match format {
+        Format::BareCff => {
+            let (names, _) = cff_index(&renamed, usize::from(*renamed.get(2)?))?;
+            let &(start, end) = names.first()?;
+            // not a repair: a name that is not text cannot be stated as a PDF name, so the
+            // caller is told none could be given rather than handed one this program made up.
+            String::from_utf8(renamed.get(start..end)?.to_vec()).ok()?
+        }
+        Format::Sfnt => match name.get(..7) {
+            Some(tag) if is_subset_tag(tag.as_bytes()) => format!("{tag}QuorraText"),
+            _ => "QuorraText".to_owned(),
+        },
+    };
+    Some((renamed, stated))
+}
+
+/// Whether seven bytes are §9.9.2's subset tag: "exactly six uppercase letters" and a plus sign.
+fn is_subset_tag(head: &[u8]) -> bool {
+    head.len() == 7
+        && head
+            .get(..6)
+            .is_some_and(|letters| letters.iter().all(u8::is_ascii_uppercase))
+        && head.get(6) == Some(&b'+')
+}
+
 /// A Compact Font Format table with its font's name and its Top DICT's `FullName` (operator 2)
-/// and `FamilyName` (operator 3) strings written over with `QuorraText`, repeated or cut to each
-/// string's own length; `None` where an INDEX does not read.
+/// and `FamilyName` (operator 3) strings, and a CID-keyed font's Font DICTs' `FontName` (12 38),
+/// written over with `QuorraText`, repeated or cut to each string's own length; `None` where an
+/// INDEX does not read.
 ///
 /// Adobe Technical Note #5176 lays the table out as a header, the Name INDEX, the Top DICT INDEX
 /// and the String INDEX in that order, and a string identifier of 391 or more names the String
-/// INDEX's entry that many less 391; lower ones are the standard strings, which name no face.
+/// INDEX's entry that many less 391; lower ones are the standard strings, which name no face. A
+/// CID-keyed font's Top DICT gives the offset of its Font DICT INDEX (`FDArray`, 12 36), and each
+/// Font DICT names its part of the face (`FontName`).
 fn cff_own(cff: &[u8]) -> Option<Vec<u8>> {
     let mut out = cff.to_vec();
     let (names, after_names) = cff_index(cff, usize::from(*cff.get(2)?))?;
@@ -100,13 +167,27 @@ fn cff_own(cff: &[u8]) -> Option<Vec<u8>> {
     let (strings, _) = cff_index(cff, after_tops)?;
     let mut written: Vec<(usize, usize)> = names;
     for &(start, end) in &tops {
-        for sid in identity_strings(cff.get(start..end)?) {
+        let top = cff.get(start..end)?;
+        let mut sids = identity_strings(top);
+        if let Some(&fd_array) = numbers_of(top, OP_FD_ARRAY).first() {
+            let (fonts, _) = cff_index(cff, fd_array)?;
+            for (font_start, font_end) in fonts {
+                sids.extend(numbers_of(cff.get(font_start..font_end)?, OP_FONT_NAME));
+            }
+        }
+        for sid in sids {
             if let Some(index) = sid.checked_sub(391) {
                 written.push(*strings.get(index)?);
             }
         }
     }
     for (start, end) in written {
+        // A §9.9.2 subset tag names the subset rather than the face, and stays in front.
+        let tagged = cff
+            .get(start..end)
+            .and_then(|name| name.get(..7))
+            .is_some_and(is_subset_tag);
+        let start = if tagged { start.checked_add(7)? } else { start };
         for (byte, ours) in out
             .get_mut(start..end)?
             .iter_mut()
@@ -152,23 +233,53 @@ fn cff_index(data: &[u8], at: usize) -> Option<(Vec<(usize, usize)>, usize)> {
     Some((items, offset(count)?))
 }
 
-/// The string identifiers a Top DICT gives `FullName` and `FamilyName`, read by Technical Note
-/// #5176's DICT encoding: operands before their operator, which is a byte of 0 to 21 or 12 and a
-/// second byte. A DICT that stops reading stops the list there.
+/// A Font DICT's `FontName` operator, 12 38 (Technical Note #5176, Table 10).
+const OP_FONT_NAME: u16 = 0x0c26;
+
+/// A CID-keyed Top DICT's `FDArray` operator, 12 36 (Technical Note #5176, Table 10).
+const OP_FD_ARRAY: u16 = 0x0c24;
+
+/// The string identifiers a Top DICT gives `FullName` and `FamilyName` (operators 2 and 3).
 fn identity_strings(dict: &[u8]) -> Vec<usize> {
+    let mut found = numbers_of(dict, 2);
+    found.extend(numbers_of(dict, 3));
+    found
+}
+
+/// The lone non-negative operand of each `operator` a DICT states: a string identifier or an
+/// offset, by which operator it is.
+fn numbers_of(dict: &[u8], operator: u16) -> Vec<usize> {
+    operators(dict)
+        .into_iter()
+        .filter(|(stated, _)| *stated == operator)
+        .filter_map(|(_, operands)| match operands.as_slice() {
+            // not a repair: a negative operand is no string identifier or offset, so the
+            // operator names nothing this rename could write over.
+            [number] => usize::try_from(*number).ok(),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Each operator of a DICT with its operands, read by Technical Note #5176's DICT encoding:
+/// operands before their operator, which is a byte of 0 to 21, or 12 and a second byte (stated
+/// here as `0x0c00` and that byte). A DICT that stops reading stops the list there.
+fn operators(dict: &[u8]) -> Vec<(u16, Vec<i64>)> {
     let mut found = Vec::new();
     let mut operands: Vec<i64> = Vec::new();
     let mut at = 0usize;
     while let Some(&first) = dict.get(at) {
         let (value, length) = match first {
             0..=21 => {
-                if matches!(first, 2 | 3)
-                    && let [sid] = operands.as_slice()
-                    && let Ok(sid) = usize::try_from(*sid)
-                {
-                    found.push(sid);
-                }
-                operands.clear();
+                let operator = if first == 12 {
+                    let Some(&second) = dict.get(at.saturating_add(1)) else {
+                        break;
+                    };
+                    0x0c00 | u16::from(second)
+                } else {
+                    u16::from(first)
+                };
+                found.push((operator, std::mem::take(&mut operands)));
                 at = at.saturating_add(if first == 12 { 2 } else { 1 });
                 continue;
             }
@@ -500,6 +611,51 @@ mod tests {
         assert_eq!(
             crate::cff::glyph_count(&cff).expect("the table reads"),
             crate::cff::glyph_count(&old).expect("the table read")
+        );
+    }
+
+    #[test]
+    fn a_bare_cid_keyed_subset_loses_its_name_in_its_font_dicts_too() {
+        // ADR 5517: the archive's CID-keyed subset of a machine's `CFF ` face states the face in
+        // its Name INDEX (§9.9.2's tag and the PostScript name) and in its Font DICT's FontName.
+        let face: &[u8] =
+            include_bytes!("../../pdf-model/tests/fixtures/opentype-selection/cff.otf");
+        let by_cid: std::collections::BTreeMap<u16, u16> = [(1, 3), (2, 4)].into_iter().collect();
+        let subset = crate::embed::renumbered(face, crate::substitute::Format::Sfnt, &by_cid)
+            .expect("a subset");
+        let stated = |program: &[u8]| program.windows(8).any(|part| part == b"AuditCFF");
+        assert!(stated(&subset.program), "the subset names its face");
+        let (after, name) = super::own_subset(
+            &subset.program,
+            crate::substitute::Format::BareCff,
+            &subset.name,
+        )
+        .expect("rename");
+        assert!(!stated(&after), "no string of the table names the face");
+        assert_eq!(name.len(), subset.name.len());
+        assert_eq!(
+            name.get(..7),
+            subset.name.get(..7),
+            "§9.9.2's tag names the subset and stays"
+        );
+        assert!(
+            name.get(7..)
+                .is_some_and(|rest| rest.starts_with("QuorraTe"))
+        );
+        let (names, _) = super::cff_index(&after, usize::from(after[2])).expect("names");
+        assert_eq!(
+            &after[names[0].0..names[0].1],
+            name.as_bytes(),
+            "Table 117: the dictionaries state the program's CIDFontName"
+        );
+        assert_eq!(after.len(), subset.program.len(), "no offset moves");
+        assert_eq!(
+            crate::cff::glyph_count(&after).expect("the table reads"),
+            crate::cff::glyph_count(&subset.program).expect("the table read")
+        );
+        assert_eq!(
+            super::own_as(&after, crate::substitute::Format::BareCff).expect("again"),
+            after
         );
     }
 

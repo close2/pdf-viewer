@@ -1725,7 +1725,7 @@ fn embed_pass(
         let program = match (route, &fitting_written) {
             (MetricRoute::FaceMetrics, None) => face.program().to_vec(),
             (MetricRoute::FaceMetrics, Some((scaled, _))) => {
-                renamed_modified(scaled, face.format())?
+                renamed_modified_face(scaled, face.format(), face.authority())?
             }
             (_, scaled) => {
                 let base = scaled
@@ -1738,11 +1738,11 @@ fn embed_pass(
                             FaceAuthority::Shipped | FaceAuthority::Operator => FACE_NOT_RESTATABLE,
                         })
                     })?;
-                renamed_modified(&modified, face.format())?
+                renamed_modified_face(&modified, face.format(), face.authority())?
             }
         };
-        // The face made symbolic where a shown code reached `.notdef`, and renamed as A550 asks of
-        // a modified Liberation face; each empty glyph's advance is held below as every other is.
+        // The face made symbolic where a shown code reached `.notdef`, and renamed as its licence
+        // asks of a modified copy; each empty glyph's advance is held below as every other is.
         let mut named_empty: BTreeMap<u8, String> = BTreeMap::new();
         let (program, made) = if empty.is_empty() {
             (program, None)
@@ -1762,7 +1762,7 @@ fn embed_pass(
             for (code, glyph) in &made.given {
                 widths.insert(*glyph, font.advance(Code::single_byte(*code)));
             }
-            made.program = renamed_modified(&made.program, face.format())?;
+            made.program = renamed_modified_face(&made.program, face.format(), face.authority())?;
             (made.program.clone(), Some(made))
         };
         // **The invariant the whole supply rests on, proved rather than trusted.** Section 4.9
@@ -2957,6 +2957,29 @@ pub(super) fn program_stream(
 fn renamed_modified(program: &[u8], format: Format) -> Result<Vec<u8>, Because> {
     pdf_font::fitted::renamed(program, format).map_err(|_| Because::NotBuiltYet(NOT_RENAMED))
 }
+
+/// A modified program renamed as its face's licence asks of a modified copy (ADR 5517).
+///
+/// A face of this machine's keeps none of its identity: its licence may reserve any of its names,
+/// and no record it carries says which, so every identity record is this program's
+/// ([`pdf_font::modified_name::own_as`], ADR 5493's construction), its style and legal records
+/// kept. A face this program ships, its pack's or an operator's is renamed as A550 asks of a
+/// modified Liberation face ([`renamed_modified`]).
+fn renamed_modified_face(
+    program: &[u8],
+    format: Format,
+    authority: FaceAuthority,
+) -> Result<Vec<u8>, Because> {
+    match authority {
+        FaceAuthority::Machine => pdf_font::modified_name::own_as(program, format)
+            .ok_or(Because::NotBuiltYet(MACHINE_FACE_NOT_RENAMED)),
+        FaceAuthority::Shipped | FaceAuthority::Operator => renamed_modified(program, format),
+    }
+}
+
+/// Why a modified copy of a machine's face is not written: its names could not be made this
+/// program's own.
+const MACHINE_FACE_NOT_RENAMED: &str = "the machine's face this viewer drew the font from would be written modified, and a modified copy keeps none of the names its licence may reserve, but its name table or its CFF table's names cannot be read or rewritten safely, so the program is not written";
 
 /// Why a modified program is not written: its face's reserved name could not be taken out.
 const NOT_RENAMED: &str = "a modified font's name table cannot be read or rewritten safely to remove Liberation's reserved font name, so the program is not written";

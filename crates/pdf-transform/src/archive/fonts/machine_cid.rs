@@ -36,6 +36,11 @@
 //! - **Advances restated to the dictionary's `/W` and `/DW`** (§9.7.4.3), and the vertical ones to
 //!   `/W2` and `/DW2` where the program states vertical metrics at all, which ISO 19005-2 section
 //!   6.2.11.5 and ISO 19005-4 section 6.2.10.5 require to agree with the program.
+//! - **A face whose advances were restated names no face** (ADR 5517): a modified copy keeps none
+//!   of the identity its licence may reserve, so every identity record, and a `CFF ` program's
+//!   own names, are this program's, §9.9.2's tag kept in front and the dictionaries stating the
+//!   renamed copy's name ([`pdf_font::modified_name::own_subset`]). A subset alone is the
+//!   embedding §9.9.2 describes and keeps the face's names.
 //! - **The `CMap`, `/CIDSystemInfo` and `/ToUnicode` are the producer's, untouched**: the CIDs did
 //!   not change, so ISO 19005-2 section 6.2.11.3.1's agreement between the `CMap` and the
 //!   collection holds as it held, and a predefined `CMap` stays one Table 116 names (section
@@ -679,10 +684,14 @@ fn written(program: &[u8], shown: &BTreeMap<u16, Shown>) -> Result<Written, Beca
             .map_err(|_| Because::NotBuiltYet(super::FACE_NOT_RESTATABLE))?;
         route = MetricRoute::RestatedProgram;
     }
+    let mut name = subset.name;
+    if route == MetricRoute::RestatedProgram {
+        (bytes, name) = renamed(&bytes, Format::Sfnt, &name)?;
+    }
     super::proves(&bytes, Format::Sfnt, &widths, &heights)?;
     Ok(Written {
         program: bytes,
-        name: subset.name,
+        name,
         table: TRUE_TYPE,
         cid_to_glyph: Some(cid_to_glyph),
         route,
@@ -724,15 +733,28 @@ fn compact(program: &[u8], shown: &BTreeMap<u16, Shown>) -> Result<Written, Beca
             .map_err(|_| Because::NotBuiltYet(super::FACE_NOT_RESTATABLE))?;
         route = MetricRoute::RestatedProgram;
     }
+    let mut name = subset.name;
+    if route == MetricRoute::RestatedProgram {
+        (bytes, name) = renamed(&bytes, Format::BareCff, &name)?;
+    }
     super::proves(&bytes, Format::BareCff, &widths, &BTreeMap::new())?;
     Ok(Written {
         program: bytes,
-        name: subset.name,
+        name,
         table: COMPACT,
         cid_to_glyph: None,
         route,
         empty_cids: Vec::new(),
     })
+}
+
+/// A subset of a machine's face whose advances were restated, renamed as this program's own, and
+/// the name the dictionaries state of it (ADR 5517): a modified copy keeps none of the identity
+/// its licence may reserve, §9.9.2's tag stays, and Table 117 has a Type 0 `CIDFont`'s
+/// `/BaseFont` be the program's `CIDFontName` ([`pdf_font::modified_name::own_subset`]).
+fn renamed(program: &[u8], format: Format, name: &str) -> Result<(Vec<u8>, String), Because> {
+    pdf_font::modified_name::own_subset(program, format, name)
+        .ok_or(Because::NotBuiltYet(super::MACHINE_FACE_NOT_RENAMED))
 }
 
 /// The metrics an empty glyph is written at: the advance and the vertical displacement, as bits.
