@@ -36,10 +36,13 @@ case "$target" in
     # `windows-sandbox` is the layers both of Windows' confined workers are started under (ADR 5285).
     x86_64-pc-windows-msvc | x86_64-pc-windows-gnu)
         packages+=(print-windows windows-sandbox)
-        # On Linux these two are empty crates, so the rounds' rustdoc reads none of their source;
-        # `--lint` documents them here, public and private, where they compile (ADR 5438), as
-        # it does `darwin-sandbox` for macOS.
-        documented=(print-windows windows-sandbox)
+        # RFC 0003's Windows face and the core it stands on, which names platform `cfg`s of its
+        # own (ADR 5477).
+        packages+=(pdf-vfs pdf-vfs-ffi pdf-projfs windows-projection)
+        # On Linux these are empty crates, or their types alone, so the rounds' rustdoc reads none
+        # of their Windows source; `--lint` documents them here, public and private, where they
+        # compile (ADR 5438), as it does `darwin-sandbox` for macOS.
+        documented=(print-windows windows-sandbox windows-projection)
         ;;
     aarch64-apple-darwin)
         packages+=(pdf-vfs pdf-vfs-ffi darwin-sandbox)

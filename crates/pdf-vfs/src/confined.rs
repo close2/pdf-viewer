@@ -111,8 +111,12 @@ impl ConfinedWorkers {
 
         // The document, once, at spawn. `descriptor()` answers `Some` only for a file this
         // process opened on disk, which is what makes the two arms below exhaustive rather than a
-        // preference: there is nothing else a `FileBytes` can be.
+        // preference: there is nothing else a `FileBytes` can be. Off Unix no descriptor crosses
+        // the pipe, so the document crosses as bytes, as the transform worker's does (ADR 5389).
+        #[cfg(unix)]
         let descriptor = bytes.descriptor();
+        #[cfg(not(unix))]
+        let descriptor: Option<confined_transport::SentDescriptor<'_>> = None;
         // In memory this borrows; on disk it would read the whole file, which is exactly why the
         // descriptor arm exists and is taken first. `Cow::Borrowed` either way for the memory
         // case, so nothing is copied on the way into the frame.

@@ -450,6 +450,10 @@ fn still_named(held: &std::fs::File, path: &Path) -> io::Result<bool> {
 /// Whether `path` still names the file `held` has open — which a system without inode numbers
 /// cannot say, so the generation key, read next, is the whole of the answer there.
 #[cfg(not(unix))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the signature is Unix's, whose answer reads the file system"
+)]
 fn still_named(_held: &std::fs::File, _path: &Path) -> io::Result<bool> {
     Ok(true)
 }

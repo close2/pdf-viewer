@@ -1,0 +1,29 @@
+[package]
+name = "pdf-projfs"
+description = "RFC 0003's Windows face: the `quorrafs-projected` program, which answers Windows' Projected File System from pdf-vfs and holds no layout knowledge of its own."
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "quorrafs-projected"
+path = "src/main.rs"
+
+# The face is the provider; the projection is `windows-projection`'s, which holds the `unsafe`
+# calls so that this crate keeps `#![forbid(unsafe_code)]` (ADR 5477). Off Windows that crate is
+# its types alone, so the provider is built and tested on every platform.
+[dependencies]
+pdf-vfs.workspace = true
+windows-projection.workspace = true
+
+# The confined test reads the worker's layers back, which are `pdf-sandbox`'s types, and starts
+# one directly, which takes `pdf-transform`'s policy and budget.
+[dev-dependencies]
+pdf-sandbox.workspace = true
+pdf-syntax.workspace = true
+pdf-transform.workspace = true
+
+[lints]
+workspace = true
