@@ -913,6 +913,41 @@ pub(crate) fn web_capture() -> Vec<u8> {
     out.into_bytes()
 }
 
+/// A one-page document whose `/Names /Dests` tree passes the name-tree walk's bound in key
+/// bytes: 1 025 keys each naming one 64 KiB string, a key past
+/// `pdf_syntax::tree::MAX_TREE_KEY_BYTES` from a file of 70 KiB. Every key names page one with
+/// `/Fit`, so a verb that carries the tree keeps what it reads.
+pub(crate) fn cut_name_tree() -> Vec<u8> {
+    let names: String = (0..=1024).map(|_| "5 0 R [3 0 R /Fit] ").collect();
+    let key = "k".repeat(1 << 16);
+    let body = format!(
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Names << /Dests << /Names [{names}] >> >> >>\n\
+         endobj\n\
+         2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+         3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << >> \
+         /Contents 4 0 R >>\nendobj\n\
+         4 0 obj\n<< /Length 0 >>\nstream\n\nendstream\nendobj\n\
+         5 0 obj\n({key})\nendobj\n"
+    );
+    let mut out = String::from("%PDF-1.7\n");
+    let mut offsets = Vec::new();
+    for object in body.split_inclusive("endobj\n") {
+        offsets.push(out.len());
+        out.push_str(object);
+    }
+    let xref_at = out.len();
+    let size = offsets.len().saturating_add(1);
+    let _ = write!(out, "xref\n0 {size}\n0000000000 65535 f \n");
+    for offset in &offsets {
+        let _ = writeln!(out, "{offset:010} 00000 n ");
+    }
+    let _ = write!(
+        out,
+        "trailer\n<< /Size {size} /Root 1 0 R /ID [<0102> <0304>] >>\nstartxref\n{xref_at}\n%%EOF\n"
+    );
+    out.into_bytes()
+}
+
 /// Which of §14.10.3.1's two name trees `document`'s `/Names` dictionary states.
 pub(crate) fn web_capture_trees(document: &Document) -> Vec<&'static str> {
     let Ok(catalog) = document.catalog() else {

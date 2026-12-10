@@ -95,6 +95,9 @@ struct Incoming {
     next_key: i64,
     /// Its `/IDTree`'s entries.
     ids: Vec<(Vec<u8>, Object)>,
+    /// The holder's `/IDTree` entries, read whole when the incoming tree was, so the tree the
+    /// update writes is never one cut short.
+    holder_ids: Vec<(Vec<u8>, Object)>,
     /// `/RoleMap` and `/ClassMap` entries the holder does not state.
     maps: [(&'static str, Vec<(Name, Object)>); 2],
     /// Its namespaces the holder states by the same name, and those it does not.
@@ -219,7 +222,7 @@ impl Graft {
             }
             next_key = self.shift.saturating_add(incoming.next_key);
             if !incoming.ids.is_empty() {
-                let mut ids = id_tree(document, &root);
+                let mut ids = incoming.holder_ids.clone();
                 for (key, value) in &incoming.ids {
                     ids.push((key.clone(), carry.value(value, 0)?));
                 }
@@ -422,13 +425,14 @@ fn parent_tree(
         return Ok((Vec::new(), next_key_of(document, root, &[])));
     };
     let resolve = |value: &Object| document.resolve(value);
-    let keys: Vec<i64> = tree::number_pairs(&tree, &resolve)
-        .into_iter()
-        .map(|(key, _)| key)
-        .collect();
-    if keys.len() > MAX_ELEMENTS {
+    // One past this update's own bound, so a tree that holds more is a cut rather than a tree
+    // read as holding only what the walk reached (ADR 5689, review 2497's D05).
+    let collected = tree::number_pairs_within(&tree, &resolve, MAX_ELEMENTS.saturating_add(1));
+    if let Some(cut) = collected.cut {
+        document.record_cut(cut);
         return Err("the parent tree holds more entries than this update reads".to_owned());
     }
+    let keys: Vec<i64> = collected.pairs.into_iter().map(|(key, _)| key).collect();
     let entries: Vec<(i64, Object)> = keys
         .into_iter()
         .filter_map(|key| {
@@ -453,14 +457,22 @@ fn next_key_of(document: &Document, root: &Dictionary, entries: &[(i64, Object)]
         .fold(stated.max(0), i64::max)
 }
 
-/// The holder's `/IDTree` entries, as the leaves state them.
-fn id_tree(document: &Document, root: &Dictionary) -> Vec<(Vec<u8>, Object)> {
-    document
-        .get_key(root, "IDTree")
-        .as_dict()
-        .map_or_else(Vec::new, |ids| {
-            tree::name_entries(ids, &|value| document.resolve(value))
-        })
+/// The holder's `/IDTree` entries, as the leaves state them, or a refusal naming a tree past the
+/// walk's bound: a rewritten `/IDTree` holding only the entries before the cut would drop the
+/// rest's identifiers from the output (ADR 5689, review 2497's D05).
+fn id_tree(document: &Document, root: &Dictionary) -> Result<Vec<(Vec<u8>, Object)>, String> {
+    let Some(ids) = document.get_key(root, "IDTree").as_dict().cloned() else {
+        return Ok(Vec::new());
+    };
+    let collected =
+        tree::name_entries_within(&ids, &|value| document.resolve(value), tree::MAX_TREE_PAIRS);
+    if let Some(cut) = collected.cut {
+        document.record_cut(cut);
+        return Err(
+            "the element identifier tree holds more entries than this update reads".to_owned(),
+        );
+    }
+    Ok(collected.pairs)
 }
 
 /// A parent-tree entry with every element the pruning took out written as §7.3.10's null; an
@@ -504,12 +516,13 @@ fn read_incoming(
     })?;
     let (entries, next_key) = parent_tree(incoming, &root)?;
 
-    let holder_ids: BTreeSet<Vec<u8>> = id_tree(document, holder_root)
-        .into_iter()
-        .map(|(key, _)| key)
-        .collect();
-    let ids = id_tree(incoming, &root);
-    if let Some((key, _)) = ids.iter().find(|(key, _)| holder_ids.contains(key)) {
+    let holder_ids = id_tree(document, holder_root)?;
+    let holder_keys: BTreeSet<&[u8]> = holder_ids.iter().map(|(key, _)| key.as_slice()).collect();
+    let ids = id_tree(incoming, &root)?;
+    if let Some((key, _)) = ids
+        .iter()
+        .find(|(key, _)| holder_keys.contains(key.as_slice()))
+    {
         return Err(format!(
             "both documents' /IDTree name the element identifier {}, which Table 355 makes \
              unique in one hierarchy",
@@ -586,6 +599,7 @@ fn read_incoming(
         entries,
         next_key,
         ids,
+        holder_ids,
         maps,
         namespaces: (aliases, fresh),
         lists,
@@ -738,4 +752,62 @@ fn is_content_item(dict: &Dictionary) -> bool {
             .map(Name::as_bytes),
         Some(b"MCR" | b"OBJR")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use pdf_syntax::{Document, Limits};
+
+    /// A file of `objects`, numbered from 1, the first its catalog.
+    fn opened(objects: &[String]) -> Document {
+        let mut bytes = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(bytes.len());
+            bytes.extend_from_slice(
+                format!("{} 0 obj\n{object}\nendobj\n", index.saturating_add(1)).as_bytes(),
+            );
+        }
+        let xref = bytes.len();
+        let size = objects.len().saturating_add(1);
+        bytes.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
+        for offset in offsets {
+            bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        bytes.extend_from_slice(
+            format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
+                .as_bytes(),
+        );
+        Document::open_with_limits(bytes, Limits::DEFAULT).expect("the fixture opens")
+    }
+
+    /// A one-page tagged document whose structure tree root states `ids` as its `/IDTree`.
+    fn tagged(ids: &str) -> Document {
+        opened(&[
+            "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 4 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>".to_owned(),
+            format!("<< /Type /StructTreeRoot /K [5 0 R] {ids} >>"),
+            "<< /Type /StructElem /S /P /P 4 0 R >>".to_owned(),
+            format!("({})", "k".repeat(1 << 16)),
+        ])
+    }
+
+    /// An incoming `/IDTree` whose keys pass the name-tree walk's bound — 1 025 keys naming one
+    /// 64 KiB string — is refused by name rather than written back holding only the identifiers
+    /// before the cut, and the cut is on the incoming document's channel (ADR 5689, review
+    /// 2497's D05).
+    #[test]
+    fn an_identifier_tree_past_the_walks_bound_is_not_carried_cut_short() {
+        let names: String = (0..=1024).map(|_| "6 0 R 5 0 R ").collect();
+        let incoming = tagged(&format!("/IDTree << /Names [{names}] >>"));
+        let holder = tagged("");
+        let refused = super::plan(&holder, Some(&incoming), None).err();
+        assert_eq!(
+            refused.as_deref(),
+            Some("the element identifier tree holds more entries than this update reads")
+        );
+        let cuts: Vec<&str> = incoming.cuts().iter().map(|cut| cut.bound.name).collect();
+        assert_eq!(cuts, ["syntax/tree-key-bytes"]);
+    }
 }

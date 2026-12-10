@@ -27,6 +27,20 @@ pub enum Unsupported {
         /// The resource name.
         name: String,
     },
+    /// A colour space named by a `CS` or `cs` operator was not read as the file stated it.
+    ///
+    /// `refusal` is the colour layer's reason where it gave one: what it refused — an `ICCBased`
+    /// profile or a tint transform — the bound of this reader's that refused it, whose cut is on
+    /// the document's channel, or none where the file states what this reader does not read, and
+    /// what stood in, §8.6.5.5's Table 65 `/Alternate` or `/N`'s device space. A space refused
+    /// whole is drawn as `DeviceGray`. One entry per resource and reason (review 2495's L08, ADR
+    /// 5958).
+    ColourSpace {
+        /// The resource name.
+        name: String,
+        /// The colour layer's reason, where it gave one.
+        refusal: Option<crate::refusal::Refusal>,
+    },
     /// A shading pattern stated §8.7.4.3 Table 77's `/Background` and it was not painted.
     ///
     /// The shading itself is drawn; what is missing is the fill *around* it. Table 77 makes

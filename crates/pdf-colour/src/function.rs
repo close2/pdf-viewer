@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use pdf_render::{ProgramOperator, ProgramStep};
-use pdf_syntax::{Allowance, Dictionary, Document, Object, ObjectId, Site};
+use pdf_syntax::{Allowance, Cut, Dictionary, Document, Object, ObjectId, Site};
 
 mod cubic_spline;
 mod watch;
@@ -155,9 +155,7 @@ impl Budget {
             .charge(u64::try_from(count).unwrap_or(u64::MAX), Site::WholeFile)
             .map_err(|cut| {
                 document.record_cut(cut);
-                FunctionError::Malformed {
-                    detail: format!("more than {MAX_HELD_VALUES} values held in one chain"),
-                }
+                FunctionError::from(cut)
             })
     }
 
@@ -171,9 +169,7 @@ impl Budget {
     fn spend(&mut self, document: &Document, at: Site) -> Result<(), FunctionError> {
         self.functions.charge(1, at).map_err(|cut| {
             document.record_cut(cut);
-            FunctionError::Malformed {
-                detail: format!("more than {MAX_FUNCTIONS} functions in one chain"),
-            }
+            FunctionError::from(cut)
         })
     }
 }
@@ -194,6 +190,38 @@ pub enum FunctionError {
         /// What was wrong.
         detail: String,
     },
+    /// The tree passed one of this reader's bounds, whose cut is recorded on the document's
+    /// channel (review 2495's L08, ADR 5958).
+    #[error("the function tree asked for {spent} against this reader's bound {bound} of {limit}")]
+    Cut {
+        /// The bound's stable name ([`pdf_syntax::BoundClass::name`]).
+        bound: &'static str,
+        /// How much the tree had asked for when it was refused, the refused charge included.
+        spent: u64,
+        /// The bound's figure.
+        limit: u64,
+    },
+}
+
+impl From<Cut> for FunctionError {
+    fn from(cut: Cut) -> Self {
+        Self::Cut {
+            bound: cut.bound.name,
+            spent: cut.spent,
+            limit: cut.limit,
+        }
+    }
+}
+
+impl FunctionError {
+    /// The bound of this reader's that refused the function, where one did.
+    #[must_use]
+    pub fn bound(&self) -> Option<&'static str> {
+        match self {
+            Self::Cut { bound, .. } => Some(bound),
+            Self::UnsupportedType { .. } | Self::Malformed { .. } => None,
+        }
+    }
 }
 
 /// What a §7.10.5.3 program did at run time that the clause makes an error.
@@ -951,10 +979,19 @@ impl Function {
         let items = array.as_array().ok_or_else(|| FunctionError::Malformed {
             detail: "no /Functions".to_owned(),
         })?;
+        // Refused before any member is built, and a cut all the same: the bound is the tree's,
+        // and the members it names are what the tree asks of it (review 2495's L08, ADR 5958).
         if items.len() > budget.remaining() {
-            return Err(FunctionError::Malformed {
-                detail: format!("{} stitched functions", items.len()),
-            });
+            let used = MAX_FUNCTIONS.saturating_sub(budget.remaining());
+            // not a repair: counts of this reader's own bound, which saturate rather than wrap.
+            let cut = Cut {
+                bound: &FUNCTION_TREE_FUNCTIONS,
+                at: Site::WholeFile,
+                spent: u64::try_from(used.saturating_add(items.len())).unwrap_or(u64::MAX),
+                limit: u64::try_from(MAX_FUNCTIONS).unwrap_or(u64::MAX),
+            };
+            document.record_cut(cut);
+            return Err(FunctionError::from(cut));
         }
         budget.depth = budget.depth.saturating_add(1);
         let functions = items

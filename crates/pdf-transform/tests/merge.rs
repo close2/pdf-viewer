@@ -1345,6 +1345,24 @@ fn a_merge_carries_no_web_capture_database() {
     );
 }
 
+/// A source's name tree past the walk's bound is carried as far as the walk read it, and the
+/// report says the rest is not: a shorter tree written as though it were the whole is the silent
+/// stop review 2497's D05 names (ADR 5689).
+#[test]
+fn a_merge_names_a_name_tree_cut_at_the_walks_bound() {
+    let cut = support::cut_name_tree();
+    let first = std::fs::read(committed(FIRST)).expect("a committed document");
+    let (report, _) = merge(&[(&cut, "1"), (&first, "1")], false).expect("it merges");
+    let named: Vec<&str> = report
+        .warnings
+        .iter()
+        .map(|warning| warning.detail.as_str())
+        .filter(|detail| detail.contains("/Names /Dests was read only as far as"))
+        .collect();
+    assert_eq!(named.len(), 1, "{:?}", report.warnings);
+    assert!(named[0].contains("syntax/tree-key-bytes"), "{named:?}");
+}
+
 /// Entries every metadata test below states: one of each of Table 349's shapes.
 fn stated_entries() -> Vec<InfoEntry> {
     [

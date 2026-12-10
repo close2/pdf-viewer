@@ -13,6 +13,30 @@
 
 use pdf_model::Unsupported;
 
+/// The sentence for a colour space not read as stated: what the colour layer refused, the bound
+/// that refused it or that this reader does not read it, and what stood in (review 2495's L08,
+/// ADR 5958).
+fn colour_space(name: &str, refusal: Option<&pdf_model::refusal::Refusal>) -> String {
+    use pdf_model::refusal::{Fallback, Refused};
+    let Some(refusal) = refusal else {
+        return format!("the colour space {name} could not be read, and DeviceGray was drawn");
+    };
+    let what = match refusal.refused {
+        Refused::Profile => "its ICC profile",
+        Refused::TintTransform => "its tint transform",
+    };
+    let why = refusal.bound.map_or_else(
+        || "is not one this reader reads".to_owned(),
+        |bound| format!("passed this reader's bound {bound}"),
+    );
+    let instead = match refusal.fallback {
+        Fallback::Alternate => "its /Alternate was drawn (§8.6.5.5)",
+        Fallback::DeviceOfComponents => "the device space of its /N was drawn (§8.6.5.5)",
+        Fallback::Refused => "DeviceGray was drawn",
+    };
+    format!("the colour space {name}: {what} {why}, and {instead}")
+}
+
 /// The sentence for a content stream drawn as far as it decoded: the bytes on the page are the
 /// producer's own and what is missing is everything past the damage (§7.8.2, ADR 0359) — or, where
 /// the filter reached its end-of-data, nothing is missing and the error is over what was drawn
@@ -53,6 +77,7 @@ pub(crate) fn describe(item: &Unsupported) -> String {
         }
         Unsupported::Image { name } => format!("an image ({name}) was not drawn"),
         Unsupported::Shading { name } => format!("a shading or pattern ({name}) was not drawn"),
+        Unsupported::ColourSpace { name, refusal } => colour_space(name, refusal.as_ref()),
         // Drawn, and worded so: the gradient is on the page and the wash the file asked for
         // around it is not (§8.7.4.3).
         Unsupported::ShadingBackground { detail } => format!(

@@ -678,6 +678,24 @@ fn a_pieces_pages_state_no_document_part_the_piece_does_not_carry() {
 /// for a derived piece (ADR 1461). Section 3.15 additionally recommends not writing these
 /// deprecated structures into PDF 2.0 output; that version-specific recommendation is not
 /// itself the reason an older-version output must omit them.
+/// A name tree past the walk's bound is carried into a piece as far as the walk read it, and the
+/// report says the rest is not (ADR 5689, review 2497's D05).
+#[test]
+fn a_piece_names_a_name_tree_cut_at_the_walks_bound() {
+    let (report, _) = split(&support::cut_name_tree(), "1", Pieces::EachPage);
+    let named = report
+        .warnings
+        .iter()
+        .filter(|warning| {
+            warning
+                .detail
+                .contains("/Names /Dests was read only as far as")
+                && warning.detail.contains("syntax/tree-key-bytes")
+        })
+        .count();
+    assert_eq!(named, 1, "{:?}", report.warnings);
+}
+
 #[test]
 fn a_piece_carries_no_web_capture_database() {
     let source = support::web_capture();

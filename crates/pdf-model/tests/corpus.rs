@@ -714,6 +714,17 @@ fn whose_defect(report: &Unsupported) -> Option<(Whose, &'static str)> {
 
         // Each of these is one condition and one clause, stated by the variant's own doc comment.
         Unsupported::Shading { .. } => (Whose::ThisReader, "a shading or pattern used as paint"),
+        Unsupported::ColourSpace {
+            refusal: Some(pdf_model::refusal::Refusal { bound: Some(_), .. }),
+            ..
+        } => (
+            Whose::NeitherOne,
+            "a colour space refused at one of this reader's bounds (§8.6)",
+        ),
+        Unsupported::ColourSpace { .. } => (
+            Whose::ThisReader,
+            "a colour space this reader does not read as stated (§8.6)",
+        ),
         // The file's: a usable `/Background` is painted by a fill and a stroke alike (ADR 3094),
         // so the one condition left is an array whose length is not the colour space's count —
         // Table 77 asks for "[a]n array of colour components appropriate to the colour space",

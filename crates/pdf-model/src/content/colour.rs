@@ -12,6 +12,7 @@ use crate::colour::{
     ColourSpace, Compositing, Conversion, ConversionContext, GreyReading, Reading, Separations,
 };
 use crate::icc::{A2b, Rendering};
+use crate::refusal::Refusals;
 
 use super::document_memo::ProfileKey;
 use super::overprint::ProcessTints;
@@ -452,12 +453,23 @@ impl Interpreter<'_> {
             return;
         }
 
+        // What the colour layer refused on the way is left in `refusals` and noted below, once
+        // per resource and reason by the report's own set (review 2495's L08, ADR 5958).
+        let refusals = Refusals::new();
         let space = ColourSpace::parse_under(
             self.document,
             &Object::Name(name.clone()),
             resources,
-            self.reading(),
+            self.reading().reporting_to(&refusals),
         );
+        let refusals = refusals.take();
+        let named = || format!("/{}", String::from_utf8_lossy(name.as_bytes()));
+        for refusal in &refusals {
+            self.note(Unsupported::ColourSpace {
+                name: named(),
+                refusal: Some(*refusal),
+            });
+        }
         if let (Some(stated), Some(parsed)) = (stated, space.as_ref())
             && stated.is_icc_based(self.document)
         {
@@ -470,9 +482,12 @@ impl Interpreter<'_> {
                 space.initial_colour_of(self.document, &Object::Name(name.clone()), resources);
             (space, initial)
         } else {
-            self.note(Unsupported::Shading {
-                name: format!("colour space /{}", String::from_utf8_lossy(name.as_bytes())),
-            });
+            if refusals.is_empty() {
+                self.note(Unsupported::ColourSpace {
+                    name: named(),
+                    refusal: None,
+                });
+            }
             (ColourSpace::Gray, ColourSpace::Gray.initial_colour())
         };
 

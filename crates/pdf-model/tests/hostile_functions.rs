@@ -45,6 +45,8 @@ use std::time::Duration;
 
 use pdf_model::colour::ColourSpace;
 use pdf_model::function::Function;
+use pdf_model::refusal::{Fallback, Refusal, Refused};
+use pdf_model::{Interpretation, Pages, Unsupported};
 use pdf_render::{Grid, Patch, ShadingKind, Transform};
 use pdf_syntax::{Dictionary, Document, Object, ObjectId};
 
@@ -205,7 +207,8 @@ fn a_stitching_function_of_255_subfunctions_is_built_and_its_encode_is_read() {
     );
 }
 
-/// Above the budget the refusal names the count, so a person can see what the file asked for.
+/// Above the budget the refusal names the bound and the count, so a person can see what the file
+/// asked for: the root and its 5000 members.
 #[test]
 fn more_subfunctions_than_the_budget_is_refused_by_count() {
     let mut names = String::new();
@@ -217,8 +220,13 @@ fn more_subfunctions_than_the_budget_is_refused_by_count() {
         "<< /FunctionType 3 /Domain [0 1] /Functions [{names}] /Bounds [] /Encode [0 1] >>"
     )]);
     let error = Function::parse(&document, &root()).expect_err("5000 is above the budget");
+    assert_eq!(
+        error.bound(),
+        Some("colour/function-tree-functions"),
+        "{error}"
+    );
     assert!(
-        format!("{error}").contains("5000 stitched functions"),
+        format!("{error}").contains("asked for 5001"),
         "the refusal should name the count, and said {error}"
     );
 }
@@ -373,8 +381,9 @@ fn a_tree_holding_more_than_the_bound_is_refused_by_name() {
             .to_vec();
         let document = file_of(vec![root, member.clone(), member.clone(), member]);
         let error = Function::parse(&document, &object_3()).expect_err("three tables are past it");
-        assert!(
-            format!("{error}").contains("values held"),
+        assert_eq!(
+            error.bound(),
+            Some("colour/function-tree-values"),
             "the refusal should name the bound, and said {error}"
         );
     })
@@ -482,4 +491,130 @@ fn a_costly_function_based_shading_is_answered_on_a_coarser_lattice() {
         );
     })
     .assert_within_bounds();
+}
+
+/// A one-page file whose page names `space` as `/Cs1` and paints with it under `paint`, with
+/// `rest` as objects 6 onwards; what the interpreter reports of it, and the document.
+fn painted_with(space: &str, paint: &str, rest: Vec<Vec<u8>>) -> (Document, Interpretation) {
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] \
+          /Resources << /ColorSpace << /Cs1 5 0 R >> >> /Contents 4 0 R >>"
+            .to_vec(),
+        hostile_shapes::stream("", format!("/Cs1 cs {paint} sc 0 0 10 10 re f").as_bytes()),
+        space.as_bytes().to_vec(),
+    ];
+    objects.extend(rest);
+    let document =
+        Document::open(hostile_shapes::file(&objects, 1, "")).expect("the table is exact");
+    let page = Pages::new(&document).get(0).expect("page one");
+    let interpretation = pdf_model::interpret(&document, &page);
+    (document, interpretation)
+}
+
+/// What the report says of `/Cs1`.
+fn colour_space_notes(interpretation: &Interpretation) -> Vec<Option<Refusal>> {
+    assert!(
+        !interpretation
+            .unsupported
+            .iter()
+            .any(|note| matches!(note, Unsupported::Shading { .. })),
+        "a colour space reported as a shading: {:?}",
+        interpretation.unsupported
+    );
+    interpretation
+        .unsupported
+        .iter()
+        .filter_map(|note| match note {
+            Unsupported::ColourSpace { name, refusal } if name == "/Cs1" => Some(*refusal),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An `RGB ` display profile whose `A2B0` is an `mft2` of three inputs at 255 grid points: 255^3
+/// x 3 entries, past `MAX_CLUT`'s 2^22.
+fn profile_past_the_clut_bound() -> Vec<u8> {
+    let mut tag = b"mft2\0\0\0\0".to_vec();
+    tag.extend([3, 3, 255, 0]);
+    for index in 0..9 {
+        let entry: i32 = if index % 4 == 0 { 0x0001_0000 } else { 0 };
+        tag.extend(entry.to_be_bytes());
+    }
+    tag.extend(2u16.to_be_bytes());
+    tag.extend(2u16.to_be_bytes());
+    for _ in 0..3 {
+        tag.extend(0u16.to_be_bytes());
+        tag.extend(u16::MAX.to_be_bytes());
+    }
+    let tag_at: u32 = 128 + 4 + 12;
+    let length = u32::try_from(tag.len()).expect("a short tag");
+    let mut data = tag_at.saturating_add(length).to_be_bytes().to_vec();
+    data.extend([0, 0, 0, 0, 2, 0, 0, 0]);
+    data.extend(b"mntrRGB XYZ ");
+    data.extend([0u8; 12]);
+    data.extend(b"acsp");
+    data.resize(128, 0);
+    data.extend(1u32.to_be_bytes());
+    data.extend(b"A2B0");
+    data.extend(tag_at.to_be_bytes());
+    data.extend(length.to_be_bytes());
+    data.extend(tag);
+    data
+}
+
+/// **L08, the profile.** A profile refused at `MAX_CLUT` falls to Table 65's `/Alternate`
+/// (§8.6.5.5), and the page's report names the bound and the fallback, once, where it was
+/// silent; the cut is on the document's channel at the profile's stream (ADR 5958).
+#[test]
+fn a_profile_refused_at_its_table_bound_is_reported_with_its_alternate() {
+    let profile =
+        hostile_shapes::stream("/N 3 /Alternate /DeviceRGB", &profile_past_the_clut_bound());
+    let (document, interpretation) =
+        painted_with("[/ICCBased 6 0 R]", "0.5 0.5 0.5", vec![profile]);
+    assert_eq!(
+        colour_space_notes(&interpretation),
+        [Some(Refusal {
+            refused: Refused::Profile,
+            bound: Some("colour/icc-clut-entries"),
+            fallback: Fallback::Alternate,
+        })]
+    );
+    let cuts: Vec<&str> = document.cuts().iter().map(|cut| cut.bound.name).collect();
+    assert_eq!(cuts, ["colour/icc-clut-entries"]);
+}
+
+/// **L08, the tint transform.** A `Separation` whose tint transform is a type 3 function of 4 097
+/// members passes `MAX_FUNCTIONS`, and the report names the function budget and the space
+/// refused whole — not `Unsupported::Shading`, which named neither (§8.6.6.4, ADR 5958).
+#[test]
+fn a_tint_transform_refused_at_the_function_budget_is_reported_by_its_bound() {
+    let members = 4097;
+    let stitching = format!(
+        "<< /FunctionType 3 /Domain [0 1] /Functions [{}] /Bounds [{}] /Encode [{}] >>",
+        hostile_shapes::references(7, members),
+        (1..members)
+            .map(|at| format!(
+                "{:.6}",
+                f64::from(u32::try_from(at).expect("small")) / 4097.0
+            ))
+            .collect::<Vec<_>>()
+            .join(" "),
+        "0 1 ".repeat(members)
+    );
+    let member = b"<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 1 1] /N 1 >>".to_vec();
+    let (_, interpretation) = painted_with(
+        "[/Separation /Spot /DeviceRGB 6 0 R]",
+        "1",
+        vec![stitching.into_bytes(), member],
+    );
+    assert_eq!(
+        colour_space_notes(&interpretation),
+        [Some(Refusal {
+            refused: Refused::TintTransform,
+            bound: Some("colour/function-tree-functions"),
+            fallback: Fallback::Refused,
+        })]
+    );
 }

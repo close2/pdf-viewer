@@ -386,7 +386,7 @@ pub(super) fn prepare(
 struct Reach {
     /// The holders and the action objects reached.
     objects: BTreeSet<ObjectId>,
-    /// Whether a chain was cut at [`MAX_DEPTH`].
+    /// Whether a chain was cut at [`MAX_DEPTH`], or the `/JavaScript` tree at the walk's bound.
     overlong: bool,
 }
 
@@ -408,11 +408,19 @@ impl Reach {
                 .and_then(|names| document.get_key(names, "JavaScript").as_dict().cloned())
             {
                 let resolve = |object: &Object| document.resolve(object);
-                roots.extend(
-                    pdf_syntax::tree::name_entries(&scripts, &resolve)
-                        .into_iter()
-                        .map(|(_, entry)| entry),
+                let collected = pdf_syntax::tree::name_entries_within(
+                    &scripts,
+                    &resolve,
+                    pdf_syntax::tree::MAX_TREE_PAIRS,
                 );
+                // A tree past the walk's bound is recorded and read as a chain cut, so the
+                // scripts past the cut are never taken for objects nothing performs (ADR 5689,
+                // review 2497's D05).
+                if let Some(cut) = collected.cut {
+                    document.record_cut(cut);
+                    self.overlong = true;
+                }
+                roots.extend(collected.pairs.into_iter().map(|(_, entry)| entry));
             }
         }
         let mut stack: Vec<(Object, usize)> = roots.into_iter().map(|root| (root, 0)).collect();
@@ -1015,10 +1023,10 @@ fn describe(kind: Option<&str>, named: Option<&str>) -> String {
 mod tests {
     use std::collections::BTreeSet;
 
-    use pdf_archive::{Level, Target, action_sites};
+    use pdf_archive::{ActionHolder, Level, Target, action_sites};
     use pdf_syntax::{Document, Limits};
 
-    use super::{InForce, REBUILD_ALLOWANCE, REBUILD_PAST_ALLOWANCE, Walk};
+    use super::{InForce, REBUILD_ALLOWANCE, REBUILD_PAST_ALLOWANCE, Reach, Walk};
     use crate::decision::Because;
 
     /// How many levels of `/Next [k 0 R k 0 R]` the fixtures stack: thirty paths' worth of
@@ -1040,6 +1048,11 @@ mod tests {
             objects.push(format!("<< {level} /Next [{next} 0 R {next} 0 R] >>"));
         }
         objects.push("<< /S /URI /URI (https://example.org) >>".to_owned());
+        opened(&objects)
+    }
+
+    /// A file of `objects`, numbered from 1, the first its catalog.
+    fn opened(objects: &[String]) -> Document {
         let mut bytes = b"%PDF-1.7\n".to_vec();
         let mut offsets = Vec::new();
         for (index, object) in objects.iter().enumerate() {
@@ -1104,5 +1117,36 @@ mod tests {
             charged <= REBUILD_ALLOWANCE.saturating_mul(2),
             "charged {charged}"
         );
+    }
+
+    /// A catalog's §7.7.4 `/JavaScript` tree whose keys pass the name-tree walk's bound: 1 025
+    /// keys naming one 64 KiB string, 64 MiB and a key past `pdf_syntax::tree::MAX_TREE_KEY_BYTES`.
+    /// The scripts past the cut are not known to be performed by nothing, so the reach is read as
+    /// cut, which leaves the removal's `gone` set empty, and the cut is on the document's channel
+    /// (ADR 5689, review 2497's D05).
+    #[test]
+    fn a_script_tree_past_the_walks_bound_cuts_the_reach() {
+        let keys = 1usize << 10;
+        let names: String = (0..=keys).map(|_| "5 0 R 4 0 R ").collect();
+        let objects = vec![
+            format!(
+                "<< /Type /Catalog /Pages 2 0 R /Names << /JavaScript << /Names [{names}] >> >> >>"
+            ),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>".to_owned(),
+            "<< /S /JavaScript /JS (1) >>".to_owned(),
+            format!("({})", "k".repeat(1 << 16)),
+        ];
+        let document = opened(&objects);
+        let target = Target::Two(Level::B);
+        let catalog = action_sites(&document, target)
+            .into_iter()
+            .find(|site| site.holder == ActionHolder::Catalog)
+            .expect("the catalog holds actions");
+        let mut reach = Reach::default();
+        reach.site(&document, &catalog);
+        assert!(reach.overlong, "a cut tree is read as a cut reach");
+        let cuts: Vec<&str> = document.cuts().iter().map(|cut| cut.bound.name).collect();
+        assert!(cuts.contains(&"syntax/tree-key-bytes"), "{cuts:?}");
     }
 }

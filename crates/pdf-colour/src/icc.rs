@@ -59,6 +59,7 @@
 use std::sync::{Arc, OnceLock};
 
 use pdf_render::Color;
+use pdf_syntax::{BoundClass, Cut, Site};
 
 /// Largest profile this will parse, in bytes.
 ///
@@ -71,6 +72,72 @@ pub(crate) const MAX_PROFILE: usize = 1 << 24;
 /// A four-input table with 64 grid points would be sixteen million entries. This is the
 /// decompression-bomb bound for colour management.
 const MAX_CLUT: usize = 1 << 22;
+
+pdf_syntax::bound_classes! {
+    /// Bytes of one ICC profile this reader parses ([`MAX_PROFILE`]; §8.6.5.5).
+    ICC_PROFILE_BYTES = "colour/icc-profile-bytes",
+        "bytes, per ICC profile",
+        "the profile is refused, and Table 65's /Alternate or the device space of /N stands in";
+    /// Entries of one ICC profile's tag table ([`MAX_TAGS`]).
+    ICC_TAGS = "colour/icc-tags",
+        "tag table entries, per ICC profile",
+        "the profile is refused, and Table 65's /Alternate or the device space of /N stands in";
+    /// Entries of one colour lookup table in an ICC profile ([`MAX_CLUT`]).
+    ICC_CLUT_ENTRIES = "colour/icc-clut-entries",
+        "colour lookup table entries, per table of one ICC profile",
+        "the profile is refused, and Table 65's /Alternate or the device space of /N stands in";
+    /// Points of one sampled curve in an ICC profile ([`MAX_CURVE_POINTS`]).
+    ICC_CURVE_POINTS = "colour/icc-curve-points",
+        "points, per sampled curve of one ICC profile",
+        "a tone curve past it is read as the identity, and a table holding one refuses the profile";
+}
+
+/// Most points one sampled `curv` tag may hold: 2^17, twice a 16-bit curve's every code.
+const MAX_CURVE_POINTS: usize = 1 << 17;
+
+/// The first of this reader's bounds a profile's reading reached, and what it asked for.
+///
+/// Kept beside the `Option` the parse returns rather than in place of it, because a reading that
+/// reaches a bound is not always refused — a tone curve past `MAX_CURVE_POINTS` is read as the
+/// identity — and the cut is owed to the document's channel either way (`doc/questions/A1746`,
+/// review 2495's L08, ADR 5958).
+#[derive(Debug, Clone, Copy)]
+pub struct Overrun {
+    /// The bound that was reached.
+    pub bound: &'static BoundClass,
+    /// How much the reading asked for.
+    pub spent: u64,
+    /// The bound's figure.
+    pub limit: u64,
+}
+
+impl Overrun {
+    /// The cut this overrun is, recorded at `at` — the profile's stream, where the caller has one.
+    pub fn cut_at(self, at: Site) -> Cut {
+        Cut {
+            bound: self.bound,
+            at,
+            spent: self.spent,
+            limit: self.limit,
+        }
+    }
+}
+
+/// Keeps the first overrun in `over` and refuses what reached it.
+fn reached<T>(
+    over: &mut Option<Overrun>,
+    bound: &'static BoundClass,
+    spent: usize,
+    limit: usize,
+) -> Option<T> {
+    // not a repair: counts of this reader's own bounds, which saturate rather than wrap.
+    over.get_or_insert(Overrun {
+        bound,
+        spent: u64::try_from(spent).unwrap_or(u64::MAX),
+        limit: u64::try_from(limit).unwrap_or(u64::MAX),
+    });
+    None
+}
 
 /// Which of a profile's "to CIE" transforms a rendering intent selects.
 ///
@@ -931,8 +998,16 @@ impl Profile {
     /// unreadable profile should still render.
     #[must_use]
     pub fn parse(data: &[u8]) -> Option<Self> {
+        Self::parse_reporting(data, &mut None)
+    }
+
+    /// [`Self::parse`], keeping in `over` the first of this reader's bounds the reading reached,
+    /// whether or not the profile was refused for it, so a caller holding the document records
+    /// the cut and says which bound stood between the profile and the page.
+    #[must_use]
+    pub fn parse_reporting(data: &[u8], over: &mut Option<Overrun>) -> Option<Self> {
         if data.len() > MAX_PROFILE {
-            return None;
+            return reached(over, &ICC_PROFILE_BYTES, data.len(), MAX_PROFILE);
         }
         // The header is 128 bytes and its signature sits at offset 36.
         if data.get(36..40)? != b"acsp" {
@@ -978,7 +1053,7 @@ impl Profile {
 
         let count = usize::try_from(u32_at(data, 128)?).ok()?;
         if count > MAX_TAGS {
-            return None;
+            return reached(over, &ICC_TAGS, count, MAX_TAGS);
         }
         let mut tags = Vec::with_capacity(count);
         for index in 0..count {
@@ -1008,7 +1083,7 @@ impl Profile {
         // came out at (28,27,23) where every other reader shows (0,0,0).
         let colorimetric_at = locate(b"A2B1").or_else(|| locate(b"A2B0"));
         let transform = if let Some(table) = colorimetric_at.and_then(slice) {
-            Transform::Lut(Box::new(lut_of(table, lab_pcs, lab_data)?))
+            Transform::Lut(Box::new(lut_of(table, lab_pcs, lab_data, over)?))
         } else if channels == 3 && !lab_data {
             // The matrix-and-curve shorthand is an `'RGB '` profile's: its stages are the
             // three colourant tags below, which a `'Lab '` profile does not carry. One with no
@@ -1016,7 +1091,7 @@ impl Profile {
             // where a profile this reader cannot evaluate has always gone.
             let curves = [b"rTRC", b"gTRC", b"bTRC"]
                 .into_iter()
-                .map(|name| find(name).and_then(parse_curve).unwrap_or(Curve::None))
+                .map(|name| tone_curve(find(name), over))
                 .collect();
             let column = |name: &[u8]| -> Option<[f32; 3]> {
                 let tag = find(name)?;
@@ -1028,7 +1103,7 @@ impl Profile {
                 columns: [r, g, b],
             }
         } else if channels == 1 {
-            Transform::Grey(find(b"kTRC").and_then(parse_curve).unwrap_or(Curve::None))
+            Transform::Grey(tone_curve(find(b"kTRC"), over))
         } else {
             return None;
         };
@@ -1242,7 +1317,7 @@ impl Profile {
         };
         table
             .get_or_init(|| {
-                parse_lut(tag, self.lab_pcs, true)
+                parse_lut(tag, self.lab_pcs, true, &mut None)
                     .filter(|parsed| parsed.inputs() == 3 && parsed.outputs >= self.channels)
                     .map(Arc::new)
             })
@@ -1337,7 +1412,12 @@ impl Profile {
         alternate
             .route
             .get_or_init(|| {
-                let table = lut_of(alternate.tag.as_ref()?, self.lab_pcs, self.lab_data)?;
+                let table = lut_of(
+                    alternate.tag.as_ref()?,
+                    self.lab_pcs,
+                    self.lab_data,
+                    &mut None,
+                )?;
                 Some(Route {
                     transform: Transform::Lut(Box::new(table)),
                     black: OnceLock::new(),
@@ -2011,7 +2091,7 @@ fn from_pcs_tables<'a>(
     let inverse_at = locate(b"B2A1").or_else(|| locate(b"B2A0"));
     let inverse = inverse_at
         .and_then(&slice)
-        .and_then(|table| parse_lut(table, lab_pcs, true))
+        .and_then(|table| parse_lut(table, lab_pcs, true, &mut None))
         .filter(|table| table.inputs() == 3 && table.outputs >= channels)
         .map(Arc::new);
     let [perceptual, saturation] = [b"B2A0", b"B2A2"].map(|name| {
@@ -2078,8 +2158,14 @@ fn compensation(lightness: f32) -> (f32, [f32; 3]) {
     (scale, WHITE.map(|white| (1.0 - scale) * white))
 }
 
+/// A tone-reproduction curve tag, or the identity where the profile states none this reads.
+fn tone_curve(tag: Option<&[u8]>, over: &mut Option<Overrun>) -> Curve {
+    tag.and_then(|tag| parse_curve(tag, over))
+        .unwrap_or(Curve::None)
+}
+
 /// Parses a `curv` or `para` tag.
-fn parse_curve(tag: &[u8]) -> Option<Curve> {
+fn parse_curve(tag: &[u8], over: &mut Option<Overrun>) -> Option<Curve> {
     match tag.get(..4)? {
         b"curv" => {
             let count = usize::try_from(u32_at(tag, 8)?).ok()?;
@@ -2088,8 +2174,8 @@ fn parse_curve(tag: &[u8]) -> Option<Curve> {
                 // A single entry is a u8Fixed8 gamma.
                 1 => Some(Curve::Gamma(f32::from(u16_at(tag, 12)?) / 256.0)),
                 _ => {
-                    if count > 1 << 17 {
-                        return None;
+                    if count > MAX_CURVE_POINTS {
+                        return reached(over, &ICC_CURVE_POINTS, count, MAX_CURVE_POINTS);
                     }
                     holds(tag, 12, count, 2)?;
                     let mut points = Vec::with_capacity(count);
@@ -2151,8 +2237,8 @@ fn media_white_of(class: &[u8], wtpt: Option<&[u8]>) -> [f32; 3] {
 /// PCSXYZ. For a "from CIE" table [`parse_lut`] answers that from the connection space, which
 /// is that table's input; for a "to CIE" table the input is the *data* colour space, and the
 /// one such space §8.6.5.5 Table 67 admits that is not a device space is `'Lab '`.
-fn lut_of(tag: &[u8], lab_pcs: bool, lab_data: bool) -> Option<Lut> {
-    let mut table = parse_lut(tag, lab_pcs, false)?;
+fn lut_of(tag: &[u8], lab_pcs: bool, lab_data: bool, over: &mut Option<Overrun>) -> Option<Lut> {
+    let mut table = parse_lut(tag, lab_pcs, false, over)?;
     if lab_data {
         table.matrix = None;
     }
@@ -2163,18 +2249,23 @@ fn lut_of(tag: &[u8], lab_pcs: bool, lab_data: bool) -> Option<Lut> {
 ///
 /// `from_pcs` says which: a "from CIE" table's *inputs* are the connection space, which
 /// decides what its `mft` matrix applies to and which v4 tag type it is stored as.
-fn parse_lut(tag: &[u8], lab_pcs: bool, from_pcs: bool) -> Option<Lut> {
+fn parse_lut(tag: &[u8], lab_pcs: bool, from_pcs: bool, over: &mut Option<Overrun>) -> Option<Lut> {
     match (tag.get(..4)?, from_pcs) {
-        (b"mft1", _) => parse_mft(tag, 1, lab_pcs, from_pcs),
-        (b"mft2", _) => parse_mft(tag, 2, lab_pcs, from_pcs),
-        (b"mAB ", false) => parse_v4_table(tag, lab_pcs, V4Table::AToB),
-        (b"mBA ", true) => parse_v4_table(tag, lab_pcs, V4Table::BToA),
+        (b"mft1", _) => parse_mft(tag, 1, (lab_pcs, from_pcs), over),
+        (b"mft2", _) => parse_mft(tag, 2, (lab_pcs, from_pcs), over),
+        (b"mAB ", false) => parse_v4_table(tag, lab_pcs, V4Table::AToB, over),
+        (b"mBA ", true) => parse_v4_table(tag, lab_pcs, V4Table::BToA, over),
         _ => None,
     }
 }
 
 /// Parses the v2 `lut8Type` and `lut16Type` tags, which differ only in sample width.
-fn parse_mft(tag: &[u8], width: usize, lab_pcs: bool, from_pcs: bool) -> Option<Lut> {
+fn parse_mft(
+    tag: &[u8],
+    width: usize,
+    (lab_pcs, from_pcs): (bool, bool),
+    over: &mut Option<Overrun>,
+) -> Option<Lut> {
     let inputs = usize::from(*tag.get(8)?);
     let outputs = usize::from(*tag.get(9)?);
     let points = usize::from(*tag.get(10)?);
@@ -2238,7 +2329,7 @@ fn parse_mft(tag: &[u8], width: usize, lab_pcs: bool, from_pcs: bool) -> Option<
         .checked_pow(u32::try_from(inputs).ok()?)?
         .checked_mul(outputs)?;
     if total > MAX_CLUT {
-        return None;
+        return reached(over, &ICC_CLUT_ENTRIES, total, MAX_CLUT);
     }
     holds(tag, at, total, width)?;
     let mut samples = Vec::with_capacity(total);
@@ -2293,8 +2384,8 @@ fn holds(tag: &[u8], at: usize, count: usize, width: usize) -> Option<()> {
 fn parse_clut(
     tag: &[u8],
     clut_at: usize,
-    inputs: usize,
-    outputs: usize,
+    (inputs, outputs): (usize, usize),
+    over: &mut Option<Overrun>,
 ) -> Option<(Vec<usize>, Vec<f32>)> {
     let mut grid = Vec::with_capacity(inputs);
     for index in 0..inputs {
@@ -2311,7 +2402,7 @@ fn parse_clut(
         .iter()
         .try_fold(outputs, |acc, points| acc.checked_mul(*points))?;
     if total > MAX_CLUT {
-        return None;
+        return reached(over, &ICC_CLUT_ENTRIES, total, MAX_CLUT);
     }
     let start = clut_at.checked_add(20)?;
     holds(tag, start, total, width)?;
@@ -2352,7 +2443,12 @@ enum V4Table {
 /// count, and a matrix on a side that is not three channels wide, which clause
 /// 10.12.5's three rows cannot be applied to (clause 10.13.3 says so outright). Such a tag states
 /// no transform, and ISO 32000-2 Table 65's `/Alternate` is for exactly that case.
-fn parse_v4_table(tag: &[u8], lab_pcs: bool, kind: V4Table) -> Option<Lut> {
+fn parse_v4_table(
+    tag: &[u8],
+    lab_pcs: bool,
+    kind: V4Table,
+    over: &mut Option<Overrun>,
+) -> Option<Lut> {
     let inputs = usize::from(*tag.get(8)?);
     let outputs = usize::from(*tag.get(9)?);
     let bounded = match kind {
@@ -2376,7 +2472,7 @@ fn parse_v4_table(tag: &[u8], lab_pcs: bool, kind: V4Table) -> Option<Lut> {
     // Curves are stored consecutively, each padded to a four-byte boundary. An absent set is
     // one identity per channel, so that [`Lut::inputs`] counts a table's inputs whichever of
     // its stages the tag states.
-    let curves = |start: usize, count: usize| -> Option<Vec<Curve>> {
+    let curves = |start: usize, count: usize, over: &mut Option<Overrun>| -> Option<Vec<Curve>> {
         if start == 0 {
             return Some(vec![Curve::None; count]);
         }
@@ -2384,7 +2480,7 @@ fn parse_v4_table(tag: &[u8], lab_pcs: bool, kind: V4Table) -> Option<Lut> {
         let mut at = start;
         for _ in 0..count {
             let rest = tag.get(at..)?;
-            out.push(parse_curve(rest)?);
+            out.push(parse_curve(rest, over)?);
             at = at.checked_add(curve_length(rest)?)?;
             at = at.checked_add(at.wrapping_neg() % 4)?;
         }
@@ -2406,7 +2502,7 @@ fn parse_v4_table(tag: &[u8], lab_pcs: bool, kind: V4Table) -> Option<Lut> {
         }
         (Vec::new(), Vec::new())
     } else {
-        parse_clut(tag, clut_at, inputs, outputs)?
+        parse_clut(tag, clut_at, (inputs, outputs), over)?
     };
 
     // The matrix sits on the CLUT's output side in a `mAB ` tag and on its input side in a
@@ -2419,23 +2515,23 @@ fn parse_v4_table(tag: &[u8], lab_pcs: bool, kind: V4Table) -> Option<Lut> {
             // The B curves are the last stage and act on the output, so they take that role
             // here; the M curves and the matrix sit between the table and them.
             (
-                curves(a_at, inputs)?,
+                curves(a_at, inputs, over)?,
                 None,
                 Vec::new(),
-                curves(m_at, outputs)?,
+                curves(m_at, outputs, over)?,
                 matrix,
-                curves(b_at, outputs)?,
+                curves(b_at, outputs, over)?,
             )
         }
         // The B curves are this table's input and the A curves its output, and the matrix and
         // M curves shape the connection space before the table.
         V4Table::BToA => (
-            curves(b_at, inputs)?,
+            curves(b_at, inputs, over)?,
             matrix,
-            curves(m_at, inputs)?,
+            curves(m_at, inputs, over)?,
             Vec::new(),
             None,
-            curves(a_at, outputs)?,
+            curves(a_at, outputs, over)?,
         ),
     };
 

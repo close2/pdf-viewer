@@ -238,7 +238,8 @@ use pdf_syntax::object::{Dictionary, Name, Object, ObjectId, Stream};
 use pdf_syntax::serialize::{
     Assembly, AssemblyError, Edits, Form, FormField, Options, Unsigning, form_fields,
 };
-use pdf_syntax::{Document, Version};
+use pdf_syntax::tree::{Collected, MAX_TREE_PAIRS};
+use pdf_syntax::{Cut, Document, Version};
 
 use crate::form_subset::FormSubset;
 use crate::pattern::{Fill, Pattern};
@@ -2065,6 +2066,7 @@ fn destination_keys(document: &Document) -> Vec<Vec<u8>> {
         .collect();
     keys.extend(
         tree_entries(document, "Dests")
+            .pairs
             .into_iter()
             .map(|(key, _)| key),
     );
@@ -2089,19 +2091,45 @@ pub(crate) fn catalog_dests(document: &Document) -> Vec<(Vec<u8>, Object)> {
 }
 
 /// One §7.9.6 name tree of a document's `/Names` dictionary, as the leaves state it.
-pub(crate) fn tree_entries(document: &Document, category: &str) -> Vec<(Vec<u8>, Object)> {
+///
+/// A tree past the walk's bound comes back as the entries before the cut and the cut, which is
+/// recorded on `document` as well, so the verb that writes the tree out says it was cut rather
+/// than writing a shorter tree as though it were the whole (ADR 5689, review 2497's D05).
+pub(crate) fn tree_entries(document: &Document, category: &str) -> Collected<(Vec<u8>, Object)> {
+    let none = || Collected {
+        pairs: Vec::new(),
+        cut: None,
+    };
     let Ok(catalog) = document.catalog() else {
-        return Vec::new();
+        return none();
     };
     let names = document.get_key(&catalog, "Names");
     let Some(names) = names.as_dict() else {
-        return Vec::new();
+        return none();
     };
     let root = document.get_key(names, category);
     let Some(root) = root.as_dict() else {
-        return Vec::new();
+        return none();
     };
-    pdf_syntax::tree::name_entries(root, &|object| document.resolve(object))
+    let collected = pdf_syntax::tree::name_entries_within(
+        root,
+        &|object| document.resolve(object),
+        MAX_TREE_PAIRS,
+    );
+    if let Some(cut) = collected.cut {
+        document.record_cut(cut);
+    }
+    collected
+}
+
+/// The warning for a name tree whose walk stopped at a bound: the entries past it are not in the
+/// output.
+pub(crate) fn tree_cut_short(category: &str, cut: &Cut, carried: usize) -> String {
+    format!(
+        "§7.9.6: /Names /{category} was read only as far as {} ({} of {}), so the {carried} \
+         entr(y|ies) before that point are carried and those after it are not",
+        cut.bound.name, cut.spent, cut.limit
+    )
 }
 
 /// The first free key of the form `key (2)`, `key (3)`, … .
@@ -2950,7 +2978,7 @@ fn merge_name_trees(
             for at in scope.contributing {
                 let entries = documents
                     .get(*at)
-                    .map_or(0, |document| tree_entries(document, category).len());
+                    .map_or(0, |document| tree_entries(document, category).pairs.len());
                 if entries > 0 {
                     warnings.push(Warning {
                         source: scope.source(*at),
@@ -2978,7 +3006,15 @@ fn merge_name_trees(
                     catalog_dictionary.entry(key).or_insert(carried);
                 }
             }
-            for (key, value) in tree_entries(document, category) {
+            let collected = tree_entries(document, category);
+            if let Some(cut) = &collected.cut {
+                warnings.push(Warning {
+                    source,
+                    page: None,
+                    detail: tree_cut_short(category, cut, collected.pairs.len()),
+                });
+            }
+            for (key, value) in collected.pairs {
                 let key = if dests {
                     final_key(merge, *at, &key)
                 } else if taken.contains(&key) {

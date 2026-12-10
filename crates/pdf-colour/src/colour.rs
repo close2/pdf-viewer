@@ -75,6 +75,7 @@ use std::sync::Arc;
 use pdf_syntax::Name;
 
 use crate::function::Function;
+use crate::refusal::{Refusal, Refusals};
 
 /// How deep a chain of colour space references may nest.
 ///
@@ -494,6 +495,9 @@ pub struct Reading<'a> {
     /// What `DeviceGray` means beside the intent: a CMYK intent's black ink, or this reader's
     /// grey ([`GreyReading`]).
     grey: GreyReading,
+    /// Where the parse leaves what it refused, for a caller with a report; `None` where the
+    /// caller reports nothing of the space it parses.
+    refusals: Option<&'a Refusals>,
 }
 
 impl<'a> Reading<'a> {
@@ -505,6 +509,21 @@ impl<'a> Reading<'a> {
             cmyk_group: None,
             separations: Separations::Alternate,
             grey: GreyReading::Device,
+            refusals: None,
+        }
+    }
+
+    /// The same reading, leaving in `refusals` what its parse refuses (review 2495's L08).
+    #[must_use]
+    pub fn reporting_to(mut self, refusals: &'a Refusals) -> Self {
+        self.refusals = Some(refusals);
+        self
+    }
+
+    /// Leaves `refusal` where this reading reports, if it reports anywhere.
+    pub(crate) fn refused(&self, refusal: Refusal) {
+        if let Some(refusals) = self.refusals {
+            refusals.push(refusal);
         }
     }
 

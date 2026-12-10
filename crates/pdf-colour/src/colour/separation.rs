@@ -8,6 +8,7 @@ use super::entries::{colourant_names, named};
 use super::{ColourSpace, Reading, Separations, Tints};
 use crate::function::Function;
 use crate::icc::Rendering;
+use crate::refusal::{Fallback, Refusal, Refused};
 
 /// The most colourants §10.8.3's simulation combines in one `NChannel` space; a space naming more
 /// keeps its tint transform (ADR 5811).
@@ -202,7 +203,20 @@ impl ColourSpace {
             reading,
             depth.saturating_add(1),
         )?;
-        let transform = Function::parse(document, items.get(3)?).ok()?;
+        // A refused tint transform refuses the space whole, and the reason — the function
+        // budget's bound by name, or none for a function this reader does not build — goes where
+        // the reading reports rather than being dropped (review 2495's L08, ADR 5958).
+        let transform = match Function::parse(document, items.get(3)?) {
+            Ok(transform) => transform,
+            Err(error) => {
+                reading.refused(Refusal {
+                    refused: Refused::TintTransform,
+                    bound: error.bound(),
+                    fallback: Fallback::Refused,
+                });
+                return None;
+            }
+        };
         Some(Self::Separation {
             inputs,
             names: named(&names),

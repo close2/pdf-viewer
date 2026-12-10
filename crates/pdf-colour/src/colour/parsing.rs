@@ -2,10 +2,11 @@
 
 use std::sync::Arc;
 
-use pdf_syntax::{Dictionary, Document, Name, Object};
+use pdf_syntax::{Dictionary, Document, Name, Object, Site};
 
 use super::entries::{icc_range, narrow, numbers, white_point};
 use super::{ColourSpace, MAX_DEPTH, Reading};
+use crate::refusal::{Fallback, Refusal, Refused};
 
 /// The largest maximum index an `Indexed` table is read for: ISO 32000-2 §8.6.6.3, "hival shall
 /// be no greater than 255, which is the integer required to index a table with 8-bit index
@@ -193,12 +194,24 @@ impl ColourSpace {
         // inflates to a gibibyte is refused at sixteen mebibytes rather than after the gibibyte,
         // and falls to `/Alternate` below as a profile past that size always has (review 2495's
         // L03, ADR 5687).
+        //
+        // A bound the profile's reading reached is a cut on the document's channel, at the
+        // profile's stream, whether the profile was refused for it or read with an identity tone
+        // curve in its place; a profile refused by a bound is also left where the reading reports,
+        // with the fallback below named (review 2495's L08, ADR 5958). A profile this reader does
+        // not support is not: Table 65 makes `/Alternate` the space to use for exactly that, so
+        // the page drawn through it is drawn as the standard specifies.
+        let mut over = None;
+        let site = object.as_reference().map_or(Site::WholeFile, Site::Object);
         if let Ok(decoded) = document.decoded_within(stream, crate::icc::MAX_PROFILE)
             && !decoded
                 .damage
                 .is_some_and(pdf_syntax::Damage::questions_the_bytes)
-            && let Some(profile) = crate::icc::Profile::parse(&decoded.data)
+            && let Some(profile) = crate::icc::Profile::parse_reporting(&decoded.data, &mut over)
         {
+            if let Some(over) = over {
+                document.record_cut(over.cut_at(site));
+            }
             // Table 65's `/Range`, "[a]n array of 2 × N numbers … that shall specify the
             // minimum and maximum valid values of the corresponding colour components".
             // `crate::icc::Profile::with_range` says what it does with one and why an absent
@@ -245,6 +258,18 @@ impl ColourSpace {
                 depth.saturating_add(1),
             )
         });
+        if let Some(over) = over {
+            document.record_cut(over.cut_at(site));
+            reading.refused(Refusal {
+                refused: Refused::Profile,
+                bound: Some(over.bound.name),
+                fallback: if stated_alternate.is_some() {
+                    Fallback::Alternate
+                } else {
+                    Fallback::DeviceOfComponents
+                },
+            });
+        }
         let space = stated_alternate.unwrap_or_else(|| {
             match document.get_key(&stream.dict, "N").as_integer() {
                 Some(1) => Self::Gray,

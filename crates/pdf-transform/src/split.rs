@@ -1357,6 +1357,13 @@ fn carry_navigation(
     if let Some(dests) = carried.dests {
         root.insert(Name::new(&b"Dests"[..]), dests);
     }
+    for detail in &carried.cut_short {
+        warnings.push(Warning {
+            source: job.plan.source,
+            page: None,
+            detail: format!("{name}: {detail}"),
+        });
+    }
     for (category, entries) in &carried.web_capture {
         warnings.push(Warning {
             source: job.plan.source,
@@ -1441,6 +1448,8 @@ struct CarriedNames {
     left: Vec<(String, Vec<Vec<u8>>)>,
     /// The web capture trees left behind whole, with how many entries each held.
     web_capture: Vec<(&'static str, usize)>,
+    /// One sentence for each tree whose walk stopped at a bound, the entries past it not carried.
+    cut_short: Vec<String>,
 }
 
 /// The warning for one name tree's entries a piece left behind, naming each key (J12).
@@ -1495,6 +1504,7 @@ fn carry_name_trees(piece: &mut Piece<'_>, job: &Job<'_>, held: &BTreeSet<usize>
         dropped: 0,
         left: Vec::new(),
         web_capture: Vec::new(),
+        cut_short: Vec::new(),
     };
     let mut catalog: BTreeMap<Vec<u8>, Object> = BTreeMap::new();
     for (key, value) in crate::merge::catalog_dests(document) {
@@ -1508,7 +1518,7 @@ fn carry_name_trees(piece: &mut Piece<'_>, job: &Job<'_>, held: &BTreeSet<usize>
     let mut trees: Vec<(&'static str, BTreeMap<Vec<u8>, Object>)> = Vec::new();
     for category in crate::merge::NAME_TREES {
         if crate::merge::is_web_capture(category) {
-            let entries = crate::merge::tree_entries(document, category).len();
+            let entries = crate::merge::tree_entries(document, category).pairs.len();
             if entries > 0 {
                 out.web_capture.push((category, entries));
             }
@@ -1516,7 +1526,15 @@ fn carry_name_trees(piece: &mut Piece<'_>, job: &Job<'_>, held: &BTreeSet<usize>
         }
         let mut kept: BTreeMap<Vec<u8>, Object> = BTreeMap::new();
         let mut left: Vec<Vec<u8>> = Vec::new();
-        for (key, value) in crate::merge::tree_entries(document, category) {
+        let collected = crate::merge::tree_entries(document, category);
+        if let Some(cut) = &collected.cut {
+            out.cut_short.push(crate::merge::tree_cut_short(
+                category,
+                cut,
+                collected.pairs.len(),
+            ));
+        }
+        for (key, value) in collected.pairs {
             let keep = if category == "Dests" {
                 lands_in(job, held, &value)
             } else {
