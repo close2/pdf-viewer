@@ -3031,6 +3031,35 @@ fn four_components_this_tree_cannot_sample_are_still_reported() {
     );
 }
 
+/// A page group whose `/CS` is itself four components with no profile behind them is refused
+/// by name, by the clause that names what a press is.
+///
+/// §11.7.2 builds a press for an `ICCBased` 'CMYK' space and for `DeviceCMYK`; a four-ink
+/// `DeviceN` is neither, and §11.6.6 excludes it as a group colour space outright ("as well as
+/// the special colour spaces Pattern , Indexed , Separation , and `DeviceN`"). The other test of a
+/// four-ink `DeviceN` reaches it through `/DefaultCMYK`; this one states it as the group's own
+/// space, which is `press_for_entry`'s arm rather than `named_press`'s.
+#[test]
+fn a_page_group_naming_four_unprofiled_components_is_refused_by_name() {
+    let body = format!(
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+         2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+         3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] \
+         /Group << /S /Transparency /CS [/DeviceN [/C /M /Y /K] /DeviceCMYK 5 0 R] >> \
+         /Resources << /ExtGState << /GS << /ca 0.5 /CA 0.5 >> >> >> \
+         /Contents 4 0 R >>\nendobj\n\
+         4 0 obj\n<< /Length {} >>\nstream\n{HALF_REGISTRATION}\nendstream\nendobj\n\
+         5 0 obj\n<< /FunctionType 4 /Domain [0 1 0 1 0 1 0 1] /Range [0 1 0 1 0 1 0 1] \
+         /Length 4 >>\nstream\n{{ }}\nendstream\nendobj\n",
+        HALF_REGISTRATION.len() + 1
+    );
+    let named = format!("{:?}", interpret(assemble(&body)).unsupported);
+    assert!(
+        named.contains("named by a space this tree cannot sample (§11.7.2)"),
+        "a page group of four unprofiled components is named rather than drawn: {named}"
+    );
+}
+
 /// A page compositing in `/DeviceCMYK` with one opaque `k` fill blended over another.
 ///
 /// `mode` is the `/BM` name the upper fill is painted under; `backdrop` and `source` are the
