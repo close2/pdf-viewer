@@ -118,8 +118,8 @@ clause = "7.2.1"
 title = "General"
 status = "implemented"
 code = ["crates/pdf-syntax/src/lexer.rs"]
-test = ["crates/pdf-syntax/src/lexer.rs::every_byte_value_terminates"]
-note = "Framing, and one sentence with a consequence: \"A PDF file is represented as a sequence of 8-bit bytes, some of which are interpreted as character codes in the ASCII character set and some of which are treated as arbitrary binary data depending upon the context.\" Decoding to `str` anywhere in the lexer would either reject a valid file or invent replacement characters, which is why `Name` and `Object::String` hold bytes and `Name::as_str` is fallible. The three contexts the clause then names are read elsewhere: §7.9.2's text strings, §7.3.8's stream data, and clause 9's character codes."
+test = ["crates/pdf-syntax/src/lexer.rs::every_byte_value_terminates", "crates/pdf-syntax/tests/spec_basic_objects.rs::a_string_and_a_name_keep_bytes_that_are_not_text"]
+note = "Framing, and one sentence with a consequence: \"A PDF file is represented as a sequence of 8-bit bytes, some of which are interpreted as character codes in the ASCII character set and some of which are treated as arbitrary binary data depending upon the context.\" Decoding to `str` anywhere in the lexer would either reject a valid file or invent replacement characters, which is why `Name` and `Object::String` hold bytes (`object.rs`) and `Name::as_str` is fallible; `a_string_and_a_name_keep_bytes_that_are_not_text` reads a string and a name that are not UTF-8 and gets their bytes back. The contexts the clause then names are read elsewhere: §7.9.2's text strings and §7.3.8's stream data, which it names for a string's and a stream's contents respectively, and clause 9's character codes."
 
 [[clause]]
 clause = "7.2.2"
@@ -143,7 +143,7 @@ title = "Comments"
 status = "implemented"
 code = ["crates/pdf-syntax/src/lexer.rs", "crates/pdf-colour/src/function.rs"]
 test = ["crates/pdf-syntax/src/lexer.rs::every_byte_value_terminates", "crates/pdf-colour/src/function.rs::a_comment_runs_to_the_end_of_its_line"]
-note = "\"PDF processors shall treat comments as single white-space characters for the purposes of lexical conversion … That is, a comment separates the token preceding it from the one following it.\" Which is why `Lexer::skip_whitespace` skips both and is the only skipping function: a caller that skipped white space without skipping a comment would join two tokens. A comment runs to the EOL marker and *not* through it, so the marker is then consumed as the white space §7.2.3 makes it. `%PDF-n.m` and `%%EOF` are §7.5's and are read there; every other comment has no semantics, as the clause says outright. **The clause has a second reader and it was wrong for the tree's whole life**: §7.10.5's type 4 programs are not lexed by `lexer.rs`, and `function.rs` split a program on white space *before* looking for a PERCENT SIGN — which destroys the very line this clause ends a comment at — then skipped one token as an approximation. A rule implemented twice is a rule that can be right once (ADR 0361)."
+note = "\"PDF processors shall treat comments as single white-space characters for the purposes of lexical conversion … That is, a comment separates the token preceding it from the one following it.\" Which is why `Lexer::skip_whitespace` skips both and is the only skipping function: a caller that skipped white space without skipping a comment would join two tokens. A comment runs to the EOL marker and *not* through it, so the marker is then consumed as the white space §7.2.3 makes it. `%PDF-n.m` and `%%EOF` are §7.5's and are read there; every other comment has no semantics, as the clause says outright. **The clause has a second reader**: §7.10.5's type 4 programs are not lexed by `lexer.rs`, and `function.rs` cuts each line of a program at its first PERCENT SIGN before splitting it into tokens, so the line this clause ends a comment at is still there to end it — safe because a type 4 program has no string in which a PERCENT SIGN could hide. A rule implemented twice is a rule that can be right once, and `a_comment_runs_to_the_end_of_its_line` holds the second reader to it (ADR 0361)."
 
 [[clause]]
 clause = "7.3"
@@ -157,9 +157,9 @@ note = "The object model, which is `object.rs`, built by `parser.rs`. Read as a 
 clause = "7.3.1"
 title = "General"
 status = "implemented"
-code = ["crates/pdf-syntax/src/object.rs"]
-test = ["crates/pdf-syntax/src/lexer.rs::keywords_are_returned_verbatim"]
-note = "\"PDF syntax includes nine basic types of objects: boolean values, integers, real numbers, strings, names, arrays, dictionaries, streams, and the null object.\" `Object` has exactly those nine variants plus `Reference`, which the clause's next paragraph makes the labelling of any of them (§7.3.10). The module comment said *eight* for the project's whole life, having merged integer and real — the pair §7.3.3 keeps apart and `as_integer`/`as_number` keep apart in code."
+code = ["crates/pdf-syntax/src/object.rs", "crates/pdf-syntax/src/parser.rs"]
+test = ["crates/pdf-syntax/tests/spec_basic_objects.rs::the_nine_basic_types_each_read_as_their_own_type"]
+note = "\"PDF syntax includes nine basic types of objects: boolean values, integers, real numbers, strings, names, arrays, dictionaries, streams, and the null object.\" `Object` (`object.rs`) has exactly those nine variants plus `Reference`, which the clause's next paragraph makes the labelling of any of them (§7.3.10) rather than a tenth type. Integer and real are two of the nine — the pair §7.3.3 keeps apart and `as_integer`/`as_number` keep apart in code. `the_nine_basic_types_each_read_as_their_own_type` reads one spelling of each through `parser.rs` and asks each its type."
 
 [[clause]]
 clause = "7.3.2"
@@ -181,17 +181,17 @@ note = "Both numeric types, and the sentence that makes them one where it matter
 clause = "7.3.4"
 title = "String objects"
 status = "implemented"
-code = ["crates/pdf-syntax/src/lexer.rs"]
-test = ["crates/pdf-syntax/src/lexer.rs::literal_strings_handle_nesting_and_escapes"]
-note = "\"A string object shall consist of a series of zero or more bytes\" — bytes, so `Object::String` is `Arc<[u8]>` and never a `String`. The two written forms are §7.3.4.2 and §7.3.4.3. Annex C's implementation limit on length is `Limits::max_string_len`, and exceeding it is an error naming the limit rather than a truncated string."
+code = ["crates/pdf-syntax/src/lexer.rs", "crates/pdf-syntax/src/parser.rs"]
+test = ["crates/pdf-syntax/src/lexer.rs::literal_strings_handle_nesting_and_escapes", "crates/pdf-syntax/tests/literal_strings_names_audit.rs::both_string_forms_share_the_byte_value_and_length_limit"]
+note = "A heading with no text of its own: its requirements are §7.3.4.1's, whose first sentence is \"A string object shall consist of a series of zero or more bytes\" — bytes, so `Object::String` is `Arc<[u8]>` and never a `String`. The two written forms are §7.3.4.2 and §7.3.4.3, both read by `lexer.rs`. §7.3.4.1 lets a string's length \"be subject to implementation limits\" and sends the reader to Annex C, which is informative and states no figure for strings; this tree's limit is its own, `Limits::max_string_len` in `parser.rs`, and exceeding it is an error naming the limit rather than a truncated string."
 
 [[clause]]
 clause = "7.3.4.1"
 title = "General"
 status = "implemented"
 code = ["crates/pdf-syntax/src/lexer.rs", "crates/pdf-syntax/src/parser.rs"]
-test = ["crates/pdf-syntax/src/lexer.rs::hex_strings_ignore_junk_and_pad_an_odd_digit"]
-note = "The two ways a string may be written, and the length limit. Both forms produce the same `Object::String`, which is what lets §7.9.2's text-string decoding be one function that never asks which syntax delivered the bytes."
+test = ["crates/pdf-syntax/src/lexer.rs::hex_strings_ignore_junk_and_pad_an_odd_digit", "crates/pdf-syntax/tests/literal_strings_names_audit.rs::both_string_forms_share_the_byte_value_and_length_limit"]
+note = "The two ways a string may be written, and the length limit. Both forms produce the same `Object::String`, which is what lets §7.9.2's text-string decoding be one function that never asks which syntax delivered the bytes; the limit is `Limits::max_string_len`, checked in `parser.rs` after either form is lexed, so a literal and a hexadecimal string of the same bytes meet it alike."
 
 [[clause]]
 clause = "7.3.4.2"
@@ -397,9 +397,9 @@ note = "A pass-through here, and that is the whole of it: the filter \"allows th
 clause = "7.5"
 title = "File structure"
 status = "implemented"
-code = ["crates/pdf-syntax/src/xref.rs", "crates/pdf-syntax/src/document.rs", "crates/pdf-syntax/src/document/encryption.rs", "crates/pdf-syntax/src/document/object_streams.rs", "crates/pdf-syntax/src/document/repair.rs", "crates/pdf-syntax/src/document/reports.rs"]
-test = ["crates/pdf-syntax/tests/robustness.rs::junk_before_the_header_shifts_every_offset_in_the_file"]
-note = "The four elements of §7.5.1 and the two ways the last two of them may be written. `xref.rs` is all of it, and it is the crate's most defensive file for the clause's own reason: this is the structure real files corrupt. Linearized PDF (Annexes F and G) is read as what the clause makes it — an *access strategy*, not a different file — and this reader takes the clause's own advice, \"all PDF files should be read using the trailer and cross-reference table\"."
+code = ["crates/pdf-syntax/src/xref.rs", "crates/pdf-syntax/src/version.rs", "crates/pdf-syntax/src/document.rs", "crates/pdf-syntax/src/document/encryption.rs", "crates/pdf-syntax/src/document/object_streams.rs", "crates/pdf-syntax/src/document/repair.rs", "crates/pdf-syntax/src/document/reports.rs"]
+test = ["crates/pdf-syntax/tests/robustness.rs::junk_before_the_header_shifts_every_offset_in_the_file", "crates/pdf-syntax/tests/cross_references.rs::the_pages_of_a_linearized_file_are_reached_through_a_main_section_its_previous_misses"]
+note = "The four elements of §7.5.1 and the two ways the last two of them may be written. Reading them is `xref.rs`'s — where the header is, every cross-reference section and trailer, and the rebuild when they are damaged — and it is the crate's most defensive file for the clause's own reason: this is the structure real files corrupt. The rest of the code list is where what it reads is used: the header's version (`version.rs`), object streams, decryption and the repairs a document reports. The clause's advice is that \"all PDF files should be read using the trailer and cross-reference table\", and it excepts linearized files from it without requiring another route; this reader takes the advice for every file, a linearized one included, whose first-page trailer reaches the main section by its `/Prev` (§F.3.4). Writing a linearized file is `linearize.rs`'s."
 
 [[clause]]
 clause = "7.5.1"
@@ -996,8 +996,8 @@ clause = "7.10.1"
 title = "General"
 status = "implemented"
 code = ["crates/pdf-colour/src/function.rs", "raster/crates/raster-gpu/src/device/ramp.rs", "raster/crates/raster-gpu/src/function/generate.rs", "raster/crates/raster-scene/src/paint.rs", "crates/pdf-render/src/program.rs"]
-test = ["crates/pdf-colour/src/function.rs::an_exponential_function_interpolates_between_its_endpoints", "crates/pdf-model/tests/shadings.rs", "raster/crates/raster-function-conformance/src/corpus/clipping.rs", "raster/crates/raster-function-conformance/src/reference.rs"]
-note = "The framing, `/Domain` and `/Range`, and the clipping rule they carry: an input outside `/Domain` is clipped to it before evaluation and an output outside `/Range` is clipped after. Both are applied to every type here, which is where a first implementation loses a shading's end colours."
+test = ["crates/pdf-colour/src/function.rs::an_exponential_function_interpolates_between_its_endpoints", "crates/pdf-colour/tests/functions_spec_audit.rs::exponential_uses_its_exponent_clips_domain_and_clips_each_output_to_range", "crates/pdf-colour/tests/functions_spec_audit.rs::exponential_without_range_clips_input_but_preserves_unbounded_output", "raster/crates/raster-function-conformance/src/corpus/clipping.rs", "raster/crates/raster-function-conformance/src/reference.rs"]
+note = "The framing, `/Domain` and `/Range`, and the clipping rule they carry: \"Input values passed to the function shall be clipped to the domain, and output values produced by the function shall be clipped to the range.\" `Function::eval_into` in `pdf-colour`'s `function.rs` clips the inputs before evaluating a function of any type and the outputs after, wherever a `/Range` is stated — the clause says only some types define one — which is where a first implementation loses a shading's end colours. A type 4 program handed to the device clips its own outputs into the range in the shader `raster-gpu`'s `function/generate.rs` writes."
 
 [[clause]]
 clause = "7.10.2"
@@ -1012,8 +1012,8 @@ clause = "7.10.3"
 title = "Type 2 (exponential interpolation) functions"
 status = "implemented"
 code = ["crates/pdf-colour/src/function.rs", "raster/crates/raster-gpu/src/device/ramp.rs"]
-test = ["crates/pdf-colour/src/function.rs::an_exponential_function_interpolates_between_its_endpoints", "crates/pdf-model/tests/shadings.rs"]
-note = "Type 2, exponential interpolation: `/C0`, `/C1` and `/N`, which is the two-colour ramp most axial and radial shadings are made of. One line of arithmetic and the most frequently evaluated function in the corpus."
+test = ["crates/pdf-colour/src/function.rs::an_exponential_function_interpolates_between_its_endpoints", "crates/pdf-colour/tests/functions_spec_audit.rs::exponential_uses_its_exponent_clips_domain_and_clips_each_output_to_range", "crates/pdf-colour/tests/functions_spec_audit.rs::exponential_uses_the_table_40_coefficient_defaults", "crates/pdf-colour/tests/functions_spec_audit.rs::valid_fractional_and_negative_exponents_preserve_their_meaning"]
+note = "Type 2, exponential interpolation: Table 40's `/C0` and `/C1`, defaulting to `[0.0]` and `[1.0]`, and `/N`, evaluated as `C0 + x^N × (C1 − C0)` on the domain-clipped input by `function.rs`. With `N` of 1 it is the two-colour ramp most axial and radial shadings are made of, which `raster-gpu`'s `device/ramp.rs` holds as stops and interpolates linearly. Table 40 makes `/N` required; a dictionary without one is read as `N` of 1 and nothing reports it."
 
 [[clause]]
 clause = "7.10.4"
@@ -1085,7 +1085,7 @@ title = "General"
 status = "implemented"
 code = ["crates/pdf-model/src/file_spec.rs"]
 test = ["crates/pdf-model/src/file_spec.rs::a_escaped_solidus_is_part_of_a_component_rather_than_a_separator", "crates/pdf-model/src/file_spec.rs::an_empty_component_is_a_component"]
-note = "The string form: SOLIDUS as \"a generic component separator\", a literal SOLIDUS escaped by REVERSE SOLIDUS, empty components kept because \"[a]ny of the components may be empty\", and the clause's own EXAMPLE `(in\\/out)` as the test. **The closing sentence is what decides the type**: \"[t]he component substrings shall be stored as bytes and shall be passed to the operating system without interpretation or conversion of any sort\", so `components` is `Vec<Vec<u8>>` and stays that way. `FileSpec::display_name` is the one place a `/F` becomes text, which is a *display* decision made where it can be seen — three call sites in `pdf-model` used to make it silently, and this row warned against exactly that before anybody read it."
+note = "The string form: SOLIDUS as \"a generic component separator\", a literal SOLIDUS escaped by REVERSE SOLIDUS, empty components kept because \"[a]ny of the components may be empty\", and the clause's own EXAMPLE `(in\\/out)` as the test. **The closing sentence is what decides the type**: \"[t]he component substrings shall be stored as bytes and shall be passed to the operating system without interpretation or conversion of any sort\", so `components` is `Vec<Vec<u8>>` and stays that way. `FileSpec::display_name` is the one place a `/F` becomes text, which is a *display* decision made where it can be seen."
 
 [[clause]]
 clause = "7.11.2.2"
@@ -1133,7 +1133,7 @@ title = "URL specifications"
 status = "implemented"
 code = ["crates/pdf-model/src/file_spec.rs", "crates/pdf-model/src/action.rs"]
 test = ["crates/pdf-model/src/file_spec.rs::a_url_specification_is_not_split_into_components"]
-note = "`/FS /URL` makes `/F` a uniform resource locator rather than a path, which `FileSpec::url` returns and `FileSpec::components` refuses to split — a URL is not a path and applying §7.11.2.1's separator rule to one would invent components out of its scheme. **Reading it is not fetching it**: principle 3 gives the renderer no network, so a document asking this program to fetch a URL still gets nothing, and that is the intended answer rather than a missing feature — the same position §12.6.4.8's URI action takes, which resolves and prints rather than opens. The clause's own encoding note is small and exact — 7-bit US-ASCII is a strict subset of PDFDocEncoding, so a URL is already a text string under §7.9.2.2's third encoding."
+note = "`/FS /URL` makes `/F` a uniform resource locator rather than a path, which `FileSpec::url` returns and `FileSpec::components` refuses to split — a URL is not a path and applying §7.11.2.1's separator rule to one would invent components out of its scheme. **Reading it is not fetching it**: principle 3 gives the renderer no network, so a URL a document names leaves `pdf-model` as a request — `action.rs`'s `target_root` turns a `/GoToE`'s URL root into the file a host is asked for, after §7.11.2.2's restriction on a relative one — and nothing in the document decides that it is fetched. The clause's own encoding note is small and exact — \"7-bit U.S. ASCII is a strict subset of PDFDocEncoding\", so a URL is already a text string under §7.9.2.2's third encoding."
 
 [[clause]]
 clause = "7.11.6"
@@ -1149,7 +1149,7 @@ title = "Extensions dictionary"
 status = "implemented"
 code = ["crates/pdf-model/src/requirements.rs"]
 test = ["crates/pdf-model/src/requirements.rs::extensions_are_read_under_their_registered_prefixes"]
-note = "The catalog's `/Extensions`: which developer extensions a document was written against. Read into `requirements::Extensions`, keyed by the registered prefix name the clause makes the key, with §7.12.3's whole dictionary under it. Nothing *acts* on it, and nothing should: an extension level is a statement about which developer's additions a file uses, and this reader implements the standard rather than anybody's additions. 9 of the 974 corpus documents state one, all `/ADBE` at level 3 or 8 over a base version of 1.7."
+note = "The catalog's `/Extensions`: which developer extensions a document was written against. Read into `requirements::Extensions`, keyed by the registered prefix name the clause makes the key, with §7.12.3's whole dictionary under it. Nothing *acts* on it, and nothing should: an extension level is a statement about which developer's additions a file uses, and this reader implements the standard rather than anybody's additions."
 
 [[clause]]
 clause = "7.12.1"
@@ -1181,15 +1181,15 @@ title = "BaseVersion"
 status = "implemented"
 code = ["crates/pdf-model/src/requirements.rs"]
 test = ["crates/pdf-model/src/requirements.rs::extensions_are_read_under_their_registered_prefixes"]
-note = "`/BaseVersion` is \"the name of the PDF version to which this extension applies\", kept as the name the file wrote. The clause's NOTE is the reason: \"[t]he value of BaseVersion is not to be interpreted as a real number but as two integers with a PERIOD (2Eh) between them\" — a reader that parsed it as a number would make 1.10 smaller than 1.7. The rule that it be no greater than the file's own version is a *writer's*, and this reader does not validate files."
+note = "`/BaseVersion` is, in Table 49, \"[t]he name of the PDF version to which this extension applies\", kept as the name the file wrote. The clause's NOTE is the reason: \"[t]he value of BaseVersion is not to be interpreted as a real number but as two integers with a PERIOD (2Eh) between them\" — a reader that parsed it as a number would make 1.10 smaller than 1.7, and `extensions_are_read_under_their_registered_prefixes` reads `/2.0` back as `2.0`. The rule that it be no greater than the file's own version is one on the file, and this reader does not validate files."
 
 [[clause]]
 clause = "7.12.5"
 title = "ExtensionLevel"
 status = "implemented"
 code = ["crates/pdf-model/src/requirements.rs"]
-test = ["crates/pdf-model/src/requirements.rs::extensions_are_read_under_their_registered_prefixes"]
-note = "`/ExtensionLevel`, \"an integer defined by the developer to denote the extension being used\", read as one. Its ordering rule — that a developer's levels against one base version increase over time — is a statement about a developer's practice that a reader has nothing to check against."
+test = ["crates/pdf-model/src/requirements.rs::extensions_are_read_under_their_registered_prefixes", "crates/pdf-model/src/requirements.rs::an_extension_without_a_level_is_not_read"]
+note = "`/ExtensionLevel`, in Table 49 \"[a]n integer defined by the developer to denote the extension being used\", read as one; a developer extensions dictionary without it names no extension and is not read (`an_extension_without_a_level_is_not_read`). The clause's ordering rule — that a developer's levels against one base version increase monotonically over time — is a statement about a developer's practice that a reader has nothing to check against."
 
 [[clause]]
 clause = "7.12.6"
@@ -1197,7 +1197,7 @@ title = "URL"
 status = "implemented"
 code = ["crates/pdf-model/src/requirements.rs"]
 test = ["crates/pdf-model/src/requirements.rs::extensions_are_read_under_their_registered_prefixes"]
-note = "`/URL`, \"a URL that refers to the documentation for this extension\", read as the string it is and fetched by nobody: this reader has no network (ADR 0014), and the entry documents an extension to a human rather than to a program. §12.6.4.8's resolution is not applied to it either — that clause is about a URI *action*, and this is a citation."
+note = "`/URL`, a string \"containing a URL to the documentation that is provided by the developer of this extension\", read as the string it is and fetched by nothing: the entry documents an extension to a human rather than to a program, and §12.6.4.8's resolution is not applied to it — that clause is about a URI *action*, and this is a citation. Errata Collection 3's Issue #732 makes Table 49's `/URL` required; `DeveloperExtension::read` still reads an extension without one, because the base version and the level are what identify it, and its comment argues the asymmetry."
 
 [[clause]]
 clause = "8.1"
@@ -1403,9 +1403,9 @@ note = "The parent row for path construction and painting, reviewed as a family 
 clause = "8.5.1"
 title = "General"
 status = "implemented"
-code = ["crates/pdf-model/src/content.rs"]
+code = ["crates/pdf-model/src/content.rs", "crates/pdf-render/src/degenerate.rs"]
 test = ["crates/pdf-model/tests/path_construction.rs::a_segment_after_a_close_starts_where_the_close_returned_to"]
-note = "The definitions the rest of the clause rests on, and two of them decide code. \"A pair of segments shall be said to connect only if they are defined consecutively\", so a subpath is a run of consecutive segments and the walker in `degenerate.rs` is built on exactly that. And `h` \"explicitly shall connect the end of a subpath back to its starting point; such a subpath is said to be closed\" — the open/closed distinction §8.5.3.2 then gives opposite answers to for a single-point subpath."
+note = "The definitions the rest of the clause rests on, and two of them decide code. \"A pair of segments shall be said to connect only if they are defined consecutively\", so a subpath is a run of consecutive segments and the walker in `pdf-render`'s `degenerate.rs` is built on exactly that. And `h` \"explicitly shall connect the end of a subpath back to its starting point; such a subpath is said to be closed\" — the open/closed distinction §8.5.3.2 then gives opposite answers to for a single-point subpath. The clause's sentence on the page's initial clipping path is read in §8.5's row: the crop box this renderer clips to lies inside the media box (ADR 0447)."
 
 [[clause]]
 clause = "8.5.2"
@@ -1899,9 +1899,9 @@ note = "Both of the two the clause names, and in PDF 2.0 there are only two: \"a
 clause = "8.8.1"
 title = "General"
 status = "implemented"
-code = ["crates/pdf-model/src/content.rs"]
-test = ["crates/pdf-model/tests/transparency_groups.rs::a_forms_bounding_box_clips_what_it_draws"]
-note = "Introductory: an external object is \"defined outside the content stream and referenced as a named resource\", which is §7.8.3's resource dictionary and the reason `Do` takes a name. Table 86 is here rather than in §8.10, and both of its `shall`s on what the name finds are now reported where a file breaks them: `Unsupported::MissingResource` names the category and says whether the subdictionary lacked the key or the value was not a stream (ADR 0255)."
+code = ["crates/pdf-model/src/content.rs", "crates/pdf-model/src/content/resources.rs", "crates/pdf-model/src/content/report.rs"]
+test = ["crates/pdf-model/tests/transparency_groups.rs::a_forms_bounding_box_clips_what_it_draws", "crates/pdf-model/tests/missing_resources.rs::a_do_naming_no_xobject_at_all_is_reported", "crates/pdf-model/tests/missing_resources.rs::a_do_whose_value_is_not_a_stream_is_reported"]
+note = "Introductory: an external object is a graphics object \"whose contents are defined by a self-contained stream, separate from the content stream in which it is used\", and §8.2's list of graphics objects adds that it is \"referenced as a named resource\" — §7.8.3's resource dictionary, and the reason `Do` takes a name. Table 86 is here rather than in §8.10, and both of its `shall`s on what the name finds are reported where a file breaks them: `Unsupported::MissingResource` (`content/report.rs`, raised in `content/resources.rs`) names the category and says whether the subdictionary lacked the key or the value was not a stream (ADR 0255)."
 
 [[clause]]
 clause = "8.9"
@@ -2227,9 +2227,9 @@ note = "Steps a) and b) — the base state over every group, then the array oppo
 clause = "9.1"
 title = "General"
 status = "implemented"
-code = ["crates/pdf-model/src/content.rs", "crates/pdf-font/src/loading.rs"]
+code = ["crates/pdf-model/src/content.rs", "crates/pdf-model/src/content/text.rs", "crates/pdf-font/src/loading.rs", "crates/pdf-font/src/encoding.rs"]
 test = ["crates/pdf-model/tests/text_extraction.rs::the_text_we_draw_agrees_with_an_independent_extractor"]
-note = "The clause's own map of itself: a text object, a font, an encoding, a glyph, a position. Every subclause it names is reviewed, and the two families it separates are kept separate in code — `content.rs` owns §9.3's text state and §9.4's operators, `pdf-font` owns §9.6 and §9.7's route from a code to an outline, and neither knows the other's rules. That separation is the clause's rather than a convenience: it puts a glyph's *selection* and its *painting* on opposite sides, which is why §9.3.6's rendering modes belong to the interpreter and §9.6.5's encodings to the font."
+note = "The clause's own map of itself: a general description of how glyphs are painted, then three topics — text state, text objects and operators, and font data structures with the font programs they name. The interpreter's half and the font's half are kept apart in code: `pdf-model` owns §9.3's text state (`content.rs`'s `TextState`) and §9.4's operators (`content/text.rs` and its submodules), `pdf-font` owns §9.6 and §9.7's route from a code to an outline (`loading.rs`, `encoding.rs`), and neither knows the other's rules. The split puts a glyph's *selection* and its *painting* on opposite sides, which is why §9.3.6's rendering modes belong to the interpreter (`content/text/glyph_painting.rs`) and §9.6.5's encodings to the font."
 
 [[clause]]
 clause = "9.2"
@@ -2677,7 +2677,7 @@ title = "Style"
 status = "implemented"
 code = ["crates/pdf-font/src/panose.rs", "crates/pdf-font/src/substitute.rs"]
 test = ["crates/pdf-font/src/panose.rs::the_clauses_own_example_classifies_a_light_serif_face", "crates/pdf-font/src/panose.rs::the_digits_boundaries_are_panoses_own", "crates/pdf-model/tests/panose.rs::a_panose_number_changes_the_substitute_for_some_fonts_and_not_others"]
-note = "The `/Style` dictionary, of which \"[o]nly the Panose entry is defined\", read as the twelve bytes §9.8.3.2 states — two of OS/2 family class, ten of PANOSE — and applied to substitution. The *meaning* of those ten digits is not in this standard: §9.8.3.2 hands it to Hewlett-Packard's PANOSE Classification Metrics Guide and to Microsoft's TrueType specification, both clause 2 normative references, which is why `panose.rs` cites them by name and reads only the four digits this program can act on — family type, serif style, weight, proportion. Where the classification and Table 121's `/Flags` disagree, **the classification wins**, and the corpus shows why: `noembed-eucjp.pdf` and `noembed-sjis.pdf` name MS-Gothic, a Japanese sans-serif face, with flags claiming serif *and* fixed pitch *and* both Symbolic and Nonsymbolic, while the PANOSE number says Latin Text, Normal Sans. Those two documents are the only ones of the 974 whose substitute the entry changes, measured by deriving each request twice — once with the entry and once with it removed. Serifs decide before proportion, which is a **documented choice**: advances come from `/Widths` or `/W` whenever the file states them, so the shape is what a substitute has to get right. 46 fonts reach a descriptor with a `/Style`; 44 of the values are twelve bytes and two are a producer's own length."
+note = "The `/Style` dictionary, of which \"[o]nly the Panose entry is defined\", read as the twelve bytes §9.8.3.2 states — two of OS/2 family class, ten of PANOSE — and applied to substitution. The *meaning* of those ten digits is not in this standard: §9.8.3.2 hands it to Hewlett-Packard's PANOSE Classification Metrics Guide and to Microsoft's TrueType specification, both clause 2 normative references, which is why `panose.rs` cites them by name and reads only the four digits this program can act on — family type, serif style, weight, proportion. Where the classification and Table 121's `/Flags` disagree, **the classification wins**, and the corpus shows why: `noembed-eucjp.pdf` and `noembed-sjis.pdf` name MS-Gothic, a Japanese sans-serif face, with flags claiming serif *and* fixed pitch *and* both Symbolic and Nonsymbolic, while the PANOSE number says Latin Text, Normal Sans. Serifs decide before proportion, which is a **documented choice**: advances come from `/Widths` or `/W` whenever the file states them, so the shape is what a substitute has to get right."
 
 [[clause]]
 clause = "9.8.3.3"
@@ -3035,9 +3035,9 @@ note = "Introductory. Its one statement with a consequence here is that the clau
 clause = "11.2"
 title = "Overview of transparency"
 status = "implemented"
-code = ["crates/pdf-render/src/lib.rs", "crates/render-cpu/src/encode.rs", "crates/render-cpu/src/groups.rs"]
+code = ["crates/pdf-render/src/display_list.rs", "crates/render-cpu/src/encode.rs", "crates/render-cpu/src/groups.rs", "crates/render-raster/src/scene/groups.rs", "crates/render-gpu/src/scene.rs"]
 test = ["crates/pdf-model/tests/transparency_groups.rs::a_group_is_composited_once_rather_than_object_by_object"]
-note = "The model's vocabulary — object, group, backdrop, shape, opacity, transparency stack — and this tree's display list is that stack: a flat sequence with `Command::Group` as the one nested command (ADR 0026). Alpha is one channel per pixel rather than shape and opacity separately, which §11.2 permits and ADR 0027 argues from `/AIS`: with one number, shape and opacity multiply to the same number."
+note = "The model's vocabulary — object, group, backdrop, blend mode, shape, opacity, transparency stack — and this tree's display list is that stack: elements in the order they are specified, with `Command::Group` nesting a group's elements (ADR 0026) and `Command::Shaped` pairing an element of a knockout group with its shape (`display_list.rs`). The clause says shape and opacity \"can usually be combined into a single value, called alpha\", and the backends keep one alpha per pixel; NOTE 2's separate shape is kept where §11.4.6's knockout reads it, as `Command::Shaped`'s second half, and `pdf-model` builds that pair under whichever reading of `/AIS` the element was painted under (ADR 1319). Three backends composite the stack: `render-cpu` (`groups.rs`), `render-raster` (`scene/groups.rs`) and vello's `render-gpu` (`scene.rs`), which refuses by name the group shapes it cannot build."
 
 [[clause]]
 clause = "11.3"

@@ -551,7 +551,7 @@ pub(crate) fn refuses_mark(command: &Command) -> bool {
 /// - A **stroke** is bounded by [`pdf_render::stroked_bounds`] at the width §8.4.3.2 and §10.7.5
 ///   resolve — [`Stroke::device_width`], asked against the *real* device so that a `0 w` rule and
 ///   a stroke-adjusted one are measured where they are drawn rather than at page scale.
-/// - An **image** fills §8.9.5.2's unit square and [`Command::device_bounds`] maps its corners.
+/// - An **image** fills §8.9.4's unit square and [`Command::device_bounds`] maps its corners.
 /// - A **group** keeps its clip: §8.5.4 gives its result "the union of the shapes of its
 ///   constituent objects" and nothing here bounds that union without walking the elements. So
 ///   does §11.4.6's shaped element, and so does every variant [`Command`] gains after this.

@@ -283,3 +283,48 @@ fn references_spelled_in_the_amended_grammar_read_without_a_repair() {
     );
     assert!(parser.repairs().is_empty(), "{:?}", parser.repairs());
 }
+
+/// ISO 32000-2 §7.3.1: "PDF syntax includes nine basic types of objects: boolean values,
+/// integers, real numbers, strings, names, arrays, dictionaries, streams, and the null
+/// object." Each spelling reads as its own type, so integer and real stay two of the nine
+/// (§7.3.3's division), and a reference is the labelling the clause's next paragraph names
+/// (§7.3.10) rather than a tenth basic type.
+#[test]
+fn the_nine_basic_types_each_read_as_their_own_type() {
+    let direct: [(&[u8], &str); 8] = [
+        (b"true", "boolean"),
+        (b"1", "integer"),
+        (b"1.0", "real"),
+        (b"(1)", "string"),
+        (b"/One", "name"),
+        (b"[1]", "array"),
+        (b"<< /One 1 >>", "dictionary"),
+        (b"null", "null"),
+    ];
+    for (source, expected) in direct {
+        assert_eq!(parsed(source).type_name(), expected, "{source:?}");
+    }
+    let (_, stream) = Parser::new(b"1 0 obj << /Length 1 >> stream\nx\nendstream endobj")
+        .parse_indirect_object()
+        .expect("an indirect stream object");
+    assert_eq!(stream.type_name(), "stream");
+    assert_eq!(parsed(b"1 0 R").type_name(), "reference");
+}
+
+/// ISO 32000-2 §7.2.1: "A PDF file is represented as a sequence of 8-bit bytes, some of which
+/// are interpreted as character codes in the ASCII character set and some of which are treated
+/// as arbitrary binary data depending upon the context." A string and a name are read as the
+/// bytes they hold, so neither is decoded to text on the way in: bytes that are not UTF-8 come
+/// through unchanged, and only asking for the name as text says it is none.
+#[test]
+fn a_string_and_a_name_keep_bytes_that_are_not_text() {
+    assert_eq!(
+        parsed(br"(\377\200)"),
+        Object::String(vec![0xFF, 0x80].into())
+    );
+    let Object::Name(name) = parsed(b"/A#FF") else {
+        panic!("/A#FF is a name");
+    };
+    assert_eq!(name.as_bytes(), [b'A', 0xFF]);
+    assert_eq!(name.as_str(), None);
+}

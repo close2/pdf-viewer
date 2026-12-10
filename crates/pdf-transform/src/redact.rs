@@ -3460,7 +3460,7 @@ fn clear_region(
     let height = as_f32(layout.height);
     for row in rows.0..rows.1 {
         for col in cols.0..cols.1 {
-            // §8.9.5.2: the image is a unit square with the first sample at the upper-left, so
+            // §8.9.4: the image is a unit square with the first sample at the upper-left, so
             // the first row is the top and v runs down as `row` increases.
             let u = (as_f32(col) + 0.5) / width;
             let v = 1.0 - (as_f32(row) + 0.5) / height;

@@ -835,7 +835,7 @@ fn mark_extents(commands: &[pdf_render::Command]) -> Vec<pdf_render::geom::Rect>
                 path, transform, ..
             } => out.extend(path.bounds(*transform)),
             pdf_render::Command::Image { transform, .. } => {
-                // §8.9.5.2 places an image in the unit square of user space; its extent is that
+                // §8.9.4 places an image in the unit square of user space; its extent is that
                 // square under the placing transform.
                 out.push(pdf_render::geom::Rect::from_corners(
                     transform.apply(pdf_render::geom::Point::new(0.0, 0.0)),

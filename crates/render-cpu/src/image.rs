@@ -1,4 +1,4 @@
-//! The image kernel — ISO 32000-2 §8.9.5: an image's samples mapped onto the unit square and drawn
+//! The image kernel — ISO 32000-2 §8.9.4: an image's samples mapped onto the unit square and drawn
 //! through a pattern shader.
 //!
 //! The reduction of a large image before it is filtered is `crate::reduced_images`'s, shared by
