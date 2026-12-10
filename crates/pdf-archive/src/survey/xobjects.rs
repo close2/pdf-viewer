@@ -215,7 +215,13 @@ impl Walk<'_> {
         };
         // A run like `12pt` is read whole, as the keyword ISO 32000-2 §7.2.3 makes it: section
         // 6.2.2 asks which operators the stream uses, not what a renderer salvages (ADR 2619).
-        let mut reader = content.reader().with_runs_as_written();
+        // A stream whose decode stopped short is lexed by those who ask as they decode it, which
+        // need not be where this window stopped (ADR 6221).
+        let kept = id.filter(|_| content.stated_damage().is_none());
+        let mut reader = content
+            .reader()
+            .with_runs_as_written()
+            .keeping_lexing_as(kept);
         if let Some(ledger) = &mut self.ledger {
             // The interpreter's frame for a soft mask's group names no object — it holds the
             // group resolved rather than the reference — and the ledger is compared frame for
@@ -233,6 +239,7 @@ impl Walk<'_> {
             origin,
         );
         self.walking.pop();
+        self.survey.keep_lexing(&mut reader, self.document);
         // As for a page's content (ADR 3477).
         let site = pdf_syntax::Site::Content(id);
         for class in reader.lexical_repairs() {
@@ -325,7 +332,11 @@ impl Walk<'_> {
     }
 
     /// ISO 32000-2 §8.9.7's inline image: its colour space, and then the bytes stepped over.
-    pub(super) fn inline_image(&mut self, reader: &mut ContentReader<'_>, context: &Context<'_>) {
+    pub(super) fn inline_image(
+        &mut self,
+        reader: &mut ContentReader<'_, true>,
+        context: &Context<'_>,
+    ) {
         let bound = LOOKAHEAD.min(self.document.limits().max_stream_len);
         let mut want = WINDOW;
         loop {

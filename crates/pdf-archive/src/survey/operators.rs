@@ -36,7 +36,7 @@ impl Walk<'_> {
     )]
     pub(super) fn run(
         &mut self,
-        reader: &mut ContentReader<'_>,
+        reader: &mut ContentReader<'_, true>,
         resources: &Dictionary,
         page: usize,
         depth: u32,
@@ -340,7 +340,7 @@ impl Walk<'_> {
         stack: &mut Vec<State>,
         operands: &Operands<'_>,
         context: &Context<'_>,
-        reader: &mut ContentReader<'_>,
+        reader: &mut ContentReader<'_, true>,
     ) {
         // ISO 32000-2 Annex Q.2 tests the graphics state of each element "to be rendered", so a
         // transparent state marks the page where an operator renders under it, and a state that

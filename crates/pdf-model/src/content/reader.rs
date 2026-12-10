@@ -40,11 +40,12 @@
 //! way every other refusal does. ADR 0306's lesson is that a clamp which says nothing is worse
 //! than a refusal that does.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use pdf_syntax::{
-    Damage, Dictionary, Document, Lexer, Name, Object, Pumped, Pumping, RepairClass, Site, Stream,
-    StreamRefusal, StreamRole, StreamSource, Token,
+    Damage, Dictionary, Document, HexadecimalStrings, Lexer, Name, Object, ObjectId, Pumped,
+    Pumping, RepairClass, Site, Stream, StreamRefusal, StreamRole, StreamSource, Token,
 };
 
 use crate::page::{ContentIssue, Page, filter_names};
@@ -307,12 +308,14 @@ impl NestedContent {
                 runs: Runs::Salvaged,
                 repairs: Vec::new(),
                 log: None,
+                record: None,
             },
             Nested::Refused { limit } => ContentReader {
                 held: Held::Window(Box::new(Window::refused(*limit))),
                 runs: Runs::Salvaged,
                 repairs: Vec::new(),
                 log: None,
+                record: None,
             },
         }
     }
@@ -391,8 +394,16 @@ impl NestedContent {
 ///   assembled by an examiner, or one of §7.8.2's four that the memo keeps.
 /// - [`ContentReader::for_page`] reads a page's `/Contents` through a window, and
 ///   [`NestedContent::reader`] one of the other four whose decode the memo declines.
+///
+/// **`KEEPS_LEXING` is whether it keeps what lexing finds**, for a validator that would otherwise
+/// lex the stream again ([`PartLexing`], ADR 6221), and it is a type rather than a field because a
+/// field costs the reader that draws. Asked of a field once a token, the question took ISO 32000-2's
+/// page 101 from 1 412.6 M to 1 422.3 M instructions to interpret (+0.69 %), and the owner's
+/// 78-million-token `demo_heavy_engineering_A1.pdf` from 74.48 G to 75.06 G (+0.77 %), on the path
+/// whose time to first page is a gate; asked of the type, a reader that draws compiles to the
+/// reader that keeps nothing, and the default is that one.
 #[derive(Debug)]
-pub struct ContentReader<'a> {
+pub struct ContentReader<'a, const KEEPS_LEXING: bool = false> {
     /// Where the bytes come from.
     held: Held<'a>,
     /// How a run that begins with a number and spells none is handed over.
@@ -403,13 +414,16 @@ pub struct ContentReader<'a> {
     /// Where this reader's repairs go as it is dropped: the document it reads a page of, and the
     /// page's content site (ADR 3541). `None` for a reader whose caller records them itself.
     log: Option<(&'a Document, Site)>,
+    /// What lexing each part found, for a validator that would otherwise lex it again; `None`
+    /// unless `KEEPS_LEXING`, which no reader that draws is (ADR 6221).
+    record: Option<Box<Record>>,
 }
 
 /// A reader over a page's `/Contents` says what it repaired on the document's one channel, so
 /// a viewer drawing the page is not silent about it and a validator walking it reads the same
 /// log (ADR 3477, ADR 3541). On drop, because a lexical repair is met where the stream is read,
 /// and a reader may be abandoned anywhere in it.
-impl Drop for ContentReader<'_> {
+impl<const KEEPS_LEXING: bool> Drop for ContentReader<'_, KEEPS_LEXING> {
     fn drop(&mut self) {
         let Some((document, site)) = self.log else {
             return;
@@ -506,17 +520,8 @@ impl<'a> ContentReader<'a> {
             runs: Runs::Salvaged,
             repairs: Vec::new(),
             log: None,
+            record: None,
         }
-    }
-
-    /// The same reader, handing a run that opens with a number and spells none over whole, as
-    /// the keyword ISO 32000-2 §7.2.3 makes it, where it would otherwise salvage the number
-    /// (`Runs`). For a validator's walk, which asks what operators the stream uses rather than
-    /// what to draw.
-    #[must_use]
-    pub fn with_runs_as_written(mut self) -> Self {
-        self.runs = Runs::AsWritten;
-        self
     }
 
     /// A reader over one piece of a page's stream, `from` bytes into a stream `of` bytes long,
@@ -532,68 +537,7 @@ impl<'a> ContentReader<'a> {
             runs: Runs::Salvaged,
             repairs: Vec::new(),
             log: None,
-        }
-    }
-
-    /// Skips the white space and comments before the next token and answers where it begins —
-    /// `None` for a windowed reader, whose positions are not offsets into one buffer.
-    pub(super) fn next_token_start(&mut self) -> Option<usize> {
-        match &mut self.held {
-            Held::Whole { bytes, at, .. } => {
-                let mut lexer = Lexer::at(bytes, *at);
-                lexer.skip_whitespace();
-                *at = lexer.position();
-                Some(*at)
-            }
-            Held::Window(_) => None,
-        }
-    }
-
-    /// Where the cursor is, for a reader over bytes already whole.
-    pub(super) fn position(&self) -> Option<usize> {
-        match &self.held {
-            Held::Whole { at, .. } => Some(*at),
-            Held::Window(_) => None,
-        }
-    }
-
-    /// Reads everything that is left into one buffer, unless it comes to more than `most` bytes —
-    /// then `None`, and what was read is dropped with the reader's position past it.
-    ///
-    /// The bound is what keeps a divided read from making a decompression bomb an allocation
-    /// (ADR 0362, ADR 1880): the caller sizes it from the bytes the file spent on the stream.
-    #[must_use]
-    pub(super) fn read_to_end_within(&mut self, most: usize) -> Option<Vec<u8>> {
-        match &mut self.held {
-            Held::Whole { .. } => {
-                let rest = self.read_to_end();
-                (rest.len() <= most).then_some(rest)
-            }
-            Held::Window(window) => window.read_to_end_within(most),
-        }
-    }
-
-    /// Appends the stream's next bytes to `out` until it holds `upto` bytes or the stream ends,
-    /// and answers whether more may follow — the inflate writing in place, with no window between
-    /// it and the buffer a piece of a divided read is lexed from (ADR 1888, ADR 1894).
-    ///
-    /// The bytes are the ones [`Self::read_to_end`] would hand over, in the same order and with
-    /// Table 31's separators: the window's own refill writes them, into `out` instead of into the
-    /// window, and the window is left empty, so a later read through it goes on from here.
-    pub(super) fn extend_within(&mut self, out: &mut Vec<u8>, upto: usize) -> bool {
-        match &mut self.held {
-            Held::Whole { bytes, at, .. } => {
-                let room = upto.saturating_sub(out.len());
-                // not a repair: `at` is this reader's cursor into bytes it holds, which `skip`
-                // keeps within them; an empty rest is the stream's end, not a value the file
-                // stated.
-                let rest = bytes.get(*at..).unwrap_or_default();
-                let take = rest.len().min(room);
-                out.extend_from_slice(rest.get(..take).unwrap_or_default());
-                *at = at.saturating_add(take);
-                *at < bytes.len()
-            }
-            Held::Window(window) => window.extend_within(out, upto),
+            record: None,
         }
     }
 
@@ -638,13 +582,142 @@ impl<'a> ContentReader<'a> {
                 }
                 continue;
             };
-            window.push(document, stream, index);
+            window.push(document, stream, index, named.as_reference());
         }
         Self {
             held: Held::Window(Box::new(window)),
             runs: Runs::Salvaged,
             repairs: Vec::new(),
             log: Some((document, Site::Content(page.id))),
+            record: None,
+        }
+    }
+
+    /// The same reader, keeping what lexing each part of a page's `/Contents` finds — for a
+    /// validator that would otherwise lex those streams again (ADR 6221). [`Self::take_lexing`]
+    /// hands it over.
+    ///
+    /// Only a reader from [`Self::for_page`] has parts that name their objects; any other keeps
+    /// nothing here, and [`Self::keeping_lexing_as`] is its form.
+    #[must_use]
+    pub fn keeping_lexing(self) -> ContentReader<'a, true> {
+        let objects: Vec<Option<ObjectId>> = match &self.held {
+            Held::Whole { .. } => Vec::new(),
+            Held::Window(window) => window.parts.iter().map(|part| part.object).collect(),
+        };
+        self.keep(Record::over(&objects))
+    }
+
+    /// [`Self::keeping_lexing`] for a reader over one stream — one of §7.8.2's other four, from
+    /// [`NestedContent::reader`] — which is the object `object`; `None` keeps nothing, for a
+    /// caller whose walk is one type of reader whether or not it keeps this stream.
+    #[must_use]
+    pub fn keeping_lexing_as(self, object: Option<ObjectId>) -> ContentReader<'a, true> {
+        let single = match &self.held {
+            Held::Whole { of_page, .. } => of_page.is_none(),
+            Held::Window(window) => window.parts.len() == 1,
+        };
+        let objects = if single { vec![object] } else { Vec::new() };
+        self.keep(Record::over(&objects))
+    }
+
+    /// This reader, keeping `record` (ADR 6221). The fields move across and this one is dropped
+    /// empty, so it logs nothing as it goes.
+    fn keep(mut self, record: Record) -> ContentReader<'a, true> {
+        let held = std::mem::replace(
+            &mut self.held,
+            Held::Whole {
+                bytes: &[],
+                at: 0,
+                of_page: None,
+            },
+        );
+        ContentReader {
+            held,
+            runs: self.runs,
+            repairs: std::mem::take(&mut self.repairs),
+            log: self.log.take(),
+            record: Some(Box::new(record)),
+        }
+    }
+}
+
+impl<const KEEPS_LEXING: bool> ContentReader<'_, KEEPS_LEXING> {
+    /// The same reader, handing a run that opens with a number and spells none over whole, as
+    /// the keyword ISO 32000-2 §7.2.3 makes it, where it would otherwise salvage the number
+    /// (`Runs`). For a validator's walk, which asks what operators the stream uses rather than
+    /// what to draw.
+    #[must_use]
+    pub fn with_runs_as_written(mut self) -> Self {
+        self.runs = Runs::AsWritten;
+        self
+    }
+
+    /// Skips the white space and comments before the next token and answers where it begins —
+    /// `None` for a windowed reader, whose positions are not offsets into one buffer.
+    pub(super) fn next_token_start(&mut self) -> Option<usize> {
+        match &mut self.held {
+            Held::Whole { bytes, at, .. } => {
+                let mut lexer = Lexer::at(bytes, *at);
+                lexer.skip_whitespace();
+                *at = lexer.position();
+                Some(*at)
+            }
+            Held::Window(_) => None,
+        }
+    }
+
+    /// Where the cursor is, for a reader over bytes already whole.
+    pub(super) fn position(&self) -> Option<usize> {
+        match &self.held {
+            Held::Whole { at, .. } => Some(*at),
+            Held::Window(_) => None,
+        }
+    }
+
+    /// Reads everything that is left into one buffer, unless it comes to more than `most` bytes —
+    /// then `None`, and what was read is dropped with the reader's position past it.
+    ///
+    /// The bound is what keeps a divided read from making a decompression bomb an allocation
+    /// (ADR 0362, ADR 1880): the caller sizes it from the bytes the file spent on the stream.
+    #[must_use]
+    pub(super) fn read_to_end_within(&mut self, most: usize) -> Option<Vec<u8>> {
+        if KEEPS_LEXING && let Some(record) = &mut self.record {
+            record.spoilt = true;
+        }
+        match &mut self.held {
+            Held::Whole { .. } => {
+                let rest = self.read_to_end();
+                (rest.len() <= most).then_some(rest)
+            }
+            Held::Window(window) => window.read_to_end_within(most),
+        }
+    }
+
+    /// Appends the stream's next bytes to `out` until it holds `upto` bytes or the stream ends,
+    /// and answers whether more may follow — the inflate writing in place, with no window between
+    /// it and the buffer a piece of a divided read is lexed from (ADR 1888, ADR 1894).
+    ///
+    /// The bytes are the ones [`Self::read_to_end`] would hand over, in the same order and with
+    /// Table 31's separators: the window's own refill writes them, into `out` instead of into the
+    /// window, and the window is left empty, so a later read through it goes on from here.
+    pub(super) fn extend_within(&mut self, out: &mut Vec<u8>, upto: usize) -> bool {
+        if KEEPS_LEXING && let Some(record) = &mut self.record {
+            record.spoilt = true;
+        }
+        match &mut self.held {
+            Held::Whole { bytes, at, .. } => {
+                let room = upto.saturating_sub(out.len());
+                // not a repair: `at` is this reader's cursor into bytes it holds, which `skip`
+                // keeps within them; an empty rest is the stream's end, not a value the file
+                // stated.
+                let rest = bytes.get(*at..).unwrap_or_default();
+                let take = rest.len().min(room);
+                out.extend_from_slice(rest.get(..take).unwrap_or_default());
+                *at = at.saturating_add(take);
+                *at < bytes.len()
+            }
+            Held::Window(window) => window.extend_within(out, upto),
         }
     }
 
@@ -679,6 +752,12 @@ impl<'a> ContentReader<'a> {
             Held::Whole { .. } => Vec::new(),
             Held::Window(window) => std::mem::take(&mut window.issues),
         };
+        if KEEPS_LEXING
+            && let Some(record) = &mut self.record
+            && !issues.is_empty()
+        {
+            record.spoilt = true;
+        }
         if let Some((document, site)) = self.log {
             log_issues(document, site, &issues);
         }
@@ -732,6 +811,7 @@ impl<'a> ContentReader<'a> {
     ) -> T {
         match &mut self.held {
             Held::Whole { bytes, at, .. } => {
+                let before = *at;
                 let mut lexer = Lexer::at(bytes, *at);
                 // A whole stream ends where its bytes do, so a string running to the end is ended
                 // there, as the lexer ends it.
@@ -739,21 +819,34 @@ impl<'a> ContentReader<'a> {
                     lexer.skip_whitespace();
                     if let Some(end) = string_end(bytes, lexer.position(), true) {
                         *at = end;
+                        if KEEPS_LEXING && let Some(record) = &mut self.record {
+                            record.spoilt = true;
+                        }
                         return read(Some(Token::String(Vec::new())));
                     }
                     let token = content_token_at_cursor(&mut lexer, self.runs);
                     keep_repairs(&lexer, &mut self.repairs);
+                    if KEEPS_LEXING && let Some(record) = &mut self.record {
+                        record.fold(bytes, before, &lexer, token.as_ref(), 0, &[]);
+                    }
                     *at = lexer.position();
                     return read(token);
                 }
                 let token = next_content_token(&mut lexer, self.runs);
                 keep_repairs(&lexer, &mut self.repairs);
+                if KEEPS_LEXING && let Some(record) = &mut self.record {
+                    record.fold(bytes, before, &lexer, token.as_ref(), 0, &[]);
+                }
                 *at = lexer.position();
                 read(token)
             }
-            Held::Window(window) => {
-                window.with_operand(strings, self.runs, &mut self.repairs, read)
-            }
+            Held::Window(window) => window.with_operand::<KEEPS_LEXING, T>(
+                strings,
+                self.runs,
+                &mut self.repairs,
+                self.record.as_deref_mut(),
+                read,
+            ),
         }
     }
 
@@ -776,9 +869,29 @@ impl<'a> ContentReader<'a> {
 
     /// Consumes `count` bytes of what [`Self::lookahead`] returned.
     pub fn skip(&mut self, count: usize) {
+        let from = KEEPS_LEXING.then(|| self.offset());
         match &mut self.held {
             Held::Whole { bytes, at, .. } => *at = at.saturating_add(count).min(bytes.len()),
             Held::Window(window) => window.skip(count),
+        }
+        if let Some(from) = from {
+            let to = self.offset();
+            let parts = match &self.held {
+                Held::Whole { .. } => &[][..],
+                Held::Window(window) => &window.parts[..],
+            };
+            if KEEPS_LEXING && let Some(record) = &mut self.record {
+                record.stepped_over(from, to, parts);
+            }
+        }
+    }
+
+    /// How far into the stream the cursor is, counting the white space Table 31 puts between a
+    /// page's parts — the coordinates [`Record`] keeps its places in.
+    fn offset(&self) -> usize {
+        match &self.held {
+            Held::Whole { at, .. } => *at,
+            Held::Window(window) => window.offset(),
         }
     }
 
@@ -789,6 +902,9 @@ impl<'a> ContentReader<'a> {
     /// the window exists to avoid, which is why the interpreter does not call it.
     #[must_use]
     pub fn read_to_end(&mut self) -> Vec<u8> {
+        if KEEPS_LEXING && let Some(record) = &mut self.record {
+            record.spoilt = true;
+        }
         match &mut self.held {
             Held::Whole { bytes, at, .. } => {
                 // not a repair: `at` is this reader's cursor into bytes it holds, kept within them
@@ -824,6 +940,236 @@ impl<'a> ContentReader<'a> {
             Held::Whole { .. } => None,
             Held::Window(window) => window.progress(),
         }
+    }
+}
+
+/// What lexing one content stream found, kept by a reader that was asked to
+/// ([`ContentReader::keeping_lexing`]) for a validator that would otherwise lex the stream again.
+///
+/// **Why a reader keeps it at all.** A validator of ISO 19005 reads each content stream three
+/// times: its content survey walks the operators through this reader, its check of ISO 32000-2
+/// §7.3.4.3's hexadecimal strings lexes the stream for [`HexadecimalStrings`], and its exemption of
+/// unreferenced resources lexes it for the names it states. The last two read nothing the first
+/// has not already lexed, so the first keeps it (ADR 6221). Only a [`ContentReader`] whose type
+/// says so keeps it, and no reader that draws is one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartLexing {
+    /// The stream.
+    pub object: ObjectId,
+    /// What §7.3.4.3's hexadecimal strings looked like as written, its places offsets into the
+    /// stream's decoded bytes — what a [`Lexer`] over those bytes alone counts.
+    pub hexadecimal: HexadecimalStrings,
+    /// Every name token read, as the lexer hands it over (§7.3.5, its escapes undone).
+    pub names: BTreeSet<Vec<u8>>,
+    /// Each stretch stepped over without lexing, as offsets into the stream's decoded bytes: from
+    /// where a `BI` ended to where the caller resumed — §8.9.7's inline image, its dictionary and
+    /// its data. Kept so that a reader that steps over images by a scan of its own can see whether
+    /// it resumes where this one's caller did; nothing else is stepped over in a kept stream.
+    pub stepped_over: Vec<(usize, usize)>,
+}
+
+/// What a [`ContentReader`] asked to keep its lexing has found so far.
+///
+/// Places are offsets into the whole content — a page's parts with Table 31's white space between
+/// them, which is what a windowed reader's cursor counts — and are made relative to a part as they
+/// are kept.
+#[derive(Debug)]
+struct Record {
+    /// One for each part, in order; `None` for a part that will not be handed over — it names no
+    /// object, or something ran into it or out of it.
+    parts: Vec<Option<PartLexing>>,
+    /// The part the last token was in.
+    current: usize,
+    /// Whether the reader handed over the end of the content.
+    ended: bool,
+    /// Whether anything was read without being lexed other than at an inline image, or the reader
+    /// raised an issue: then nothing is handed over.
+    spoilt: bool,
+    /// Where the last `BI` ended, until the stretch after it is stepped over.
+    image_at: Option<usize>,
+}
+
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "offsets into one content stream, which the window's own counts bound"
+)]
+impl Record {
+    /// A record of parts that are `objects`.
+    fn over(objects: &[Option<ObjectId>]) -> Self {
+        Self {
+            parts: objects
+                .iter()
+                .map(|object| {
+                    object.map(|object| PartLexing {
+                        object,
+                        hexadecimal: HexadecimalStrings::default(),
+                        names: BTreeSet::new(),
+                        stepped_over: Vec::new(),
+                    })
+                })
+                .collect(),
+            current: 0,
+            ended: false,
+            spoilt: false,
+            image_at: None,
+        }
+    }
+
+    /// Where the current part begins and, once it has, ends, given the window's `parts` (none for a
+    /// reader over one whole stream). One byte of white space follows each part (Table 31).
+    fn bounds(&self, parts: &[Part]) -> (usize, Option<usize>) {
+        let start = match self.current.checked_sub(1) {
+            Some(before) => parts
+                .get(before)
+                .and_then(|part| part.ended_at)
+                .map_or(0, |end| end + 1),
+            None => 0,
+        };
+        (
+            start,
+            parts.get(self.current).and_then(|part| part.ended_at),
+        )
+    }
+
+    /// The current part will not be handed over.
+    fn drop_current(&mut self) {
+        if let Some(part) = self.parts.get_mut(self.current) {
+            *part = None;
+        }
+    }
+
+    /// Something read from the current part ran on to `end`, past the part's own end: neither it
+    /// nor any part it ran into is what a reader of that part alone would have read, and the
+    /// current part becomes the one it ended in.
+    fn drop_through(&mut self, end: usize, parts: &[Part]) {
+        self.drop_current();
+        while let Some(ended) = parts.get(self.current).and_then(|part| part.ended_at)
+            && end > ended
+        {
+            self.current += 1;
+            self.drop_current();
+        }
+    }
+
+    /// Folds in the token `lexer` just read from `input`, having started at `before`; `input`'s
+    /// first byte is `base` bytes into the content.
+    fn fold(
+        &mut self,
+        input: &[u8],
+        before: usize,
+        lexer: &Lexer<'_>,
+        token: Option<&Token<'_>>,
+        base: usize,
+        parts: &[Part],
+    ) {
+        // A `BI` not followed at once by its image was read past by a caller that did not step
+        // over one, where a reader of the part alone would have.
+        if self.image_at.take().is_some() {
+            self.drop_current();
+        }
+        let Some(token) = token else {
+            self.ended = true;
+            return;
+        };
+        let end = base + lexer.position();
+        // Only a string can hold the white space between two parts, so only a string can begin in
+        // one and end in the next; any other token begins in the part its last byte is in.
+        let start = if matches!(token, Token::String(_)) {
+            let mut from = Lexer::at(input, before);
+            from.skip_whitespace();
+            base + from.position()
+        } else {
+            end.saturating_sub(1)
+        };
+        while let Some(ended) = parts.get(self.current).and_then(|part| part.ended_at)
+            && start >= ended
+        {
+            self.current += 1;
+        }
+        let (part_start, part_end) = self.bounds(parts);
+        if part_end.is_some_and(|ended| end > ended) {
+            self.drop_through(end, parts);
+            return;
+        }
+        let Some(Some(kept)) = self.parts.get_mut(self.current) else {
+            return;
+        };
+        let strings = lexer.hexadecimal_strings();
+        if strings.read > 0 {
+            let place = |at: usize| (base + at).saturating_sub(part_start);
+            let held = &mut kept.hexadecimal;
+            held.read += strings.read;
+            held.completed += strings.completed;
+            held.strayed += strings.strayed;
+            if held.first_completed_at.is_none() {
+                held.first_completed_at = strings.first_completed_at.map(place);
+            }
+            if held.first_strayed_at.is_none() {
+                held.first_strayed_at = strings.first_strayed_at.map(place);
+            }
+        }
+        match token {
+            Token::Name(name) => {
+                if !kept.names.contains(name) {
+                    kept.names.insert(name.clone());
+                }
+            }
+            Token::Keyword(b"BI") => self.image_at = Some(end),
+            _ => {}
+        }
+    }
+
+    /// Folds in a stretch stepped over from `from` to `to`, which is kept where it begins where a
+    /// `BI` ended and ends in the same part.
+    fn stepped_over(&mut self, from: usize, to: usize, parts: &[Part]) {
+        if self.image_at.take() != Some(from) {
+            self.spoilt = true;
+            return;
+        }
+        let (part_start, part_end) = self.bounds(parts);
+        if part_end.is_some_and(|ended| to > ended) {
+            self.drop_through(to, parts);
+            return;
+        }
+        if let Some(Some(kept)) = self.parts.get_mut(self.current) {
+            kept.stepped_over.push((
+                from.saturating_sub(part_start),
+                to.saturating_sub(part_start),
+            ));
+        }
+    }
+}
+
+impl ContentReader<'_, true> {
+    /// What lexing found in each part this reader read exactly as a lexer reading that part
+    /// alone would have, taken away; empty unless [`Self::keeping_lexing`] or
+    /// [`Self::keeping_lexing_as`] asked.
+    ///
+    /// **A part is handed over only where the reading of it is the reading of the part alone**
+    /// (ADR 6142's four conditions, ADR 6221):
+    ///
+    /// - the reader reached the end of the content and raised no issue — a part decoded only in
+    ///   part, a bound, a token too long to hold — and every byte was lexed or stepped over at an
+    ///   inline image, never read in bulk or stepped over as a string;
+    /// - no token, and no inline image, runs from one part into the next across the white space
+    ///   Table 31 puts between them, which a reader of the part alone would have ended at its end;
+    /// - every `BI` was followed at once by a stretch stepped over — the inline image — whose
+    ///   places are kept, so that a reader stepping over images by a reading of its own can see
+    ///   whether it ends them where this one's caller did.
+    ///
+    /// Which object is which is the caller's: a part an earlier page listed is read again here.
+    pub fn take_lexing(&mut self) -> Vec<PartLexing> {
+        let Some(record) = self.record.take() else {
+            return Vec::new();
+        };
+        let issues = match &self.held {
+            Held::Whole { .. } => false,
+            Held::Window(window) => !window.issues.is_empty(),
+        };
+        if !record.ended || record.spoilt || issues {
+            return Vec::new();
+        }
+        record.parts.into_iter().flatten().collect()
     }
 }
 
@@ -890,6 +1236,10 @@ struct Part {
     filters: Vec<String>,
     /// How many decoded bytes it has produced, which is [`ContentIssue::Damaged`]'s `kept`.
     kept: usize,
+    /// The object `/Contents` names it as, where it names one by reference.
+    object: Option<ObjectId>,
+    /// Where its bytes end in the whole stream, once they have; see [`ContentReader::offset`].
+    ended_at: Option<usize>,
 }
 
 /// Where one part's decoded bytes come from.
@@ -950,6 +1300,8 @@ impl Window {
             source: PartSource::Pumped(pdf_syntax::Pump::new(pumping, data)),
             filters,
             kept: 0,
+            object: None,
+            ended_at: None,
         });
         window
     }
@@ -972,7 +1324,13 @@ impl Window {
     }
 
     /// Adds one `/Contents` part, or reports why it contributes nothing.
-    fn push(&mut self, document: &Document, stream: &Stream, index: usize) {
+    fn push(
+        &mut self,
+        document: &Document,
+        stream: &Stream,
+        index: usize,
+        object: Option<ObjectId>,
+    ) {
         let source = match document.stream_source(stream) {
             Ok(StreamSource::Whole(decoded)) => {
                 // §7.4.1's filter was invoked and stopped short of the end. What it did
@@ -1026,6 +1384,8 @@ impl Window {
             source,
             filters: filter_names(document, &stream.dict),
             kept: 0,
+            object,
+            ended_at: None,
         });
     }
 
@@ -1044,11 +1404,12 @@ impl Window {
     /// and comments before it all ended inside the buffer too — moving the cursor past it leaves no
     /// comment open behind it. One the buffer does not end is lexed as any other token.
     #[inline]
-    fn with_operand<T>(
+    fn with_operand<const KEEPS_LEXING: bool, T>(
         &mut self,
         strings: Strings,
         runs: Runs,
         repairs: &mut Vec<&'static RepairClass>,
+        mut record: Option<&mut Record>,
         read: impl FnOnce(Option<Token<'_>>) -> T,
     ) -> T {
         if !self.in_comment && self.filled.saturating_sub(self.at) >= SLACK {
@@ -1060,6 +1421,9 @@ impl Window {
                 lexer.skip_whitespace();
                 if let Some(end) = string_end(bytes, lexer.position(), false) {
                     self.at = end;
+                    if KEEPS_LEXING && let Some(record) = record {
+                        record.spoilt = true;
+                    }
                     return read(Some(Token::String(Vec::new())));
                 }
             }
@@ -1070,21 +1434,26 @@ impl Window {
             let end = lexer.position();
             if end < self.filled {
                 keep_repairs(&lexer, repairs);
+                if KEEPS_LEXING && let Some(record) = record.as_deref_mut() {
+                    let base = self.total - self.filled;
+                    record.fold(bytes, self.at, &lexer, token.as_ref(), base, &self.parts);
+                }
                 self.at = end;
                 return read(token);
             }
         }
-        self.settle_then(runs, repairs, read)
+        self.settle_then::<KEEPS_LEXING, T>(runs, repairs, record, read)
     }
 
     /// The rest of [`Self::with_operand`]: refilling, growing and the two boundary cases.
     ///
     /// Split out so that the arm above stays a leaf, and cold because it runs once per refill.
     #[cold]
-    fn settle_then<T>(
+    fn settle_then<const KEEPS_LEXING: bool, T>(
         &mut self,
         runs: Runs,
         repairs: &mut Vec<&'static RepairClass>,
+        record: Option<&mut Record>,
         read: impl FnOnce(Option<Token<'_>>) -> T,
     ) -> T {
         loop {
@@ -1120,9 +1489,14 @@ impl Window {
         }
         // not a repair: `filled` is this window's own count of the bytes its buffer holds, never
         // past the buffer.
-        let mut lexer = Lexer::at(self.buffer.get(..self.filled).unwrap_or_default(), self.at);
+        let bytes = self.buffer.get(..self.filled).unwrap_or_default();
+        let mut lexer = Lexer::at(bytes, self.at);
         let token = next_content_token(&mut lexer, runs);
         keep_repairs(&lexer, repairs);
+        if KEEPS_LEXING && let Some(record) = record {
+            let base = self.total - self.filled;
+            record.fold(bytes, self.at, &lexer, token.as_ref(), base, &self.parts);
+        }
         self.at = lexer.position();
         read(token)
     }
@@ -1389,15 +1763,24 @@ impl Window {
             },
         };
         if ended {
-            self.end_part();
+            self.end_part(self.total + wrote);
         }
         Some(wrote)
     }
 
-    /// Moves to the next part, owing the white space Table 31 puts between them.
-    fn end_part(&mut self) {
+    /// Moves to the next part, the one before it having ended `at` bytes into the whole stream,
+    /// owing the white space Table 31 puts between them.
+    fn end_part(&mut self, at: usize) {
+        if let Some(part) = self.parts.get_mut(self.index) {
+            part.ended_at = Some(at);
+        }
         self.index += 1;
         self.separator = self.shape == Shape::Contents;
+    }
+
+    /// See [`ContentReader::offset`]: every byte produced, less those still ahead of the cursor.
+    fn offset(&self) -> usize {
+        self.total - (self.filled - self.at)
     }
 
     /// See [`ContentReader::lookahead`].
@@ -2210,12 +2593,17 @@ pub(super) fn token_to_object(token: Token<'_>) -> Object {
 /// the viewer's open path changed to make it so: this is the same function, in the module whose
 /// reader it needs, with `pub` in front of it.
 #[must_use]
-pub fn inline_dictionary(reader: &mut ContentReader<'_>) -> Dictionary {
+pub fn inline_dictionary<const KEEPS_LEXING: bool>(
+    reader: &mut ContentReader<'_, KEEPS_LEXING>,
+) -> Dictionary {
     dictionary_at(reader, 0)
 }
 
 /// [`inline_dictionary`] at a stated nesting depth, which is how it bounds itself.
-fn dictionary_at(reader: &mut ContentReader<'_>, depth: usize) -> Dictionary {
+fn dictionary_at<const KEEPS_LEXING: bool>(
+    reader: &mut ContentReader<'_, KEEPS_LEXING>,
+    depth: usize,
+) -> Dictionary {
     /// How deep a dictionary may nest inside a content stream.
     ///
     /// A property list is one level in every use the standard defines; this bounds a hostile
@@ -2272,7 +2660,10 @@ fn dictionary_at(reader: &mut ContentReader<'_>, depth: usize) -> Dictionary {
 /// Bounded in both directions a hostile stream can grow: the nesting, by the same constant
 /// [`dictionary_at`] uses, and the number of elements — a property list is a handful of
 /// numbers or names, and an array of a million of them is a file making a reader work.
-fn inline_array(reader: &mut ContentReader<'_>, depth: usize) -> Vec<Object> {
+fn inline_array<const KEEPS_LEXING: bool>(
+    reader: &mut ContentReader<'_, KEEPS_LEXING>,
+    depth: usize,
+) -> Vec<Object> {
     /// The same bound as [`dictionary_at`]'s, and for the same reason.
     const MAX_DEPTH: usize = 8;
     /// Most elements read from one array written inside a content stream.

@@ -42,6 +42,7 @@
 //! [`Clauses::only_two`] — see `doc/pdf-a-conversion-limits.md`, and the PDF Association's own
 //! issue 626 recording that section 6.1.13 was dropped rather than renumbered.
 
+use pdf_model::content::reader::PartLexing;
 use pdf_syntax::{Dictionary, Document, Lexer, Location, Name, Object, ObjectId, Stream, Token};
 
 use crate::Examination;
@@ -2292,6 +2293,7 @@ pub(crate) fn hexadecimal_spans(exam: &Examination<'_>) -> Vec<HexadecimalSpan> 
     // time (ADR 6085); a stream it did not keep is decoded here, as it always was.
     let mut kept = exam.take_syntax_data();
     let mut held = |id: ObjectId| kept.remove(&id);
+    let surveyed = exam.survey().lexed(); // lexed by the survey, not lexed again (ADR 6221)
 
     // The file's own syntax, object by object. Bounded by where the next object begins, because
     // §7.3.10's `endobj` is what ends one and a producer that omitted it would otherwise have
@@ -2357,7 +2359,14 @@ pub(crate) fn hexadecimal_spans(exam: &Examination<'_>) -> Vec<HexadecimalSpan> 
                 .as_dict()
                 .cloned()
                 .unwrap_or_default();
-            record_content_span(document, &data, &resources, Where::page(index), &mut out);
+            record_content_span(
+                document,
+                &data,
+                &resources,
+                item.as_reference().and_then(|id| surveyed.get(&id)),
+                Where::page(index),
+                &mut out,
+            );
         }
     }
 
@@ -2386,7 +2395,14 @@ pub(crate) fn hexadecimal_spans(exam: &Examination<'_>) -> Vec<HexadecimalSpan> 
                     .and_then(|page| document.get_key(&page.dict, "Resources").as_dict().cloned())
             })
             .unwrap_or_default();
-        record_content_span(document, &data, &resources, opened.place.clone(), &mut out);
+        record_content_span(
+            document,
+            &data,
+            &resources,
+            surveyed.get(&id),
+            opened.place.clone(),
+            &mut out,
+        );
     }
 
     out
@@ -2479,13 +2495,27 @@ pub(crate) fn states_object_stream(stream: &Stream) -> bool {
 /// data ends, and its `resume` is the only thing wanted here — which is why it is given the
 /// resources in force, since §8.9.7 lets `/CS` name a colour space the resources define and the
 /// component count is what says how long the data is.
+///
+/// **A stream the content survey already lexed is not lexed again** (ADR 6221): `surveyed` is what
+/// its reader found over these same bytes, and it is this walk's answer wherever each inline image
+/// it stepped over ends where this walk's own scan, under these resources, ends it — the one
+/// place the two readings can part. A stream where one does not is lexed here.
 fn record_content_span(
     document: &Document,
     data: &[u8],
     resources: &Dictionary,
+    surveyed: Option<&PartLexing>,
     place: Where,
     out: &mut Vec<HexadecimalSpan>,
 ) {
+    if let Some(lexing) = surveyed
+        && lexing.stepped_over.iter().all(|&(from, to)| {
+            pdf_model::inline_image::scan(document, data, from, resources, true).resume == to
+        })
+    {
+        record_strings(out, place, lexing.hexadecimal);
+        return;
+    }
     let mut lexer = Lexer::new(data);
     while let Some(token) = lexer.next_token() {
         if matches!(token, Token::Keyword(b"BI")) {
@@ -2499,7 +2529,15 @@ fn record_content_span(
 
 /// Keeps a span, but only where its lexer read a hexadecimal string worth reporting.
 fn record_span(out: &mut Vec<HexadecimalSpan>, place: Where, lexer: &Lexer<'_>) {
-    let strings = lexer.hexadecimal_strings();
+    record_strings(out, place, lexer.hexadecimal_strings());
+}
+
+/// [`record_span`] for what a lexer found, however it was lexed.
+fn record_strings(
+    out: &mut Vec<HexadecimalSpan>,
+    place: Where,
+    strings: pdf_syntax::HexadecimalStrings,
+) {
     if strings.completed > 0 || strings.strayed > 0 {
         out.push(HexadecimalSpan { place, strings });
     }

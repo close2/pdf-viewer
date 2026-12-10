@@ -43,11 +43,14 @@ impl Walk<'_> {
         self.page_resources = std::sync::Arc::clone(&page.resources);
         // A run like `12pt` is read whole, as the keyword ISO 32000-2 §7.2.3 makes it: section
         // 6.2.2 asks which operators the stream uses, not what a renderer salvages (ADR 2619).
-        let mut reader = ContentReader::for_page(self.document, page).with_runs_as_written();
+        let mut reader = ContentReader::for_page(self.document, page)
+            .with_runs_as_written()
+            .keeping_lexing();
         if let Some(ledger) = &mut self.ledger {
             ledger.enter(Via::Page, page.id);
         }
         self.run(&mut reader, &page.resources, index, 0, &state, origin);
+        self.survey.keep_lexing(&mut reader, self.document);
         // What reading the stream repaired — lexing it, its inline objects, the grammar of its
         // operators — goes on the document's one channel as the reader is dropped, at the page's
         // content site, where section 5.1's row reads it (ADR 3477, ADR 3521, ADR 3541).

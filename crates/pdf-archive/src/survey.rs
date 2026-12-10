@@ -156,7 +156,7 @@ use std::sync::Arc;
 use pdf_model::Pages;
 use pdf_model::content::grammar::Spaces;
 use pdf_model::content::ledger::Ledger;
-use pdf_model::content::reader::ContentReader;
+use pdf_model::content::reader::{ContentReader, PartLexing};
 use pdf_syntax::{Dictionary, Document, Name, Object, ObjectId, Stream, Token};
 
 use crate::finding::Where;
@@ -885,6 +885,10 @@ pub struct Survey {
     rendering_intents: Vec<(usize, Vec<u8>)>,
     /// Every content stream the walk opened, in the order it opened them.
     streams: Vec<OpenedStream>,
+    /// What lexing each content stream found, by object, from the first reading of it that read
+    /// every byte as the hexadecimal walk and the exemption's names would (ADR 6221): those two
+    /// take it here instead of lexing the stream again.
+    lexed: BTreeMap<ObjectId, PartLexing>,
     /// Every `ICCBased` colour space selection the walk reached.
     icc: Vec<IccSelection>,
     /// Every painting operator that marked the page in an `ICCBased` CMYK colour space.
@@ -1039,6 +1043,25 @@ impl Survey {
     #[must_use]
     pub fn opened_streams(&self) -> &[OpenedStream] {
         &self.streams
+    }
+
+    /// What lexing each content stream found, by object, where the walk read the stream whole and
+    /// as one stream of its own (ADR 6221). A stream missing here is lexed by whoever asks.
+    pub(crate) const fn lexed(&self) -> &BTreeMap<ObjectId, PartLexing> {
+        &self.lexed
+    }
+
+    /// Keeps what `reader` found lexing each part it read exactly, unless an earlier reading of the
+    /// object already did — every exact reading of one object found the same (ADR 6221) — where
+    /// [`keeps_lexing`] says it may be kept.
+    fn keep_lexing(&mut self, reader: &mut ContentReader<'_, true>, document: &Document) {
+        let lexing = reader.take_lexing();
+        if !keeps_lexing(document) {
+            return;
+        }
+        for part in lexing {
+            self.lexed.entry(part.object).or_insert(part);
+        }
     }
 
     /// Every `ICCBased` colour space a content stream selected.
@@ -1588,8 +1611,19 @@ enum Step {
     End,
 }
 
+/// Whether what the survey's readers found lexing is kept, for the hexadecimal walk and
+/// the exemption's names to take (ADR 6221).
+///
+/// Not in an encrypted document: a reader here decrypts a page's `/Contents` under the role
+/// it is reached in (ADR 3241), and those two decode the stream through
+/// `Document::decoded_stream_data`, which need not choose the same crypt filter — so the bytes
+/// lexed here are not known to be theirs.
+fn keeps_lexing(document: &Document) -> bool {
+    !document.is_encrypted()
+}
+
 /// Reads one token and reduces it to what the walk needs.
-fn next_step(reader: &mut ContentReader<'_>) -> Step {
+fn next_step(reader: &mut ContentReader<'_, true>) -> Step {
     reader.with_token(|token| match token {
         None => Step::End,
         Some(Token::Name(name)) => Step::Name(name),

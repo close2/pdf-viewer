@@ -49,6 +49,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
+use pdf_model::content::reader::PartLexing;
 use pdf_syntax::{Dictionary, Document, Lexer, Location, Name, Object, ObjectId, Token};
 
 use crate::examination::Examination;
@@ -285,7 +286,11 @@ impl Exempt {
     /// Computes the exempt population: the objects the full walk reaches and the cut walk does not.
     #[must_use]
     pub fn of(exam: &Examination<'_>, reach: &Reach) -> Self {
-        let cuts = Cuts::of(exam.document, exam.objects());
+        let streams = Streams {
+            document: exam.document,
+            lexed: exam.lexed_streams(),
+        };
+        let cuts = Cuts::of(streams, exam.objects());
         let kept = Walk::run(exam, &cuts);
         let stopped = reach.stopped_at().or(kept.stopped);
         let (objects, cut) = if stopped.is_some() {
@@ -337,7 +342,11 @@ impl Exempt {
         if self.cut.is_empty() {
             return Vec::new();
         }
-        let stated = names_any_content_stream_states(exam.document, exam.objects());
+        let streams = Streams {
+            document: exam.document,
+            lexed: exam.lexed_streams(),
+        };
+        let stated = names_any_content_stream_states(streams, exam.objects());
         self.cut
             .iter()
             .filter(|entry| !stated.contains(entry.name.as_bytes()))
@@ -424,8 +433,8 @@ impl Cuts {
     }
 
     /// The walk that cuts a named resource entry the associated content stream never references.
-    fn of(document: &Document, objects: &[(ObjectId, Object)]) -> Self {
-        let owners = owners(document, objects);
+    fn of(streams: Streams<'_>, objects: &[(ObjectId, Object)]) -> Self {
+        let owners = owners(streams, objects);
         let (resources, categories) = indirect_dictionaries(objects, &owners);
         Self {
             resources,
@@ -736,7 +745,8 @@ fn inner_spot<'a>(spot: Spot<'a>, owner: Option<&'a Names>, key: &[u8]) -> Spot<
 ///   and a different sentence from the one the standard states. Where the reading is open the
 ///   direction that withdraws no failure is the one this crate takes, and `doc/todo/62` section 3
 ///   says why.
-fn owners(document: &Document, objects: &[(ObjectId, Object)]) -> BTreeMap<ObjectId, Names> {
+fn owners(streams: Streams<'_>, objects: &[(ObjectId, Object)]) -> BTreeMap<ObjectId, Names> {
+    let document = streams.document;
     let mut found: BTreeMap<ObjectId, Names> = BTreeMap::new();
     for (id, object) in objects {
         let dict = match object {
@@ -751,23 +761,27 @@ fn owners(document: &Document, objects: &[(ObjectId, Object)]) -> BTreeMap<Objec
         let mut has_content = false;
         // A stream is associated with its own data: a form XObject, a tiling pattern, an
         // annotation appearance. There is always content, even where it is empty.
-        if let Object::Stream(stream) = object {
+        if let Object::Stream(_) = object {
             has_content = true;
-            read_names(document, &Object::Stream(stream.clone()), &mut names);
+            read_stream_names(streams, Some(*id), object, &mut names);
         }
         // A page is associated with the streams its `/Contents` names, and with every stream
         // drawn on it that states no `/Resources` (`Lender`, below).
         if is_page(document, dict) {
             let contents = document.get_key(dict, "Contents");
             has_content |= holds_a_stream(document, &contents);
-            read_names(document, &contents, &mut names);
+            read_names(
+                streams,
+                dict.get("Contents").unwrap_or(&Object::Null),
+                &mut names,
+            );
         }
         // A Type 3 font is associated with its glyph procedures.
         if let Object::Dictionary(procedures) = document.get_key(dict, "CharProcs") {
             for (_, value) in procedures.iter() {
                 let procedure = document.resolve(value);
                 has_content |= holds_a_stream(document, &procedure);
-                read_names(document, &procedure, &mut names);
+                read_names(streams, value, &mut names);
             }
         }
         if has_content {
@@ -784,7 +798,7 @@ fn owners(document: &Document, objects: &[(ObjectId, Object)]) -> BTreeMap<Objec
             if !is_page(document, page) {
                 return None;
             }
-            let lent = Lender::names_lent_to(document, page, stated, &found);
+            let lent = Lender::names_lent_to(streams, page, stated, &found);
             (!lent.is_empty()).then_some((*id, lent))
         })
         .collect();
@@ -828,6 +842,8 @@ fn is_page(document: &Document, dict: &Dictionary) -> bool {
 /// adds names, and names only keep entries.
 struct Lender<'d> {
     document: &'d Document,
+    /// The document again, with what the content survey lexed (ADR 6221).
+    streams: Streams<'d>,
     owners: &'d BTreeMap<ObjectId, Names>,
     seen: BTreeSet<ObjectId>,
     lent: Names,
@@ -838,16 +854,18 @@ struct Lender<'d> {
 impl<'d> Lender<'d> {
     /// The names lent to `page` by everything drawn on it that states no `/Resources`.
     fn names_lent_to(
-        document: &'d Document,
+        streams: Streams<'d>,
         page: &Dictionary,
         stated: &Names,
         owners: &'d BTreeMap<ObjectId, Names>,
     ) -> Names {
+        let document = streams.document;
         let Object::Dictionary(resources) = document.get_key(page, "Resources") else {
             return Names::new();
         };
         let mut lender = Self {
             document,
+            streams,
             owners,
             seen: BTreeSet::new(),
             lent: Names::new(),
@@ -903,7 +921,7 @@ impl<'d> Lender<'d> {
                 if stream.dict.get("BBox").is_some()
                     || stream.dict.get("PatternType").is_some() =>
             {
-                (&stream.dict, target.clone())
+                (&stream.dict, value.clone())
             }
             Object::Dictionary(dict) => {
                 if let Object::Dictionary(procedures) = self.document.get_key(dict, "CharProcs") {
@@ -927,7 +945,7 @@ impl<'d> Lender<'d> {
             .cloned()
             .unwrap_or_else(|| {
                 let mut names = Names::new();
-                read_names(self.document, &contents, &mut names);
+                read_names(self.streams, &contents, &mut names);
                 names
             });
         if let Object::Dictionary(own) = self.document.get_key(dict, "Resources") {
@@ -943,9 +961,10 @@ impl<'d> Lender<'d> {
 /// `/Contents`, each Type 3 font's glyph procedures, and every stream that states a `/BBox`, a
 /// form `/Subtype` or a `/PatternType` — the forms, appearance streams and tiling patterns
 /// §7.8.2 lists, with or without `/Resources` of their own.
-fn names_any_content_stream_states(document: &Document, objects: &[(ObjectId, Object)]) -> Names {
+fn names_any_content_stream_states(streams: Streams<'_>, objects: &[(ObjectId, Object)]) -> Names {
+    let document = streams.document;
     let mut names = Names::new();
-    for (_, object) in objects {
+    for (id, object) in objects {
         let dict = match object {
             Object::Dictionary(dict) => dict,
             Object::Stream(stream) => &stream.dict,
@@ -959,18 +978,22 @@ fn names_any_content_stream_states(document: &Document, objects: &[(ObjectId, Ob
                     .as_name()
                     .is_some_and(|kind| kind.0.as_ref() == b"Form"))
         {
-            read_names(document, object, &mut names);
+            read_stream_names(streams, Some(*id), object, &mut names);
         }
         if document
             .get_key(dict, "Type")
             .as_name()
             .is_some_and(|kind| kind.0.as_ref() == b"Page")
         {
-            read_names(document, &document.get_key(dict, "Contents"), &mut names);
+            read_names(
+                streams,
+                dict.get("Contents").unwrap_or(&Object::Null),
+                &mut names,
+            );
         }
         if let Object::Dictionary(procedures) = document.get_key(dict, "CharProcs") {
             for (_, value) in procedures.iter() {
-                read_names(document, &document.resolve(value), &mut names);
+                read_names(streams, value, &mut names);
             }
         }
     }
@@ -1006,21 +1029,44 @@ fn holds_a_stream(document: &Document, value: &Object) -> bool {
 ///
 /// An array's items are read as streams and an item that is not one states nothing, for
 /// [`holds_a_stream`]'s reason.
-fn read_names(document: &Document, object: &Object, into: &mut Names) {
-    if let Object::Array(items) = object {
-        for item in items.iter() {
-            read_stream_names(document, &document.resolve(item), into);
+///
+/// `stated` is the value as its owner states it, so that a stream named by reference is known by
+/// its object, which is what the content survey keeps its lexing under.
+fn read_names(streams: Streams<'_>, stated: &Object, into: &mut Names) {
+    let document = streams.document;
+    match document.resolve(stated) {
+        Object::Array(items) => {
+            for item in items.iter() {
+                read_stream_names(streams, item.as_reference(), &document.resolve(item), into);
+            }
         }
-    } else {
-        read_stream_names(document, object, into);
+        object => read_stream_names(streams, stated.as_reference(), &object, into),
     }
 }
 
-/// [`read_names`] for one stream; anything else states no name.
-fn read_stream_names(document: &Document, object: &Object, into: &mut Names) {
+/// [`read_names`] for one stream, `object` being `id` where it is an indirect object; anything else
+/// states no name.
+///
+/// **A stream the content survey lexed whole is not lexed again** (ADR 6221): its reader handed
+/// over every name token these bytes hold, which is this function's answer wherever it stepped over
+/// no inline image. One it did step over is read here, because the survey steps over the image's
+/// dictionary with its data and this reads the dictionary's names.
+fn read_stream_names(
+    streams: Streams<'_>,
+    id: Option<ObjectId>,
+    object: &Object,
+    into: &mut Names,
+) {
     let Object::Stream(stream) = object else {
         return;
     };
+    if let Some(lexing) = id.and_then(|id| streams.lexed?.get(&id))
+        && lexing.stepped_over.is_empty()
+    {
+        into.extend(lexing.names.iter().cloned());
+        return;
+    }
+    let document = streams.document;
     let Some(data) = document.decoded_stream_data(stream) else {
         return;
     };
@@ -1047,6 +1093,16 @@ fn read_stream_names(document: &Document, object: &Object, into: &mut Names) {
             _ => {}
         }
     }
+}
+
+/// The document whose content streams' names are read, and what the content survey already found
+/// lexing them where it has walked (ADR 6221).
+#[derive(Debug, Clone, Copy)]
+struct Streams<'d> {
+    /// The document.
+    document: &'d Document,
+    /// [`crate::survey::Survey::lexed`], where a report has already walked the survey.
+    lexed: Option<&'d BTreeMap<ObjectId, PartLexing>>,
 }
 
 /// The resources dictionaries and categories that are indirect objects of their own.

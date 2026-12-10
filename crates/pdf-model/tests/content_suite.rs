@@ -36,6 +36,7 @@ mod graphics_stack_paths_audit;
 mod graphics_state_paths_spec_audit;
 mod gwg_output_suite;
 mod hostile_geometry;
+mod kept_lexing;
 mod leftover_operands;
 mod line_dash;
 mod line_parameters;

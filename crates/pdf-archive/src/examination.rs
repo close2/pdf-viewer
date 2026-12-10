@@ -41,6 +41,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use pdf_model::content::reader::PartLexing;
 use pdf_syntax::{Dictionary, Document, Object, ObjectId};
 
 use crate::reach::{Exempt, Reach};
@@ -231,6 +232,16 @@ impl<'a> Examination<'a> {
     /// The content survey, walked once however many requirements ask for it.
     pub fn survey(&self) -> &Survey {
         self.survey.get_or_init(|| Survey::of(self.document))
+    }
+
+    /// What the content survey found lexing each content stream, where this report has walked it
+    /// already, and `None` where it has not (ADR 6221).
+    ///
+    /// Never walks it: the exemption that asks is judged where a row has failed, and the survey
+    /// walked from there would read the file at a moment a report's log does not expect it (ADR
+    /// 6085). A caller given `None` lexes the streams itself, as it would have anyway.
+    pub(crate) fn lexed_streams(&self) -> Option<&BTreeMap<ObjectId, PartLexing>> {
+        self.survey.get().map(Survey::lexed)
     }
 
     /// Every object a cross-reference section names, fetched once and lent to every rule.
