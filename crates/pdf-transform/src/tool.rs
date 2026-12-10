@@ -12,7 +12,7 @@
 //! - [`crate::apply`] **never spawns a process**. Where a configured remedy needs a program, it
 //!   returns a [`ToolRequest`] — the program, the arguments, the input bytes, the expected media
 //!   type and the bounds — in [`crate::Report::requested`], and the requirement stays refused for
-//!   that pass with [`crate::archive::Because::AwaitingTool`].
+//!   that pass with `pdf_archive_convert::Because::AwaitingTool`.
 //! - The caller runs the requests through [`crate::executor::execute`], the one module in this tree that
 //!   spawns anything, and calls `apply` again with the results in the plan. One command; the
 //!   remedies happen.
@@ -74,7 +74,7 @@ pub struct Bounds {
 ///
 /// **The warning `doc/questions/A56` asks for lives where this is written** — in the configuration
 /// format's documentation and in the shipped profiles, at the `[tool.…]` block itself — and it is
-/// [`crate::archive::UNTRUSTED_INPUT_WARNING`]. No confinement is offered in this version: the
+/// `pdf_archive_convert::UNTRUSTED_INPUT_WARNING`. No confinement is offered in this version: the
 /// owner chose *no offer in the first version, warn at the configuration site*, and
 /// [`crate::executor::execute`] is where a per-tool confinement would go if a real deployment ever asks for
 /// one with its own program in front of us.

@@ -71,6 +71,7 @@ pdf-script.workspace = true
 # target.
 pdf-transform.workspace = true
 pdf-archive.workspace = true
+pdf-archive-convert.workspace = true
 # The profile the conversion's worker is started under, whose layers and ceiling Windows' starter
 # lays on (ADR 5309); and `tools/conformance/test-support/worker_programs.rs`, which the tests that
 # spawn a worker program include, finds it by the sandbox's own search (ADR 4750). Already in the

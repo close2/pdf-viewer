@@ -13,7 +13,7 @@ use scratch_dir::ScratchDir;
 
 use pdf_archive::{Flavour, Target, Verdict};
 
-#[path = "../../pdf-transform/tests/archive/shared.rs"]
+#[path = "../../pdf-archive-convert/tests/archive/shared.rs"]
 #[expect(
     dead_code,
     reason = "the library's tests build the stated-packet fixture; the program's runs build none"

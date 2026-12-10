@@ -50,7 +50,6 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-pub mod archive;
 pub mod attachments;
 pub mod confined;
 pub mod executor;
@@ -1244,7 +1243,7 @@ pub enum Origin {
     },
     /// One document converted to a part and level of ISO 19005 — `archive`'s output.
     ///
-    /// What was *done* to it is [`archive::Converted::conversion`], which is a report rather than
+    /// What was *done* to it is `pdf_archive_convert::Converted::conversion`, which is a report rather than
     /// an origin: it exists for a refused conversion too, and no output would carry it.
     Archived {
         /// Which source.

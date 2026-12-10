@@ -27,6 +27,7 @@ pdf-model = { path = "crates/pdf-model", version = "0.1.0" }
 xfa-form = { path = "crates/xfa-form", version = "0.1.0" }
 pdf-signature = { path = "crates/pdf-signature", version = "0.1.0" }
 pdf-archive = { path = "crates/pdf-archive", version = "0.1.0" }
+pdf-archive-convert = { path = "crates/pdf-archive-convert", version = "0.1.0" }
 pdf-font = { path = "crates/pdf-font", version = "0.1.0" }
 pdf-colour = { path = "crates/pdf-colour", version = "0.1.0" }
 pdf-render = { path = "crates/pdf-render", version = "0.1.0" }

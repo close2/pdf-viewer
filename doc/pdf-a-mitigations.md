@@ -93,10 +93,10 @@ spells them the same way hides that from the person writing it.
 
 ## 1. The list, and what the census computed
 
-The instrument is `crates/pdf-transform/src/archive/census.rs` (ADR 0955):
+The instrument is `crates/pdf-archive-convert/src/census.rs` (ADR 0955):
 
 ```sh
-cargo run -q -p pdf-transform --example archive_census
+cargo run -q -p pdf-archive-convert --example archive_census
 ```
 
 It counts target-requirement pairs. As **distinct requirements** the refusals are **118**, and every
@@ -701,7 +701,7 @@ All ten are stated at ISO 19005-2 6.1.13. What each adds beyond the shared answe
   under 3 units, or an over-sized one a narrower crop box stands behind — because a reader would
   then show, clip or trim a different region. Where the failing box is the media box, *nothing*
   stands. ADR 1200 section 1 has the predicate; **built in ADR 1210**, as
-  `crates/pdf-transform/src/archive/boundaries.rs`, with `--authorise page-boundary` for the
+  `crates/pdf-archive-convert/src/boundaries.rs`, with `--authorise page-boundary` for the
   second case. Two refusals the build added are the predicate's honest edges: an entry §7.7.3.4
   puts in force from an *ancestor* governs every page beneath it, so a removal that moves what a
   reader computes for a page whose own boundaries met the limit is refused rather than paid for by
@@ -902,7 +902,7 @@ ISO 19005-2 6.2.4.3, ISO 19005-4 6.2.4.3 · all six · today **built**: the outp
   `--output-intent-profile` becomes the intent where the file states none, and an `ICCBased`
   `/DefaultCMYK` beside a file's own intent of another family — the same rows, the group, base
   and alternate rows included, reported and recorded in `xmpMM:History` as the operator's
-  statement (ADR 2130, `crates/pdf-transform/src/archive/supplied_cmyk.rs`). With nothing
+  statement (ADR 2130, `crates/pdf-archive-convert/src/supplied_cmyk.rs`). With nothing
   supplied, either part takes one of the two routes below (ADR 4065).
 - **The assumed press, the loss `press-assumed`** (A694 item 2, ADR 2518) — at part 4, with
   nothing supplied and the loss authorised, the CMYK profile this program ships (GRACoL 2006) is
@@ -1811,7 +1811,7 @@ ISO 19005-2 6.2.11.3.3, ISO 19005-4 6.2.10.3.3 · all six · the first **built**
 and every part 4 flavour, every page reaching the font is photographed (A1176, ADR 3996)
 
 - **What was built.** `remedy = "preserve"` with `source = "shipped-cmaps"` at the first site:
-  `crates/pdf-transform/src/archive/cmaps.rs` writes §9.7.5.3's stream from the published program,
+  `crates/pdf-archive-convert/src/cmaps.rs` writes §9.7.5.3's stream from the published program,
   byte for byte, with Table 118's entries stating what the program states, and the report names
   each CMap embedded. It refuses by name a program that builds on a CMap off the base standard's
   list, one using an operator §9.7.5.4 forbids in an embedded CMap, one that is not `CMapType` 1,
@@ -2653,7 +2653,7 @@ to remove it (section 3.3 of the limits document). What the review adds is that 
 the information it encoded are not the same thing**, and three of the eight can keep the second.
 
 **All eight are built, with `forms/no-action-on-widget-or-field` from section 7 beside them**, because
-one routine answers all nine: `crates/pdf-transform/src/archive/actions.rs`, under
+one routine answers all nine: `crates/pdf-archive-convert/src/actions.rs`, under
 `Loss::InteractiveBehaviour`. What ADR 1175 decided and a reader of this section should know: a
 removed action's §12.6.2 `/Next` subtree is **promoted into its place** rather than removed with it,
 so the permitted actions behind a forbidden one still run, in the order NOTE 1 states. The report
@@ -2935,7 +2935,7 @@ the `discard` for an absent one
   whole `pdfaExtension:schemas` property goes, with every property in a namespace it described —
   `metadata-property`, section 3.9's loss, decided per document (`CONDITIONAL`), each property
   named in the report and the discard recorded in `xmpMM:History` as its own action naming
-  6.6.2.3.3 (`crates/pdf-transform/src/archive/extension_container.rs`). Where the container is one
+  6.6.2.3.3 (`crates/pdf-archive-convert/src/extension_container.rs`). Where the container is one
   bag holding complete descriptions beside the incomplete ones, only the incomplete descriptions go
   (`pdf_model::xmp::remove_items`), with the properties of the namespaces nothing left describes;
   the whole container goes where every description in it is incomplete or the packet does not
@@ -3704,9 +3704,9 @@ is that the **result** is a list, not a verdict.
 | `only-metadata-loss.toml` | nothing may be lost but metadata; everything else `stop` |
 | `keep-everything.toml` | prefer `preserve`, then `derive`, never `discard`; `stop` before losing |
 
-**Session 992 built the format's reader** (`crates/pdf-transform/src/archive/{toml,config}.rs`),
+**Session 992 built the format's reader** (`crates/pdf-archive-convert/src/{toml,config}.rs`),
 and all four profiles now load — checked for every one of the six targets by
-`crates/pdf-transform/tests/profiles.rs`, so a profile can no longer drift from the format
+`crates/pdf-archive-convert/tests/profiles.rs`, so a profile can no longer drift from the format
 silently. **Two of the four are expressible as the format stands**, and the two that are not are
 the findings — with the note that the format the reader built has since gained three of the keys
 section 14 asked for (`default`, the target qualifier, and the shape qualifier), so the gap is

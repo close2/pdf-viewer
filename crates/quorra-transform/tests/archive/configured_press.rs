@@ -3,7 +3,7 @@
 
 use super::*;
 
-#[path = "../../../pdf-transform/tests/archive/configured_press/shared.rs"]
+#[path = "../../../pdf-archive-convert/tests/archive/configured_press/shared.rs"]
 mod shared;
 use shared::{INKS, SRGB, cmyk_without_an_intent, destination_profile};
 

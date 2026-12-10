@@ -104,5 +104,5 @@ every program the converter writes from the pack carries the licence verbatim in
 embedding.
 
 **The build is reproducible**: two builds from the same inputs under fontTools 4.66.1 wrote the
-same bytes, and `crates/pdf-transform/src/archive/fonts/lgc_pack.rs` carries those bytes' digests.
+same bytes, and `crates/pdf-archive-convert/src/fonts/lgc_pack.rs` carries those bytes' digests.
 A pack built from anything else is refused by name rather than embedded.

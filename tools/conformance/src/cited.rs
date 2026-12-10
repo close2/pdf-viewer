@@ -88,9 +88,9 @@ use crate::ledger::{Ledger, Status};
 
 /// How many citations of one clause in one file make it a reading rather than a reference.
 ///
-/// Three, and the calibration is what set it: at two, `pdf-transform`'s converter is still named
-/// on the top rung and so is a run of files whose single `§` is a "see also". The constant is the
-/// rank's only number and it moves nothing else.
+/// Three, and the calibration is what set it: at two, the archive converter (`pdf-archive-convert`)
+/// is still named on the top rung and so is a run of files whose single `§` is a "see also". The
+/// constant is the rank's only number and it moves nothing else.
 pub const REPEATED: usize = 3;
 
 /// The workspace members that check a document against another standard, rather than implement

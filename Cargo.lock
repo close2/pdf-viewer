@@ -4039,6 +4039,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "pdf-archive-convert"
+version = "0.1.0"
+dependencies = [
+ "md-5",
+ "pdf-archive",
+ "pdf-font",
+ "pdf-jpx-write",
+ "pdf-model",
+ "pdf-render",
+ "pdf-sandbox",
+ "pdf-signature",
+ "pdf-syntax",
+ "pdf-transform",
+ "png",
+ "raster-compare",
+ "rayon",
+ "rc4",
+ "render-cpu",
+ "sha2",
+ "skrifa 0.47.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "pdf-ccitt"
 version = "0.1.0"
 
@@ -4301,6 +4325,7 @@ dependencies = [
  "kurbo",
  "md-5",
  "pdf-archive",
+ "pdf-archive-convert",
  "pdf-font",
  "pdf-jpx-write",
  "pdf-model",
@@ -4315,7 +4340,6 @@ dependencies = [
  "rc4",
  "render-cpu",
  "sha2",
- "skrifa 0.47.0",
  "thiserror 2.0.21",
 ]
 
@@ -4803,6 +4827,7 @@ dependencies = [
  "confined-transport",
  "inherited-descriptors",
  "pdf-archive",
+ "pdf-archive-convert",
  "pdf-font",
  "pdf-model",
  "pdf-render",
@@ -6491,6 +6516,7 @@ name = "viewer-ffi"
 version = "0.1.0"
 dependencies = [
  "pdf-archive",
+ "pdf-archive-convert",
  "pdf-media-worker",
  "pdf-model",
  "pdf-render",
@@ -6539,6 +6565,7 @@ dependencies = [
  "flate2",
  "ipp",
  "pdf-archive",
+ "pdf-archive-convert",
  "pdf-font",
  "pdf-media-worker",
  "pdf-model",

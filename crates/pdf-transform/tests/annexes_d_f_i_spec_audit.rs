@@ -11,9 +11,9 @@
 )]
 
 use pdf_archive::{Level, Target};
+use pdf_archive_convert::{ArchivePlan, Authorisations, FormAnswers, Loss};
 use pdf_model::page_label::PageLabels;
 use pdf_syntax::{Document, Limits};
-use pdf_transform::archive::{ArchivePlan, Authorisations, FormAnswers, Loss};
 use pdf_transform::merge::{Input, MergePlan};
 use pdf_transform::range::Selection;
 use pdf_transform::tool::ToolOutputs;
@@ -21,7 +21,7 @@ use pdf_transform::{Budget, MemorySinks, Plan, Policy, Refusal, Source, apply};
 
 /// The plan the archive tests build, converting source 0 to `target` with `authorised`.
 fn plan(target: Target, authorised: Authorisations) -> ArchivePlan {
-    let config = pdf_transform::archive::Configuration::read("", target).expect("it reads");
+    let config = pdf_archive_convert::Configuration::read("", target).expect("it reads");
     ArchivePlan {
         source: 0,
         names: "out.pdf".parse().expect("a pattern"),
@@ -43,7 +43,7 @@ fn plan(target: Target, authorised: Authorisations) -> ArchivePlan {
         resolutions: config.resolutions(target),
         tool_outputs: ToolOutputs::new(),
         external_data: std::collections::BTreeMap::new(),
-        clock: pdf_transform::archive::Clock::System,
+        clock: pdf_archive_convert::Clock::System,
     }
 }
 
@@ -86,7 +86,7 @@ fn convert(source: Vec<u8>) -> Result<(), Refusal> {
     let mut authorised = Authorisations::default();
     authorised.authorise(Loss::RecoveredStructure);
     let sinks = MemorySinks::new();
-    pdf_transform::archive::convert(
+    pdf_archive_convert::convert(
         &plan(Target::Two(Level::B), authorised),
         &[&Source::new(source)],
         &sinks,

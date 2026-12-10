@@ -25,7 +25,7 @@ target=$1
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
 documented=()
-packages=(pdf-sandbox pdf-render viewer-confined viewer-ui viewer-ffi pdf-transform quorra-transform pdf-retrieve)
+packages=(pdf-sandbox pdf-render viewer-confined viewer-ui viewer-ffi pdf-transform pdf-archive-convert quorra-transform pdf-retrieve)
 # macOS's selection; Windows reads the whole workspace below. A dependency is compiled as a
 # library only, so its own tests are compiled for no other target unless it is named:
 # `confined-transport`'s Windows test code carried two unused imports past this gate (ADR 5310).

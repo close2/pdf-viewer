@@ -21,7 +21,7 @@ what part 3 admits.
 ISO 19005-2 sections 6.3.1, 6.6 and 6.8, and ISO 19005-4 sections 6.3.1, 6.9 and Annexes A and B
 (`doc/pdfa/`); RFC 0007 sections 3, 4.1, 4.5 and 4.6; `doc/pdf-a-mitigations.md` sections 13.3, 14
 and 15; ADR 1014 sections 3 and 5, ADR 2490 whole; the answers A57 and A58; the reader
-`crates/pdf-transform/src/archive/{config,toml,remedies}.rs` where it states the grammar; the seven
+`crates/pdf-archive-convert/src/{config,toml,remedies}.rs` where it states the grammar; the seven
 files of `doc/profiles/`; and `quorra-transform archive --remedy-sites --to <target>` at all six
 targets, which is the list of sites a configuration may answer and is the authority for whether a
 remedy is built.

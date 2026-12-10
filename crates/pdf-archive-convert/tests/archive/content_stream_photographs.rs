@@ -1,0 +1,262 @@
+//! The four page-only content-stream faults the owner's answer A1176 lets `as-if-printed`'s
+//! photograph answer at PDF/A-2b and PDF/A-4, with the refusal kept at PDF/A-2u and PDF/A-2a
+//! (`doc/adr/3996`), and the `ri` operand written first as the intent ISO 32000-2 §8.6.5.8 draws
+//! where `content-as-drawn` is granted (`doc/adr/3997`).
+//!
+//! Each fixture fails one row of ISO 19005 inside its page's content stream; each test converts
+//! it, holds the output to the target again, and reads what the output's page now holds.
+
+use super::*;
+use pdf_archive_convert::profiles::{Contribution, named};
+
+const INLINE_FILTERS: &str = "file-structure/inline-image-filters";
+const INTENT_OPERATOR: &str = "graphics/rendering-intent-operator-names-one-of-four";
+const NESTING: &str = "implementation-limits/graphics-state-nesting";
+const CMAP: &str = "fonts/cmap-embedded-or-predefined";
+
+/// What a shipped profile contributes at `target`, as the command line and a window fold it in.
+fn authorised_by(profile: &str, target: Target) -> Authorisations {
+    Contribution::read(named(profile).expect("a shipped profile").text, target)
+        .expect("a shipped profile reads")
+        .authorised
+}
+
+/// The photograph's two losses and nothing else: no `content-as-drawn`, so that an `ri` page is
+/// photographed rather than written.
+fn photographs_only() -> Authorisations {
+    let mut authorised = Authorisations::default();
+    authorised.authorise(Loss::PageAsImage);
+    authorised.authorise(Loss::TextAsImage);
+    authorised
+}
+
+/// A page at `target` drawing `content`, with `resources` and `objects` from 6 on, painting in
+/// `DeviceRGB` so that the output carries the intent its photograph needs.
+fn a_page(target: Target, content: &[u8], resources: &str, objects: Vec<String>) -> Vec<u8> {
+    let base = match target {
+        Target::Two(_) => Conforming::part_two(),
+        Target::Four(_) => Conforming::default(),
+    };
+    let mut drawn = b"0 0 1 rg 10 10 50 50 re f ".to_vec();
+    drawn.extend_from_slice(content);
+    Conforming {
+        target,
+        resources: resources.to_owned(),
+        objects,
+        contents: Some((String::new(), drawn)),
+        ..base
+    }
+    .build()
+}
+
+/// ISO 19005-2 section 6.1.10 and ISO 19005-4 section 6.1.9: an inline image under `LZWDecode`.
+fn an_lzw_inline_image(target: Target) -> Vec<u8> {
+    let mut content = b"q 10 0 0 10 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 /F /LZW ID ".to_vec();
+    content.extend(lzw_literals(&[128]));
+    content.extend_from_slice(b" EI Q");
+    a_page(target, &content, "", Vec::new())
+}
+
+/// ISO 19005-2 section 6.2.6: an `ri` operand naming no intent Table 69 lists.
+fn an_unknown_intent(target: Target) -> Vec<u8> {
+    a_page(target, b"/Foo ri 1 0 0 rg 20 20 5 5 re f", "", Vec::new())
+}
+
+/// ISO 19005-2 section 6.1.13: `q` nested one deeper than the subclause's 28.
+fn nested_too_deep(target: Target) -> Vec<u8> {
+    let mut content = b"q ".repeat(29);
+    content.extend(b"Q ".repeat(29));
+    a_page(target, &content, "", Vec::new())
+}
+
+/// ISO 19005-2 section 6.2.11.3.3, ISO 19005-4 section 6.2.10.3.3: a composite font whose
+/// `/Encoding` names a `CMap` neither embedded nor among §9.7.5.2's predefined ones.
+fn an_unknown_cmap(target: Target) -> Vec<u8> {
+    a_page(
+        target,
+        b"BT /F1 12 Tf 10 30 Td <0001> Tj ET",
+        "/Font << /F1 6 0 R >>",
+        vec![
+            "<< /Type /Font /Subtype /Type0 /BaseFont /Unshipped /Encoding /Foo-H \
+             /DescendantFonts [7 0 R] >>"
+                .to_owned(),
+            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Unshipped /CIDSystemInfo \
+             << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 8 0 R >>"
+                .to_owned(),
+            "<< /Type /FontDescriptor /FontName /Unshipped /Flags 4 /FontBBox [0 0 1000 1000] \
+             /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>"
+                .to_owned(),
+        ],
+    )
+}
+
+/// Whether the source fails `row` at `target`.
+fn fails(source: &[u8], target: Target, row: &str) -> bool {
+    holds(source, target)
+        .failures()
+        .any(|judgement| judgement.id == row)
+}
+
+/// The conversion at `target` photographs the page for `row` and conforms.
+fn assert_photographed(source: &[u8], target: Target, row: &str, authorised: Authorisations) {
+    assert!(
+        fails(source, target, row),
+        "{target}: the fixture fails {row}"
+    );
+    let (report, output) = convert(source, target, authorised);
+    let Decision::Authorised { losses, .. } = decision(&report, row) else {
+        panic!("{target}: {row}: {:?}", decision(&report, row));
+    };
+    assert!(
+        losses.contains(Loss::PageAsImage),
+        "{target}: {}",
+        losses.words()
+    );
+    let output = written(&report, output);
+    let held = holds(&output, target);
+    assert_eq!(
+        held.verdict(),
+        Verdict::Conforms,
+        "{target}: {}",
+        held.render()
+    );
+    assert_eq!(conversion(&report).photographed.len(), 1, "{target}");
+}
+
+/// The conversion at `target` keeps `row`'s refusal and writes nothing.
+fn assert_refused(source: &[u8], target: Target, row: &str, authorised: Authorisations) {
+    assert!(
+        fails(source, target, row),
+        "{target}: the fixture fails {row}"
+    );
+    let (report, output) = convert(source, target, authorised);
+    assert!(output.is_none(), "{target}: {row}");
+    assert!(
+        matches!(decision(&report, row), Decision::Refused(_)),
+        "{target}: {row}: {:?}",
+        decision(&report, row)
+    );
+}
+
+const PHOTOGRAPHED_AT: [Target; 2] = [Target::Two(Level::B), Target::Four(Flavour::Plain)];
+const REFUSED_AT: [Target; 2] = [Target::Two(Level::U), Target::Two(Level::A)];
+
+#[test]
+fn an_lzw_inline_image_is_photographed_at_2b_and_4_and_refused_at_2u_and_2a() {
+    for target in PHOTOGRAPHED_AT {
+        assert_photographed(
+            &an_lzw_inline_image(target),
+            target,
+            INLINE_FILTERS,
+            authorised_by("as-if-printed", target),
+        );
+    }
+    for target in REFUSED_AT {
+        assert_refused(
+            &an_lzw_inline_image(target),
+            target,
+            INLINE_FILTERS,
+            authorised_by("as-if-printed", target),
+        );
+    }
+}
+
+#[test]
+fn an_unknown_cmap_is_photographed_at_2b_and_4_and_refused_at_2u_and_2a() {
+    for target in PHOTOGRAPHED_AT {
+        assert_photographed(
+            &an_unknown_cmap(target),
+            target,
+            CMAP,
+            authorised_by("as-if-printed", target),
+        );
+    }
+    for target in REFUSED_AT {
+        assert_refused(
+            &an_unknown_cmap(target),
+            target,
+            CMAP,
+            authorised_by("as-if-printed", target),
+        );
+    }
+}
+
+#[test]
+fn a_content_stream_nested_too_deep_is_photographed_at_2b_and_refused_at_2u_and_2a() {
+    // Part 4 states no implementation-limits subclause, so the document is PDF/A-4 as it stands.
+    let four = Target::Four(Flavour::Plain);
+    assert!(!fails(&nested_too_deep(four), four, NESTING));
+    let target = Target::Two(Level::B);
+    assert_photographed(
+        &nested_too_deep(target),
+        target,
+        NESTING,
+        authorised_by("as-if-printed", target),
+    );
+    for target in REFUSED_AT {
+        assert_refused(
+            &nested_too_deep(target),
+            target,
+            NESTING,
+            authorised_by("as-if-printed", target),
+        );
+    }
+}
+
+#[test]
+fn an_unknown_intent_is_written_as_relative_colorimetric_and_the_page_stays_text() {
+    // ISO 32000-2 §8.6.5.8: "If a PDF processor does not recognise the specified name, it shall
+    // use the RelativeColorimetric intent by default." Written so, the page draws what it drew and
+    // keeps its text, which is why A1176 asks for it before the photograph. Section 6.2.6 binds
+    // part 2 alone.
+    for target in [Target::Two(Level::B), Target::Two(Level::U)] {
+        let source = an_unknown_intent(target);
+        assert!(fails(&source, target, INTENT_OPERATOR), "{target}");
+        let mut authorised = Authorisations::default();
+        authorised.authorise(Loss::ContentAsDrawn);
+        let (report, output) = convert(&source, target, authorised);
+        assert_eq!(
+            decision(&report, INTENT_OPERATOR),
+            Decision::Authorised {
+                losses: Losses::one(Loss::ContentAsDrawn),
+                rewrite: Rewrite::RunWrittenAsDrawn,
+            },
+            "{target}"
+        );
+        let output = written(&report, output);
+        let held = holds(&output, target);
+        assert_eq!(
+            held.verdict(),
+            Verdict::Conforms,
+            "{target}: {}",
+            held.render()
+        );
+        assert!(conversion(&report).photographed.is_empty(), "{target}");
+        let contents = decoded_contents(&output);
+        let text = String::from_utf8_lossy(&contents);
+        assert!(
+            text.contains("/RelativeColorimetric ri"),
+            "{target}: {text}"
+        );
+        assert!(!text.contains("/Foo"), "{target}: {text}");
+    }
+}
+
+#[test]
+fn an_unknown_intent_is_photographed_at_2b_without_content_as_drawn_and_refused_at_2u_and_2a() {
+    let target = Target::Two(Level::B);
+    assert_photographed(
+        &an_unknown_intent(target),
+        target,
+        INTENT_OPERATOR,
+        photographs_only(),
+    );
+    for target in REFUSED_AT {
+        assert_refused(
+            &an_unknown_intent(target),
+            target,
+            INTENT_OPERATOR,
+            photographs_only(),
+        );
+    }
+}

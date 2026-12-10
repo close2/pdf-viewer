@@ -10,7 +10,7 @@ carried out at the sites that have code behind the answer.
 Companions: `doc/rfc/0007` (the design), `doc/pdf-a-mitigations.md` (the catalogue: 118
 requirements, four answers each, and the 29 whose honest answer is *none*), `doc/profiles/` (the
 six shipped profiles), `doc/todo/62` (the exemption), `doc/questions/A54`–`A60`.
-Corpus: the archive corpus walk, `cargo test --profile gates -p pdf-transform --test archive_corpus
+Corpus: the archive corpus walk, `cargo test --profile gates -p pdf-archive-convert --test archive_corpus
 -- --ignored --nocapture` under the heavy-walk lock, prints per target how many documents convert
 by default and with everything authorised, and the ten sites that refuse most.
 
@@ -54,7 +54,7 @@ convert, by default and with everything authorised, and which sites refuse most.
 Grouped by the code one build unlocks, not by clause; every site's own entry in
 `doc/pdf-a-mitigations.md` carries the argument and the per-target answer.
 
-- **Actions** (`actions/*`, eight sites): **built** — `crates/pdf-transform/src/archive/actions.rs`,
+- **Actions** (`actions/*`, eight sites): **built** — `crates/pdf-archive-convert/src/actions.rs`,
   under one `Loss::InteractiveBehaviour`, with `forms/no-action-on-widget-or-field` beside them
   because one routine answers all nine. A removed action's §12.6.2 `/Next` subtree is promoted into
   its place, so the permitted actions behind a forbidden one still run (ADR 1175).
@@ -90,7 +90,7 @@ Grouped by the code one build unlocks, not by clause; every site's own entry in
   URI no file states, which is the property's identity rather than a label for it.
 - **File structure and encryption** (`file-structure/no-encryption`, `crypt-filter-is-identity`,
   `permissions-dictionary-keys`): **built** — `Loss::Encryption`, the word `encryption`, with
-  `crates/pdf-transform/src/archive/protection.rs` carrying the producer's Table 22 flags into the
+  `crates/pdf-archive-convert/src/protection.rs` carrying the producer's Table 22 flags into the
   report and the output's own `xmpMM:History` (catalogue item 5, ADR 1187). The third row was
   already `Mechanical` (ADR 1007).
 - **Colour** (`graphics/separations-of-one-name-agree`): **built** as a `supply` —
@@ -98,7 +98,7 @@ Grouped by the code one build unlocks, not by clause; every site's own entry in
   keeps, so every byte written is the producer's (ADR 1188). What is left in this family is
   `no-overprint-mode-one-under-icc-cmyk`'s `discard`.
 - **External stream data** (`file-structure/no-external-stream-data`): **built** for the bytes a
-  caller can resolve — `crates/pdf-transform/src/archive/external.rs`, ADR 1199. The conversion
+  caller can resolve — `crates/pdf-archive-convert/src/external.rs`, ADR 1199. The conversion
   names what it needs in `Conversion::external_data`, `quorra-transform archive
   --resolve-external-data` reads a plain file name beside the document under ADR 1155's rule, the
   plan carries the bytes, and §7.3.8.2's Table 5 is the rewrite; a stream stating the filter keys
@@ -178,5 +178,5 @@ Grouped by the code one build unlocks, not by clause; every site's own entry in
   units under `/UserUnit` (ADR 2888).
 
 What every site needs alike: the answer carried out at rewrite, the report naming what left and
-where it went, a fixture per site in `crates/pdf-transform/tests/archive.rs`, the output validated
+where it went, a fixture per site in `crates/pdf-archive-convert/tests/archive.rs`, the output validated
 clean, and the mitigation catalogue's entry updated from *catalogued* to *built*.

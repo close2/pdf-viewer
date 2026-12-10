@@ -11,9 +11,9 @@
 use std::path::Path;
 
 use pdf_archive::{Level, Target};
-use pdf_transform::archive::{Configuration, ReadFrom};
+use pdf_archive_convert::{Configuration, ReadFrom};
 
-#[path = "../../pdf-transform/tests/profiles/shared.rs"]
+#[path = "../../pdf-archive-convert/tests/profiles/shared.rs"]
 mod shared;
 use shared::{FAILS_AT_TWO_U, PROFILES, TARGETS, profile};
 
@@ -153,7 +153,7 @@ remedy = \"stop\"
 #[test]
 fn a_base_answers_every_site_the_file_does_not() {
     let site = "annotations/subtype-defined-in-iso-32000-1";
-    pdf_transform::archive::profiles::read_at_every_target(OVER_AS_IF_PRINTED)
+    pdf_archive_convert::profiles::read_at_every_target(OVER_AS_IF_PRINTED)
         .unwrap_or_else(|(target, error)| panic!("{target}: {error}"));
     for target in TARGETS {
         let mine = Configuration::read(OVER_AS_IF_PRINTED, target).expect("it loads");
@@ -168,7 +168,7 @@ fn a_base_answers_every_site_the_file_does_not() {
         assert_eq!(answered.len(), base.answered().len(), "{target}");
         for (answered_site, remedy, read_from) in answered {
             if answered_site == site {
-                assert_eq!(remedy, pdf_transform::archive::RemedyKind::Stop);
+                assert_eq!(remedy, pdf_archive_convert::RemedyKind::Stop);
                 assert_eq!(read_from, ReadFrom::ThisFile);
             } else {
                 assert_eq!(read_from, ReadFrom::Base("as-if-printed".to_owned()));

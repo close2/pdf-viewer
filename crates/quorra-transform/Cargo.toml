@@ -21,6 +21,7 @@ confined-transport.workspace = true
 # `unsafe` are that crate's, so the program has none of its own (ADRs 1945, 3361, 3378).
 inherited-descriptors.workspace = true
 pdf-archive.workspace = true
+pdf-archive-convert.workspace = true
 pdf-font.workspace = true
 pdf-model.workspace = true
 pdf-sandbox.workspace = true

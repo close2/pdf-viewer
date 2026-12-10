@@ -7,7 +7,7 @@
 //! [`viewer_core::Event::Archiving`], which carries the file. What follows is the host's, and it is
 //! written once here for every window and the C library rather than once each (ADR 1954):
 //!
-//! - **The profile list is `pdf_transform::archive::profiles`'s**, compiled in once, so a window
+//! - **The profile list is `pdf_archive_convert::profiles`'s**, compiled in once, so a window
 //!   offers the profiles `quorra-transform archive --profile` takes and refuses the names it
 //!   refuses.
 //! - **The run is in the transform suite's confined worker** ([`Converter`], ADR 4441,
@@ -34,8 +34,8 @@ use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
 use pdf_archive::Target;
-use pdf_transform::archive::profiles::{self, Contribution};
-use pdf_transform::archive::{ArchivePlan, Conversion, UNTRUSTED_INPUT_WARNING};
+use pdf_archive_convert::profiles::{self, Contribution};
+use pdf_archive_convert::{ArchivePlan, Conversion, UNTRUSTED_INPUT_WARNING};
 use pdf_transform::tool::ToolOutputs;
 use pdf_transform::{Budget, Level, MemorySinks, Policy, Source};
 use viewer_core::{Archiving, Command, DocumentId, Secret};
@@ -573,7 +573,7 @@ fn planned(asked: &Archiving, lines: &mut Vec<String>) -> Option<Planned> {
         resolutions: contribution.resolutions,
         tool_outputs: ToolOutputs::new(),
         external_data: BTreeMap::new(),
-        clock: pdf_transform::archive::Clock::System,
+        clock: pdf_archive_convert::Clock::System,
     };
     Some(Planned {
         plan,
@@ -607,7 +607,7 @@ fn configured_press(
     let checked = std::fs::read(&path)
         .map_err(|error| format!("it cannot be read ({error})"))
         .and_then(|bytes| {
-            pdf_transform::archive::configured_press(&bytes, target)
+            pdf_archive_convert::configured_press(&bytes, target)
                 .map_err(|refused| refused.to_string())
         });
     match checked {
@@ -629,7 +629,7 @@ fn passes(
     mut plan: ArchivePlan,
     source: &Source,
     lines: &mut Vec<String>,
-) -> Option<(pdf_transform::archive::Converted, MemorySinks)> {
+) -> Option<(pdf_archive_convert::Converted, MemorySinks)> {
     let sources = [source];
     let policy = Policy {
         restrictions: Level::Off,
@@ -638,8 +638,7 @@ fn passes(
     let mut passes = 0_usize;
     loop {
         let sinks = MemorySinks::new();
-        let done = match pdf_transform::archive::convert(&plan, &sources, &sinks, &policy, &budget)
-        {
+        let done = match pdf_archive_convert::convert(&plan, &sources, &sinks, &policy, &budget) {
             Ok(done) => done,
             Err(refusal) => {
                 lines.push(format!("cannot convert: {refusal}"));
@@ -677,7 +676,7 @@ fn passes(
 
 /// The report's lines, the file where one was written, and the JSON with its `profile` field.
 fn said(
-    done: &pdf_transform::archive::Converted,
+    done: &pdf_archive_convert::Converted,
     sinks: MemorySinks,
     profile: &str,
     lines: &mut Vec<String>,

@@ -44,7 +44,7 @@ side of them is `painting` and `frames`. What is left in the root past the walk 
 writing (`write_document`, `build_page`, `Carried`) and the sample arithmetic, free functions and
 types that are a different split.
 
-## 4. Built — `Rewriter` (`crates/pdf-transform/src/archive/rewrite.rs`, with `rewrite/`), ADR 2112
+## 4. Built — `Rewriter` (`crates/pdf-archive-convert/src/rewrite.rs`, with `rewrite/`), ADR 2112
 
 One `impl` of 65 methods, now a root and eight modules. `rewrite.rs` keeps `Rewrite`, the state
 `Rewriter` holds, the object walk, the routing (`rewrite`, `rewrite_array`, `rewrite_dictionary`,
@@ -186,7 +186,7 @@ arms that are the next cuts if one is wanted.
 `viewer-ffi/src/abi/` (the exported surface, one child per concern since ADR 2272; `wc -l` sizes them),
 `pdf-colour/src/colour.rs`, `pdf-model/src/appearance.rs` (one `construct`
 arm per annotation subtype), `pdf-signature/src/signature.rs`. Test files (`pdf-model/tests/oracle.rs`,
-`pdf-transform/tests/archive.rs`, `viewer-core/tests/headless.rs`) are lists of scenes, ranked by
+`pdf-archive-convert/tests/archive.rs`, `viewer-core/tests/headless.rs`) are lists of scenes, ranked by
 the census but not god classes: the remedy is a directory of test modules by clause, and it is a
 different round.
 

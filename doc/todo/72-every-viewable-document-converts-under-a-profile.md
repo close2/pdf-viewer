@@ -4,7 +4,7 @@ Status: **open.** The project owner, 2026-10-15: "The pdf-a converter should be 
 *all* pdfs which are viewable", under a profile that is a lower bound on what may be lost, never an
 instruction to lose it (ADR 1942). This file is the work that sentence still needs, in order.
 Priority: the archive slot's standing list — an archive slot takes the top open item.
-Instrument: `cargo run --release -p pdf-transform --example archive_unbuilt -- doc/pdf.js/test/pdfs
+Instrument: `cargo run --release -p pdf-archive-convert --example archive_unbuilt -- doc/pdf.js/test/pdfs
 doc/corpora` ranks every site `--remedy-sites` counts as not built by the documents failing it,
 per target, with its kind (`the-fence`, `not-built-yet`, `not-this-target`). The order below is
 that ranking's; re-run it rather than trusting it, and the veraPDF corpus (`doc/veraPDF-corpus`)
@@ -15,7 +15,7 @@ Catalogue: `doc/pdf-a-mitigations.md`, keyed by the same site identifiers.
 
 - **The window converts, chosen at launch** (ADR 1954): `--archive <target>:<profile>` and Shift+A
   in `quorra`, `quorra-gtk` and `quorra-qt`; `Command::Archive` asks Table 22's bit 11, the host runs
-  the verb on a thread through `pdf_transform::archive::profiles` and the one executor, says the report's
+  the verb on a thread through `pdf_archive_convert::profiles` and the one executor, says the report's
   lines and writes `<name>.pdfa-<target>.pdf` beside the document; `quorra_archive` in the C ABI.
   The JSON report carries `profile`. **Chosen after launch** (ADR 1966): Shift+A with nothing
   chosen offers the six targets and the shipped profiles with each one's sentence — `quorra`'s
@@ -192,7 +192,7 @@ profiles answer it with `preserve` (ADR 1942).
 
 ## 4. What the two lower-bound profiles still refuse over the veraPDF corpus, by group
 
-The instrument: `cargo test --profile gates -p pdf-transform --test archive_corpus --
+The instrument: `cargo test --profile gates -p pdf-archive-convert --test archive_corpus --
 --ignored --nocapture the_shipped_profiles` lists, per profile and target, every requirement that
 refused a document, the kind of *no* (or `output-fails`, the second verdict's), the sentence's first
 clause and the witnesses. Its counts are the record's (`doc/history/1639`), not this file's. The

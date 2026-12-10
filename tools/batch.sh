@@ -431,8 +431,9 @@ gates() {
     run t3-actions        cargo test --profile gates -p pdf-model --test actions -- --ignored --nocapture
     run t3-render_raster  cargo test --profile gates -p render-raster --test corpus -- --ignored --nocapture
     run t3-fixed_docs     cargo test --profile gates -p pdf-model --test fixed_documents -- --ignored --nocapture
-    for t in writer_corpus split_corpus merge_corpus pages_corpus optimize_corpus foreign_corpus archive_corpus; do
+    for t in writer_corpus split_corpus merge_corpus pages_corpus optimize_corpus foreign_corpus; do
         run "t3-$t" cargo test --profile gates -p pdf-transform --test "$t" -- --ignored --nocapture; done
+    run t3-archive_corpus cargo test --profile gates -p pdf-archive-convert --test archive_corpus -- --ignored --nocapture
     run t3-archive-val    cargo test --profile gates -p pdf-archive --test corpus -- --ignored --nocapture
     run t3-cross-check    cargo test --profile gates -p pdf-archive --test cross_check -- --ignored --nocapture
     run t3-vfs_write      cargo test --profile gates -p pdf-vfs --test write_corpus -- --ignored --nocapture

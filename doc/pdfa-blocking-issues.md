@@ -37,7 +37,7 @@ census's first line says which, ADR 2460):
 
 ```sh
 ulimit -u 8192; tools/bounded.sh --lock --round <n> --tree 6 --build '--profile gates -p pdf-sandbox --bins' -- \
-  cargo test --profile gates -p pdf-transform --test archive_corpus \
+  cargo test --profile gates -p pdf-archive-convert --test archive_corpus \
   the_shipped_profiles_list_what_real_producers_files_refuse_on -- --ignored --nocapture --exact > census.log
 python3 -I -B doc/pdfa-blocking-issues/rank.py census.log --repository . \
   --render <target>/gates/quorra-transform > rank.txt
@@ -385,7 +385,7 @@ glyph ADR 3125 gives a code on `.notdef`, named outside the Adobe Glyph List in 
 OpenType `CFF ` face; it converts under `as-shown` at both parts, veraPDF passes, and page 1 renders
 as the source (ADR 3493). `issue20489`, a code on `.notdef` under the same kind of face, converts
 under `as-shown` at both parts by the same embedding, veraPDF passing (ADR 3493). The synthetic
-proof is `crates/pdf-transform/tests/archive/unreached_name.rs`. A conversion
+proof is `crates/pdf-archive-convert/tests/archive/unreached_name.rs`. A conversion
 copies at most 32 MiB of font program and copies none for a file another requirement refuses by
 name. Probe of the 32 named documents: exit 0 rose from 2 to 14 under each of the four arms, veraPDF
 at the arm's own target passing 13 and failing `pdf.js:issue6961` (a checker defect, section 8).
@@ -764,7 +764,7 @@ packet unchanged, under a namespace stating only where the value came from (ADR 
 `/SaveStreams` dictionary, is removed by the rows' second step under `state-every-loss` and stated on
 the appended page (ADR 2681), so it converts under that profile at 4 too; `no-data-loss` refuses it
 by name.
-ADR 1014; `crates/pdf-transform/src/archive/preserve.rs`. A packet page in a file stating no intent
+ADR 1014; `crates/pdf-archive-convert/src/preserve.rs`. A packet page in a file stating no intent
 is given one, a replaced packet answers the property row, and one that will not decode owes no page
 (ADR 2676); a character `/WinAnsiEncoding` does not name is set through a `/Differences` array of
 listed glyph names (ADR 2677) — so `breast+cancer+immunotherapy` and `PDFBOX-3148-2-fuzzed` convert

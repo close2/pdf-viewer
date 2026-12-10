@@ -10,7 +10,7 @@ The first downloads the inputs from the commits `SOURCES` names and checks each 
 second reads them from `<dir>` -- the four region-specific Source Han Sans Regular programs, the
 family's `LICENSE.txt` and `SourceHanSans_JP_sequences.txt` -- checks them again, and writes one
 `.otf` per collection, the licence beside them, and `SHA256SUMS`;
-`crates/pdf-transform/src/archive/fonts/pack.rs` carries the same digests and refuses a program
+`crates/pdf-archive-convert/src/fonts/pack.rs` carries the same digests and refuses a program
 whose bytes are not the ones this script wrote. `--zip` adds `quorra-cjk-pack-<n>.zip`, the
 directory `cjk-pack/` holding those files, which is what CI publishes beside the binaries (A596,
 ADR 2386).

@@ -37,6 +37,7 @@ viewer-host.workspace = true
 # ISO 19005's conversion, run here for a C caller that cannot run it: the target named in the
 # judgement crate's words and the profile list the converter compiles in (ADR 1954).
 pdf-archive.workspace = true
+pdf-archive-convert.workspace = true
 pdf-transform.workspace = true
 # `quorra_print_*`: the print job as a library (RFC 0017 section 4.1, ADR 4586).
 print-windows.workspace = true

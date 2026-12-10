@@ -1,0 +1,60 @@
+[package]
+name = "pdf-archive-convert"
+description = "Converts one document to a stated part and level of ISO 19005 (PDF/A), judged by `pdf-archive` before and after; it stands above `pdf-transform`'s seam, whose plans, sources, sinks, policy and budget it uses (ADR 5725)."
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# The converter stands above `pdf-transform`'s seam (ADR 5725): it reads the seam
+# (`pdf_transform::`: the source opened and the policy asked once, the budget, the report, the
+# readings every whole-file verb shares, ADR 5829), and the seam names no part of it.
+[dependencies]
+pdf-transform.workspace = true
+# `pdf-archive` is the *judgement*: every decision the converter takes is about a requirement that
+# crate states, cites and checks, so a converter holding its own copy of the rules would be a
+# second reading of a standard `CLAUDE.md` principle 5 says has one. It validates the input,
+# decides one requirement at a time, and validates what it wrote.
+pdf-archive.workspace = true
+# Converting a document to Level U means writing a `/ToUnicode` CMap derived from a font's own
+# encoding, and what a character code selects — ISO 32000-2 §9.6.5's encoding, §9.10.2's
+# glyph-name route to a character — is a reading this tree has already made once.
+pdf-font.workspace = true
+pdf-model.workspace = true
+# A signature the conversion would invalidate is read as §12.8 states it.
+pdf-signature.workspace = true
+pdf-render.workspace = true
+pdf-syntax.workspace = true
+render-cpu.workspace = true
+png.workspace = true
+# The descriptor a standard font stated by name alone is given (ADR 2146) is read off the shipped
+# face's own program — its bounding box, italic angle, stem and the extents its outlines reach —
+# through the one font reader this tree already holds under `pdf-font`, rather than a second.
+skrifa.workspace = true
+# `doc/rfc/0007` section 4.4 asks a tool-invoking conversion to record "a digest of what it
+# returned — so that a re-run can be *checked* even though it cannot be *guaranteed*". The same
+# hash stack `pdf-syntax`, `pdf-model` and `pdf-signature` already take, rather than a second
+# one: a fingerprint an auditor cannot reproduce with a standard command is not evidence.
+sha2.workspace = true
+thiserror.workspace = true
+# The image decoders, reached through the confined worker that holds them, as the seam reaches
+# them.
+pdf-sandbox.workspace = true
+# A cleared `JPXDecode` component deeper than Table 87's sixteen bits is written back as
+# JPEG 2000 by the tree's own lossless writer (ADR 2470).
+pdf-jpx-write.workspace = true
+
+[dev-dependencies]
+# The corpus walk runs each input on a thread of its own, sized by the pool (`tests/archive_corpus.rs`).
+rayon.workspace = true
+# `tests/encrypted_sources.rs` writes an RC4 source by §7.6.4's algorithms, which the serializer
+# does not write (it writes `/R` 6 only), so the test holds the two primitives those algorithms
+# name — the same crates `pdf-syntax`'s reader and its encryption fixtures take.
+md-5.workspace = true
+rc4.workspace = true
+# The oracle's own comparison, for the separation example's pixels (`examples/r1175_separation_pixels.rs`).
+raster-compare.workspace = true
+
+[lints]
+workspace = true

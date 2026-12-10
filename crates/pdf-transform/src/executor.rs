@@ -24,7 +24,7 @@
 //!
 //! `doc/questions/A56`: **no confinement is offered in the first version**, and the warning lives
 //! where an operator declares a tool rather than in a security document nobody opens —
-//! [`crate::archive::UNTRUSTED_INPUT_WARNING`], printed by `--remedy-sites` and written into every
+//! `pdf_archive_convert::UNTRUSTED_INPUT_WARNING`, printed by `--remedy-sites` and written into every
 //! shipped profile's `[tool.…]` block. A confinement profile written against no particular program
 //! is a guess; this is where a per-tool one would go the day a real deployment brings its own
 //! program.
@@ -112,7 +112,7 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 /// **`expects` is not checked here.** What a tool promised and what it produced is a question about
 /// the *conversion* — `doc/rfc/0007` section 4.2's "what comes back is not trusted" — and the answer
 /// belongs where the bytes are used, so that a caller replaying a recorded result is held to the
-/// same check as one that ran the program. `crate::archive` is where it is asked.
+/// same check as one that ran the program. `pdf_archive_convert` is where it is asked.
 ///
 /// # Errors
 ///

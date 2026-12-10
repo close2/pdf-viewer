@@ -3,7 +3,7 @@
 
 use super::*;
 
-#[path = "../../../pdf-transform/tests/archive/recovered/shared.rs"]
+#[path = "../../../pdf-archive-convert/tests/archive/recovered/shared.rs"]
 mod shared;
 use shared::{corpus, refused_under_every_profile_with_the_checker_s_sentence};
 

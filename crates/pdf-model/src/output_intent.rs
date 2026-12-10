@@ -335,7 +335,7 @@ mod tests {
     use super::{OutputIntent, in_force_on_pages, press_on_page, selected};
     use pdf_syntax::Document;
 
-    /// The sRGB profile this project ships for `pdf_transform::archive` (ADR 1153), so that the
+    /// The sRGB profile this project ships for `pdf_archive_convert` (ADR 1153), so that the
     /// selection below reads a real profile and not one shaped to pass it.
     fn profile() -> Vec<u8> {
         include_bytes!(concat!(

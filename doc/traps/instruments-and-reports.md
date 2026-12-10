@@ -45,7 +45,7 @@ there are no warnings."
 
 **The prose stays because the rule was prose for 555 sessions and that was not enough.**
 `doc/reviews/1018-what-retiring-a-trap-would-cost.md` counted eleven citations of it and three
-committed violations in `crates/pdf-transform/src/archive/`, **one of which carried a `reason`** —
+committed violations in `crates/pdf-archive-convert/src/`, **one of which carried a `reason`** —
 its author knew the convention and reached for the wrong attribute anyway. And the review's own
 grep, which looked for `#[allow(clippy::` under `crates/` and `tools/`, found three of the 221
 sites the lint found: `raster/`, the renderer folded in from its own repository, held 215 of them.
@@ -2108,7 +2108,7 @@ passed the output at the target, and a reading the checker and the converter sha
 
 ### 296. `rustfmt` on a module root formats its children
 
-Round 1862 ran `rustfmt --edition 2024 crates/pdf-transform/src/archive/mod.rs` and found a sibling's new
+Round 1862 ran `rustfmt --edition 2024 crates/pdf-archive-convert/src/lib.rs` and found a sibling's new
 `fonts/cid_notdef_glyph.rs` reformatted: `rustfmt` follows `mod` declarations and `#[path]` attributes
 into every child module of the file it is given. A round formats the leaf files it changed, by their own
 paths, and never a `mod.rs` or a test root that other rounds are writing under.

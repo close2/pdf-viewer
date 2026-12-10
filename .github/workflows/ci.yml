@@ -1648,7 +1648,7 @@ jobs:
 
   # The CJK pack, the second download beside the binaries (A596, ADR 2386): the four Source Han Sans
   # programs and the two files beside them fetched by the digests `tools/cjk-pack.py` names, the pack
-  # built from them, and the built pack held to the digests `pdf-transform` compiles in before
+  # built from them, and the built pack held to the digests `pdf-archive-convert` compiles in before
   # anything is uploaded. On every run, not only main's: a change to the builder or to `pack.rs` that
   # leaves the two apart fails here, before the merge, rather than shipping a pack the program
   # refuses as not its own. fontTools is the release's build-time dependency and no Cargo build's
@@ -1659,7 +1659,7 @@ jobs:
   cjk-pack:
     runs-on: ubuntu-24.04
     # Priced locally: the download is 23 MB and the build 66 to 113 s on one core; the rest is the
-    # test build of `pdf-transform`, which a cold cache makes the job's largest part.
+    # test build of `pdf-archive-convert`, which a cold cache makes the job's largest part.
     timeout-minutes: 30
     env:
       FONTTOOLS_WHEEL: fonttools-4.66.1-py3-none-any.whl
@@ -1706,9 +1706,9 @@ jobs:
         env:
           QUORRA_CJK_PACK: ${{ runner.temp }}/cjk-pack
         run: |
-          cargo test -p pdf-transform --lib -- --ignored --exact \
-            archive::fonts::pack::tests::a_built_pack_holds_the_programs_whose_digests_this_file_carries
-          cargo test -p pdf-transform --test archive -- --ignored cjk_pack
+          cargo test -p pdf-archive-convert --lib -- --ignored --exact \
+            fonts::pack::tests::a_built_pack_holds_the_programs_whose_digests_this_file_carries
+          cargo test -p pdf-archive-convert --test archive -- --ignored cjk_pack
 
       # `SHA256SUMS` beside the zip is the pack's own list -- the five programs' digests and the
       # licence's, the ones `pack.rs` carries -- readable before the zip is downloaded; the zip's own
@@ -1734,13 +1734,13 @@ jobs:
   # The Latin-Greek-Cyrillic pack, the download beside the CJK pack (ADR 2934): Noto Serif and Noto
   # Sans Mono's variable fonts fetched from the google/fonts commit `tools/lgc-pack.py` names, by
   # their digests, six static bare CFF faces built from them, and the built pack held to the digests
-  # `pdf-transform` compiles in before anything is uploaded -- on every run, as the CJK pack's job
+  # `pdf-archive-convert` compiles in before anything is uploaded -- on every run, as the CJK pack's job
   # does, so a builder and a `lgc_pack.rs` that disagree fail before the merge. The pack's own
   # `SHA256SUMS` is published as `lgc-pack-SHA256SUMS`, beside the CJK pack's.
   lgc-pack:
     runs-on: ubuntu-24.04
     # Priced locally: the download is 6 MB and the build about 35 s on one core; the rest is the
-    # test build of `pdf-transform`.
+    # test build of `pdf-archive-convert`.
     timeout-minutes: 30
     env:
       FONTTOOLS_WHEEL: fonttools-4.66.1-py3-none-any.whl
@@ -1775,9 +1775,9 @@ jobs:
         env:
           QUORRA_LGC_PACK: ${{ runner.temp }}/lgc-pack
         run: |
-          cargo test -p pdf-transform --lib -- --ignored --exact \
-            archive::fonts::lgc_pack::tests::a_built_pack_holds_the_programs_whose_digests_this_file_carries
-          cargo test -p pdf-transform --test archive -- --ignored lgc_pack
+          cargo test -p pdf-archive-convert --lib -- --ignored --exact \
+            fonts::lgc_pack::tests::a_built_pack_holds_the_programs_whose_digests_this_file_carries
+          cargo test -p pdf-archive-convert --test archive -- --ignored lgc_pack
 
       - name: Package
         working-directory: lgc-pack-release

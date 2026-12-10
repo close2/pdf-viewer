@@ -64,7 +64,7 @@ def build() -> tuple[Path, Path]:
     judge's paths as cargo reported them."""
     command = [
         "cargo", "build", "--release", "--message-format", "json-render-diagnostics",
-        "-p", "pdf-transform", "-p", "pdf-sandbox", "-p", "pdf-archive",
+        "-p", "quorra-transform", "-p", "pdf-sandbox", "-p", "pdf-archive",
         "--bins", "--example", "judge",
     ]
     environment = dict(os.environ, CARGO_INCREMENTAL="0")

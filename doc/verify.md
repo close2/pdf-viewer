@@ -492,7 +492,7 @@ cargo run --release -p spec-errata -- check  doc/*.pdf
   # each (ADR 0253 for the whitespace rule). **Never a gate**: the conformance checker has to keep
   # comparing quotations against a conversion this project did not make, and this parses every
   # specification PDF in seconds. ADR 0252
-cargo run --release -p pdf-transform --example archive_census
+cargo run --release -p pdf-archive-convert --example archive_census
   # what the PDF/A converter has decided about **every** requirement each of its targets
   # binds, which is `CLAUDE.md`'s coverage question — denominator the specification, where
   # `tests/archive_corpus.rs` answers the robustness one whose denominator is the world. Seven
@@ -502,7 +502,7 @@ cargo run --release -p pdf-transform --example archive_census
   # construction, a refusal with a sentence of its own). The seventh is the product and is
   # printed in full: the requirements in none of `decision.rs`'s three tables, which a document
   # failing one is refused over with a sentence saying only that the gap is this program's.
-  # `crates/pdf-transform/tests/archive_unconsidered.txt` is the ratchet that holds them at none
+  # `crates/pdf-archive-convert/tests/archive_unconsidered.txt` is the ratchet that holds them at none
   # in both directions — arriving fails the build, leaving means striking the line. Empty is not
   # finished: many of the refusals name a rewrite nobody has built, and this example is the list
   # to work from (ADR 0955)
@@ -1521,7 +1521,7 @@ cargo run --profile gates -p pdf-model --example window_lexer_spike -- <pdf> 0 w
   # Road D's sink, as an experiment: a `Lexer` fed from a fixed window instead of a `Vec`.
 cargo run --release -p pdf-render --example area_bench -- [runs]
   # What [`pdf_render::Image::area_averaged`] costs, against the serial shape it replaced.
-cargo run --release -p pdf-transform --example r1175_separation_pixels
+cargo run --release -p pdf-archive-convert --example r1175_separation_pixels
   # What choosing one definition of an ink over another does to the page, on the corpus witnesses.
 cargo run --release -p pdf-vfs --example faces_on_the_port
   # What `doc/todo/59`'s resource port costs and what it buys, measured on the documents that named

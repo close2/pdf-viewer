@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use pdf_transform::archive::profiles::Contribution;
+use pdf_archive_convert::profiles::Contribution;
 use pdf_transform::confined::Fences;
 use pdf_transform::confined::World;
 use pdf_transform::pattern::Pattern;
@@ -153,7 +153,7 @@ fn fences(here: &mut Here, arguments: &Arguments) -> Fences {
         // The directory itself too: `pack_files` asks whether it is one before reading it.
         named.push(directory.clone());
         named.extend(
-            pdf_transform::archive::Collection::ALL
+            pdf_archive_convert::Collection::ALL
                 .into_iter()
                 .map(|collection| directory.join(collection.file())),
         );
@@ -162,7 +162,7 @@ fn fences(here: &mut Here, arguments: &Arguments) -> Fences {
         // The directory itself too: `pack_files` asks whether it is one before reading it.
         named.push(directory.clone());
         named.extend(
-            pdf_transform::archive::LgcFace::ALL
+            pdf_archive_convert::LgcFace::ALL
                 .into_iter()
                 .map(|face| directory.join(face.file())),
         );

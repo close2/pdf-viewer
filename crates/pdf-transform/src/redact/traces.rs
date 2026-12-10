@@ -779,7 +779,7 @@ fn want_removed(wanted: &mut Vec<Restatement>, place: &Place, positions: &[usize
 /// Which of the walk's elements the removal emptied, by their index in it: every content item
 /// each marked names nothing the output holds, every element below it is emptied too, and it
 /// states no `/ID`, which the `/IDTree` names it by (§14.7.2 Table 355), so that it is written
-/// with an empty `/K` instead, as `archive::removed_structure` writes one (ADR 4371). The walk's
+/// with an empty `/K` instead, as `pdf_archive_convert`'s `removed_structure` writes one (ADR 4371). The walk's
 /// order puts each element after its parent, so reading it backwards settles the kids first.
 fn emptied(found: &[Found]) -> Vec<bool> {
     let mut pruned = vec![false; found.len()];

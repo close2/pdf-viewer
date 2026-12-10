@@ -4,12 +4,12 @@
 Five of the last six gaps in this tree's PDF/A checker were found by putting one output it had
 written through veraPDF (ADRs 2557, 2582, 2608, 2619, 2632). This makes that an instrument: the
 census of real producers' files keeps every output it writes when `QUORRA_CENSUS_OUTPUTS` names an
-empty directory (`crates/pdf-transform/tests/archive_corpus.rs`), and this script puts every one of
+empty directory (`crates/pdf-archive-convert/tests/archive_corpus.rs`), and this script puts every one of
 them through veraPDF at the flavour it was written for and prints each rule veraPDF fails, the
 clause of ISO 19005 the rule cites, and the outputs it fails.
 
 **Every output kept is one this tree passes.** A conversion writes its file only when the output,
-held to the target again, conforms (`stands_as_departed` in `crates/pdf-transform/src/archive/
+held to the target again, conforms (`stands_as_departed` in `crates/pdf-archive-convert/src/
 mod.rs`, ADR 0947; neither shipped profile names a departure), or when the source already conformed
 and is copied. So a rule veraPDF fails on a kept output is a disagreement between the two
 validators, and which of them the standard supports is a question for `doc/pdfa/`, never settled

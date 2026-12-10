@@ -481,7 +481,7 @@ candidate for a departure, and each needs its own consideration of what departin
 exactly as §5 says every refusal needs its own consideration of remedies.
 
 That was not a tractable sentence a week ago. It is now, because session 955 built
-`crates/pdf-transform/src/archive/census.rs`: for the first time there is a **complete enumeration**
+`crates/pdf-archive-convert/src/census.rs`: for the first time there is a **complete enumeration**
 of what every target is held to, 151 to 167 requirements each, with none reaching a catch-all. A
 departure catalogue can be built against that list rather than against whatever a corpus happened
 to raise.

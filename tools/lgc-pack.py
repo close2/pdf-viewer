@@ -10,7 +10,7 @@ build. Run as
 The first downloads the inputs from the google/fonts commit `COMMIT` names and checks each by
 digest; the second reads them from `<dir>`, checks them again, and writes one `.cff` per face
 `FACES` names, the licence beside them, and `SHA256SUMS`;
-`crates/pdf-transform/src/archive/fonts/lgc_pack.rs` carries the same digests and refuses a program
+`crates/pdf-archive-convert/src/fonts/lgc_pack.rs` carries the same digests and refuses a program
 whose bytes are not the ones this script wrote. `--zip` adds `quorra-lgc-pack-<n>.zip`, the
 directory `lgc-pack/` holding those files, which is what CI publishes beside the binaries.
 

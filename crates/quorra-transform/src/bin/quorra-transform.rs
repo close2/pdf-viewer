@@ -38,8 +38,8 @@
 //! written, 5 refused in part with files written, 6 this program could not run, 1 a usage error.
 //!
 //! **This program is the first consumer of `pdf_transform`'s seam and nothing more**: it turns
-//! argv into a [`pdf_transform::Plan`] or a [`pdf_transform::archive::ArchivePlan`], opens paths into [`pdf_transform::Source`]s and [`pdf_transform::Sinks`], and prints what
-//! [`pdf_transform::apply`] or [`pdf_transform::archive::convert`] reports. Everything a document means is decided below it.
+//! argv into a [`pdf_transform::Plan`] or a [`pdf_archive_convert::ArchivePlan`], opens paths into [`pdf_transform::Source`]s and [`pdf_transform::Sinks`], and prints what
+//! [`pdf_transform::apply`] or [`pdf_archive_convert::convert`] reports. Everything a document means is decided below it.
 //!
 //! **Passwords never appear on the command line.** An argv password is visible in `/proc` and in
 //! every shell history, so there is no `--password` flag — deliberately, and this sentence is
@@ -52,12 +52,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use pdf_model::icc::Identification;
-use pdf_transform::archive::profiles::Contribution;
-use pdf_transform::archive::{
+use pdf_archive_convert::profiles::Contribution;
+use pdf_archive_convert::{
     ArchivePlan, Authorisations, CjkPack, Collection, Configuration, Conversion, Converted,
     ExternalData, LgcFace, LgcPack, Loss, PackFiles, sites,
 };
+use pdf_model::icc::Identification;
 use pdf_transform::attachments::{Action, AttachmentsPlan, OnPage, Payload, parse_iso_8601};
 use pdf_transform::images::ImagesPlan;
 use pdf_transform::merge::{Input, MergePlan};
@@ -934,7 +934,7 @@ fn convert(io: &mut dyn World, attempt: &Attempt<'_>, job: &mut Job) -> Result<D
             // No protection reaches here: [`protection`] refused it for `archive` as a usage
             // error before any pass.
             Job::Archive(plan) => {
-                let Converted { report, conversion } = pdf_transform::archive::convert(
+                let Converted { report, conversion } = pdf_archive_convert::convert(
                     plan,
                     attempt.sources,
                     &*sinks,
@@ -1044,7 +1044,7 @@ fn fall_back(
         second_done.report.refused = both;
     }
     if let Some(conversion) = second_done.conversion.as_mut() {
-        conversion.fallback = Some(pdf_transform::archive::Fallback {
+        conversion.fallback = Some(pdf_archive_convert::Fallback {
             requested: archive.target,
             refused: refused_first,
         });
@@ -1127,7 +1127,7 @@ fn carry_out_the_requests(
             request.tool,
             request.program.display(),
             request.subject,
-            pdf_transform::archive::UNTRUSTED_INPUT_WARNING
+            pdf_archive_convert::UNTRUSTED_INPUT_WARNING
         );
         // An invocation that cannot be attempted — no directory to run it in, or a request the
         // broker will not carry — is the machine's or this program's, never the arguments'.
@@ -1450,7 +1450,7 @@ fn archive_plan(
         // Empty until a pass says which streams keep their data outside the file; `run` resolves
         // what `--resolve-external-data` allows it to and applies again (`doc/adr/1199`).
         external_data: BTreeMap::new(),
-        clock: pdf_transform::archive::Clock::System,
+        clock: pdf_archive_convert::Clock::System,
     })
 }
 
@@ -1526,21 +1526,21 @@ fn refuse_a_tool_across_targets(plan: &ArchivePlan) -> Result<(), Failure> {
 /// What `--config` contributed to the plan, beyond the authorisations it folded in.
 struct FromConfig {
     /// The departures it names.
-    departures: Vec<pdf_transform::archive::Departure>,
+    departures: Vec<pdf_archive_convert::Departure>,
     /// What it answers at the two interactive form sites (`construct`, `dynamic`).
-    forms: pdf_transform::archive::FormAnswers,
+    forms: pdf_archive_convert::FormAnswers,
     /// Whether the output still claims the target (`--claim-conformance`, `A59`).
     claim_conformance: bool,
     /// The `derive` remedies it names, each with the tool it declares.
-    derivations: Vec<pdf_transform::archive::Derivation>,
+    derivations: Vec<pdf_archive_convert::Derivation>,
     /// The `supply` remedies it names.
-    supplies: Vec<pdf_transform::archive::Supply>,
+    supplies: Vec<pdf_archive_convert::Supply>,
     /// The `preserve` remedies it names that append pages.
-    preservations: Vec<pdf_transform::archive::Preservation>,
+    preservations: Vec<pdf_archive_convert::Preservation>,
     /// Independent answers to bounded annotation flag shapes.
-    annotation_flags: Option<pdf_transform::archive::AnnotationFlagAnswers>,
+    annotation_flags: Option<pdf_archive_convert::AnnotationFlagAnswers>,
     /// The `preserve` remedies it names that fetch what a stream keeps outside the file.
-    resolutions: Vec<pdf_transform::archive::Resolution>,
+    resolutions: Vec<pdf_archive_convert::Resolution>,
     /// The operator's CMYK press its `[profile] press` names, read and checked
     /// ([`configured_press`]).
     press: Option<Arc<[u8]>>,
@@ -1763,7 +1763,7 @@ fn read_config(
     let Some((label, text)) = configuration_text(io, arguments)? else {
         return Ok(FromConfig {
             departures: Vec::new(),
-            forms: pdf_transform::archive::FormAnswers::default(),
+            forms: pdf_archive_convert::FormAnswers::default(),
             claim_conformance: claim,
             derivations: Vec::new(),
             supplies: Vec::new(),
@@ -1826,7 +1826,7 @@ fn read_config(
             "note: {label} declares the tool {:?} as {} — {}",
             tool.name,
             tool.program.display(),
-            pdf_transform::archive::UNTRUSTED_INPUT_WARNING
+            pdf_archive_convert::UNTRUSTED_INPUT_WARNING
         );
     }
     let press = match config.press {
@@ -1859,7 +1859,7 @@ fn read_config(
 /// **The file is read here, in the binary — the caller** — so `apply` opens no path (RFC 0002
 /// section 5), and a relative path is taken from the configuration file's own directory, so a
 /// company's profile and its press travel together whatever directory a run starts in. What it is
-/// held to is the library's ([`pdf_transform::archive::configured_press`]), so a window reading an
+/// held to is the library's ([`pdf_archive_convert::configured_press`]), so a window reading an
 /// operator's profile holds it to the same; a refusal names the configuration, the file and the
 /// reason. Its `desc` and `cprt` are printed before the run for the reason
 /// [`output_intent_profile`] prints a supplied profile's: whose profile is embedded is the
@@ -1887,7 +1887,7 @@ fn configured_press(
             path.display()
         ))
     })?;
-    let press = pdf_transform::archive::configured_press(&bytes, target).map_err(|refused| {
+    let press = pdf_archive_convert::configured_press(&bytes, target).map_err(|refused| {
         Failure::Configuration(format!(
             "{label}: [profile] press names {}, which is not a press this conversion can state: \
              {refused}",
@@ -2043,7 +2043,7 @@ fn print_remedy_sites_at(
             outln!(
                 io,
                 "      warning: {} — doc/rfc/0007 section 4.5",
-                pdf_transform::archive::UNTRUSTED_INPUT_WARNING
+                pdf_archive_convert::UNTRUSTED_INPUT_WARNING
             );
             takes_a_tool = takes_a_tool.saturating_add(1);
         }
@@ -2054,7 +2054,7 @@ fn print_remedy_sites_at(
             "\n{takes_a_tool} of these sites can be answered with an external program. \
              {}: no confinement is offered for it, because a profile written against no \
              particular program is a guess (doc/questions/A56).",
-            pdf_transform::archive::UNTRUSTED_INPUT_WARNING
+            pdf_archive_convert::UNTRUSTED_INPUT_WARNING
         );
     }
     // **The program prints its own total**, which is what `doc/todo/66` asks for: a count taken
@@ -2071,7 +2071,7 @@ fn print_remedy_sites_at(
 ///
 /// One site at a time so the listing's loop reads as the listing; the order of the arms is the
 /// order an operator weighs the answers in (`doc/todo/66`).
-fn first_answer(site: &pdf_transform::archive::Site) -> String {
+fn first_answer(site: &pdf_archive_convert::Site) -> String {
     match site.built_discard {
         Some(losses) => format!(
             "discard (authorises {})",
@@ -2156,8 +2156,8 @@ fn print_unbuilt_answers(
     // operator whose file names a base sees which answers are theirs and which the base's.
     for (site, remedy, read_from) in config.answered() {
         let from = match read_from {
-            pdf_transform::archive::ReadFrom::ThisFile => "this file".to_owned(),
-            pdf_transform::archive::ReadFrom::Base(base) => format!("from {base}"),
+            pdf_archive_convert::ReadFrom::ThisFile => "this file".to_owned(),
+            pdf_archive_convert::ReadFrom::Base(base) => format!("from {base}"),
         };
         outln!(
             io,
@@ -2188,7 +2188,7 @@ fn print_unbuilt_answers(
 /// the site — so a batch of documents never stops part-way over the operator's own file, and a
 /// file written for one target is known to be one before it is copied to another run.
 fn every_target(label: &str, text: &str) -> Result<(), Failure> {
-    pdf_transform::archive::profiles::read_at_every_target(text).map_err(|(target, error)| {
+    pdf_archive_convert::profiles::read_at_every_target(text).map_err(|(target, error)| {
         Failure::Configuration(format!(
             "{label} does not read at {target}: {error} — a configuration is read at all six \
              targets before any document is (doc/rfc/0014 section 6); \
@@ -2224,7 +2224,7 @@ fn configuration_text(
         }
         // The list is the library's, so a window's archive command offers the same profiles
         // (ADR 1954).
-        (None, Some(name)) => pdf_transform::archive::profiles::named(name)
+        (None, Some(name)) => pdf_archive_convert::profiles::named(name)
             .map(|shipped| {
                 Some((
                     format!("--profile {}", shipped.name),
@@ -2234,7 +2234,7 @@ fn configuration_text(
             .ok_or_else(|| {
                 Failure::Usage(format!(
                     "--profile {name:?}: the profiles this program ships are {}",
-                    pdf_transform::archive::profiles::names()
+                    pdf_archive_convert::profiles::names()
                 ))
             }),
         (None, None) => Ok(None),

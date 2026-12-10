@@ -265,7 +265,7 @@ pub enum Command {
     /// that crate depends on this one: what comes back is [`crate::Event::Archiving`] carrying
     /// the file, and the host runs the verb through the one shared executor `doc/questions/A54`
     /// settled, writes the file and says the report's lines (`viewer_host::archiving`). A profile
-    /// is named rather than typed for the same reason: the list is `pdf_transform::archive::profiles`'s,
+    /// is named rather than typed for the same reason: the list is `pdf_archive_convert::profiles`'s,
     /// compiled in once, and the host that runs the conversion is the one that can refuse a name
     /// it does not hold. ADR 1954.
     Archive(Archiving),
@@ -2178,7 +2178,7 @@ pub struct Archiving {
     /// The shipped profile whose rows answer the refusals, by the name it states for itself.
     ///
     /// A lower bound on what the conversion may lose and never an instruction to lose it (ADR
-    /// 1942); one of `pdf_transform::archive::profiles::SHIPPED`'s names, refused by the host that runs
+    /// 1942); one of `pdf_archive_convert::profiles::SHIPPED`'s names, refused by the host that runs
     /// the conversion where it is not.
     pub profile: String,
 }

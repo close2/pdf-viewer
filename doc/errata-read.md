@@ -2888,14 +2888,14 @@ After ADR 3607, `spec-errata check` lists 705 landings on a passage struck out o
 |---|---|
 | Issue #453 | `crates/pdf-font/src/metrics.rs:317`, `doc/conformance/ledger.toml:2642` |
 | Issue #384 | `crates/pdf-font/src/standard.rs:370`, `crates/pdf-font/src/substitute.rs:544`, `crates/pdf-font/src/substituted.rs:331` |
-| Issue #47 and #48 | `crates/pdf-font/src/standard.rs:1`, `crates/pdf-model/tests/oracle.rs:2408`, `crates/pdf-transform/src/archive/fonts/described.rs:730`, `tools/spec-errata/src/lib.rs:266`, `doc/conformance/ledger.toml:2426`, `doc/history.md:458`, `doc/todo/21-font-substitution.md:229` |
+| Issue #47 and #48 | `crates/pdf-font/src/standard.rs:1`, `crates/pdf-model/tests/oracle.rs:2408`, `crates/pdf-archive-convert/src/fonts/described.rs:730`, `tools/spec-errata/src/lib.rs:266`, `doc/conformance/ledger.toml:2426`, `doc/history.md:458`, `doc/todo/21-font-substitution.md:229` |
 | Issue #287 | `crates/pdf-model/examples/border_precedence_census.rs:1`, `crates/pdf-model/examples/free_text_census.rs:176`, `crates/pdf-model/src/appearance.rs:6079`, `crates/pdf-model/src/appearance.rs:6141`, `crates/pdf-model/src/view/script_model.rs:1842`, `crates/pdf-model/tests/annotations.rs:3676`, `crates/pdf-model/tests/variable_text.rs:3289`, `doc/conformance/ledger.toml:3698` |
 | Issue #162 and #288 | `crates/pdf-model/examples/structure_destination_census.rs:10`, `crates/pdf-model/src/destination.rs:887`, `doc/conformance/ledger.toml:3546` |
 | Issue #42 | `crates/pdf-model/src/annotation.rs:1463`, `crates/pdf-model/src/appearance.rs:746` |
 | Issue #386 | `crates/pdf-model/src/appearance.rs:1074`, `crates/pdf-model/src/form.rs:161`, `crates/pdf-model/src/view/fields.rs:693`, `crates/pdf-model/tests/forms_values_spec_audit.rs:249` |
 | Issue #481 | `crates/pdf-model/src/attachment.rs:1`, `crates/pdf-model/src/attachment.rs:556` |
 | Issue #155 | `crates/pdf-model/src/attachment.rs:115`, `crates/pdf-model/src/submission.rs:2193`, `crates/pdf-model/tests/submission.rs:390` |
-| Issue #128 | `crates/pdf-model/src/content/annotations.rs:507`, `crates/pdf-model/src/content.rs:2905`, `crates/pdf-model/src/type3.rs:444`, `crates/pdf-model/tests/missing_resources.rs:354`, `crates/pdf-model/tests/missing_resources.rs:387`, `crates/pdf-transform/src/archive/default_rgb/page_contexts.rs:215` |
+| Issue #128 | `crates/pdf-model/src/content/annotations.rs:507`, `crates/pdf-model/src/content.rs:2905`, `crates/pdf-model/src/type3.rs:444`, `crates/pdf-model/tests/missing_resources.rs:354`, `crates/pdf-model/tests/missing_resources.rs:387`, `crates/pdf-archive-convert/src/default_rgb/page_contexts.rs:215` |
 | Issue #292 | `crates/pdf-model/src/content/xobject.rs:181`, `crates/pdf-model/tests/missing_resources.rs:354` |
 | Issue #468 | `crates/pdf-model/src/form.rs:721`, `crates/pdf-model/src/submission.rs:1030`, `doc/conformance/ledger.toml:4232` |
 | Issue #463 | `crates/pdf-model/src/structure/owners.rs:531` |
@@ -2908,8 +2908,8 @@ After ADR 3607, `spec-errata check` lists 705 landings on a passage struck out o
 | Issue #542 | `crates/pdf-syntax/src/crypt.rs:106` |
 | Issue #325 | `crates/pdf-syntax/src/crypt.rs:1117` |
 | Issue #149 | `crates/pdf-syntax/src/xref.rs:249`, `crates/pdf-syntax/tests/file_structure_spec_audit.rs:206` |
-| Issue #11 | `crates/pdf-transform/src/archive/fonts/described.rs:718`, `crates/pdf-transform/tests/archive/layout_from_this_viewer.rs:118`, `crates/pdf-transform/tests/archive/rekeyed.rs:264` |
-| Issue #437 | `crates/pdf-transform/src/archive/tagged.rs:129` |
+| Issue #11 | `crates/pdf-archive-convert/src/fonts/described.rs:718`, `crates/pdf-archive-convert/tests/archive/layout_from_this_viewer.rs:118`, `crates/pdf-archive-convert/tests/archive/rekeyed.rs:264` |
+| Issue #437 | `crates/pdf-archive-convert/src/tagged.rs:129` |
 | Issue #113 | `tools/spec-errata/src/lib.rs:1034` |
 | Issue #23 and #34 | `doc/conformance/ledger.toml:3682` |
 

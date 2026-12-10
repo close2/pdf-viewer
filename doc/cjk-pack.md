@@ -84,5 +84,5 @@ in its program stream's `/Metadata` packet under `xmpRights:UsageTerms` (A550's 
 
 **The build is reproducible**: two builds from the same inputs under fontTools 4.66.1 wrote the same
 bytes, and
-`crates/pdf-transform/src/archive/fonts/pack.rs` carries those bytes' digests. A pack built from
+`crates/pdf-archive-convert/src/fonts/pack.rs` carries those bytes' digests. A pack built from
 anything else is refused by name rather than embedded.

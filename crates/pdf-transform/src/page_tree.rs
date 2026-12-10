@@ -56,7 +56,7 @@ pub const MAX_DEPTH: usize = 64;
 pub const MAX_NODES_VISITED: usize = 1 << 20;
 
 /// Why a page tree's `/Count` or `/Kids` is not restated, in the two kinds of *no* the
-/// conversion reports them as: `archive::decision::Because` takes each by the variant of the
+/// conversion reports them as: `pdf_archive_convert::Because` takes each by the variant of the
 /// same name, and the verbs that carry every node as they stand read either as a refusal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotRestated {
@@ -117,7 +117,7 @@ pub fn refuse_a_page_tree_node_with_no_children(
 /// file finds. The closure the conversion copies from the catalog reaches no page object either,
 /// and the output would hold none of them. Declined here, the source is either refused by name or,
 /// where the caller grants `recovered-structure`, written with a new root whose children are the
-/// pages drawn (ADR 2502), which `archive::recovered` already checks the rebuilt file against.
+/// pages drawn (ADR 2502), which `pdf_archive_convert`'s `recovered` already checks the rebuilt file against.
 ///
 /// # Errors
 ///

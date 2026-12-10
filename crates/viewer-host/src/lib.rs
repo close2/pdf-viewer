@@ -107,8 +107,9 @@
 //!   page it was about would be a note about one of four. The other two are `Event::OpenFailed` and
 //!   a document with no pages, which no window answers by leaving the process (ADR 0564).
 //! - [`archiving`] — a conversion to ISO 19005 a person asked for: the `--archive` word, the run on
-//!   a thread of its own through `pdf_transform`'s converter and its one shared executor, and the
-//!   file written beside the document, for the three windows and the C library alike (ADR 1954).
+//!   a thread of its own through `pdf_archive_convert`'s converter and `pdf_transform`'s one
+//!   shared executor, and the file written beside the document, for the three windows and the C
+//!   library alike (ADR 1954).
 //! - [`popup`] — §12.5.6.14's window: the title bar's two texts, the body, and the upright box it
 //!   occupies. The clause gives a popup *no appearance stream*, so the window is furniture rather
 //!   than ink and a host draws it — which two of the three did not, until they were made to.

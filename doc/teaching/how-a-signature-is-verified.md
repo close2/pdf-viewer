@@ -617,7 +617,7 @@ and ranks what changed against `/DocMDP`'s level and `/UR3`'s rights
 restrictions those signatures place on what a reader may do, collected with the document's others
 in `crates/pdf-model/src/restriction.rs` and decided at the levels `CLAUDE.md` gives the reader; a
 signed document archived, whose signatures lose their values under a named loss
-(`crates/pdf-transform/src/archive/signatures.rs`); the confined window, where the same commands
+(`crates/pdf-archive-convert/src/signatures.rs`); the confined window, where the same commands
 cross a process boundary (`crates/viewer-confined/src/protocol/command.rs`); and the arithmetic
 inside each family, which is the reviewed packages' and `bigint.rs`'s seam. ADR 1020 says why
 signatures are a crate of their own and not part of the document model, and the crate's own

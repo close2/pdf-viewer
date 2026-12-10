@@ -104,7 +104,7 @@ than sixteen bits. The converter writes such an image back as a JP2 file with `p
 2484) and, since ADR 2521, writes these two shapes too.
 
 ```sh
-# the fixtures: crates/pdf-transform/tests/archive/deep_jpx.rs
+# the fixtures: crates/pdf-archive-convert/tests/archive/deep_jpx.rs
 #   a_deep_jpx_off_the_baseline(&[22], Some(22))        grey 22 bits, opacity 22 bits
 #   a_deep_jpx_off_the_baseline(&[20, 20, 20], Some(18)) colour 20 bits, opacity 18 bits
 # each placed as the one image of a PDF/A-2b page that draws it, with /SMaskInData 1

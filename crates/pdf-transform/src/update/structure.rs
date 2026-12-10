@@ -54,7 +54,7 @@ use pdf_syntax::{Document, tree};
 use super::Carry;
 
 /// How many structure elements and parent-tree entries one update reads: the archive's bound
-/// (`archive::removed_structure`), well above the tree of a tagged book.
+/// (`pdf_archive_convert`'s `removed_structure`), well above the tree of a tagged book.
 const MAX_ELEMENTS: usize = 1 << 20;
 
 /// How deep the walk follows `/K`: the parser's `max_depth`.

@@ -437,7 +437,7 @@ The cells are a join of four instruments, each of which re-counts its own part:
 cargo run -q -p quorra-transform --bin quorra-transform -- archive --remedy-sites --to <target> [--config doc/profiles/<p>.toml]
 python3 -I -B doc/pdfa-blocking-issues/rank.py census.log --repository . --render <quorra-transform>
 grep -n 'check: Check::' crates/pdf-archive/src/table/*.rs
-grep -n '=> "' crates/pdf-transform/src/archive/decision.rs   # the loss words
+grep -n '=> "' crates/pdf-archive-convert/src/decision.rs   # the loss words
 ```
 
 The first is the authority for whether a site's remedy is carried out; `doc/pdfa-blocking-issues.md`

@@ -13,7 +13,7 @@ use core::ffi::{c_char, c_int};
 // ---------------------------------------------------------------------------------------------
 
 /// How many profiles this library ships for `quorra_archive`, which are
-/// `pdf_transform::archive::profiles::SHIPPED` — the command line's `--profile` list (ADR 1954).
+/// `pdf_archive_convert::profiles::SHIPPED` — the command line's `--profile` list (ADR 1954).
 ///
 /// # Safety
 ///
@@ -23,7 +23,7 @@ pub unsafe extern "C" fn quorra_archive_profiles(count: *mut usize) -> c_int {
     let Some(count) = count.as_mut() else {
         return Status::NullArgument.code();
     };
-    *count = pdf_transform::archive::profiles::SHIPPED.len();
+    *count = pdf_archive_convert::profiles::SHIPPED.len();
     Status::Ok.code()
 }
 
@@ -39,7 +39,7 @@ pub unsafe extern "C" fn quorra_archive_profile(
     cap: usize,
     needed: *mut usize,
 ) -> c_int {
-    let Some(shipped) = pdf_transform::archive::profiles::SHIPPED.get(index) else {
+    let Some(shipped) = pdf_archive_convert::profiles::SHIPPED.get(index) else {
         return Status::OutOfRange.code();
     };
     copy_out(shipped.name, out, cap, needed)

@@ -462,7 +462,7 @@ invalidates every one of them, and nothing can prevent that.**
   re-serialising signed documents and carrying each signature dictionary into bytes it no longer
   covered: a signature that lies, written into files claiming PDF/A. What is built now is the
   mechanism this bullet always described, and the sentence deciding each part is in
-  `crates/pdf-transform/src/archive/signatures.rs`:
+  `crates/pdf-archive-convert/src/signatures.rs`:
   - **The question is the conversion's own, not a requirement's.** A rewrite invalidates every
     signature whatever requirement asked for the rewrite, and a part 4 target has no row that
     would notice — ISO 19005-4 has no Annex B.1. So the converter asks it itself, whenever a
@@ -1381,11 +1381,11 @@ filled by this converter without manufacturing the evidence the level exists to 
 ### 9.4 What each of the six now costs, and the command that says so
 
 **All six targets are exercised as of session 951**, against the veraPDF corpus directory written
-for each — `crates/pdf-transform/tests/archive_corpus.rs`, which sweeps every one of them, states
+for each — `crates/pdf-archive-convert/tests/archive_corpus.rs`, which sweeps every one of them, states
 the two properties over each, and prints the requirements that stopped a conversion in rank order:
 
 ```sh
-cargo test --profile gates -p pdf-transform --test archive_corpus -- --ignored --nocapture
+cargo test --profile gates -p pdf-archive-convert --test archive_corpus -- --ignored --nocapture
 ```
 
 No number from that sweep is written down here, which is `CLAUDE.md`'s rule about derived facts:

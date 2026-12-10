@@ -1977,7 +1977,6 @@ version = "0.1.0"
 dependencies = [
  "confined-transport",
  "kurbo",
- "pdf-archive",
  "pdf-font",
  "pdf-jpx-write",
  "pdf-model",
@@ -1989,7 +1988,6 @@ dependencies = [
  "rayon",
  "render-cpu",
  "sha2",
- "skrifa",
  "thiserror",
 ]
 

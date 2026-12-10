@@ -914,7 +914,7 @@ impl Fences {
 
     /// Whether `request` is, field for field, what the configuration's tool at its site asks for.
     ///
-    /// The arguments are filled as `archive::remedies::request_for` fills them, `{site}` and
+    /// The arguments are filled as `pdf_archive_convert`'s `remedies::request_for` fills them, `{site}` and
     /// `{target}`; nothing else in a request may differ from the operator's own declaration, so a
     /// worker can run only the programs the operator named, with the arguments the operator wrote.
     fn admits_tool(&self, request: &ToolRequest) -> bool {

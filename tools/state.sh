@@ -563,6 +563,9 @@ section_writer() {
     run "every operation over the PDF/UA samples keeps the claim or names the loss (doc/todo/81)" \
         '^pdf-ua-corpus:' \
         walk large --build '--profile gates -p pdf-sandbox --bins' -- cargo test --profile gates -p pdf-transform --test pdf_ua_claim -- --ignored --nocapture
+    run "every archive conversion of the PDF/UA samples keeps the claim or names the loss (doc/todo/81)" \
+        '^pdf-ua-corpus:' \
+        walk large --build '--profile gates -p pdf-sandbox --bins' -- cargo test --profile gates -p pdf-archive-convert --test pdf_ua_claim -- --ignored --nocapture
 }
 
 # `CLAUDE.md` principle 2's four numbers, plus the fifth it makes a gate of its own — and the
@@ -862,12 +865,12 @@ section_remedies() {
     # site no document reaches is still owed, and the first half above counts it.
     run "the census: the documents failing each unbuilt site, per target, ranked (doc/todo/72)" \
         '^[0-9]+ of [0-9]+ documents opened|^PDF/A-[0-9a-z]+: [0-9]+ unbuilt site|^ +[1-9][0-9]* +' \
-        walk long -- cargo run --release -q -p pdf-transform --example archive_unbuilt -- doc/pdf.js/test/pdfs doc/corpora
+        walk long -- cargo run --release -q -p pdf-archive-convert --example archive_unbuilt -- doc/pdf.js/test/pdfs doc/corpora
 }
 
 # ISO 19005's two readings, clause by clause: the validator against every witness the veraPDF
 # corpus holds, per target (`crates/pdf-archive/tests/corpus.rs`), and the converter over the same
-# corpus held to that validator run twice (`crates/pdf-transform/tests/archive_corpus.rs`). The
+# corpus held to that validator run twice (`crates/pdf-archive-convert/tests/archive_corpus.rs`). The
 # first filter keeps each target's heading, the column names and its `all` row — `over` is the
 # column that matters, and every one of it is a question for doc/pdfa/ before it is a bug; the
 # per-clause rows under each heading are for a reader. The second keeps the converter's own
@@ -889,7 +892,7 @@ section_archive() {
     run "the converter over the veraPDF corpus (conforms in, conforms out, no glyph moves)" \
         '^(archive |profile |pdf.js profile |corpora profile |    )|not here|^bounded:' \
         walk long --build '--profile gates -p pdf-sandbox --bins' -- env QUORRA_CENSUS_OUTPUTS="$outputs" \
-        cargo test --profile gates -p pdf-transform --test archive_corpus -- --ignored --nocapture
+        cargo test --profile gates -p pdf-archive-convert --test archive_corpus -- --ignored --nocapture
     run "veraPDF over every output the census of real producers' files wrote as conforming (ADR 2652)" \
         '^veraPDF census: |^disagreements: |^bounded:' \
         walk long -- env PYTHONDONTWRITEBYTECODE=1 python3 -I -B tools/verapdf-census.py "$outputs"

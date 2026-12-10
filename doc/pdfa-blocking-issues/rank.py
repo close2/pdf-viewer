@@ -4,7 +4,7 @@
     python3 -I -B doc/pdfa-blocking-issues/rank.py <census.log> [--repository <dir>] [--render <quorra-transform>] [--table]
 
 `<census.log>` is the `--nocapture` output of
-`cargo test --profile gates -p pdf-transform --test archive_corpus
+`cargo test --profile gates -p pdf-archive-convert --test archive_corpus
 the_shipped_profiles_list_what_real_producers_files_refuse_on -- --ignored --nocapture --exact`,
 which converts pdf.js's test documents and `doc/corpora` under the two shipped profiles at PDF/A-2b
 and PDF/A-4 and prints, per census line, every refusing requirement with its documents, and every
