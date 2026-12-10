@@ -1,0 +1,107 @@
+diff -ru crates/pdf-jpx-write/src/codestream.rs b/crates/pdf-jpx-write/src/codestream.rs
+--- a/crates/pdf-jpx-write/src/codestream.rs	2026-12-07 12:18:06.868404391 +0000
++++ b/crates/pdf-jpx-write/src/codestream.rs	2026-12-10 16:39:07.693503722 +0000
+@@ -78,14 +78,18 @@
+     segment(&mut out, 0x52, &[0, 0, 0, 1, 0, 0, 4, 4, 0, 1]);
+     // QCD, A.6.4: no quantisation, two guard bits, and the one band's exponent.
+     let deepest = planes.iter().map(|plane| plane.depth).max().unwrap_or(1);
+-    segment(&mut out, 0x5C, &[GUARD_BITS << 5, deepest << 3]);
+-    let most = u32::from(GUARD_BITS) + u32::from(deepest) - 1;
++    // Table A.29: the exponent is five bits, so past 31 the guard bits (three, at most 7) carry
++    // the rest of `Mb = G + εb − 1` (E-2).
++    let exponent = deepest.min(31);
++    let guard = (GUARD_BITS + deepest - exponent).min(7);
++    segment(&mut out, 0x5C, &[guard << 5, exponent << 3]);
++    let most = u32::from(guard) + u32::from(exponent) - 1;
+ 
+     let mut body = Vec::new();
+     let (width_us, height_us) = (width as usize, height as usize);
+     // B.12.1.1's LRCP order: one layer, one resolution, then component, then precinct.
+     for plane in planes {
+-        let shift = 1i32 << (plane.depth - 1);
++        let shift = 1i64 << (plane.depth - 1);
+         for precinct_top in (0..height_us).step_by(PRECINCT) {
+             for precinct_left in (0..width_us).step_by(PRECINCT) {
+                 let precinct_bottom = height_us.min(precinct_top + PRECINCT);
+@@ -101,7 +105,7 @@
+                             for col in left..right {
+                                 // Validated below 2^depth, and depth is at most 24, so the
+                                 // sample fits an `i32` and the shift cannot overflow it.
+-                                let sample = plane.samples[row * width_us + col] as i32;
++                                let sample = plane.samples[row * width_us + col] as i64;
+                                 coefficients.push(sample - shift);
+                             }
+                         }
+diff -ru crates/pdf-jpx-write/src/lib.rs b/crates/pdf-jpx-write/src/lib.rs
+--- a/crates/pdf-jpx-write/src/lib.rs	2026-12-07 12:18:06.872404410 +0000
++++ b/crates/pdf-jpx-write/src/lib.rs	2026-12-10 16:39:12.477523826 +0000
+@@ -56,7 +56,7 @@
+ 
+ /// The deepest component this writer takes: the depth whose every integer the tree's decoder
+ /// reads back exactly, an `f32`'s 24 significant bits.
+-pub const MAX_DEPTH: u8 = 24;
++pub const MAX_DEPTH: u8 = 38;
+ 
+ /// The most components a codestream states: A.5.1's `Csiz` is at most 16 384.
+ pub const MAX_COMPONENTS: usize = 16_384;
+@@ -67,7 +67,7 @@
+     /// Bits per sample, 1 to [`MAX_DEPTH`].
+     pub depth: u8,
+     /// Width × height unsigned integers, each below 2^`depth`.
+-    pub samples: &'a [u32],
++    pub samples: &'a [u64],
+ }
+ 
+ /// The colour space a JP2 file's colour specification box enumerates (ISO/IEC 15444-1
+@@ -273,7 +273,7 @@
+         /// The sample's index.
+         index: usize,
+         /// Its value.
+-        value: u32,
++        value: u64,
+     },
+ }
+ 
+@@ -371,7 +371,7 @@
+                 found: plane.samples.len(),
+             });
+         }
+-        let limit = 1u32 << plane.depth;
++        let limit = 1u64 << plane.depth;
+         if let Some((at, value)) = plane
+             .samples
+             .iter()
+diff -ru crates/pdf-jpx-write/src/tier1.rs b/crates/pdf-jpx-write/src/tier1.rs
+--- a/crates/pdf-jpx-write/src/tier1.rs	2026-12-07 12:18:06.872404410 +0000
++++ b/crates/pdf-jpx-write/src/tier1.rs	2026-12-10 16:39:07.693503722 +0000
+@@ -30,7 +30,7 @@
+     /// Columns of every state array: the block's and the two border columns.
+     stride: usize,
+     /// Each coefficient's magnitude, at its index in the bordered grid.
+-    magnitude: Vec<u32>,
++    magnitude: Vec<u64>,
+     /// Whether the coefficient is negative.
+     negative: Vec<bool>,
+     /// D.2's significance state.
+@@ -48,10 +48,10 @@
+     reason = "a code-block is at most 64 × 64 (A.6.1), so the bordered indices and the pass \
+               count, at most 3 × 32 − 2, are small"
+ )]
+-pub(crate) fn encode_block(coefficients: &[i32], width: usize, height: usize) -> CodedBlock {
++pub(crate) fn encode_block(coefficients: &[i64], width: usize, height: usize) -> CodedBlock {
+     let mut block = Block::new(coefficients, width, height);
+     let largest = block.magnitude.iter().copied().max().unwrap_or(0);
+-    let planes = largest.bit_width();
++    let planes = u64::BITS - largest.leading_zeros();
+     if planes == 0 {
+         return CodedBlock {
+             data: Vec::new(),
+@@ -80,7 +80,7 @@
+         clippy::arithmetic_side_effects,
+         reason = "the block is at most 64 × 64, so every bordered index is small"
+     )]
+-    fn new(coefficients: &[i32], width: usize, height: usize) -> Self {
++    fn new(coefficients: &[i64], width: usize, height: usize) -> Self {
+         let stride = width + 2;
+         let cells = stride * (height + 2);
+         let mut magnitude = vec![0; cells];
