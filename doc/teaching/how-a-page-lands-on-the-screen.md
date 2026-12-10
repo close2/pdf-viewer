@@ -120,10 +120,14 @@ The steps for an object, in the order a reader takes them:
    tokens (§7.2), `crates/pdf-syntax/src/parser.rs::Parser` makes objects and indirect objects
    (§7.3, `Parser::parse_indirect_object`). `parser.rs::Limits` is what bounds nesting and
    container size.
-4. **Decrypt and decode.** A stream's bytes pass `crates/pdf-syntax/src/crypt.rs` (§7.6) and then
-   its filter chain, `crates/pdf-syntax/src/filter.rs` (§7.4), in `Document::decoded_stream_data`.
-   The three image filters that carry the most attack surface run in a confined process
-   (`crates/pdf-sandbox`, `CLAUDE.md` principle 3).
+4. **Decrypt and decode.** An object is decrypted as it is loaded (`Document::decrypt_object`, in
+   `crates/pdf-syntax/src/document/encryption.rs`, over `crates/pdf-syntax/src/crypt.rs`, §7.6),
+   and `Document::decoded_stream_data` (`crates/pdf-syntax/src/document/decoding.rs`) then runs a
+   stream's filter chain, `crates/pdf-syntax/src/filter.rs` (§7.4). The chain stops at the four
+   image codecs — `DCTDecode`, `JPXDecode`, `JBIG2Decode` and `CCITTFaxDecode` — which belong to
+   the image pipeline, `crates/pdf-model/src/image.rs`. That pipeline hands them to
+   `crates/pdf-sandbox`, which decodes JBIG2, JPEG 2000 and CCITT fax in a confined worker process
+   and JPEG in this process under the sandbox's budget (`CLAUDE.md` principle 3).
 5. **Resolve.** `crates/pdf-syntax/src/document.rs::Document` ties the above together;
    `Document::resolve` (`crates/pdf-syntax/src/document/objects.rs`) turns a reference into the
    object it names, and compressed objects (§7.5.7) are read through their object stream
@@ -139,22 +143,28 @@ flowchart LR
     REC["rebuild by scanning<br/>xref.rs, bounded<br/>ADRs 0395, 4018"]
     LEX["Lexer, Parser<br/>pdf-syntax/src/lexer.rs, parser.rs<br/>clause 7.2, 7.3"]
     OBJ["Object, Dictionary, Stream<br/>pdf-syntax/src/object.rs"]
-    DEC["decrypt, then filters<br/>crypt.rs, filter.rs<br/>clause 7.6, 7.4"]
+    CRYPT["decrypted as it is loaded<br/>pdf-syntax/src/document/encryption.rs, crypt.rs<br/>clause 7.6"]
     DOC["Document::resolve<br/>pdf-syntax/src/document/objects.rs"]
+    FILT["a stream's filters<br/>pdf-syntax/src/document/decoding.rs, filter.rs<br/>clause 7.4"]
+    IMG["the four image codecs<br/>pdf-model/src/image.rs, pdf-sandbox"]
 
     BYTES --> XREF
     XREF -->|"a damaged table"| REC
     REC --> XREF
     XREF -->|"offset of object n"| LEX
     LEX --> OBJ
-    OBJ -->|"a stream"| DEC
-    DEC -->|"decoded bytes"| DOC
-    OBJ --> DOC
+    OBJ --> CRYPT
+    CRYPT --> DOC
+    DOC -->|"decoded_stream_data"| FILT
+    FILT -->|"DCT, JPX, JBIG2, CCITT"| IMG
 ```
 
-**Maintenance note.** Depends on: `crates/pdf-syntax/src/xref.rs`, `crates/pdf-syntax/src/lexer.rs`,
-`crates/pdf-syntax/src/parser.rs`, `crates/pdf-syntax/src/crypt.rs`,
-`crates/pdf-syntax/src/filter.rs`, `crates/pdf-syntax/src/document.rs` with `document/`, ADR 0395 and ADR 4018. Redraw it when
+**Maintenance note.** Depends on: `crates/pdf-syntax/src/file.rs`, `crates/pdf-syntax/src/xref.rs`,
+`crates/pdf-syntax/src/lexer.rs`, `crates/pdf-syntax/src/parser.rs`, `crates/pdf-syntax/src/object.rs`,
+`crates/pdf-syntax/src/crypt.rs`, `crates/pdf-syntax/src/filter.rs`,
+`crates/pdf-syntax/src/document.rs` with `crates/pdf-syntax/src/document/`,
+`crates/pdf-model/src/image.rs`,
+`crates/pdf-sandbox/src/lib.rs`, ADR 0395 and ADR 4018. Redraw it when
 the open path changes order (a lazy phase moves, ADR 0890 and ADR 1543 are the two that moved work
 off the launch path), when a recovery stops being bounded, or when decryption moves relative to
 decoding. `CLAUDE.md` principle 2's "incremental parsing" rule is the constraint a change here has
@@ -169,7 +179,9 @@ pages, and §7.7.3.4 lets `/Resources`, `/MediaBox`, `/CropBox` and `/Rotate` be
 `Pages::get` finds a page **lazily** — it walks the tree on demand rather than building a list at
 open time, because time-to-first-page is what a person perceives (`CLAUDE.md` principle 2). The walk
 is bounded in depth and in nodes visited, and a node met again beneath itself stands for no pages
-(ADR 1496). A `Page` carries the inherited values already applied, and its `/Contents` — one
+(ADR 1496). Where the tree cannot be walked and a scan of the file found page objects, `Pages::get`
+answers with the *n*-th recovered page instead, in ascending object number — a documented choice,
+because a file whose tree is gone has stated no order. A `Page` carries the inherited values already applied, and its `/Contents` — one
 stream or an array of them, §7.7.3.3's Table 31 — is what stage 3 reads. The interpreter never
 assembles those parts into one buffer: `crates/pdf-model/src/content/reader.rs::ContentReader`
 (`for_page`) decodes them a window at a time and chains one part into the next.
@@ -192,15 +204,20 @@ flowchart LR
     BASE["base_transform<br/>pdf-model/src/content.rs<br/>clause 8.3.2.3, 14.11.2"]
     CONT["/Contents, one stream or several, read by stage 3's ContentReader::for_page<br/>clause 7.7.3.3 Table 31"]
 
+    REC["a tree that cannot be walked:<br/>the n-th recovered page object<br/>Pages::get"]
+
     CAT --> TREE
     TREE --> INH
+    TREE -->|"no usable tree"| REC
+    REC --> INH
     INH --> PAGE
     PAGE --> BASE
     PAGE --> CONT
 ```
 
 **Maintenance note.** Depends on: `crates/pdf-model/src/page.rs`, `crates/pdf-model/src/content.rs`,
-ADR 1496, ADR 0890 and ADR 1543. Redraw it when the tree walk stops being lazy, when an attribute is
+`crates/pdf-model/src/content/reader.rs`, `crates/pdf-render/src/backend.rs`, ADR 1496, ADR 0890
+and ADR 1543. Redraw it when the tree walk stops being lazy, when an attribute is
 inherited somewhere else, or when the page's own transform moves out of `content.rs`.
 
 ## Stage 3 — from a content stream to a display list (`pdf-model`, `pdf-colour`, `pdf-font`)
@@ -233,24 +250,31 @@ Following the example:
   drawn.
 - `f` is where a path becomes a mark. `Interpreter::end_path` (`path.rs`) drops a trailing `m`
   (§8.5.3.3.1), asks `fill_paint` (`crates/pdf-model/src/content/pattern.rs::fill_paint`) for the
-  `Paint`, and hands a `Command::Fill` to `draw_mark`
-  (`crates/pdf-model/src/content/marked.rs::draw_mark`), which pushes it onto the `DisplayList`.
+  `Paint`, and hands a `Command::Fill` to `draw_painted_mark`
+  (`crates/pdf-model/src/content/colour_marks.rs::draw_painted_mark`), which passes it to
+  `draw_mark` (`crates/pdf-model/src/content/marked.rs::draw_mark`); `draw_mark` records what the
+  mark's transfer function and overprint need, and `Interpreter::draw`, in the same file, pushes
+  it onto the `DisplayList`.
   The command carries the path, the CTM at that moment, the fill rule, the paint, the clip, the soft
   mask and the blend mode, and nothing else: it is a complete statement of one mark.
 - `Q` restores the graphics state from the stack (§8.4.2). Nothing reaches the list: state is the
   interpreter's, marks are the list's.
 
 A **text** operator takes a different road to the same place. `Tj` asks `crates/pdf-font` for the
-outline of each glyph (via `skrifa`, §9.6, §9.7) and emits a `Command::Fill` whose path is the
-glyph's outline, shared by `Arc` among every occurrence of the letter — the reason `Fill` holds an
-`Arc<Path>`. A text page is therefore mostly fills, and a rasteriser needs no notion of a font.
+outline of each glyph (via `skrifa`, §9.6, §9.7) and, in the text rendering modes that fill,
+emits a `Command::Fill` whose path is the glyph's outline, shared by `Arc` among every occurrence of
+the letter — the reason `Fill` holds an `Arc<Path>` (`crates/pdf-model/src/content/text/paint.rs`).
+The modes that stroke emit a `Command::Stroke` of the same outline, and a Type 3 glyph runs a
+content stream of its own (§9.6.4), whose marks take the road above. A text page is therefore mostly fills, and a rasteriser needs no notion of a font.
 
 **The interpreter has budgets, because the standard describes valid files and the world has others.**
 A decompression bomb is turned into time rather than memory by the window the stream is read
 through (ADR 0365), and a display list is bounded in bytes while `interpret` takes no clock
 (ADR 1507). The entry points are `crates/pdf-model/src/content.rs::interpret` and its variants
-(`interpret_with`, `interpret_replaceable`); each is a pure function of a document, a page and the
-view state.
+(`interpret_with`, which takes the viewer's state, and `interpret_replaceable`, which also takes a
+font cache and the documents a reference XObject may name, and answers with a replacement beside
+it); each one's `Interpretation` is a pure function of the document, the page and the view state — the font cache changes what a
+call costs, never what it answers.
 
 ```mermaid
 flowchart TD
@@ -259,10 +283,10 @@ flowchart TD
     OPERATOR["Operator::of<br/>pdf-model/src/content/reader.rs"]
     RUN["Interpreter::run_from, run_operator<br/>one method per operator family<br/>pdf-model/src/content/run.rs"]
     STATE["GraphicsState: CTM, colour, clip, font<br/>clause 8.4"]
-    PATH["current path<br/>pdf-model/src/content/path.rs<br/>clause 8.5.2"]
+    PATH["current path<br/>pdf-model/src/content/run/graphics.rs, path.rs<br/>clause 8.5.2"]
     COLOUR["fill colour<br/>pdf-colour/src/colour/to_rgb.rs<br/>clause 8.6"]
     TEXT["glyph outlines<br/>pdf-font, pdf-model/src/content/text.rs, text/<br/>clause 9"]
-    MARK["end_path then draw_mark<br/>pdf-model/src/content/marked.rs<br/>clause 8.5.3"]
+    MARK["end_path, draw_painted_mark, draw_mark<br/>pdf-model/src/content/colour_marks.rs, marked.rs<br/>clause 8.5.3"]
     LIST["DisplayList::push Command::Fill<br/>pdf-render/src/display_list.rs"]
 
     CONTENT --> READER
@@ -279,12 +303,15 @@ flowchart TD
     MARK --> LIST
 ```
 
-**Maintenance note.** Depends on: `crates/pdf-model/src/content/reader.rs`,
-`crates/pdf-model/src/content/run.rs`, `crates/pdf-model/src/content/path.rs`,
-`crates/pdf-model/src/content/marked.rs`, `crates/pdf-model/src/content/text.rs` with `text/`,
-`crates/pdf-colour/src/colour.rs` with `colour/`, `crates/pdf-render/src/display_list.rs`, ADR 1507 and ADR 0365.
-Redraw it when an operator family moves to another module, when `draw_mark` stops being the single
-way a mark reaches the list, or when a stage between the lexer and the loop appears. The table above
+**Maintenance note.** Depends on: `crates/pdf-model/src/content.rs`,
+`crates/pdf-model/src/content/reader.rs`, `crates/pdf-model/src/content/run.rs` with `run/`,
+`crates/pdf-model/src/content/path.rs`, `crates/pdf-model/src/content/pattern.rs`,
+`crates/pdf-model/src/content/colour_marks.rs`, `crates/pdf-model/src/content/marked.rs`,
+`crates/pdf-model/src/content/text.rs` with `text/`,
+`crates/pdf-colour/src/colour.rs` with `crates/pdf-colour/src/colour/`,
+`crates/pdf-render/src/display_list.rs`, ADR 1507 and ADR 0365.
+Redraw it when an operator family moves to another module, when `draw_mark` and the `draw` it ends
+in stop being the single way a mark reaches the list, or when a stage between the lexer and the loop appears. The table above
 is the part most likely to go stale first: `ls crates/pdf-model/src/content/` is its check.
 
 ## Stage 4 — what the list is, and what every rasteriser must agree on (`pdf-render`)
@@ -293,18 +320,23 @@ is the part most likely to go stale first: `ls crates/pdf-model/src/content/` is
 
 `crates/pdf-render` has no PDF semantics and no rasteriser. It holds:
 
-- **`DisplayList` and `Command`** (`crates/pdf-render/src/display_list.rs`): `Fill`, `Stroke`,
-  `Image`, a shading, a group, a clip, a soft mask. A command is a statement of a mark in the list's
-  own coordinate space; a clip is referenced by `ClipId` and a soft mask by `SoftMaskId`, resolved
-  the same way, because §11.5.1's NOTE 2 calls a soft mask a *soft clip*.
+- **`DisplayList` and `Command`** (`crates/pdf-render/src/display_list.rs`): five commands, `Fill`,
+  `Stroke`, `Image`, `Group` (a transparency group holding a list of its own) and `Shaped` (an
+  element whose shape is not its coverage, which a knockout group needs apart). A command is a statement of a mark in
+  the list's own coordinate space. A shading is not a command but a `Paint` a fill or a stroke
+  carries; clips and soft masks are tables beside the commands, a clip referenced by `ClipId` and a
+  soft mask by `SoftMaskId`, resolved the same way, because §11.5.1's NOTE 2 calls a soft mask a
+  *soft clip*.
 - **The `Rasterizer` trait and `TargetSpec`** (`crates/pdf-render/src/backend.rs`): `rasterize(&mut
   self, list: &DisplayList, target: TargetSpec) -> Result<Raster, _>`. The whole list goes in at
-  once, never one command at a time, so a GPU backend can batch. The scale is in the `TargetSpec`,
-  so one list is drawn at many magnifications without re-interpreting the content stream, which is
+  once, never one command at a time, so a GPU backend can batch. The scale is in the
+  `TargetSpec`'s transform — `TargetSpec::for_page` builds the width, height and transform from a
+  scale and a pixel bound — so one list is drawn at many magnifications without re-interpreting the content stream, which is
   "the expensive part" in that file's words.
 - **The device decisions that must not differ between backends** — for example the medium the page
-  is imposed on (`crates/pdf-render/src/medium.rs`, ADR 0446) and the blending-space and transfer
-  helpers — so that the rasterisers cannot disagree about them by construction rather than by test.
+  is imposed on (`crates/pdf-render/src/medium.rs`, ADR 0446), the blending-space helpers
+  (`crates/pdf-render/src/blending.rs`) and the transfer function chosen per pixel by shape
+  (`crates/pdf-render/src/transfer_channel.rs`) — so that the rasterisers cannot disagree about them by construction rather than by test.
 
 **Unsupported input is an error, never a skipped command.** A backend that silently omitted a draw
 would hand the comparison a plausible-looking wrong image instead of a failure.
@@ -312,9 +344,9 @@ would hand the comparison a plausible-looking wrong image instead of a failure.
 ```mermaid
 flowchart LR
     LIST["DisplayList<br/>pdf-render/src/display_list.rs"]
-    TARGET["TargetSpec: scale, size, pixel bound<br/>pdf-render/src/backend.rs"]
+    TARGET["TargetSpec: width, height, transform<br/>for_page: from a scale and a pixel bound<br/>pdf-render/src/backend.rs"]
     TRAIT["trait Rasterizer<br/>pdf-render/src/backend.rs"]
-    SHARED["shared decisions<br/>pdf-render/src/medium.rs, blending.rs<br/>ADR 0446"]
+    SHARED["shared decisions<br/>pdf-render/src/medium.rs, blending.rs, transfer_channel.rs<br/>ADR 0446"]
     OUT["Raster: RGBA, straight alpha"]
 
     LIST --> TRAIT
@@ -325,7 +357,7 @@ flowchart LR
 
 **Maintenance note.** Depends on: `crates/pdf-render/src/display_list.rs`,
 `crates/pdf-render/src/backend.rs`, `crates/pdf-render/src/medium.rs`,
-`crates/pdf-render/src/blending.rs` and ADR 0446. Redraw it when the trait's signature changes, when
+`crates/pdf-render/src/blending.rs`, `crates/pdf-render/src/transfer_channel.rs` and ADR 0446. Redraw it when the trait's signature changes, when
 a command kind is added (every backend must then draw it or refuse it out loud), or when a decision
 moves into or out of this crate.
 
@@ -358,8 +390,9 @@ rows (`crates/render-cpu/src/strips.rs`, ADR 0139), each drawn on its own thread
 of the list, and together the strips are the page drawn in one piece, byte for byte. Inside a strip
 `crates/render-cpu/src/encode.rs` walks the commands, clipped to the rows their clip admits, and
 `CpuRasterizer::draw` dispatches `Command::Fill` to `crates/render-cpu/src/fill.rs::draw_fill`.
-That asks `crates/render-cpu/src/scan.rs` for coverage — a rectangle aligned to the pixel grid takes
-the exact rectangle route (`fill.rs::rectangular_mark`), a general path `area.rs::region` — and
+That asks `crates/render-cpu/src/scan.rs` for coverage — a rectangle whose sides lie along the
+device's axes takes the exact rectangle route (`fill.rs::rectangular_mark`, each pixel's coverage
+the product of its two overlaps), a general path `area.rs::region` — and
 composites the colour into the surface by coverage (`crates/render-cpu/src/surface.rs`).
 
 ### The window's road for the same rectangle
@@ -370,11 +403,16 @@ composites the colour into the surface by coverage (`crates/render-cpu/src/surfa
 `Encoder::fill` for our mark, in `crates/render-raster/src/scene/fills.rs`) that carries no device, no resolution and no viewport
 (`raster/crates/raster-scene`, `SceneBuilder::fill`). The device half
 (`raster/crates/raster-gpu`, `Device::render`) then decides *at a viewport* how the scene is drawn:
-a rectangle on the pixel grid takes the analytic rectangle lane
-(`raster/crates/raster-gpu/src/shaders/rect.wgsl`), a glyph takes the atlas, a general outline takes a coverage lane. Coverage
-for the glyph and path lanes is produced on the CPU so that its bytes are identical on every
-adapter (`raster/crates/raster-gpu/src/raster.rs`, `raster/doc/adr/0008-cpu-coverage-rasterisation.md`);
-the final blend is the one place an adapter's arithmetic enters, and the oracle comparison bounds it.
+a rectangle whose sides lie along the device's axes, inside a rectangular clip, takes the analytic
+rectangle lane (`raster/crates/raster-gpu/src/shaders/rect.wgsl`), a glyph takes the atlas, a
+general outline takes a coverage lane. Coverage for the glyph and path lanes comes from one of three
+(`raster/crates/raster-gpu/src/startup.rs`, `Coverage`): `Cpu` computes it on the processor, so
+its bytes do not depend on the adapter (`raster/crates/raster-gpu/src/raster.rs`,
+`raster/doc/adr/0008-cpu-coverage-rasterisation.md`); `Compute` runs the same exact-area
+arithmetic on the device (raster's ADR 0080); and `Gpu` accumulates winding on the device (raster's
+ADR 0016). The window takes `Compute` on a hardware adapter and `Cpu` on a software one
+(`crates/viewer-device/src/renderer/sharp.rs`). Whichever lane draws, the oracle comparison bounds
+what the adapter's arithmetic changes.
 Splitting the scene from the device is the library's whole design
 (`raster/doc/adr/0001-three-crates-and-a-scene-that-cannot-see-a-device.md`), and is why zoom,
 scroll and resize are the same scene at another viewport.
@@ -402,7 +440,7 @@ flowchart TD
       SCENE["list to scene<br/>render-raster/src/scene.rs, scene/"]
       BUILD["SceneBuilder, no device in it<br/>raster/crates/raster-scene/src/scene/builder.rs<br/>raster ADR 0001"]
       DEV["Device::render at a Viewport<br/>raster/crates/raster-gpu/src/device/render.rs"]
-      LANES["rect, glyph atlas, coverage, line lanes<br/>raster/crates/raster-gpu/src/encode<br/>raster ADR 0008"]
+      LANES["rect, glyph atlas, coverage, line lanes<br/>raster/crates/raster-gpu/src/encode<br/>coverage: Cpu, Compute or Gpu, raster ADRs 0008, 0080, 0016"]
       SCENE --> BUILD --> DEV --> LANES
     end
 
@@ -416,10 +454,12 @@ flowchart TD
 **Maintenance note.** Depends on: `crates/render-cpu/src/lib.rs`, `crates/render-cpu/src/strips.rs`,
 `crates/render-cpu/src/encode.rs`, `crates/render-cpu/src/fill.rs`, `crates/render-cpu/src/area.rs`,
 `crates/render-cpu/src/scan.rs`, `crates/render-cpu/src/surface.rs`,
-`crates/render-raster/src/scene.rs`, `crates/render-raster/src/scene/fills.rs`,
-`crates/render-raster/src/present.rs`,
+`crates/render-raster/src/lib.rs`, `crates/render-raster/src/scene.rs`,
+`crates/render-raster/src/scene/fills.rs`, `crates/render-raster/src/present.rs`,
 `raster/crates/raster-scene/src/scene/builder.rs`, `raster/crates/raster-gpu/src/device/render.rs`,
-`raster/crates/raster-gpu/src/raster.rs`, ADR 1201, ADR 1082, ADR 0139, ADR 0697, ADR 1831 and
+`raster/crates/raster-gpu/src/shaders/rect.wgsl`, `raster/crates/raster-gpu/src/startup.rs`,
+`raster/crates/raster-gpu/src/raster.rs`, `crates/viewer-device/src/renderer/sharp.rs`,
+`crates/viewer-device/src/renderer/lanes.rs`, ADR 1201, ADR 1082, ADR 0139, ADR 0697, ADR 1831 and
 `doc/oracle-and-corpus.md`. Redraw it when a rasteriser is added or retired, when the oracle
 changes, when the window's lane changes the order of scene, viewport and device, or when
 ADR 1201 is superseded (it supersedes the *record* of ADR 0002 and is the current account of
@@ -435,22 +475,27 @@ and the **transparency group** (§11.4): a set of elements drawn onto a buffer o
 composited onto the page once, isolated or not, knockout or not. The page itself is a group
 (§11.4.7, ADR 0026).
 
-The interpreter does not composite; it records the group as a `Command` holding its own list,
-together with the blend mode, the soft mask and the colour space it composites in. Each rasteriser
+The interpreter does not composite; it records the group as a `Command::Group` holding its own
+list with its alpha, clip, blend mode and soft mask, whether it is isolated and whether it is
+knockout, and — where it blends in a colour space other than the device's — that space
+(`blending`). An element whose shape is not its coverage arrives as a `Command::Shaped`. Each rasteriser
 runs the same arithmetic in its own way:
 
 - `render-cpu`: `crates/render-cpu/src/groups.rs` draws a group onto a buffer of its own;
   `crates/render-cpu/src/compose.rs` chooses over, knockout or the two-stage shaped form; the four
   non-separable modes of §11.3.5.3 are `crates/render-cpu/src/blend.rs`, **written here rather than
-  borrowed from `tiny-skia`** and written again in the GPU lane on purpose (ADR 0047). A soft mask
+  borrowed from `tiny-skia`**, and the GPU lanes' shaders carry their own on purpose (ADR 0047). A soft mask
   is `crates/render-cpu/src/soft_mask.rs`.
 - `raster`: each layer renders bottom-up into its own premultiplied texture and a child is
   composited onto its parent by a shader, `raster/crates/raster-gpu/src/compose.rs` and
   `raster/crates/raster-gpu/src/shaders/composite.wgsl`; a soft mask is reduced to one channel by
   `raster/crates/raster-gpu/src/shaders/reduce.wgsl`.
 
-Overprint (§8.6.7, §11.7.4) is a blend mode the interpreter stages
-(`crates/pdf-model/src/content/overprint.rs`) and the rasterisers draw.
+Overprint (§8.6.7, §11.7.4) is decided by the interpreter
+(`crates/pdf-model/src/content/overprint.rs`): most cells of Table 146 are the Normal blend
+function, and those that are not — the cell owed in a group of four components, and the rows a
+simulation of separations asks for (§10.8.3) — reach the rasterisers as `BlendMode::Overprint`,
+which they draw.
 
 ```mermaid
 flowchart TD
@@ -472,8 +517,9 @@ flowchart TD
 
 **Maintenance note.** Depends on: `crates/render-cpu/src/groups.rs`,
 `crates/render-cpu/src/compose.rs`, `crates/render-cpu/src/blend.rs`,
-`crates/render-cpu/src/soft_mask.rs`, `raster/crates/raster-gpu/src/compose.rs`,
-`raster/crates/raster-gpu/src/shaders/composite.wgsl`,
+`crates/render-cpu/src/soft_mask.rs`, `crates/pdf-render/src/display_list.rs`,
+`raster/crates/raster-gpu/src/compose.rs`, `raster/crates/raster-gpu/src/shaders/composite.wgsl`,
+`raster/crates/raster-gpu/src/shaders/reduce.wgsl`,
 `crates/pdf-model/src/content/overprint.rs`, ADR 0026 and ADR 0047. Redraw it when a group kind
 changes who owns its buffer, when a third implementation of the blend functions appears, or when the
 page group's handling (§11.4.7) moves.
@@ -492,18 +538,25 @@ a **vocabulary and not a trait** (ADR 0116, `doc/ui-boundary.md`): a host sends 
    `crates/viewer-core/src/viewer/layout.rs` (`interpret_arranged`, `schedule`) reads those pages
    and asks for their renders.
 2. The viewer interprets the page it needs and emits `Event::NeedsRender` carrying a
-   `RenderRequest`: the display list, the target and a token. A page wanted on the screen is read
+   `RenderRequest`: a token, the document and the page, the display list, the target and
+   which state of the document's ink the list was interpreted against. A page wanted on the screen is read
    by `crates/viewer-core/src/open.rs::interpret_to_draw`, which, where the page has no replacement
    to start from, reads its marks first and leaves §14.9's structure until its text is asked for
    (ADR 3285); page one at launch is read the same way by `open.rs::first_read`, on a thread of
-   its own while the document's state is consulted on another (ADR 1855). Both reach
-   `pdf_model::content::interpret_replaceable`, stage 3.
+   its own while the document's state is consulted on another (ADR 1855,
+   `crates/viewer-core/src/viewer/read_ahead.rs`). `first_read` always reaches
+   `pdf_model::content::interpret_replaceable`, stage 3, and `interpret_to_draw` does wherever the
+   page has no replacement to start from; where it has one, `pdf_model::content::replace` starts
+   from it.
 3. The host owes a `Command::RenderReady { token, rendered }`. `viewer_core::Rendered` states how:
    `Raster` (pixels the viewer keeps), `Presented` (the host drew on its own surface),
    `Listed` (the host took the list and holds the page itself, per page) or `Failed`, which is
    reported and never swallowed.
-4. **The windows answer differently.** The GTK and Qt hosts draw with the processor on a thread of
-   their own (`crates/viewer-host/src/drawing.rs`, `CpuRasterizer`) and answer `Rendered::Raster`.
+4. **The windows answer differently.** The GTK and Qt hosts draw on the graphics device and read
+   the pixels back (`viewer_device::renderer::ReadBack`, brought up by
+   `crates/viewer-gtk/src/host/drawing.rs` and `crates/viewer-qt/src/host/drawing.rs`), or, given
+   `--processor`, with the processor on a thread of their own (`crates/viewer-host/src/drawing.rs`,
+   `CpuRasterizer`); either way they answer `Rendered::Raster`.
    `quorra` (`crates/viewer-ui/src/bin/quorra.rs`) keeps the list and draws it with
    `QuorraWindowRenderer` onto its swapchain, on a render thread that owns the device, while the
    event thread owns the surface and presents on the display's clock. That device renderer is a
@@ -515,7 +568,8 @@ a **vocabulary and not a trait** (ADR 0116, `doc/ui-boundary.md`): a host sends 
    host as the smaller of pixels and marks (ADR 0607), and a page past the bound as the window it
    shows (ADR 1944, ADR 1986). `Command::RenderReady` and `Event::NeedsRender` never cross that
    pipe: the confined process holds the rasteriser and answers the render round trip itself
-   (`crates/viewer-confined/src/protocol.rs`, `Uncarried`), so item 3's duty is the worker's there
+   (`crates/viewer-confined/src/protocol.rs`; `Uncarried`, in
+   `crates/viewer-confined/src/protocol/error.rs`), so item 3's duty is the worker's there
    and not the window's.
    What crosses is one codec per concern under `crates/viewer-confined/src/protocol/` (ADR 2256).
    A host sends a command or a question; the worker answers with events or an answer, and a frame
@@ -538,9 +592,11 @@ a **vocabulary and not a trait** (ADR 0116, `doc/ui-boundary.md`): a host sends 
        W -.- A
    ```
 
-6. The frame is presented: the page and the window's chrome are two textures, the medium (the
-   window's background, never page white) goes under them, and a stale stand-in is drawn while the
-   exact frame is being made (`crates/render-raster/src/present.rs`, ADR 0378, ADR 0443).
+6. The frame is presented as layers (`crates/viewer-device/src/renderer.rs`): the medium (the
+   window's background, never page white, ADR 0378), the retained pages a stale stand-in is drawn
+   from while the exact frame is being made (`crates/viewer-device/src/stale.rs`, ADR 0443), the
+   pages, and the window's chrome — the page and the chrome being two textures
+   (`crates/render-raster/src/present.rs`).
 
 ```mermaid
 sequenceDiagram
@@ -557,15 +613,21 @@ sequenceDiagram
     H->>R: draw the list at the target
     R-->>H: Raster, or a texture
     H->>V: Command::RenderReady (token, Rendered)
-    V-->>H: Event::Damage
+    V-->>H: Event::Damage, for a Raster or a Listed page
     H->>S: present on the display's clock
 ```
 
 **Maintenance note.** Depends on: `crates/viewer-core/src/viewer.rs`,
 `crates/viewer-core/src/command.rs`, `crates/viewer-core/src/event.rs`,
-`crates/viewer-core/src/open.rs`, `crates/viewer-core/src/viewer/layout.rs`, `crates/viewer-host/src/drawing.rs`,
-`crates/viewer-device/src/renderer.rs`, `crates/viewer-ui/src/bin/quorra/dispatch.rs`,
-`crates/viewer-confined/src/lib.rs`, `crates/viewer-confined/src/protocol.rs` and its modules, `doc/ui-boundary.md`, ADR 2256, ADR 0116, ADR 0391, ADR 0461, ADR 0607,
+`crates/viewer-core/src/layout.rs`, `crates/viewer-core/src/open.rs`,
+`crates/viewer-core/src/viewer/layout.rs`, `crates/viewer-core/src/viewer/opening.rs`,
+`crates/viewer-core/src/viewer/read_ahead.rs`, `crates/viewer-host/src/drawing.rs`,
+`crates/viewer-gtk/src/host/drawing.rs`, `crates/viewer-qt/src/host/drawing.rs`,
+`crates/viewer-device/src/renderer.rs`, `crates/viewer-device/src/stale.rs`,
+`crates/render-raster/src/present.rs`, `crates/viewer-ui/src/bin/quorra.rs`,
+`crates/viewer-ui/src/bin/quorra/dispatch.rs`,
+`crates/viewer-confined/src/lib.rs`, `crates/viewer-confined/src/protocol.rs` with `crates/viewer-confined/src/protocol/`,
+`doc/ui-boundary.md`, ADR 2256, ADR 0116, ADR 0391, ADR 0461, ADR 0607,
 ADR 1855, ADR 1986 and ADR 3285. Redraw it when a host stops answering a `Rendered` it answered, when the render thread's
 duties move, or when `Command` or `Event` gain a variant on the path from `NeedsRender` to a
 present. This is the stage that changed most often, and the one to check first.
@@ -575,7 +637,8 @@ present. This is the stage that changed most often, and the one to check first.
 The walk follows a path fill. It does not follow: annotations and form-field appearances
 (`crates/pdf-model/src/annotation.rs`, `crates/pdf-model/src/appearance.rs`; §12.5.5 places an
 appearance stream by the annotation's `/Rect`), which re-enter at stage 3 as another content
-stream; optional content (§8.11), which is decided in stage 3 before a mark is made; shadings and
+stream; optional content (§8.11), which is decided while stage 3 interprets the content stream
+(`crates/pdf-model/src/optional_content.rs`), before a mark is made; shadings and
 patterns, which are paints and not colours; the sandbox's seccomp and Landlock layers; the writer
 (`crates/pdf-syntax/src/serialize.rs`); signatures; and scripts. Each has a row in
 `doc/crate-map.md`, which is the next document to open.
@@ -586,17 +649,18 @@ Written for the round that changes the code, not for the one that reads this.
 
 1. **The test is the floor.** `tools/conformance/tests/teaching.rs` reads this file and holds
    every `crates/…`, `raster/…`, `doc/…` and `tools/…` path to a file or directory that exists, every
-   `path::name` pair to a file that contains `name`, every `ADR NNNN` to a record in `doc/adr/`,
-   every diagram to its **Maintenance note**, and `doc/HANDOVER.md` and `doc/crate-map.md` to a pointer
-   to this file. Run it with `cargo test -p conformance --test teaching`.
+   `path::name` pair to a file that contains `name`, every pair of a type and a member to a
+   member the type states, every `ADR NNNN` to a record in `doc/adr/`, every `§` to a clause of the standard
+   and every blockquote to the words of the clause cited before it, every diagram to its
+   **Maintenance note**, every stamped stage to its files (item 2), and `doc/HANDOVER.md` and
+   `doc/crate-map.md` to a pointer to this file. Run it with `cargo test -p conformance --test teaching`.
 2. **The test cannot read a sentence.** A round that moves a function between modules, splits a file
    or changes which rasteriser a window uses reads the Maintenance notes above for the files it
    touched, redraws the diagram and rewrites the sentence beside it **in the present tense, as what
    is** (ADR 1023), not as what changed.
 
-   **The stamp holds the re-read** (A2193, ADR 5966). Once this walk leaves `UNSTAMPED` in
-   `tools/conformance/tests/teaching/stamps.rs`, a change to any file a stage's Maintenance note
-   names fails `cargo test -p conformance --test teaching` until that whole stage, not the
+   **The stamp holds the re-read** (A2193, ADR 5966). Every stage of this walk is stamped in
+   `doc/teaching/stamps.tsv`, and a change to any file a stage's Maintenance note names fails `cargo test -p conformance --test teaching` until that whole stage, not the
    sentences near the diff, is read again, corrected and stamped with
    `TEACHING_STAMP='how-a-page-lands-on-the-screen.md#Stage n'`.
 3. **A new stage or a new rasteriser is a new section** with a diagram and a Maintenance note, in
