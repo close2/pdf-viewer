@@ -51,10 +51,7 @@ const STAMP_VARIABLE: &str = "TEACHING_STAMP";
 /// The walks whose re-read has not landed, each with the fix group of review 2321 that owes it
 /// (review 2398's H-groups restate them). They hold no stamp: a stamp taken before the re-read
 /// would certify the drift those reviews measured as read (A2193).
-pub(crate) const UNSTAMPED: [(&str, &str); 1] = [(
-    "doc/teaching/how-a-document-becomes-pdfa.md",
-    "review 2321's G4-pdfa",
-)];
+pub(crate) const UNSTAMPED: [(&str, &str); 0] = [];
 
 /// The paragraph opening that makes a paragraph a stage's declaration of what it depends on.
 const NOTE: &str = "**Maintenance note.**";
