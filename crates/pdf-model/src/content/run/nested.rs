@@ -92,6 +92,7 @@ impl Interpreter<'_> {
                     repairs: scanned.repairs,
                     set_aside: scanned.set_aside,
                     unread_data: None,
+                    colour_space_resource: None,
                 };
             }
             want = want.saturating_mul(2).min(bound);

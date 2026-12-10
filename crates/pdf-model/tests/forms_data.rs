@@ -392,6 +392,22 @@ fn a_valueless_import_keeps_an_earlier_import_and_a_reset() {
     assert_eq!(saved_value(&document, &view).as_deref(), Some("factory"));
 }
 
+/// §12.7.8.3.2's replacement is of "the values of the entries in the FDF field dictionary", one
+/// dictionary at a time, so two dictionaries of one name in one file compose as two files do: the
+/// second's `/SetFf` replaces the flags and leaves the first's value standing (ADR 6176).
+#[test]
+fn two_fields_of_one_name_in_one_file_replace_entry_by_entry() {
+    let document = Document::open(form()).expect("the fixture is a valid PDF");
+    let mut view = ViewState::of(&document);
+    let data = FormsData::read(&fdf(
+        "<< /Fields [ << /T (name) /V (imported) >> << /T (name) /SetFf 1 >> ] >>",
+    ))
+    .expect("an FDF catalog");
+    view.import(&document, &data);
+    assert!(drawn(&document, &view).0.contains("imported"));
+    assert_eq!(saved_value(&document, &view).as_deref(), Some("imported"));
+}
+
 /// The way an FDF file empties a field is to state the empty value: `/V ()` is a text string
 /// with no characters, and it replaces what the field held.
 #[test]

@@ -154,6 +154,10 @@ pub struct Scan {
     /// writer removing the span leaves the data at the extent every answer of this module predicts
     /// (`doc/adr/3735`).
     pub unread_data: Option<(usize, usize)>,
+    /// The name `/CS` gave, where it named an entry of the resources' `/ColorSpace` subdictionary
+    /// (§8.9.7) that the dictionary in [`Self::image`] now holds in its place: what a report of
+    /// that space names, as an image `XObject`'s report names its own resource (ADR 6174).
+    pub colour_space_resource: Option<Name>,
 }
 
 /// Reads the inline image whose `BI` has just been consumed, from `at`.
@@ -180,13 +184,13 @@ pub fn scan(
     let mut lexer = Lexer::at(content, at);
     let mut repairs = Vec::new();
     let mut set_aside = Vec::new();
-    let dict = match read_dictionary(
+    let (dict, colour_space_resource) = match read_dictionary(
         document,
         &mut lexer,
         resources,
         (&mut repairs, &mut set_aside),
     ) {
-        Ok(dict) => dict,
+        Ok(read) => read,
         Err(error) => {
             // The dictionary is what says where the data ends, so without it there is
             // nothing to do but look for the terminator and carry on from there.
@@ -202,6 +206,7 @@ pub fn scan(
                 repairs,
                 set_aside: Vec::new(),
                 unread_data: None,
+                colour_space_resource: None,
             };
         }
     };
@@ -260,6 +265,7 @@ pub fn scan(
                 repairs,
                 set_aside,
                 unread_data: None,
+                colour_space_resource: None,
             };
         }
         Extent::Missing => {
@@ -270,6 +276,7 @@ pub fn scan(
                 repairs,
                 set_aside,
                 unread_data: None,
+                colour_space_resource: None,
             };
         }
     };
@@ -288,6 +295,7 @@ pub fn scan(
         repairs,
         set_aside,
         unread_data,
+        colour_space_resource,
     }
 }
 
@@ -303,12 +311,13 @@ fn note(repairs: &mut Vec<&'static RepairClass>, class: &'static RepairClass) {
 /// The lexer is left immediately after the `ID`.
 ///
 /// Each entry it does not use is pushed onto `set_aside` as the span from its key to its value.
+/// The second answer is the resource name `/CS` gave, as [`expand_names`] answers it.
 fn read_dictionary(
     document: &Document,
     lexer: &mut Lexer<'_>,
     resources: &Dictionary,
     (repairs, set_aside): (&mut Vec<&'static RepairClass>, &mut Vec<(usize, usize)>),
-) -> Result<Dictionary, InlineImageError> {
+) -> Result<(Dictionary, Option<Name>), InlineImageError> {
     let content = lexer.input();
     let limits = document.limits();
     let mut dict = Dictionary::new();
@@ -379,8 +388,8 @@ fn read_dictionary(
         }
     }
 
-    expand_names(document, &mut dict, resources, repairs);
-    Ok(dict)
+    let colour_space_resource = expand_names(document, &mut dict, resources, repairs);
+    Ok((dict, colour_space_resource))
 }
 
 /// Expands Table 91's abbreviated key, or passes a full name through.
@@ -443,12 +452,15 @@ fn expand_key(key: &[u8]) -> Option<&'static str> {
 /// Table 92's abbreviations "are valid only in inline images; they shall not be used in image
 /// `XObject`s", so this is the one place in the tree that has to know them, and after it the
 /// dictionary says what a file written the long way would have said.
+///
+/// Answers the name `/CS` gave where it named an entry of the resources' `/ColorSpace`
+/// subdictionary and that entry was found, since the dictionary holds the entry in its place.
 fn expand_names(
     document: &Document,
     dict: &mut Dictionary,
     resources: &Dictionary,
     repairs: &mut Vec<&'static RepairClass>,
-) {
+) -> Option<Name> {
     if let Some(filter) = dict.get("Filter").cloned() {
         let expanded = match filter {
             Object::Name(name) => Object::Name(expand_filter(&name)),
@@ -467,6 +479,7 @@ fn expand_names(
         dict.insert(Name::new(b"Filter".to_vec()), expanded);
     }
 
+    let mut resource = None;
     if let Some(space) = dict.get("ColorSpace").cloned() {
         let expanded = match space {
             // §8.9.7 NOTE 3, as Errata Collection 3 rewrites it (Issue #19, `/State` `Review`
@@ -486,17 +499,22 @@ fn expand_names(
                 // Probed with the operand's own bytes: §7.3.5 makes two names one object only
                 // when "the resulting sequences of bytes are … an exact binary match", and this
                 // key is the *document's* name rather than one ISO 32000-2 states.
-                None => document
-                    .get_key(resources, "ColorSpace")
-                    .as_dict()
-                    .and_then(|table| table.get_by_name(&name).cloned())
-                    .unwrap_or_else(|| {
+                None => {
+                    if let Some(entry) = document
+                        .get_key(resources, "ColorSpace")
+                        .as_dict()
+                        .and_then(|table| table.get_by_name(&name).cloned())
+                    {
+                        resource = Some(name);
+                        entry
+                    } else {
                         note(
                             repairs,
                             &crate::repair::INLINE_IMAGE_COLOUR_SPACE_UNRESOLVED,
                         );
                         Object::Name(name)
-                    }),
+                    }
+                }
             },
             Object::Array(items) => Object::Array(
                 items
@@ -512,6 +530,7 @@ fn expand_names(
         };
         dict.insert(Name::new(b"ColorSpace".to_vec()), expanded);
     }
+    resource
 }
 
 /// Expands one of Table 92's filter abbreviations.

@@ -88,7 +88,7 @@ impl Interpreter<'_> {
                                 let stream = Arc::new(stream);
                                 self.draw_image(
                                     crate::image::NamedStream::inline(&stream),
-                                    "<inline>",
+                                    ("<inline>", scanned.colour_space_resource.as_ref()),
                                     resources,
                                     state,
                                 );

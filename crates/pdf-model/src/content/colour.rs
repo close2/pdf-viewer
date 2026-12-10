@@ -518,9 +518,37 @@ impl Interpreter<'_> {
             Object::Name(name) => format!("/{}", String::from_utf8_lossy(name.as_bytes())),
             _ => format!("{label}'s /ColorSpace"),
         };
+        self.note_refused_named(&name, refused);
+    }
+
+    /// An image's refusals, under the resource name an inline image's `/CS` gave where it gave
+    /// one (`crate::inline_image::Scan::colour_space_resource`), and otherwise as
+    /// [`Self::note_refused_space`] names them from the image's own dictionary (ADR 6174).
+    pub(super) fn note_refused_image_space(
+        &mut self,
+        stream: &std::sync::Arc<pdf_syntax::Stream>,
+        (label, space_resource): (&str, Option<&Name>),
+        refused: &[crate::refusal::Refusal],
+    ) {
+        match space_resource {
+            Some(resource) => self.note_refused_named(
+                &format!("/{}", String::from_utf8_lossy(resource.as_bytes())),
+                refused,
+            ),
+            None => self.note_refused_space(
+                &Object::Stream(std::sync::Arc::clone(stream)),
+                label,
+                refused,
+            ),
+        }
+    }
+
+    /// The same, under a name the caller already has: an inline image's resource, which its
+    /// expanded dictionary no longer states (ADR 6174).
+    pub(super) fn note_refused_named(&mut self, name: &str, refused: &[crate::refusal::Refusal]) {
         for refusal in refused {
             self.note(Unsupported::ColourSpace {
-                name: name.clone(),
+                name: name.to_owned(),
                 refusal: Some(*refusal),
             });
         }

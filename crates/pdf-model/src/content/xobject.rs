@@ -155,7 +155,7 @@ impl Interpreter<'_> {
             // twice is the same allocation twice and its address is the name of the image.
             self.draw_image(
                 crate::image::NamedStream::allocation(drawn),
-                label,
+                (label, None),
                 resources,
                 state,
             );

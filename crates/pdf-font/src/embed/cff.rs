@@ -587,18 +587,11 @@ fn written(
     };
     let charstrings = closure.charstrings(parts).ok_or(MALFORMED)?;
     let global = stubbed(&parts.global_subrs, &closure.global);
-    let privates: Vec<(Vec<u8>, Vec<u8>)> = font_dicts
-        .iter()
-        .map(|source| {
-            let dict = parts.font_dicts.get(*source).ok_or(MALFORMED)?;
-            let reached = closure.local.get(*source).ok_or(MALFORMED)?;
-            private_with_subrs(dict, reached)
-        })
-        .collect::<Result<_, Refusal>>()?;
+    let privates = Privates::of(parts, closure, &font_dicts)?;
 
     // Pass one, placeholders: every length is the final one.
     let top = top_dict(&top_head, Placed::default());
-    let dicts = font_dicts_with(&dicts_head, &privates, 0)?;
+    let dicts = font_dicts_with(&dicts_head, &privates.of_font_dict, 0)?;
     let header = [1u8, 0, 4, 4];
     let name_index = index(&[name]).ok_or(MALFORMED)?;
     let top_index = index(&[top.as_slice()]).ok_or(MALFORMED)?;
@@ -627,7 +620,7 @@ fn written(
 
     // Pass two, the real offsets, at the lengths pass one measured.
     let top = top_dict(&top_head, placed);
-    let dicts = font_dicts_with(&dicts_head, &privates, offset(privates_at)?)?;
+    let dicts = font_dicts_with(&dicts_head, &privates.of_font_dict, offset(privates_at)?)?;
     let mut out = Vec::with_capacity(privates_at.saturating_add(4096));
     out.extend_from_slice(&header);
     out.extend_from_slice(&name_index);
@@ -638,11 +631,137 @@ fn written(
     out.extend_from_slice(&fd_select);
     out.extend_from_slice(&charstring_index);
     out.extend_from_slice(&index(&dicts).ok_or(MALFORMED)?);
-    for (private, subrs) in &privates {
-        out.extend_from_slice(private);
-        out.extend_from_slice(subrs);
-    }
+    out.extend_from_slice(&privates.bytes);
     Ok(out)
+}
+
+/// The Private DICTs and Local Subr INDEXes a subset writes after its `FDArray`, each once.
+///
+/// Review 2492's U15: Font DICTs may name one Private DICT, and Private DICTs may locate one
+/// Local Subr INDEX — the reader keeps one copy of each (`crate::cff::PrivatesRead`, ADR 5654) —
+/// and a writer that gave every kept Font DICT its own copy wrote a shared INDEX once per Font
+/// DICT, up to 256 times. Written once, each costs the output what it cost the source. ADR 6175.
+struct Privates {
+    /// The DICTs and INDEXes, in the order they are written.
+    bytes: Vec<u8>,
+    /// Per kept Font DICT, its Private DICT's length and where it starts within [`Self::bytes`].
+    of_font_dict: Vec<(usize, usize)>,
+}
+
+/// The kept Font DICTs that locate one Local Subr INDEX: the INDEX, the positions any of them
+/// reached, and each distinct Private DICT among them.
+struct SharingSubrs<'a> {
+    /// The source's INDEX, by which the group is found.
+    subrs: std::rc::Rc<[&'a [u8]]>,
+    /// The union of what the group's Font DICTs reached: one INDEX answers all their calls.
+    reached: BTreeSet<usize>,
+    /// The group's Private DICTs, by identity, in the order first kept.
+    privates: Vec<crate::cff::PrivateEntries>,
+}
+
+impl Privates {
+    /// Lays out `font_dicts`' Private DICTs: grouped by the Local Subr INDEX each locates, every
+    /// distinct Private DICT of a group followed by the group's one INDEX, which each of them
+    /// names through `Subrs` by its distance — an offset counted from the Private DICT's own start
+    /// (Adobe Technical Note #5176, Table 23), so any start before the INDEX can name it.
+    fn of(parts: &Parts<'_>, closure: &Closure, font_dicts: &[usize]) -> Result<Self, Refusal> {
+        const MALFORMED: Refusal = Refusal::Malformed("CFF ");
+        let mut groups: Vec<SharingSubrs<'_>> = Vec::new();
+        // Per kept Font DICT, its group and its Private DICT's place in the group.
+        let mut placed: Vec<(usize, usize)> = Vec::with_capacity(font_dicts.len());
+        for source in font_dicts {
+            let dict = parts.font_dicts.get(*source).ok_or(MALFORMED)?;
+            let reached = closure.local.get(*source).ok_or(MALFORMED)?;
+            // A search of the groups rather than a map: `FDSelect` is written in format 0, one
+            // byte a Font DICT, so a subset keeps at most 256 of them and this is at most 256^2
+            // pointer comparisons against the charstring walks that preceded it.
+            let found = groups
+                .iter()
+                .position(|group| std::rc::Rc::ptr_eq(&group.subrs, &dict.subrs));
+            let group = found.unwrap_or_else(|| {
+                groups.push(SharingSubrs {
+                    subrs: std::rc::Rc::clone(&dict.subrs),
+                    reached: BTreeSet::new(),
+                    privates: Vec::new(),
+                });
+                groups.len().saturating_sub(1)
+            });
+            let sharing = groups.get_mut(group).ok_or(MALFORMED)?;
+            sharing.reached.extend(reached);
+            let found = sharing
+                .privates
+                .iter()
+                .position(|private| std::rc::Rc::ptr_eq(private, &dict.private));
+            let private = found.unwrap_or_else(|| {
+                sharing.privates.push(std::rc::Rc::clone(&dict.private));
+                sharing.privates.len().saturating_sub(1)
+            });
+            placed.push((group, private));
+        }
+
+        let mut bytes = Vec::new();
+        // Per group, per Private DICT, its length and start.
+        let mut starts: Vec<Vec<(usize, usize)>> = Vec::with_capacity(groups.len());
+        for group in &groups {
+            let subrs = stubbed(&group.subrs, &group.reached);
+            let heads: Vec<Vec<u8>> = group
+                .privates
+                .iter()
+                .map(|private| private_without_subrs(private))
+                .collect();
+            // Each DICT is its own entries and, where the INDEX is written, a five-byte offset
+            // and the one-byte `Subrs` operator.
+            let restated = if subrs.is_empty() { 0 } else { 6 };
+            let lengths: Vec<usize> = heads
+                .iter()
+                .map(|head| head.len().saturating_add(restated))
+                .collect();
+            let mut to_the_index: usize = lengths.iter().sum();
+            let mut here = Vec::with_capacity(heads.len());
+            for (mut head, length) in heads.into_iter().zip(lengths) {
+                here.push((length, bytes.len()));
+                if !subrs.is_empty() {
+                    head.extend_from_slice(&int5(
+                        i64::try_from(to_the_index).map_err(|_| MALFORMED)?,
+                    ));
+                    push_operator(&mut head, OP_SUBRS);
+                }
+                to_the_index = to_the_index.saturating_sub(length);
+                bytes.extend_from_slice(&head);
+            }
+            if !subrs.is_empty() {
+                bytes.extend_from_slice(&index(&subrs).ok_or(MALFORMED)?);
+            }
+            starts.push(here);
+        }
+        let of_font_dict = placed
+            .into_iter()
+            .map(|(group, private)| {
+                starts
+                    .get(group)
+                    .and_then(|group| group.get(private))
+                    .copied()
+                    .ok_or(MALFORMED)
+            })
+            .collect::<Result<_, Refusal>>()?;
+        Ok(Self {
+            bytes,
+            of_font_dict,
+        })
+    }
+}
+
+/// A Private DICT's entries as a subset writes them, every one but `Subrs`, which a writer
+/// restates for the INDEX it writes.
+fn private_without_subrs(entries: &[(Vec<u8>, u16)]) -> Vec<u8> {
+    let mut private = Vec::new();
+    for (operands, op) in entries {
+        if *op != OP_SUBRS {
+            private.extend_from_slice(operands);
+            push_operator(&mut private, *op);
+        }
+    }
+    private
 }
 
 /// A Font DICT's Private DICT as a subset writes it, and the Local Subr INDEX that follows it:
@@ -653,13 +772,7 @@ pub(super) fn private_with_subrs(
 ) -> Result<(Vec<u8>, Vec<u8>), Refusal> {
     const MALFORMED: Refusal = Refusal::Malformed("CFF ");
     let subrs = stubbed(&dict.subrs, reached);
-    let mut private = Vec::new();
-    for (operands, op) in dict.private.iter() {
-        if *op != OP_SUBRS {
-            private.extend_from_slice(operands);
-            push_operator(&mut private, *op);
-        }
-    }
+    let mut private = private_without_subrs(&dict.private);
     if subrs.is_empty() {
         return Ok((private, Vec::new()));
     }
@@ -764,23 +877,22 @@ fn font_dict_entries(
         .collect()
 }
 
-/// The Font DICTs with their `Private` entries, each Private DICT placed in turn from `at`.
+/// The Font DICTs with their `Private` entries, each naming its Private DICT's length and its
+/// start, [`Privates::of_font_dict`]'s, counted from `at`.
 fn font_dicts_with(
     heads: &[Vec<u8>],
-    privates: &[(Vec<u8>, Vec<u8>)],
-    mut at: i64,
+    privates: &[(usize, usize)],
+    at: i64,
 ) -> Result<Vec<Vec<u8>>, Refusal> {
+    let number = |value: usize| i64::try_from(value).map_err(|_| Refusal::Malformed("CFF "));
     heads
         .iter()
         .zip(privates)
-        .map(|(head, (private, subrs))| {
-            let size = i64::try_from(private.len()).map_err(|_| Refusal::Malformed("CFF "))?;
+        .map(|(head, (length, start))| {
             let mut out = head.clone();
-            out.extend_from_slice(&int5(size));
-            out.extend_from_slice(&int5(at));
+            out.extend_from_slice(&int5(number(*length)?));
+            out.extend_from_slice(&int5(at.saturating_add(number(*start)?)));
             push_operator(&mut out, OP_PRIVATE);
-            let span = private.len().saturating_add(subrs.len());
-            at = at.saturating_add(i64::try_from(span).map_err(|_| Refusal::Malformed("CFF "))?);
             Ok(out)
         })
         .collect()
@@ -1026,8 +1138,14 @@ mod tests {
     /// its own: glyph 1 under FD 0 draws `100 100 rmoveto`, its FD's subroutine (`200 vlineto`)
     /// and `endchar`; glyph 2 under FD 1 the same through FD 1's (`500 hlineto`). `cids` is the
     /// charset's CID for glyphs 1 and 2, and the `ROS` is `Adobe-Japan1-6`.
-    #[expect(clippy::arithmetic_side_effects, reason = "a fixture builder")]
     fn cid_keyed(cids: [u16; 2]) -> Vec<u8> {
+        cid_keyed_with(cids, false)
+    }
+
+    /// [`cid_keyed`], or, where `shared`, the same with both Font DICTs naming FD 0's Private DICT
+    /// and so its one Local Subr INDEX.
+    #[expect(clippy::arithmetic_side_effects, reason = "a fixture builder")]
+    fn cid_keyed_with(cids: [u16; 2], shared: bool) -> Vec<u8> {
         let header = vec![1u8, 0, 4, 4];
         let names = index(&[b"FixtureCID".to_vec()]);
         let strings = index(&[b"Adobe".to_vec(), b"Japan1".to_vec()]);
@@ -1054,8 +1172,12 @@ mod tests {
         let subrs0 = index(&[vec![247, 92, 7, 11]]);
         let subrs1 = index(&[vec![248, 136, 6, 11]]);
         let private0_at = charstrings_at + charstrings.len();
-        let private1_at = private0_at + private.len() + subrs0.len();
-        let fd_array_at = private1_at + private.len() + subrs1.len();
+        let (private1_at, fd_array_at) = if shared {
+            (private0_at, private0_at + private.len() + subrs0.len())
+        } else {
+            let private1_at = private0_at + private.len() + subrs0.len();
+            (private1_at, private1_at + private.len() + subrs1.len())
+        };
         let mut top = int5(391);
         top.extend(int5(392));
         top.extend(int5(6));
@@ -1076,7 +1198,7 @@ mod tests {
             dict
         };
         let fd_array = index(&[font_dict(private0_at), font_dict(private1_at)]);
-        [
+        let mut out = [
             header,
             names,
             index(&[top]),
@@ -1087,11 +1209,13 @@ mod tests {
             charstrings,
             private.clone(),
             subrs0,
-            private,
-            subrs1,
-            fd_array,
         ]
-        .concat()
+        .concat();
+        if !shared {
+            out.extend([private, subrs1].concat());
+        }
+        out.extend(fd_array);
+        out
     }
 
     /// An OpenType program around `cff`, with an `OS/2` stating `fs_type` and a PostScript name.
@@ -1293,6 +1417,26 @@ mod tests {
             panic!("a CIDFontType0C program");
         };
         assert_eq!(system.ordering, b"Identity");
+    }
+
+    /// Review 2492's U15, the output half: Font DICTs that name one Private DICT, and so one Local
+    /// Subr INDEX, are written naming one copy of the two. Each kept Font DICT wrote its own, so
+    /// 256 Font DICTs sharing one INDEX wrote it 256 times (ADR 6175).
+    #[test]
+    fn font_dicts_sharing_a_private_dict_are_written_sharing_one() {
+        let source = cid_keyed_with([1, 2], true);
+        let embedded =
+            for_embedding(&wrapped(&source, 0), &BTreeSet::from([1, 2])).expect("installable");
+        assert_same_outlines(&source, &embedded.program, &embedded.glyphs);
+        let parts = Parts::read(&embedded.program).expect("reads");
+        let [first, second] = parts.font_dicts.as_slice() else {
+            panic!("both Font DICTs are kept: {}", parts.font_dicts.len());
+        };
+        assert!(
+            std::rc::Rc::ptr_eq(&first.private, &second.private)
+                && std::rc::Rc::ptr_eq(&first.subrs, &second.subrs),
+            "the shared Private DICT and its Subr INDEX were written once each Font DICT"
+        );
     }
 
     /// A CID-keyed subset's advances restated read back as stated, and its glyphs still draw:

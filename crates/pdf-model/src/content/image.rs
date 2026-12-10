@@ -352,10 +352,13 @@ impl Interpreter<'_> {
         None
     }
 
+    /// `space_resource` is the resource name an inline image's `/CS` gave, which its dictionary
+    /// no longer holds (`crate::inline_image::Scan::colour_space_resource`); `None` for an image
+    /// `XObject`, whose own `/ColorSpace` entry still says what it named.
     pub(super) fn draw_image(
         &mut self,
         image: crate::image::NamedStream<'_>,
-        name: &str,
+        (name, space_resource): (&str, Option<&pdf_syntax::Name>),
         resources: &Dictionary,
         state: &GraphicsState,
     ) {
@@ -380,7 +383,7 @@ impl Interpreter<'_> {
                 name: format!("{name}: {detail}"),
             });
         }
-        self.note_refused_space(&Object::Stream(Arc::clone(stream)), name, &reports.refused);
+        self.note_refused_image_space(stream, (name, space_resource), &reports.refused);
         // §8.9.6.2 with §8.7.3.3: a stencil "does not specify colours; instead, it
         // designates places where the current colour is painted", and the current colour may
         // be a *pattern*, which is not a colour this or any other command can carry.

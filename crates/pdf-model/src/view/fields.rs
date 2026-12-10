@@ -137,8 +137,10 @@ impl ViewState {
     ) {
         // §12.7.8.3.2 replaces "the values of the entries in the FDF field dictionary", so an
         // import replaces what it states and nothing else (ADR 3965). Each earlier import's
-        // entries are kept to be stood under the new one's.
-        let earlier: BTreeMap<ObjectId, crate::forms_data::Import> = matched
+        // entries are kept to be stood under the new one's, and so is each earlier dictionary's
+        // of this file: the sentence is about one dictionary, so a second of the same name is a
+        // second replacement over the first (ADR 6176).
+        let mut earlier: BTreeMap<ObjectId, crate::forms_data::Import> = matched
             .iter()
             .filter_map(|(widget, _)| Some((*widget, self.imported.get(widget)?.clone())))
             .collect();
@@ -175,6 +177,7 @@ impl ViewState {
             appearances.resolve(document, *widget, &mut import, outcome, awaiting);
             self.import_options(document, *widget, import.options.as_deref());
             let import = self.under_the_import(document, *widget, import, earlier.get(widget));
+            earlier.insert(*widget, import.clone());
             self.imported.insert(*widget, import);
         }
     }

@@ -658,6 +658,31 @@ fn an_images_profile_refused_at_its_bound_is_reported_with_its_alternate() {
     );
 }
 
+/// **L08's leftover, the inline image.** An inline image whose `/CS` names a resource space that is
+/// a profile refused at `MAX_CLUT` is reported as the image `XObject` above is, under the resource's
+/// name: §8.9.7 lets `/CS` name an entry of the resources' `/ColorSpace` subdictionary, and that
+/// name is what the page's report can point at (ADR 6174).
+#[test]
+fn an_inline_images_profile_refused_at_its_bound_is_reported_with_its_alternate() {
+    let profile =
+        hostile_shapes::stream("/N 3 /Alternate /DeviceRGB", &profile_past_the_clut_bound());
+    let interpretation = drawn_with(
+        "[/ICCBased 8 0 R]",
+        "q 10 0 0 10 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /Cs1 ID \x7f\x7f\x7f EI Q",
+        vec![profile],
+    );
+    assert_eq!(
+        colour_space_notes(&interpretation),
+        [Some(Refusal {
+            refused: Refused::Profile,
+            bound: Some("colour/icc-clut-entries"),
+            fallback: Fallback::Alternate,
+        })],
+        "{:?}",
+        interpretation.unsupported
+    );
+}
+
 /// **L08's leftover, the shading.** A `sh` whose shading's `/ColorSpace` is a profile refused at
 /// `MAX_CLUT` is reported with its bound and its `/Alternate` (Table 77, ADR 6009).
 #[test]
