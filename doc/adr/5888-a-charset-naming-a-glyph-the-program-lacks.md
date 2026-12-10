@@ -40,3 +40,5 @@ step.
 - Nothing changes in this round. The next validator round takes it first.
 - For lane 4, once accepted: a `/CharSet` naming an undefined glyph is restated from the program's
   charset, which moves no content.
+- **Taken by ADR 5949** (session 2718): a breach, under section 6.2.11.4.2 read through its second
+  note, as ADR 3265 read the same subclause for `/CIDSet`; built in both families.

@@ -356,7 +356,7 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
         id: "fonts/charset-lists-every-glyph-in-the-program",
         asks: "Where an embedded Type 1 font's descriptor states a CharSet string, it shall \
                name every glyph the font program contains and not only the glyphs the file \
-               uses.",
+               uses, and no glyph the program does not define.",
         clauses: Clauses::only_two("6.2.11.4.2"),
         applies: Applies::Always,
         check: Check::Implemented(charset_lists_every_glyph_in_the_program),
@@ -2259,26 +2259,43 @@ fn type1_portions_stated(
 ///   agrees on, it lists no name, and so it omits every glyph the program has (`issue2462`'s
 ///   `/CharSet ()`, `doc/adr/3374`).
 ///
-/// The direction of the comparison is one way on purpose: a name the program has and the string
-/// omits is the fault the clause names. A name the string has and the program does not is a
-/// different fault, which this clause does not state.
+/// # Both directions
+///
+/// A name the program has and the string omits is the fault the clause's sentence names. A name
+/// the string has and the program does not define is the same row's second finding: the
+/// subclause's second note makes ISO 32000-1:2008 9.8's statements normative, and Table 122
+/// defines the entry as
+///
+/// > A string listing the character names defined in a font subset.
+///
+/// so a name no glyph of the subset carries makes the string something the entry is not, the
+/// reading ADR 3265 gave Table 124's `/CIDSet` (ADR 5949).
 fn charset_lists_every_glyph_in_the_program(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
     for_each_font(exam, |site, font| {
-        let Some(missing) = pdf_font::shown::charset_omissions(document, font) else {
+        let Some(disagreement) = pdf_font::shown::charset_disagreement(document, font) else {
             return;
         };
-        if missing.is_empty() {
-            return;
+        if let Some(first) = disagreement.omitted.first() {
+            findings.record(
+                site.place_named("CharSet"),
+                format!(
+                    "the CharSet string omits {} of the font program's glyph names, including \
+                     /{first}",
+                    disagreement.omitted.len(),
+                ),
+            );
         }
-        findings.record(
-            site.place_named("CharSet"),
-            format!(
-                "the CharSet string omits {} of the font program's glyph names, including /{}",
-                missing.len(),
-                missing.first().map_or("", String::as_str)
-            ),
-        );
+        if let Some(first) = disagreement.undefined.first() {
+            findings.record(
+                site.place_named("CharSet"),
+                format!(
+                    "the CharSet string lists {} names the font program defines no glyph for, \
+                     including /{first}",
+                    disagreement.undefined.len(),
+                ),
+            );
+        }
     });
 }
 
@@ -4488,6 +4505,40 @@ mod tests {
         assert_eq!(findings(&font("/a/b"), rule).len(), 0);
         assert_eq!(findings(&font("/a"), rule).len(), 1);
         assert_eq!(findings(&font(" "), rule).len(), 1);
+    }
+
+    /// The other direction, ADR 5949: section 6.2.11.4.2's second note makes ISO 32000-1 9.8's
+    /// statements normative, and Table 122 defines the string as listing the character names
+    /// defined in the subset, so a name the program does not define is a breach of the same row,
+    /// as a `/CIDSet` bit for a CID the program lacks is (ADR 3265). Naming `/c` beside both
+    /// glyphs is one finding; leaving out `/b` and naming `/c` is two.
+    #[test]
+    fn a_charset_naming_a_glyph_the_program_lacks_fails() {
+        let program = type1_program(&["a", "b"]);
+        let hex = program.iter().fold(String::new(), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02X}");
+            hex
+        });
+        let data = format!("{hex}>");
+        let font = |charset: &str| {
+            page_with(
+                "BT /F1 12 Tf (ab) Tj ET",
+                &format!(
+                    "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Fixture /FirstChar 97 \
+                     /LastChar 98 /Widths [500 500] /FontDescriptor 6 0 R >>\nendobj\n\
+                     6 0 obj\n<< /Type /FontDescriptor /FontName /Fixture /Flags 32 \
+                     /FontBBox [0 0 1 1] /ItalicAngle 0 /Ascent 1 /Descent 0 /CapHeight 1 \
+                     /StemV 1 /CharSet ({charset}) /FontFile 7 0 R >>\nendobj\n\
+                     7 0 obj\n<< /Filter /ASCIIHexDecode /Length {} >>\nstream\n{data}\n\
+                     endstream\nendobj\n",
+                    data.len()
+                ),
+            )
+        };
+        let rule = super::charset_lists_every_glyph_in_the_program;
+        assert_eq!(findings(&font("/a/b"), rule).len(), 0);
+        assert_eq!(findings(&font("/a/b/c"), rule).len(), 1);
+        assert_eq!(findings(&font("/a/c"), rule).len(), 2);
     }
 
     fn a_font_program(dictionary: &str, key: &str, stated: &str, program: &str) -> Document {

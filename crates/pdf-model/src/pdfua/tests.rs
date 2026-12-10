@@ -4365,3 +4365,96 @@ fn an_encrypted_part_1_file_permits_extraction_for_accessibility() {
     assert!(!check(&granted, &claim).contains(&Unmet::AccessibilityPermission));
     assert!(!check(&granted, &part_2()).contains(&Unmet::AccessibilityPermission));
 }
+
+/// Type 1's `eexec` and charstring encryption (Adobe's Type 1 Font Format, section 7.1).
+fn type1_encrypt(plain: &[u8], mut r: u16) -> Vec<u8> {
+    plain
+        .iter()
+        .map(|&byte| {
+            let cipher = byte ^ r.to_be_bytes()[0];
+            r = u16::from(cipher)
+                .wrapping_add(r)
+                .wrapping_mul(52845)
+                .wrapping_add(22719);
+            cipher
+        })
+        .collect()
+}
+
+/// A bare Type 1 program holding `.notdef` and each of `names`, every glyph `0 500 hsbw
+/// endchar`, in the PFA shape, hex-encoded for an `ASCIIHexDecode` stream.
+fn type1_program_hex(names: &[&str]) -> String {
+    use std::fmt::Write as _;
+    let mut charstring = vec![0_u8; 4];
+    charstring.extend_from_slice(&[139, 248, 136, 13, 14]);
+    let charstring = type1_encrypt(&charstring, 4330);
+    let mut private = b"dup /Private 8 dict dup begin\n\
+        /RD{string currentfile exch readstring pop}executeonly def\n\
+        /ND{noaccess def}executeonly def\n\
+        /NP{noaccess put}executeonly def\n\
+        /lenIV 4 def\n/Subrs 0 array\n"
+        .to_vec();
+    let glyphs: Vec<&str> = std::iter::once(".notdef")
+        .chain(names.iter().copied())
+        .collect();
+    private.extend_from_slice(
+        format!("2 index /CharStrings {} dict dup begin\n", glyphs.len()).as_bytes(),
+    );
+    for name in glyphs {
+        private.extend_from_slice(format!("/{name} {} RD ", charstring.len()).as_bytes());
+        private.extend_from_slice(&charstring);
+        private.extend_from_slice(b" ND\n");
+    }
+    private.extend_from_slice(b"end\nend\nmark currentfile closefile\n");
+    let mut plain = b"\xff\xff\xff\xff".to_vec();
+    plain.extend_from_slice(&private);
+    let mut data = b"%!PS-AdobeFont-1.0: Fixture 001\n/FontName /Fixture def\n\
+        /FontMatrix [0.001 0 0 0.001 0 0] readonly def\n/Encoding StandardEncoding def\n\
+        currentfile eexec\n"
+        .to_vec();
+    data.extend_from_slice(&type1_encrypt(&plain, 55665));
+    let mut hex = data.iter().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02X}");
+        hex
+    });
+    hex.push('>');
+    hex
+}
+
+/// ADR 5949: part 1 section 7.21.4.2's second note makes ISO 32000-1:2008 9.8's statements
+/// normative, and Table 122 defines a `/CharSet` as listing the character names defined in the
+/// subset. One naming `/c`, which the program does not define, breaches it as one omitting `/b`
+/// does; one naming exactly the program's glyphs does not.
+#[test]
+fn a_charset_naming_a_glyph_the_program_lacks_is_unmet() {
+    let hex = type1_program_hex(&["a", "b"]);
+    let charset_rules = |charset: &str| {
+        let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Fixture /FirstChar 97 /LastChar 98 \
+                    /Widths [500 500] /FontDescriptor 11 0 R >>";
+        let descriptor = format!(
+            "<< /Type /FontDescriptor /FontName /Fixture /Flags 32 /FontBBox [0 0 1 1] \
+             /ItalicAngle 0 /Ascent 1 /Descent 0 /CapHeight 1 /StemV 1 /CharSet ({charset}) \
+             /FontFile 12 0 R >>"
+        );
+        let program = format!(
+            "<< /Filter /ASCIIHexDecode /Length {} >>\nstream\n{hex}\nendstream",
+            hex.len()
+        );
+        let document = part_1_drawing(
+            "/P <</MCID 0>> BDC BT /F1 12 Tf (ab) Tj ET EMC",
+            "/Font << /F1 10 0 R >>",
+            &[font, &descriptor, &program],
+        );
+        let claim = Claim::of(&document).expect("a claim");
+        font_rules_shown(&document, &claim)
+            .into_iter()
+            .filter(|rule| matches!(rule, FontRule::CharSet(_)))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(charset_rules("/a/b"), Vec::new());
+    assert_eq!(
+        charset_rules("/a/b/c"),
+        vec![FontRule::CharSet("c".to_owned())]
+    );
+    assert_eq!(charset_rules("/a"), vec![FontRule::CharSet("b".to_owned())]);
+}

@@ -113,8 +113,9 @@ pub enum FontRule {
     /// "Embedded fonts shall define all glyphs referenced for rendering").
     #[error("is rendered with code {0}, and its embedded program defines no glyph for it")]
     GlyphUndefined(u32),
-    /// A Type 1 font's `/CharSet` omits a glyph its program holds (part 1 section 7.21.4.2).
-    #[error("states a CharSet that omits /{0}, a glyph its program holds")]
+    /// A Type 1 font's `/CharSet` omits a glyph its program holds, or names one its program
+    /// does not define (part 1 section 7.21.4.2, with ISO 32000-1:2008 Table 122; ADR 5949).
+    #[error("states a CharSet that disagrees with its program at /{0}")]
     CharSet(String),
     /// A `CIDFont`'s `/CIDSet` disagrees with the CIDs its program holds (part 1 section
     /// 7.21.4.2).
@@ -233,8 +234,12 @@ pub(super) fn fonts(document: &Document, part: u32, unmet: &mut Vec<Unmet>) {
         // Part 2 section 8.4.5.5.2 permits subsets and states nothing of `/CharSet` or `/CIDSet`;
         // part 1 section 7.21.4.2 makes ISO 32000-1's descriptions of both normative.
         if part == 1 {
-            if let Some(missing) = pdf_font::shown::charset_omissions(document, &dict)
-                && let Some(first) = missing.into_iter().next()
+            if let Some(disagreement) = pdf_font::shown::charset_disagreement(document, &dict)
+                && let Some(first) = disagreement
+                    .omitted
+                    .into_iter()
+                    .next()
+                    .or(disagreement.undefined.into_iter().next())
             {
                 found(FontRule::CharSet(first));
             }

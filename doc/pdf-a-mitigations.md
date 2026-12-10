@@ -2020,7 +2020,8 @@ ISO 19005-2 6.2.11.4.2 · PDF/A-2b, 2u, 2a · **built in session 957** (`Mechani
   an index the program holds a glyph at, glyph 0 included, by Table 115 and §9.7.6.3 (ADR 3255);
   veraPDF 1.30.3 agrees but for CID 0, which it skips. The check asks both directions: a set
   marking a CID the program does not hold identifies an absent CID as present and fails too, as
-  veraPDF fails it, and the same removal answers it (ADR 3265).
+  veraPDF fails it, and the same removal answers it (ADR 3265). A `/CharSet` is held both ways too: one naming a glyph the
+  program does not define fails, and the same removal answers it (ADR 5949).
 - **By target** — part 4 states no such rule and ISO 32000-2's Table 122 deprecates `/CIDSet`
   outright, so a part 4 target wants the entry *gone* rather than corrected. Confirmed **A**.
 - **From a configuration** — at most `route = "recompute" | "remove"`, and only because an archive

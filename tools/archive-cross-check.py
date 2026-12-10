@@ -55,6 +55,10 @@ def census_module():
     spec = importlib.util.spec_from_file_location("verapdf_census", TREE / "tools/verapdf-census.py")
     module = importlib.util.module_from_spec(spec)
     sys.modules["verapdf_census"] = module
+    # A module loaded by path is compiled and cached like any import, which would leave
+    # `tools/__pycache__` in the worktree for `git status` to report; nothing here gains from the
+    # cache, since the module is read once per run.
+    sys.dont_write_bytecode = True
     spec.loader.exec_module(module)
     return module
 

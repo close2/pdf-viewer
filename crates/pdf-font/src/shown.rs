@@ -228,11 +228,23 @@ pub fn charset_names(bytes: &[u8]) -> Option<BTreeSet<String>> {
     (!names.is_empty()).then_some(names)
 }
 
-/// The glyph names a Type 1 font's program holds and its descriptor's `/CharSet` does not list,
-/// `.notdef` aside; `None` where the font is not Type 1, states no `/CharSet`, or its program
-/// cannot be read.
+/// How a Type 1 font's `/CharSet` and the program it describes disagree.
+///
+/// ISO 32000-1:2008 9.8.1's Table 122 defines the string as "a string listing the character
+/// names defined in a font subset", so it can be wrong in two directions, and each is kept apart
+/// so that a report can say which (ADR 5949).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CharSetDisagreement {
+    /// Glyph names the program holds that the string does not list, `.notdef` aside.
+    pub omitted: Vec<String>,
+    /// Names the string lists that the program does not define.
+    pub undefined: Vec<String>,
+}
+
+/// How a Type 1 font's descriptor's `/CharSet` disagrees with the glyph names its program holds;
+/// `None` where the font is not Type 1, states no `/CharSet`, or its program cannot be read.
 #[must_use]
-pub fn charset_omissions(document: &Document, font: &Dictionary) -> Option<Vec<String>> {
+pub fn charset_disagreement(document: &Document, font: &Dictionary) -> Option<CharSetDisagreement> {
     if !matches!(
         subtype(document, font).as_deref(),
         Some("Type1" | "MMType1")
@@ -255,13 +267,15 @@ pub fn charset_omissions(document: &Document, font: &Dictionary) -> Option<Vec<S
         })?;
     // not a repair: a font this reader refuses answers None; nothing is put in its place.
     let loaded = LoadedFont::load(document, font, "CharSet").ok()?;
-    let present = loaded.program_glyph_names()?;
-    Some(
-        present
-            .into_iter()
-            .filter(|name| name != OMITTED_FROM_CHARSET && !stated.contains(name))
+    let present: BTreeSet<String> = loaded.program_glyph_names()?.into_iter().collect();
+    Some(CharSetDisagreement {
+        omitted: present
+            .iter()
+            .filter(|name| *name != OMITTED_FROM_CHARSET && !stated.contains(*name))
+            .cloned()
             .collect(),
-    )
+        undefined: stated.difference(&present).cloned().collect(),
+    })
 }
 
 /// How a `/CIDSet` and the program it describes disagree.
