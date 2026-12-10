@@ -137,7 +137,8 @@ const STEPS_PER_CURVE: u32 = 4096;
 /// and only the write into the surface's mask moves by the surface's corner on that grid.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Region {
-    /// The first column, and the `x` every device coordinate is stated against.
+    /// The first column, and the `x` every device coordinate is stated against: the mark's own on
+    /// the page, which may lie left of the surface ([`Region::hidden`]).
     left: u32,
     /// The first row, and the `y` every device coordinate is stated against.
     top: u32,
@@ -151,9 +152,16 @@ pub(crate) struct Region {
 }
 
 impl Region {
-    /// The region on the page's grid: its first column and row, its columns and its rows.
+    /// The part of the region the surface holds, on the page's grid: its first column and row, its
+    /// columns and its rows.
     fn on_the_page(self) -> [u32; 4] {
-        [self.left, self.top, self.width, self.height]
+        let hidden = self.hidden();
+        [
+            self.left.saturating_add(hidden),
+            self.top,
+            self.width.saturating_sub(hidden),
+            self.height,
+        ]
     }
 
     /// The region's first column and row on the surface it is written into.
@@ -162,6 +170,12 @@ impl Region {
             self.left.saturating_sub(self.corner.0) as usize,
             self.top.saturating_sub(self.corner.1) as usize,
         )
+    }
+
+    /// The region's columns left of the surface: measured, so that every row's sum is begun at the
+    /// mark's own first column, and never written ([`region`], ADR 5798).
+    fn hidden(self) -> u32 {
+        self.corner.0.saturating_sub(self.left)
     }
 
     /// Cells the accumulator needs: one per pixel, plus the column a clamped edge is folded on to.
@@ -213,11 +227,14 @@ pub(crate) fn region(
     corner: (u32, u32),
 ) -> Option<Region> {
     let bounds = path.bounds().transform(at)?;
-    let left = clamped(bounds.left() - 1.0, (corner.0, width));
-    let top = clamped(bounds.top() - 1.0, (corner.1, height));
+    // From the mark's own first column on the page, not the surface's: a row's coverage is a
+    // running sum from the region's first column, and an `f32` sum begun at a surface's edge
+    // rounds a level apart from the page's (ADR 5798).
     let right = clamped(bounds.right() + 1.0, (corner.0, width));
+    let left = clamped(bounds.left() - 1.0, (0, right));
+    let top = clamped(bounds.top() - 1.0, (corner.1, height));
     let bottom = clamped(bounds.bottom() + 1.0, (corner.1, height));
-    if left >= right || top >= bottom {
+    if left >= right || right <= corner.0 || top >= bottom {
         return None;
     }
     let region = Region {
@@ -534,6 +551,7 @@ pub(crate) fn whole_span_fits(rows: f32, width: u32) -> bool {
 fn clear(target: &mut [u8], (width, region): (u32, Region)) {
     let stride = width as usize;
     let (left, top) = region.on_surface();
+    let shown = region.width.saturating_sub(region.hidden()) as usize;
     for row in 0..region.height as usize {
         let Some(start) = top
             .checked_add(row)
@@ -542,7 +560,7 @@ fn clear(target: &mut [u8], (width, region): (u32, Region)) {
         else {
             continue;
         };
-        if let Some(scanline) = target.get_mut(start..start.saturating_add(region.width as usize)) {
+        if let Some(scanline) = target.get_mut(start..start.saturating_add(shown)) {
             scanline.fill(0);
         }
     }
@@ -990,8 +1008,16 @@ impl Accumulator<'_> {
     ///
     /// Folding is exact for every column the region holds: a portion of the edge left of column
     /// zero encloses those columns whatever its `x` is, and a portion right of the last encloses
-    /// none of them. The split is by the share of the row's height each portion spans, which is
-    /// the parameter at which the straight crossing meets the boundary.
+    /// none of them. The split on the left is by the share of the row's height each portion spans,
+    /// which is the parameter at which the straight crossing meets the boundary.
+    ///
+    /// **The right-hand side is not split**: a crossing that runs past the last column is spread
+    /// by its own two ends, and [`Accumulator::span`] puts what the columns past it would have
+    /// held on the fold column. A surface's right edge is a cut the page drawn whole does not
+    /// make, and splitting there spread the crossing's share inside the surface by other
+    /// arithmetic, a level apart from the page's on a window of `evince-1013-0.pdf` (ADR 5798).
+    /// The region's left edge is never a surface's ([`region`]), so the left split is the page's
+    /// own.
     fn crossing(&mut self, row: usize, weight: f32, a: f32, b: f32) {
         let (low, high) = (a.min(b), a.max(b));
         if high <= 0.0 {
@@ -1002,31 +1028,22 @@ impl Accumulator<'_> {
             self.span(row, weight, self.limit, self.limit);
             return;
         }
-        if low >= 0.0 && high <= self.limit {
+        if low >= 0.0 {
             self.span(row, weight, low, high);
             return;
         }
-        let reach = high - low;
-        let before = ((0.0 - low) / reach).clamp(0.0, 1.0);
-        let after = ((self.limit - low) / reach).clamp(0.0, 1.0);
+        let before = ((0.0 - low) / (high - low)).clamp(0.0, 1.0);
         if before > 0.0 {
             self.span(row, weight * before, 0.0, 0.0);
         }
-        if after > before {
-            self.span(
-                row,
-                weight * (after - before),
-                low.max(0.0),
-                high.min(self.limit),
-            );
-        }
-        if after < 1.0 {
-            self.span(row, weight * (1.0 - after), self.limit, self.limit);
+        if before < 1.0 {
+            self.span(row, weight * (1.0 - before), 0.0, high);
         }
     }
 
-    /// Deposits the differences of `S` for a crossing that runs from `low` to `high` inside the
-    /// region's columns — the module comment's closed form, one subtraction per touched column.
+    /// Deposits the differences of `S` for a crossing that runs from `low` to `high`, starting
+    /// inside the region's columns — the module comment's closed form, one subtraction per touched
+    /// column. A crossing that ends past the last column leaves its remainder on the fold column.
     fn span(&mut self, row: usize, weight: f32, low: f32, high: f32) {
         if weight == 0.0 {
             return;
@@ -2384,6 +2401,7 @@ fn read_off(
 ) {
     let stride = stride as usize;
     let width = region.width as usize;
+    let hidden = region.hidden() as usize;
     let (left, top) = region.on_surface();
     for row in 0..accumulator.rows {
         // Before the window every running sum is zero and nothing is written; past it the sum is
@@ -2414,12 +2432,24 @@ fn read_off(
         else {
             continue;
         };
-        let Some(scanline) = target.get_mut(start..start.saturating_add(width)) else {
+        let Some(scanline) =
+            target.get_mut(start..start.saturating_add(width.saturating_sub(hidden)))
+        else {
             continue;
         };
-        let (inside, past) = scanline.split_at_mut(last.saturating_add(1).min(scanline.len()));
-        let mut running = 0.0_f32;
-        for (cell, byte) in cells.iter().zip(inside.iter_mut().skip(first)) {
+        let (inside, past) = scanline.split_at_mut(
+            last.saturating_add(1)
+                .saturating_sub(hidden)
+                .min(scanline.len()),
+        );
+        // The columns left of the surface are summed and not written, in the order the page
+        // drawn whole sums them (ADR 5798).
+        let (before, cells) = cells.split_at(hidden.saturating_sub(first).min(cells.len()));
+        let mut running = before.iter().fold(0.0_f32, |running, cell| running + *cell);
+        for (cell, byte) in cells
+            .iter()
+            .zip(inside.iter_mut().skip(first.saturating_sub(hidden)))
+        {
             running += *cell;
             let covered = coverage_of(running, fill_rule);
             if covered > 0.0 {

@@ -639,7 +639,6 @@ fn fill_as(
     clip: Clip<'_>,
 ) {
     let mut paint = paint.clone();
-    let asked = paint.anti_alias;
     // The anti-aliasing the mark asked for goes to [`intersected`] wherever `crate::area` can
     // measure it, and the range withdraws it from the library's converter alone (ADR 2058): both
     // ranges are asked of the page's grid, as the page drawn whole asks them (ADRs 2133, 2166).
@@ -653,8 +652,9 @@ fn fill_as(
         return;
     }
     paint.anti_alias = library;
-    // Drawn aliased because the range withdrew its anti-aliasing: on the page's grid (ADR 5767).
-    if asked && !library {
+    // Drawn aliased, because the range withdrew its anti-aliasing or because none was asked: on
+    // the page's grid (ADRs 5767, 5797).
+    if !library {
         paint_aliased(pixmap, path, fill_rule, &paint, place, clip.mask());
         return;
     }
@@ -803,8 +803,9 @@ pub(crate) fn fill_rectangles(
         return;
     }
     paint.anti_alias = library;
-    // Drawn aliased because the range withdrew its anti-aliasing: on the page's grid (ADR 5767).
-    if asked && !library && !expressible(path, place.grid, 0.0) {
+    // Drawn aliased, because the range withdrew its anti-aliasing or because none was asked: on
+    // the page's grid (ADRs 5767, 5797).
+    if !asked || (!library && !expressible(path, place.grid, 0.0)) {
         paint_aliased(
             pixmap,
             path,
@@ -1606,16 +1607,16 @@ pub(crate) fn stroke(
     // The library's stroker keeps the surface's matrix (ADR 2149); its range is the page's
     // (ADR 2166).
     let place = Place::of(placed);
-    let asked = paint.anti_alias;
     paint.anti_alias = keep_anti_alias(paint.anti_alias, library_reaches(path, place, outset));
     // A hairline is drawn on the page's grid and clear of the surface's edges, where the library's
     // blitters would move it into the surface (ADR 5565).
     if hairline_edge::stroke(pixmap, path, &paint, style, place, clip.mask()) {
         return;
     }
-    // Drawn aliased because the range withdrew its anti-aliasing: the library's own outline,
-    // converted on the page's grid (ADR 5767). A width of zero is the library's hairline, above.
-    if asked && !paint.anti_alias && style.width > 0.0 {
+    // Drawn aliased, because the range withdrew its anti-aliasing or because none was asked: the
+    // library's own outline, converted on the page's grid (ADRs 5767, 5797). A width of zero is the
+    // library's hairline, above.
+    if !paint.anti_alias && style.width > 0.0 {
         let scale = tiny_skia::PathStroker::compute_resolution_scale(&place.at);
         let dashed = match &style.dash {
             Some(dash) => path.dash(dash, scale),
@@ -1764,9 +1765,9 @@ pub(crate) fn mask_fill(
     {
         return;
     }
-    // A region drawn aliased because the range withdrew its anti-aliasing is a fill's region
-    // there, on the page's grid (ADR 5767).
-    if anti_alias && !library {
+    // A region drawn aliased, because the range withdrew its anti-aliasing or because none was
+    // asked, is a fill's region there, on the page's grid (ADRs 5767, 5797).
+    if !library {
         if let Some(runs) = aliased::runs(path, fill_rule, place.grid, place.corner, extent) {
             aliased::cover(mask, &runs);
         }

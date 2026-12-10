@@ -142,7 +142,9 @@ fn on_curve(points: &[(f64, f64)], t: f64) -> (f64, f64) {
 /// The edges of `path` mapped by `grid`, every subpath closed as a fill closes it; `None` where a
 /// vertex maps to no finite point, which the library would draw nothing for either.
 fn edges(path: &tiny_skia::Path, grid: tiny_skia::Transform) -> Option<Vec<Edge>> {
-    let mut edges = Vec::new();
+    // One edge a stated point, which a path of straight segments needs exactly and a curve's chords
+    // grow past: sized from the path rather than grown from empty, which ADR 5797 measured.
+    let mut edges = Vec::with_capacity(path.points().len());
     let mut start: Option<(f64, f64)> = None;
     let mut at = (0.0, 0.0);
     let line = |edges: &mut Vec<Edge>, from: (f64, f64), to: (f64, f64)| {
@@ -237,7 +239,9 @@ pub(super) fn runs(
     (width, height): (u32, u32),
 ) -> Option<Vec<Run>> {
     let mut edges = edges(path, grid)?;
-    edges.sort_by(|a, b| a.top.1.total_cmp(&b.top.1));
+    // Edges with one top are taken in the same row whatever their order, and each row's crossings
+    // are sorted below, so the order among them decides nothing that a stable sort would keep.
+    edges.sort_unstable_by(|a, b| a.top.1.total_cmp(&b.top.1));
     let (left, top) = (i64::from(corner.0), i64::from(corner.1));
     let (right, bottom) = (
         left.saturating_add(i64::from(width)),
@@ -385,7 +389,11 @@ pub(super) fn cover(mask: &mut tiny_skia::Mask, runs: &[Run]) {
 
 /// The runs as one path of disjoint rectangles; `None` for no runs.
 fn rectangles(runs: &[Run]) -> Option<tiny_skia::Path> {
-    let mut builder = tiny_skia::PathBuilder::new();
+    // A rectangle is five verbs and four points (`PathBuilder::push_rect`).
+    let mut builder = tiny_skia::PathBuilder::with_capacity(
+        runs.len().saturating_mul(5),
+        runs.len().saturating_mul(4),
+    );
     for run in runs {
         #[expect(
             clippy::cast_precision_loss,

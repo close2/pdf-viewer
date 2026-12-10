@@ -47,13 +47,21 @@ const TALL: u32 = 48;
 /// The rows every division below cuts at.
 const CUTS: [u32; 3] = [9, 22, 37];
 
-/// One pixel a unit, flipped as `TargetSpec::for_page` flips a page.
-fn target() -> TargetSpec {
+/// A page inside every range: drawn aliased only where anti-aliasing is switched off.
+const NARROW: u32 = 3_000;
+
+/// One pixel a unit on a page `wide` pixels across, flipped as `TargetSpec::for_page` flips a page.
+fn target(wide: u32) -> TargetSpec {
     TargetSpec {
-        width: WIDE,
+        width: wide,
         height: TALL,
         transform: Transform::new(1.0, 0.0, 0.0, -1.0, 0.0, TALL as f32),
     }
+}
+
+/// The rasterizer each test draws with: anti-aliased as asked, or with it switched off.
+fn rasterizer(anti_alias: bool) -> CpuRasterizer {
+    CpuRasterizer::new().with_anti_alias(anti_alias)
 }
 
 /// A path of straight segments through `points`, closed where `close` says.
@@ -90,9 +98,10 @@ fn fill(
 
 /// The marks: every edge runs the page's width and climbs a few rows across it, so it crosses a
 /// row the divisions cut at somewhere along it at a fraction of a pixel off a column.
-fn page() -> DisplayList {
-    let mut list = DisplayList::new(Size::new(WIDE as f32, TALL as f32));
-    let right = WIDE as f32 - 31.7;
+fn page(wide: u32) -> DisplayList {
+    let mut list = DisplayList::new(Size::new(wide as f32, TALL as f32));
+    let right = wide as f32 - 31.7;
+    let across = wide as f32 / WIDE as f32;
     // A shallow quadrilateral under the non-zero rule.
     list.push(fill(
         polygon(
@@ -136,8 +145,8 @@ fn page() -> DisplayList {
     let mut curve = Path::new();
     curve.push(PathCommand::MoveTo(Point::new(3.9, 44.1)));
     curve.push(PathCommand::CurveTo(
-        Point::new(9_000.3, 2.7),
-        Point::new(27_000.9, 47.3),
+        Point::new(9_000.3 * across, 2.7),
+        Point::new(27_000.9 * across, 47.3),
         Point::new(right, 6.37),
     ));
     curve.push(PathCommand::LineTo(Point::new(right, 9.91)));
@@ -242,10 +251,10 @@ fn differing(page: &Raster, shown: Shown, part: &Raster) -> (usize, Option<Strin
 }
 
 /// The page drawn whole, which holds every mark.
-fn whole(list: &DisplayList) -> Raster {
-    let page = CpuRasterizer::new()
+fn whole(list: &DisplayList, wide: u32, anti_alias: bool) -> Raster {
+    let page = rasterizer(anti_alias)
         .with_strips(1)
-        .rasterize(list, target())
+        .rasterize(list, target(wide))
         .expect("the page draws");
     let marked = page
         .data
@@ -254,37 +263,17 @@ fn whole(list: &DisplayList) -> Raster {
         .iter()
         .filter(|pixel| **pixel != [255; 4])
         .count();
-    assert!(marked > 400_000, "the page holds {marked} marked pixels");
+    assert!(
+        marked > wide as usize * 10,
+        "the page holds {marked} marked pixels"
+    );
     page
 }
 
 /// The page cut into strips at every row about each cut is the page drawn whole.
 #[test]
 fn a_strip_holds_the_page_s_aliased_marks() {
-    let list = page();
-    let page = whole(&list);
-    let all = Shown {
-        left: 0,
-        top: 0,
-        width: WIDE,
-        height: TALL,
-    };
-    let mut moved = Vec::new();
-    for &cut in &CUTS {
-        for row in cut - 2..cut + 2 {
-            let strips = CpuRasterizer::new()
-                .with_cuts(&[0, row, TALL])
-                .rasterize(&list, target())
-                .expect("the strips draw");
-            let (count, first) = differing(&page, all, &strips);
-            if count > 0 {
-                moved.push(format!(
-                    "cut at {row}: {count}, {}",
-                    first.unwrap_or_default()
-                ));
-            }
-        }
-    }
+    let moved = strips_moved(WIDE, true);
     assert!(
         moved.is_empty(),
         "{} divisions are not the page:\n{}",
@@ -296,11 +285,89 @@ fn a_strip_holds_the_page_s_aliased_marks() {
 /// A window whose corner is anywhere on the page holds the page's pixels there.
 #[test]
 fn a_window_holds_the_page_s_aliased_marks() {
-    let list = page();
-    let page = whole(&list);
+    let moved = windows_moved(WIDE, true, [(0, WIDE), (17_003, 4_001), (31_337, 8_000)]);
+    assert!(
+        moved.is_empty(),
+        "{} windows are not the page:\n{}",
+        moved.len(),
+        moved.join("\n")
+    );
+}
+
+/// A page inside every range, drawn with anti-aliasing switched off, cut into strips at every row
+/// about each cut, is the page drawn whole.
+#[test]
+fn a_strip_holds_the_page_s_marks_drawn_aliased_by_request() {
+    let moved = strips_moved(NARROW, false);
+    assert!(
+        moved.is_empty(),
+        "{} divisions are not the page:\n{}",
+        moved.len(),
+        moved.join("\n")
+    );
+}
+
+/// A window of a page drawn with anti-aliasing switched off holds the page's pixels there.
+#[test]
+fn a_window_holds_the_page_s_marks_drawn_aliased_by_request() {
+    let moved = windows_moved(NARROW, false, [(0, NARROW), (1_103, 401), (2_337, 650)]);
+    assert!(
+        moved.is_empty(),
+        "{} windows are not the page:\n{}",
+        moved.len(),
+        moved.join("\n")
+    );
+}
+
+/// A page past the range drawn with anti-aliasing switched off, in strips.
+#[test]
+fn a_strip_past_the_range_holds_the_page_s_marks_drawn_aliased_by_request() {
+    let moved = strips_moved(WIDE, false);
+    assert!(
+        moved.is_empty(),
+        "{} divisions are not the page:\n{}",
+        moved.len(),
+        moved.join("\n")
+    );
+}
+
+/// Each division of a page `wide` across into two strips about each cut that is not the page.
+fn strips_moved(wide: u32, anti_alias: bool) -> Vec<String> {
+    let list = page(wide);
+    let page = whole(&list, wide, anti_alias);
+    let all = Shown {
+        left: 0,
+        top: 0,
+        width: wide,
+        height: TALL,
+    };
     let mut moved = Vec::new();
     for &cut in &CUTS {
-        for (left, width) in [(0, WIDE), (17_003, 4_001), (31_337, 8_000)] {
+        for row in cut - 2..cut + 2 {
+            let strips = rasterizer(anti_alias)
+                .with_cuts(&[0, row, TALL])
+                .rasterize(&list, target(wide))
+                .expect("the strips draw");
+            let (count, first) = differing(&page, all, &strips);
+            if count > 0 {
+                moved.push(format!(
+                    "cut at {row}: {count}, {}",
+                    first.unwrap_or_default()
+                ));
+            }
+        }
+    }
+    moved
+}
+
+/// Each window `(left, width)` of a page `wide` across, eleven rows from about each cut, that is
+/// not the page.
+fn windows_moved(wide: u32, anti_alias: bool, spans: [(u32, u32); 3]) -> Vec<String> {
+    let list = page(wide);
+    let page = whole(&list, wide, anti_alias);
+    let mut moved = Vec::new();
+    for &cut in &CUTS {
+        for (left, width) in spans {
             for top in cut - 1..=cut {
                 let shown = Shown {
                     left,
@@ -308,9 +375,9 @@ fn a_window_holds_the_page_s_aliased_marks() {
                     width,
                     height: 11,
                 };
-                let window = CpuRasterizer::new()
+                let window = rasterizer(anti_alias)
                     .with_strips(1)
-                    .rasterize_window(&list, target(), shown)
+                    .rasterize_window(&list, target(wide), shown)
                     .expect("the window draws");
                 let (count, first) = differing(&page, shown, &window);
                 if count > 0 {
@@ -319,10 +386,5 @@ fn a_window_holds_the_page_s_aliased_marks() {
             }
         }
     }
-    assert!(
-        moved.is_empty(),
-        "{} windows are not the page:\n{}",
-        moved.len(),
-        moved.join("\n")
-    );
+    moved
 }
