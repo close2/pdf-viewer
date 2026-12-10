@@ -118,10 +118,13 @@ impl CpuRasterizer {
         // §10.7.5's first requirement, where `/SA` asks for it and the caller has not turned the
         // fit off (it is on by default, ADR 2553): a stroke along the device axes is drawn a whole
         // number of pixels wide with its edges on pixel boundaries, and everything below strokes
-        // the fitted path as though the document had stated it (ADRs 2530 and 3729).
+        // the fitted path as though the document had stated it (ADRs 2530 and 3729). The pixel
+        // boundaries are the page's (§10.7.4), so the fit is asked under the page's own matrix and
+        // not the surface's, whose corner would round every fitted vertex at another magnitude
+        // and could move the mark to another construction in a strip or a window (ADR 5701).
         let fitted = self
             .stroke_adjustment
-            .then(|| pdf_render::grid_fit(path, stroke, at))
+            .then(|| pdf_render::grid_fit(path, stroke, transform.then(to_device.page)))
             .flatten();
         let (path, stroke) = fitted
             .as_ref()

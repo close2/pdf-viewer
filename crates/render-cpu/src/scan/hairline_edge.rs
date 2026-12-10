@@ -25,8 +25,9 @@
 //! The vertices are the page's own, less a whole number of pixels (`surface::on_surface`, ADR
 //! 2133), wherever a surface is not the page: the hairline is the stroke the library draws after
 //! mapping the path, so the library is handed it mapped, and §8.4.3.2's thinnest line is the same
-//! width under either. A stroke the library would not draw as a hairline, or a dashed one whose
-//! dashes are cut in the path's own space, is left to the library's own call.
+//! width under either. A dashed hairline is cut into its dashes first, as the library cuts them in
+//! the path's own space, and its dashes take the same road (ADR 5701). A stroke the library would
+//! not draw as a hairline is left to the library's own call.
 
 use super::Place;
 
@@ -125,9 +126,9 @@ impl Pixels {
 
 /// Strokes `path` under `style` in `paint` onto `pixmap` through `mask` as a hairline drawn where
 /// no surface's edge is near it, and returns whether it did. `false`, with nothing drawn, where the
-/// library would not draw the stroke as a hairline, where it is dashed, where the surface is the
-/// page and the hairline is clear of its edges — the library's own call is then this one — and
-/// where a scratch surface cannot be made; the caller then makes the library's own call.
+/// library would not draw the stroke as a hairline, where its dashes cannot be cut, where the
+/// surface is the page and the hairline is clear of its edges — the library's own call is then this
+/// one — and where a scratch surface cannot be made; the caller then makes the library's own call.
 pub(super) fn stroke(
     pixmap: &mut tiny_skia::PixmapMut<'_>,
     path: &tiny_skia::Path,
@@ -136,11 +137,29 @@ pub(super) fn stroke(
     place: Place,
     mask: Option<&tiny_skia::Mask>,
 ) -> bool {
-    if style.dash.is_some() {
-        return false;
-    }
     let Some(coverage) = hairline_coverage(paint, style, place.at) else {
         return false;
+    };
+    // A dashed hairline is cut into its dashes where the library cuts them, in the path's own
+    // space at the resolution the mark's matrix states, which every surface's matrix states alike:
+    // the dashes are then the same path on every surface, and each is the undashed hairline the
+    // library would draw.
+    let dashed;
+    let undashed;
+    let (path, style) = match &style.dash {
+        None => (path, style),
+        Some(dash) => {
+            let scale = tiny_skia::PathStroker::compute_resolution_scale(&place.at);
+            let Some(cut) = path.dash(dash, scale) else {
+                return false;
+            };
+            dashed = cut;
+            undashed = tiny_skia::Stroke {
+                dash: None,
+                ..style.clone()
+            };
+            (&dashed, &undashed)
+        }
     };
     let (width, height) = (pixmap.width(), pixmap.height());
     if mask.is_some_and(|mask| mask.width() != width || mask.height() != height) {

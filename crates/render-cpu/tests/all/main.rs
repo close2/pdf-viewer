@@ -49,6 +49,7 @@ mod soft_mask;
 mod strip_cut_exactness;
 mod strip_parallelism;
 mod stripe_rows;
+mod stroke_adjustment_on_a_surface;
 mod stroke_cuts;
 mod stroke_fill_geometry_spec_audit;
 mod stroke_join_shapes_audit;

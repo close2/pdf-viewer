@@ -21,6 +21,10 @@
 //! divisions below cut at. The library's blitters clamped a hairline's pixel pair into the surface
 //! at its first row and first column, so before ADR 5565 a window or a strip drew these a row or a
 //! column off, or not at all.
+//!
+//! The same marks are drawn again under a dash pattern: the library cuts a dashed path into its
+//! dashes in the path's own space and draws each as a hairline, so each dash owes the page what an
+//! undashed hairline does (ADR 5701).
 
 #![expect(
     clippy::expect_used,
@@ -44,6 +48,10 @@ const WIDE: u32 = 160;
 /// The page's height in pixels.
 const TALL: u32 = 120;
 
+/// A dash pattern in the path's own units, short enough that every long mark is cut many times and
+/// the short ones once or not at all.
+const DASH: [f32; 2] = [1.3, 0.9];
+
 /// The rows and columns every division below cuts at, and about which the marks are set.
 const CUTS: [u32; 3] = [31, 60, 97];
 
@@ -58,7 +66,7 @@ fn target() -> TargetSpec {
 
 /// A stroke from `(0, 0)` to `to` under `cap`, set at the device point `at`, under a matrix whose
 /// axes stretch unlike so that the thinnest line is the library's hairline.
-fn hairline(at: (f32, f32), to: (f32, f32), cap: LineCap) -> Command {
+fn hairline(at: (f32, f32), to: (f32, f32), cap: LineCap, dash: &[f32]) -> Command {
     let mut path = Path::new();
     path.push(PathCommand::MoveTo(Point::new(0.0, 0.0)));
     path.push(PathCommand::LineTo(Point::new(to.0, to.1)));
@@ -71,8 +79,8 @@ fn hairline(at: (f32, f32), to: (f32, f32), cap: LineCap) -> Command {
             cap,
             join: LineJoin::Miter,
             miter_limit: 10.0,
-            dash_array: Vec::new(),
-            dash_phase: 0.0,
+            dash_array: dash.to_vec(),
+            dash_phase: if dash.is_empty() { 0.0 } else { 0.37 },
         },
         paint: Paint::Solid(Color::BLACK),
         clip: None,
@@ -81,8 +89,9 @@ fn hairline(at: (f32, f32), to: (f32, f32), cap: LineCap) -> Command {
     }
 }
 
-/// The marks, each kind set at a fraction above, on and below every row and column of [`CUTS`].
-fn page() -> DisplayList {
+/// The marks, each kind set at a fraction above, on and below every row and column of [`CUTS`],
+/// under the dash pattern `dash` (none where it is empty).
+fn page(dash: &[f32]) -> DisplayList {
     let mut list = DisplayList::new(Size::new(WIDE as f32, TALL as f32));
     let kinds: [(f32, f32); 4] = [(0.012, -0.008), (2.3, 1.7), (40.0, -2.9), (1.9, -37.0)];
     let fractions = [-1.47, -0.97, -0.51, 0.03, 0.49, 1.21];
@@ -94,8 +103,8 @@ fn page() -> DisplayList {
             for (kind, &to) in kinds.iter().enumerate() {
                 let cap = caps[(slot + kind) % caps.len()];
                 // Once beside a row, and once beside a column.
-                list.push(hairline((along + 2.9 * kind as f32, near), to, cap));
-                list.push(hairline((near, along + 2.9 * kind as f32), to, cap));
+                list.push(hairline((along + 2.9 * kind as f32, near), to, cap, dash));
+                list.push(hairline((near, along + 2.9 * kind as f32), to, cap, dash));
             }
         }
     }
@@ -154,8 +163,20 @@ fn whole(list: &DisplayList) -> Raster {
 /// about each cut column, is the page's pixels there.
 #[test]
 fn a_window_s_first_row_and_column_hold_the_page_s_hairlines() {
-    let list = page();
-    let page = whole(&list);
+    windows_hold_the_page(&page(&[]));
+}
+
+/// A dashed hairline's dashes, cut in the path's own space, are each the page's in every window
+/// about a cut (ADR 5701).
+#[test]
+fn a_window_s_first_row_and_column_hold_the_page_s_dashed_hairlines() {
+    windows_hold_the_page(&page(&DASH));
+}
+
+/// Every window of [`a_window_s_first_row_and_column_hold_the_page_s_hairlines`] is `list`'s page
+/// there.
+fn windows_hold_the_page(list: &DisplayList) {
+    let page = whole(list);
     let mut moved = Vec::new();
     for &cut in &CUTS {
         for start in cut - 3..cut + 3 {
@@ -177,7 +198,7 @@ fn a_window_s_first_row_and_column_hold_the_page_s_hairlines() {
                 for shown in windows {
                     let window = CpuRasterizer::new()
                         .with_strips(1)
-                        .rasterize_window(&list, target(), shown)
+                        .rasterize_window(list, target(), shown)
                         .expect("the window draws");
                     let (count, first) = differing(&page, shown, &window);
                     if count > 0 {
@@ -198,14 +219,24 @@ fn a_window_s_first_row_and_column_hold_the_page_s_hairlines() {
 /// The page cut into strips at every row about each cut is the page drawn whole.
 #[test]
 fn a_strip_s_first_row_holds_the_page_s_hairlines() {
-    let list = page();
-    let page = whole(&list);
+    strips_hold_the_page(&page(&[]));
+}
+
+/// A dashed hairline's dashes are each the page's in every division about a cut (ADR 5701).
+#[test]
+fn a_strip_s_first_row_holds_the_page_s_dashed_hairlines() {
+    strips_hold_the_page(&page(&DASH));
+}
+
+/// Every division of [`a_strip_s_first_row_holds_the_page_s_hairlines`] is `list`'s page.
+fn strips_hold_the_page(list: &DisplayList) {
+    let page = whole(list);
     let mut moved = Vec::new();
     for &cut in &CUTS {
         for row in cut - 3..cut + 3 {
             let strips = CpuRasterizer::new()
                 .with_cuts(&[0, row, TALL])
-                .rasterize(&list, target())
+                .rasterize(list, target())
                 .expect("the strips draw");
             let all = Shown {
                 left: 0,
