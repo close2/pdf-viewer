@@ -205,7 +205,7 @@ fn data_no_filter_decodes_is_refused_by_name() {
         );
         let (report, output) = convert(&source, target, authorised_by("as-shown", target));
         assert!(output.is_none(), "{target}");
-        let refusals = format!("{:?}", report.refused);
+        let refusals = format!("{:?}", report.report.refused);
         assert!(
             refusals.contains("syntax/stream-data-undecodable")
                 || conversion(&report).decided.iter().any(|decided| matches!(

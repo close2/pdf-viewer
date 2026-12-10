@@ -45,7 +45,7 @@ fn tagged(target: Target, structure: &[&str], page: &str) -> Vec<u8> {
 }
 
 /// Converts and answers the output, failing with the decisions where none was written.
-fn converted(source: &[u8], target: Target) -> (Report, Vec<u8>) {
+fn converted(source: &[u8], target: Target) -> (Converted, Vec<u8>) {
     let (report, output) = convert(source, target, Authorisations::default());
     let output = output.unwrap_or_else(|| {
         panic!(
@@ -93,7 +93,7 @@ fn type_of(document: &Document, element: &Dictionary) -> Option<Vec<u8>> {
 }
 
 /// The row's own answer on the output, which has to pass, and the rebuild's count in the report.
-fn rebuilt(report: &Report, output: &[u8], target: Target, entries: usize) {
+fn rebuilt(report: &Converted, output: &[u8], target: Target, entries: usize) {
     let checked = holds(output, target);
     assert!(
         !checked.failures().any(|judgement| judgement.id == ROW),

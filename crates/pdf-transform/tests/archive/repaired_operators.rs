@@ -46,7 +46,7 @@ fn under(profile: &str, target: Target) -> ArchivePlan {
 }
 
 /// The sentences of every refusal the conversion reported.
-fn refusals(report: &Report) -> Vec<String> {
+fn refusals(report: &Converted) -> Vec<String> {
     conversion(report)
         .decided
         .iter()
@@ -486,7 +486,7 @@ fn an_emc_closing_nothing_is_written_out_alone() {
 #[test]
 fn operands_left_over_are_written_out_alone_and_the_operator_kept() {
     let target = Target::Two(Level::B);
-    let written_out = |report: &Report| -> Vec<Vec<u8>> {
+    let written_out = |report: &Converted| -> Vec<Vec<u8>> {
         conversion(report)
             .runs_written_as_drawn
             .iter()

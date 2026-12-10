@@ -89,7 +89,7 @@ fn colorants(document: &Document, items: &[Object]) -> Dictionary {
     colorants.as_dict().expect("a Colorants dictionary").clone()
 }
 
-fn reason(report: &Report) -> &'static str {
+fn reason(report: &Converted) -> &'static str {
     match decision(report, ROW) {
         Decision::Refused(Because::NotBuiltYet(reason)) => reason,
         other => panic!("refused as not built yet, not {other:?}"),

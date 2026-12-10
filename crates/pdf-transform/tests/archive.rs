@@ -37,10 +37,11 @@ use pdf_archive::{Flavour, Level, Outcome, Target, Verdict};
 use pdf_syntax::object::ObjectId;
 use pdf_syntax::{Document, Limits};
 use pdf_transform::archive::{
-    ArchivePlan, Authorisations, Because, Decision, Fitting, FormAnswers, Loss, Losses, Rewrite,
+    ArchivePlan, Authorisations, Because, Converted, Decision, Fitting, FormAnswers, Loss, Losses,
+    Rewrite,
 };
 use pdf_transform::tool::ToolOutputs;
-use pdf_transform::{Budget, Exit, MemorySinks, Plan, Policy, Report, Source, apply};
+use pdf_transform::{Budget, Exit, MemorySinks, Policy, Source};
 
 /// The XMP identification packet each part requires of a conforming file.
 ///
@@ -349,7 +350,11 @@ fn lzw_literals(data: &[u8]) -> Vec<u8> {
 }
 
 /// Converts `bytes` to `target`, answering the report and the output where one was written.
-fn convert(bytes: &[u8], target: Target, authorised: Authorisations) -> (Report, Option<Vec<u8>>) {
+fn convert(
+    bytes: &[u8],
+    target: Target,
+    authorised: Authorisations,
+) -> (Converted, Option<Vec<u8>>) {
     convert_at(
         bytes,
         target,
@@ -364,10 +369,10 @@ fn convert_at(
     target: Target,
     authorised: Authorisations,
     clock: pdf_transform::archive::Clock,
-) -> (Report, Option<Vec<u8>>) {
+) -> (Converted, Option<Vec<u8>>) {
     let sinks = MemorySinks::new();
-    let report = apply(
-        &Plan::Archive(ArchivePlan {
+    let report = pdf_transform::archive::convert(
+        &ArchivePlan {
             source: 0,
             names: "out.pdf".parse().expect("a pattern"),
             target,
@@ -389,8 +394,8 @@ fn convert_at(
             tool_outputs: ToolOutputs::new(),
             external_data: std::collections::BTreeMap::new(),
             clock,
-        }),
-        &[Source::new(bytes.to_vec())],
+        },
+        &[&Source::new(bytes.to_vec())],
         &sinks,
         &Policy::default(),
         &Budget::default(),
@@ -401,7 +406,7 @@ fn convert_at(
 }
 
 /// The same, to PDF/A-4 with nothing authorised.
-fn to_part_four(bytes: &[u8]) -> (Report, Option<Vec<u8>>) {
+fn to_part_four(bytes: &[u8]) -> (Converted, Option<Vec<u8>>) {
     convert(
         bytes,
         Target::Four(Flavour::Plain),
@@ -410,15 +415,12 @@ fn to_part_four(bytes: &[u8]) -> (Report, Option<Vec<u8>>) {
 }
 
 /// The conversion's own report, which every test reads.
-fn conversion(report: &Report) -> &pdf_transform::archive::Conversion {
-    report
-        .archive
-        .as_ref()
-        .expect("every archive plan reports a conversion, written or not")
+fn conversion(report: &Converted) -> &pdf_transform::archive::Conversion {
+    &report.conversion
 }
 
 /// The decision taken about one requirement.
-fn decision(report: &Report, requirement: &str) -> Decision {
+fn decision(report: &Converted, requirement: &str) -> Decision {
     conversion(report)
         .decided
         .iter()
@@ -454,7 +456,7 @@ fn a_document_that_already_conforms_is_not_rewritten() {
         "nothing failed, so nothing was decided: {:?}",
         conversion.decided
     );
-    assert_eq!(report.exit(false, false), Exit::Success);
+    assert_eq!(report.report.exit(false, false), Exit::Success);
     let output = output.expect("a conforming document still gets a file");
     assert_eq!(
         holds(&output, Target::Four(Flavour::Plain)).verdict(),
@@ -979,7 +981,7 @@ fn a_pdf_two_source_holding_a_construct_past_iso_32000_1_is_refused_naming_it() 
     .build();
     let (report, output) = convert(&source, Target::Two(Level::B), Authorisations::default());
     assert!(output.is_none(), "no file is written");
-    assert_eq!(report.exit(false, false), Exit::Refused);
+    assert_eq!(report.report.exit(false, false), Exit::Refused);
     let Decision::Refused(Because::NotThisTarget(sentence)) =
         decision(&report, "file-structure/file-header")
     else {
@@ -1472,7 +1474,7 @@ fn image_interpolation_is_a_loss_and_needs_authorising() {
 
     let (report, output) = to_part_four(&source);
     assert!(output.is_none(), "unauthorised, so nothing is written");
-    assert_eq!(report.exit(false, false), Exit::Refused);
+    assert_eq!(report.report.exit(false, false), Exit::Refused);
     assert_eq!(
         decision(&report, "graphics/image-interpolation-is-off"),
         Decision::Unauthorised {
@@ -1625,7 +1627,7 @@ fn an_annotation_whose_clause_states_no_artwork_refuses_rather_than_inventing_on
 
     let (report, output) = to_part_four(&source);
     assert!(output.is_none(), "nothing derivable, so nothing is written");
-    assert_eq!(report.exit(false, false), Exit::Refused);
+    assert_eq!(report.report.exit(false, false), Exit::Refused);
     assert!(matches!(
         decision(
             &report,
@@ -1747,7 +1749,7 @@ fn an_annotation_stating_no_flags_that_marks_nothing_is_given_print_without_a_pr
     // and none where /C is Table 166's empty array ("No colour; transparent"). Table 167's Print
     // bit then prints nothing, so `refuse-any-loss` — no answer to any loss — converts, the
     // decision naming why it cost nothing.
-    let named = |report: &Report| {
+    let named = |report: &Converted| {
         conversion(report)
             .decided
             .iter()
@@ -1895,7 +1897,7 @@ fn a_property_its_own_schema_does_not_define_is_removed_only_with_authorisation(
 
     let (report, output) = convert(&source, target, Authorisations::default());
     assert!(output.is_none(), "unauthorised, so nothing is written");
-    assert_eq!(report.exit(false, false), Exit::Refused);
+    assert_eq!(report.report.exit(false, false), Exit::Refused);
     assert_eq!(
         decision(&report, "metadata/properties-use-known-schemas"),
         Decision::Unauthorised {
@@ -2720,12 +2722,13 @@ fn a_requirement_this_converter_cannot_meet_refuses_by_name_and_writes_nothing()
     .build();
     let (report, output) = to_part_four(&source);
     assert!(output.is_none(), "no file is written");
-    assert_eq!(report.exit(false, false), Exit::Refused);
+    assert_eq!(report.report.exit(false, false), Exit::Refused);
     assert!(matches!(
         decision(&report, "graphics/only-operators-the-base-standard-defines"),
         Decision::Refused(_)
     ));
     let declined = report
+        .report
         .refused
         .first()
         .expect("the refusal is named beside the report");
@@ -3269,8 +3272,8 @@ fn a_supplied_profile_is_the_one_embedded_and_its_copyright_tag_is_reported() {
     ))
     .expect("the shipped profile is in the tree")
     .into();
-    let report = apply(
-        &Plan::Archive(ArchivePlan {
+    let report = pdf_transform::archive::convert(
+        &ArchivePlan {
             source: 0,
             names: "out.pdf".parse().expect("a pattern"),
             target: Target::Four(Flavour::Plain),
@@ -3292,8 +3295,8 @@ fn a_supplied_profile_is_the_one_embedded_and_its_copyright_tag_is_reported() {
             tool_outputs: ToolOutputs::new(),
             external_data: std::collections::BTreeMap::new(),
             clock: pdf_transform::archive::Clock::System,
-        }),
-        &[Source::new(source)],
+        },
+        &[&Source::new(source)],
         &sinks,
         &Policy::default(),
         &Budget::default(),
@@ -3675,7 +3678,7 @@ fn a_device_cmyk_page_under_part_two_gets_the_devicen_default() {
 /// mark one section 6.2.4.2 forbids mode 1 for, which nothing here authorises writing 0
 /// (`doc/adr/2749`, `doc/adr/4065`). A page painting in CMYK *alone* gets the CMYK intent
 /// instead, which is the ranking `prepare::Prepared::of` states and the test above asserts.
-fn converted_cmyk_page() -> (Report, Vec<u8>) {
+fn converted_cmyk_page() -> (Converted, Vec<u8>) {
     let source = Conforming {
         resources: "/ExtGState << /O << /Type /ExtGState /OP true /op true /OPM 1 >> >>".to_owned(),
         contents: Some((
@@ -3767,10 +3770,10 @@ fn convert_with_profile(
     bytes: &[u8],
     target: Target,
     profile: &std::sync::Arc<[u8]>,
-) -> (Report, Option<Vec<u8>>) {
+) -> (Converted, Option<Vec<u8>>) {
     let sinks = MemorySinks::new();
-    let report = apply(
-        &Plan::Archive(ArchivePlan {
+    let report = pdf_transform::archive::convert(
+        &ArchivePlan {
             source: 0,
             names: "out.pdf".parse().expect("a pattern"),
             target,
@@ -3792,8 +3795,8 @@ fn convert_with_profile(
             tool_outputs: ToolOutputs::new(),
             external_data: std::collections::BTreeMap::new(),
             clock: pdf_transform::archive::Clock::System,
-        }),
-        &[Source::new(bytes.to_vec())],
+        },
+        &[&Source::new(bytes.to_vec())],
         &sinks,
         &Policy::default(),
         &Budget::default(),
@@ -4293,8 +4296,8 @@ fn no_substitute_turns_the_font_back_into_a_refusal_the_caller_can_take_back() {
     // moment the flag does, which is what separates it from a gap and from a fence.
     let source = a_font_stating("667", false);
     let sinks = MemorySinks::default();
-    let report = apply(
-        &Plan::Archive(ArchivePlan {
+    let report = pdf_transform::archive::convert(
+        &ArchivePlan {
             source: 0,
             names: "out.pdf".parse().expect("a pattern"),
             target: Target::Two(Level::B),
@@ -4316,8 +4319,8 @@ fn no_substitute_turns_the_font_back_into_a_refusal_the_caller_can_take_back() {
             tool_outputs: ToolOutputs::new(),
             external_data: std::collections::BTreeMap::new(),
             clock: pdf_transform::archive::Clock::System,
-        }),
-        &[Source::new(source)],
+        },
+        &[&Source::new(source)],
         &sinks,
         &Policy::default(),
         &Budget::default(),
@@ -5361,7 +5364,7 @@ fn a_document_with_nothing_embedded_cannot_be_told_it_will_be_pdfa_four_f_later(
 // --------------------------------------------------------------------------------------------
 
 /// Converts to PDF/A-2b with nothing authorised, which is where part 2's own rules are asked.
-fn to_part_two(bytes: &[u8]) -> (Report, Option<Vec<u8>>) {
+fn to_part_two(bytes: &[u8]) -> (Converted, Option<Vec<u8>>) {
     convert(bytes, Target::Two(Level::B), Authorisations::default())
 }
 
@@ -6700,7 +6703,7 @@ const DUPLICATED_SPACE: &str = "/ColorSpace << /C0 [/ICCBased 6 0 R] >>";
 const DUPLICATED_FILL: &str = "/C0 cs 0.2 0.4 0.6 0.1 scn 10 10 50 50 re f";
 
 /// The decision on `row`, which must have been refused as not yet built, and its sentence.
-fn not_built_sentence(report: &Report, row: &str) -> &'static str {
+fn not_built_sentence(report: &Converted, row: &str) -> &'static str {
     let Decision::Refused(Because::NotBuiltYet(sentence)) = decision(report, row) else {
         panic!("refused: {:?}", decision(report, row));
     };
@@ -7917,7 +7920,7 @@ const DOC_MDP_REFERENCE: &str = "<< /Type /SigRef /TransformMethod /DocMDP \
                                  /TransformParams << /Type /TransformParams /P 1 /V /1.2 >> >>";
 
 /// The signature decision the conversion reports, which every signed test reads.
-fn signatures(report: &Report) -> &pdf_transform::archive::SignatureDecision {
+fn signatures(report: &Converted) -> &pdf_transform::archive::SignatureDecision {
     conversion(report)
         .signatures
         .as_ref()
@@ -7952,6 +7955,7 @@ fn a_signed_source_asks_before_it_is_rewritten_even_where_no_row_names_the_signa
     assert!(output.is_none(), "unauthorised, so nothing is written");
     assert!(
         report
+            .report
             .refused
             .iter()
             .any(|declined| declined.subject.contains("signature(s)")),
@@ -8171,7 +8175,7 @@ fn convert_with_external_data(
     bytes: &[u8],
     at: ObjectId,
     data: &[u8],
-) -> (Report, Option<Vec<u8>>) {
+) -> (Converted, Option<Vec<u8>>) {
     let mut plan = plan_from("", Target::Four(Flavour::Plain));
     plan.external_data
         .insert(at, std::sync::Arc::from(data.to_vec()));
@@ -8496,10 +8500,10 @@ fn convert_with_departure(
     target: Target,
     departures: Vec<pdf_transform::archive::Departure>,
     claim: bool,
-) -> (Report, Option<Vec<u8>>) {
+) -> (Converted, Option<Vec<u8>>) {
     let sinks = MemorySinks::new();
-    let report = apply(
-        &Plan::Archive(ArchivePlan {
+    let report = pdf_transform::archive::convert(
+        &ArchivePlan {
             source: 0,
             names: "out.pdf".parse().expect("a pattern"),
             target,
@@ -8521,8 +8525,8 @@ fn convert_with_departure(
             tool_outputs: ToolOutputs::new(),
             external_data: std::collections::BTreeMap::new(),
             clock: pdf_transform::archive::Clock::System,
-        }),
-        &[Source::new(bytes.to_vec())],
+        },
+        &[&Source::new(bytes.to_vec())],
         &sinks,
         &Policy::default(),
         &Budget::default(),
@@ -9212,11 +9216,11 @@ fn a_derive_configuration(site: &str, script: &std::path::Path) -> String {
 }
 
 /// Applies an archive plan, answering the report and the output where one was written.
-fn convert_with_plan(bytes: &[u8], plan: &ArchivePlan) -> (Report, Option<Vec<u8>>) {
+fn convert_with_plan(bytes: &[u8], plan: &ArchivePlan) -> (Converted, Option<Vec<u8>>) {
     let sinks = MemorySinks::new();
-    let report = apply(
-        &Plan::Archive(plan.clone()),
-        &[Source::new(bytes.to_vec())],
+    let report = pdf_transform::archive::convert(
+        &plan.clone(),
+        &[&Source::new(bytes.to_vec())],
         &sinks,
         &Policy::default(),
         &Budget::default(),
@@ -9270,8 +9274,12 @@ fn a_configured_derive_asks_the_caller_for_the_tool_rather_than_running_it() {
         output.is_none(),
         "nothing is written before the tool has run"
     );
-    assert_eq!(report.requested.len(), 1, "one attachment, one invocation");
-    let request = &report.requested[0];
+    assert_eq!(
+        report.report.requested.len(),
+        1,
+        "one attachment, one invocation"
+    );
+    let request = &report.report.requested[0];
     assert_eq!(request.site, site);
     assert_eq!(request.program, std::path::PathBuf::from("/bin/sh"));
     assert_eq!(request.expects, "application/pdf");
@@ -9310,7 +9318,7 @@ fn a_configured_derive_runs_end_to_end_and_the_attachment_becomes_what_the_tool_
     let source = a_part_four_document_with_an_attachment(Some("text#2Fcsv"));
 
     let (first, _) = convert_with_plan(&source, &plan);
-    for request in &first.requested {
+    for request in &first.report.requested {
         let result = pdf_transform::executor::execute(request).expect("the executor runs it");
         assert_eq!(
             result.outcome,
@@ -9321,7 +9329,7 @@ fn a_configured_derive_runs_end_to_end_and_the_attachment_becomes_what_the_tool_
         plan.tool_outputs.insert(result);
     }
     let (report, output) = convert_with_plan(&source, &plan);
-    assert!(report.requested.is_empty(), "nothing is left to run");
+    assert!(report.report.requested.is_empty(), "nothing is left to run");
     let decided = decision(&report, site);
     let Decision::Configured {
         kind,
@@ -9342,7 +9350,7 @@ fn a_configured_derive_runs_end_to_end_and_the_attachment_becomes_what_the_tool_
         Verdict::Conforms,
         "and what was written is held to the target again"
     );
-    let conversion = report.archive.as_ref().expect("a conversion report");
+    let conversion = &report.conversion;
     assert_eq!(conversion.derived.len(), 1);
     let row = &conversion.derived[0];
     assert_eq!(row.attachment, "rows.csv");
@@ -9423,7 +9431,7 @@ fn a_replayed_tool_output_converts_to_the_same_bytes() {
 
     // The recording, made once. Nothing below runs a program.
     let (first, _) = convert_with_plan(&source, &plan);
-    let request = first.requested.first().expect("one request").clone();
+    let request = first.report.requested.first().expect("one request").clone();
     let recorded = pdf_transform::executor::execute(&request).expect("the recording is made");
     drop(scratch);
     plan.tool_outputs.insert(recorded);
@@ -9558,7 +9566,7 @@ fn a_supplied_media_type_is_written_on_the_operators_authority_and_said_to_be() 
 
     let output = output.expect("the document converts");
     assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
-    let conversion = report.archive.as_ref().expect("a conversion report");
+    let conversion = &report.conversion;
     assert_eq!(conversion.supplied.len(), 1);
     assert_eq!(conversion.supplied[0].value, "text/csv");
     assert_eq!(conversion.supplied[0].subject, "rows.csv");
@@ -9655,13 +9663,13 @@ fn a_tool_that_fails_leaves_the_requirement_refused_and_the_report_says_what_hap
     );
     let source = a_part_four_document_with_an_attachment(Some("text#2Fcsv"));
     let (first, _) = convert_with_plan(&source, &plan);
-    for request in &first.requested {
+    for request in &first.report.requested {
         plan.tool_outputs
             .insert(pdf_transform::executor::execute(request).expect("it is attempted"));
     }
     let (report, output) = convert_with_plan(&source, &plan);
     assert!(output.is_none(), "no file is written");
-    let conversion = report.archive.as_ref().expect("a conversion report");
+    let conversion = &report.conversion;
     assert!(matches!(
         conversion.derived[0].outcome,
         pdf_transform::archive::DerivedOutcome::Failed(_)
@@ -10044,7 +10052,7 @@ fn a_packet_this_tree_cannot_read_is_replaced_only_with_authorisation() {
 
     let (report, output) = convert(&source, target, Authorisations::default());
     assert!(output.is_none(), "unauthorised, so nothing is written");
-    assert_eq!(report.exit(false, false), Exit::Refused);
+    assert_eq!(report.report.exit(false, false), Exit::Refused);
     assert_eq!(
         decision(&report, "metadata/xmp-packets-well-formed"),
         Decision::Unauthorised {
@@ -12465,7 +12473,7 @@ fn the_first_definition_wins_where_the_configuration_says_so_and_the_report_name
     let document = Document::open_with_limits(output, Limits::DEFAULT).expect("it opens");
     assert_eq!(the_tint_samples(&document), vec![vec![0x00, 0xff]]);
 
-    let conversion = report.archive.as_ref().expect("a conversion report");
+    let conversion = &report.conversion;
     assert_eq!(conversion.supplied.len(), 1, "one colourant was decided");
     assert!(
         conversion.supplied[0].subject.contains("Spot"),
@@ -12491,7 +12499,7 @@ fn most_used_keeps_the_definition_the_file_states_oftenest_rather_than_the_earli
     assert_eq!(held.verdict(), Verdict::Conforms, "{}", held.render());
     let document = Document::open_with_limits(output, Limits::DEFAULT).expect("it opens");
     assert_eq!(the_tint_samples(&document), vec![vec![0xff, 0x00]]);
-    let conversion = report.archive.as_ref().expect("a conversion report");
+    let conversion = &report.conversion;
     assert!(
         conversion.supplied[0].value.contains("most-used"),
         "{:?}",
@@ -12824,8 +12832,12 @@ fn a_url_named_stream_asks_for_the_fetch_and_hands_the_program_the_specification
     );
     let (report, output) = convert_with_plan(&source, &plan);
     assert!(output.is_none(), "nothing has been fetched yet");
-    assert_eq!(report.requested.len(), 1, "one stream, one invocation");
-    let request = &report.requested[0];
+    assert_eq!(
+        report.report.requested.len(),
+        1,
+        "one stream, one invocation"
+    );
+    let request = &report.report.requested[0];
     assert_eq!(request.site, "file-structure/no-external-stream-data");
     assert_eq!(
         String::from_utf8_lossy(&request.input),
@@ -17405,7 +17417,7 @@ fn a_standard_font_by_name(base_font: &str, encoding: &str) -> Vec<u8> {
 }
 
 /// The converted file, or a failure naming every refusal that stopped it.
-fn written(report: &Report, output: Option<Vec<u8>>) -> Vec<u8> {
+fn written(report: &Converted, output: Option<Vec<u8>>) -> Vec<u8> {
     output.unwrap_or_else(|| {
         let refused: Vec<String> = conversion(report)
             .decided
@@ -18661,7 +18673,7 @@ fn a_rendering_intent_past_the_validators_kept_places_is_restated_with_the_first
     }
     .build();
     let (report, output) = to_part_two(&source);
-    let places = report.archive.as_ref().and_then(|conversion| {
+    let places = Some(&report.conversion).and_then(|conversion| {
         conversion
             .decided
             .iter()
@@ -18724,7 +18736,7 @@ fn a_push_buttons_rollover_icon_beside_more_intents_than_the_validator_keeps_is_
     }
     .build();
     let (report, output) = to_part_two(&source);
-    let places = report.archive.as_ref().and_then(|conversion| {
+    let places = Some(&report.conversion).and_then(|conversion| {
         conversion
             .decided
             .iter()
@@ -18765,7 +18777,7 @@ fn a_constructed_appearance_is_converted_as_the_content_it_is() {
     let output = output.expect("the second conversion embeds what the construction brought");
     let held = holds(&output, Target::Two(Level::B));
     assert_eq!(held.verdict(), Verdict::Conforms, "{}", held.render());
-    let conversion = report.archive.expect("a conversion was reported");
+    let conversion = report.conversion;
     assert!(
         !conversion.settled.is_empty(),
         "the requirements the second conversion answered are named"
@@ -18803,12 +18815,12 @@ fn a_constructed_appearance_is_converted_beside_a_page_font_the_source_never_emb
     }
     .build();
     let (report, output) = to_part_two(&source);
-    let report_text = format!("{:?}", report.refused);
+    let report_text = format!("{:?}", report.report.refused);
     let output =
         output.unwrap_or_else(|| panic!("the second conversion embeds both: {report_text}"));
     let held = holds(&output, Target::Two(Level::B));
     assert_eq!(held.verdict(), Verdict::Conforms, "{}", held.render());
-    let conversion = report.archive.expect("a conversion was reported");
+    let conversion = report.conversion;
     assert_ne!(conversion.settled, [] as [&str; 0]);
 }
 
@@ -18943,9 +18955,9 @@ fn a_face_embedded_for_a_font_the_file_never_carried_is_stated_in_a_packet_that_
     let (report, output) = to_part_two(&source);
     let output = output.expect("a metric-compatible face is shipped for the fourteen");
     let recorded = report
-        .archive
-        .as_ref()
-        .and_then(|conversion| conversion.recorded.clone())
+        .conversion
+        .recorded
+        .clone()
         .expect("the report names what was written into the history");
     let packet = String::from_utf8(document_packet(&output)).expect("the packet is UTF-8");
     assert!(packet.contains("xmpMM:History"), "{recorded}\n{packet}");
@@ -18980,11 +18992,12 @@ fn a_font_with_a_descriptor_and_no_widths_is_given_the_widths_the_viewer_draws_i
     assert!(
         String::from_utf8_lossy(&output).contains("/Widths"),
         "{:?}",
-        report.archive.map(|conversion| conversion
+        report
+            .conversion
             .decided
             .iter()
             .map(|decided| decided.requirement)
-            .collect::<Vec<_>>())
+            .collect::<Vec<_>>()
     );
 }
 #[path = "archive/cff_notdef_glyph.rs"]
@@ -19353,36 +19366,50 @@ fn threshold_transfer_under_pdf_a_two_requires_separate_loss_authorisation() {
     }
 }
 
-/// `apply_protected` refuses an archive given output protection rather than writing a plain
-/// file: ISO 19005's `file-structure/no-encryption` keeps `/Encrypt` out of the PDF/A output, and
-/// a caller that asked for protection and received none would have been told nothing.
+/// An archive asked for output protection is refused rather than written plain: ISO 19005's
+/// `file-structure/no-encryption` keeps `/Encrypt` out of the PDF/A output, and a caller that
+/// asked for protection and received none would have been told nothing.
+///
+/// The library's converter entry takes no protection at all (ADR 5725), so the command line is
+/// the one place the question can still be put, and it is refused there as a usage error, with
+/// nothing written.
 #[test]
 fn an_archive_given_output_protection_is_refused_rather_than_written_plain() {
-    let plan = plan_from("", Target::Four(Flavour::Plain));
-    let sinks = MemorySinks::new();
-    let source = Source::new(Conforming::default().build());
-    let protect = pdf_transform::Protect {
-        user_password: pdf_transform::Secret::from("reader".to_owned()),
-        owner_password: pdf_transform::Secret::from("owner".to_owned()),
-        access: pdf_transform::Access::ALL,
-        encrypt_metadata: true,
+    let scratch = ScratchDir::new("quorra-archive-protected");
+    let source = scratch.join("in.pdf");
+    std::fs::write(&source, Conforming::default().build()).expect("the source");
+    let out = scratch.join("out.pdf");
+    let run = |protected: bool| {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_quorra-transform"));
+        command.args(["archive", "--to", "4"]);
+        if protected {
+            command.args(["--encrypt-owner-fd", "0"]);
+        }
+        command
+            .args([
+                source.to_str().expect("utf-8"),
+                "-o",
+                out.to_str().expect("utf-8"),
+            ])
+            .output()
+            .expect("the program runs")
     };
-    let refused = pdf_transform::apply_protected(
-        &Plan::Archive(plan.clone()),
-        &[&source],
-        &sinks,
-        &Policy::default(),
-        &Budget::default(),
-        Some(&protect),
-    );
+    let refused = run(true);
+    let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert_eq!(refused.status.code(), Some(1), "{said}");
     assert!(
-        matches!(&refused, Err(pdf_transform::Refusal::Assembly(reason)) if reason.contains("§7.6.4")),
-        "{refused:?}"
+        said.contains("apply to split, merge, pages, optimize and redact"),
+        "{said}"
     );
-    assert!(sinks.into_outputs().is_empty(), "nothing is written");
-    // The control: the same plan with no protection converts.
-    let (_, output) = convert_with_plan(&Conforming::default().build(), &plan);
-    assert!(output.is_some(), "the unprotected archive is written");
+    assert!(!out.exists(), "nothing is written");
+    // The control: the same command with no protection converts.
+    let converted = run(false);
+    assert!(
+        converted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&converted.stderr)
+    );
+    assert!(out.exists(), "the unprotected archive is written");
 }
 
 #[path = "archive/ascii_data_as_decoded.rs"]

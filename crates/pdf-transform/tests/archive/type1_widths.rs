@@ -191,8 +191,13 @@ fn a_type1_programs_widths_are_restated_to_the_dictionarys_and_nothing_else_move
             "{:?}",
             decision(&report, WIDTHS)
         );
-        let output = output
-            .unwrap_or_else(|| panic!("{:?}\n{:?}", conversion(&report).achieved, report.refused));
+        let output = output.unwrap_or_else(|| {
+            panic!(
+                "{:?}\n{:?}",
+                conversion(&report).achieved,
+                report.report.refused
+            )
+        });
         let held = holds(&output, target);
         assert_eq!(held.verdict(), Verdict::Conforms, "{}", held.render());
         let after = read(&output, codes);
@@ -252,8 +257,13 @@ fn a_standard_name_stating_a_descriptor_and_no_widths_is_given_the_widths_it_is_
             "{target:?}: {:?}",
             decision(&report, WIDTHS)
         );
-        let output = output
-            .unwrap_or_else(|| panic!("{:?}\n{:?}", conversion(&report).achieved, report.refused));
+        let output = output.unwrap_or_else(|| {
+            panic!(
+                "{:?}\n{:?}",
+                conversion(&report).achieved,
+                report.report.refused
+            )
+        });
         let held = holds(&output, target);
         assert_eq!(held.verdict(), Verdict::Conforms, "{}", held.render());
         let written = Document::open_with_limits(output.clone(), Limits::DEFAULT).expect("opens");
@@ -317,8 +327,13 @@ fn described_without_a_program(
         "{target:?}: {:?}",
         decision(&report, STATED)
     );
-    let output = output
-        .unwrap_or_else(|| panic!("{:?}\n{:?}", conversion(&report).achieved, report.refused));
+    let output = output.unwrap_or_else(|| {
+        panic!(
+            "{:?}\n{:?}",
+            conversion(&report).achieved,
+            report.report.refused
+        )
+    });
     let held = holds(&output, target);
     assert_eq!(held.verdict(), Verdict::Conforms, "{}", held.render());
     let written = Document::open_with_limits(output.clone(), Limits::DEFAULT).expect("opens");
@@ -394,7 +409,7 @@ fn a_standard_font_drawn_only_in_mode_three_with_no_entries_is_given_a_descripto
         output.is_some(),
         "part 2: {:?}\n{:?}",
         conversion(&report).achieved,
-        report.refused
+        report.report.refused
     );
     let failed: Vec<&str> = holds(&source, Target::Four(pdf_archive::Flavour::Plain))
         .failures()

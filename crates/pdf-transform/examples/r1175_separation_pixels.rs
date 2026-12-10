@@ -16,7 +16,7 @@ use pdf_archive::{Flavour, Target};
 use pdf_syntax::{Document, Limits};
 use pdf_transform::archive::{ArchivePlan, Authorisations, Configuration, FormAnswers};
 use pdf_transform::tool::ToolOutputs;
-use pdf_transform::{Budget, MemorySinks, Plan, Policy, Source, apply};
+use pdf_transform::{Budget, MemorySinks, Policy, Source};
 
 /// Converts `bytes` with the separation site answered by `winner`.
 fn convert(bytes: &[u8], target: Target, winner: &str) -> Option<Vec<u8>> {
@@ -30,8 +30,8 @@ fn convert(bytes: &[u8], target: Target, winner: &str) -> Option<Vec<u8>> {
         authorised.authorise(loss);
     }
     let sinks = MemorySinks::new();
-    apply(
-        &Plan::Archive(ArchivePlan {
+    pdf_transform::archive::convert(
+        &ArchivePlan {
             source: 0,
             names: "out.pdf".parse().expect("a pattern"),
             target,
@@ -53,8 +53,8 @@ fn convert(bytes: &[u8], target: Target, winner: &str) -> Option<Vec<u8>> {
             tool_outputs: ToolOutputs::new(),
             external_data: std::collections::BTreeMap::new(),
             clock: pdf_transform::archive::Clock::System,
-        }),
-        &[Source::new(bytes.to_vec())],
+        },
+        &[&Source::new(bytes.to_vec())],
         &sinks,
         &Policy::default(),
         &Budget::default(),

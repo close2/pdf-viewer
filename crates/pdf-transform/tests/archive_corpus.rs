@@ -47,11 +47,11 @@ use pdf_archive::{Flavour, Level, Target, Verdict};
 use pdf_model::Pages;
 use pdf_syntax::{Document, Limits, Object};
 use pdf_transform::archive::{
-    ArchivePlan, Authorisations, CjkPack, Collection, Decision, Described, ExternalData,
+    ArchivePlan, Authorisations, CjkPack, Collection, Converted, Decision, Described, ExternalData,
     FormAnswers, Loss, PLACEMENT_ON_PAGE, PackFiles, Preservation,
 };
 use pdf_transform::tool::ToolOutputs;
-use pdf_transform::{Budget, MemorySinks, Plan, Policy, Source, apply};
+use pdf_transform::{Budget, MemorySinks, Policy, Source};
 
 /// Every target, with the corpus directory whose documents were written for it.
 ///
@@ -180,12 +180,7 @@ impl Kept<'_> {
     /// Writes one output, and beside it the requirements this tree's validator did not check, one
     /// `requirement<TAB>citation` line each: a requirement another validator fails and this one
     /// never held the file to is a gap in what was checked rather than a disagreement about it.
-    fn keep(
-        &self,
-        source: &Path,
-        bytes: &[u8],
-        conversion: Option<&pdf_transform::archive::Conversion>,
-    ) {
+    fn keep(&self, source: &Path, bytes: &[u8], conversion: &pdf_transform::archive::Conversion) {
         let relative = source
             .strip_prefix(self.corpus)
             .expect("every swept source is under the corpus it was collected from");
@@ -196,9 +191,7 @@ impl Kept<'_> {
         std::fs::create_dir_all(parent).expect("the outputs directory takes a subdirectory");
         std::fs::write(&output, bytes).expect("the outputs directory takes a file");
         let mut unchecked = String::new();
-        for requirement in
-            conversion.map_or(&[][..], |conversion| conversion.not_checked.as_slice())
-        {
+        for requirement in &conversion.not_checked {
             unchecked.push_str(requirement.requirement);
             unchecked.push('\t');
             unchecked.push_str(&requirement.citation);
@@ -417,30 +410,23 @@ fn embedded_encodings(document: &Document) -> usize {
 
 /// Property 3 for one converted document: every width the source states is still stated, and
 /// the only additions are the `/Widths` of fonts the report says were given a descriptor.
-fn no_width_is_rewritten(
-    kept: &[u8],
-    output: Vec<u8>,
-    report: &pdf_transform::Report,
-    path: &Path,
-) {
+fn no_width_is_rewritten(kept: &[u8], output: Vec<u8>, report: &Converted, path: &Path) {
     let held = Document::open_with_limits(output, Limits::DEFAULT)
         .expect("the converted document re-opens");
     let source =
         Document::open_with_limits(kept.to_vec(), Limits::DEFAULT).expect("the source re-opens");
-    let described = report.archive.as_ref().map_or(0, |conversion| {
-        conversion
-            .substituted
-            .iter()
-            .filter(|font| font.described.is_some_and(Described::wrote_widths))
-            .count()
-    });
-    let photographed: Vec<usize> = report.archive.as_ref().map_or_else(Vec::new, |conversion| {
-        conversion
-            .photographed
-            .iter()
-            .map(|page| page.page.saturating_sub(1))
-            .collect()
-    });
+    let described = report
+        .conversion
+        .substituted
+        .iter()
+        .filter(|font| font.described.is_some_and(Described::wrote_widths))
+        .count();
+    let photographed: Vec<usize> = report
+        .conversion
+        .photographed
+        .iter()
+        .map(|page| page.page.saturating_sub(1))
+        .collect();
     // A page photographed as the window draws it (`doc/adr/2516`) keeps neither its content nor its
     // resources, so a font that only such pages showed leaves the file; every other width binds.
     let reached =
@@ -549,11 +535,8 @@ impl Tally {
     }
 
     /// Counts how each of one conversion's external streams named its data.
-    fn note_external(&mut self, report: &pdf_transform::Report) {
-        let Some(conversion) = &report.archive else {
-            return;
-        };
-        for stream in &conversion.external_data {
+    fn note_external(&mut self, report: &Converted) {
+        for stream in &report.conversion.external_data {
             let seen = self.external.entry(how_it_names(&stream.data)).or_default();
             *seen = seen.saturating_add(1);
         }
@@ -624,8 +607,8 @@ fn sweep(root: &Path, part: &str, target: Target, authorised: Authorisations) ->
 
         let kept = bytes.clone();
         let sinks = MemorySinks::new();
-        let report = apply(
-            &Plan::Archive(ArchivePlan {
+        let report = pdf_transform::archive::convert(
+            &ArchivePlan {
                 source: 0,
                 names: "out.pdf".parse().expect("a pattern"),
                 target,
@@ -647,8 +630,8 @@ fn sweep(root: &Path, part: &str, target: Target, authorised: Authorisations) ->
                 tool_outputs: ToolOutputs::new(),
                 external_data: BTreeMap::new(),
                 clock: pdf_transform::archive::Clock::System,
-            }),
-            &[Source::new(bytes)],
+            },
+            &[&Source::new(bytes)],
             &sinks,
             &Policy::default(),
             &Budget::default(),
@@ -667,7 +650,7 @@ fn sweep(root: &Path, part: &str, target: Target, authorised: Authorisations) ->
             // Property 1, both halves: nothing was decided, and what came out still conforms.
             (true, Some(output)) => {
                 tally.conforming = tally.conforming.saturating_add(1);
-                let conversion = report.archive.as_ref().expect("a conversion is reported");
+                let conversion = &report.conversion;
                 assert!(
                     conversion.decided.is_empty(),
                     "{}: already conforming, and the converter decided {:?}",
@@ -706,7 +689,7 @@ fn sweep(root: &Path, part: &str, target: Target, authorised: Authorisations) ->
             }
             (false, None) => {
                 tally.refused = tally.refused.saturating_add(1);
-                let conversion = report.archive.as_ref().expect("a conversion is reported");
+                let conversion = &report.conversion;
                 tally.note_refusals(conversion, &path);
             }
         }
@@ -833,8 +816,8 @@ fn plan_under(
     target: Target,
     contribution: &pdf_transform::archive::profiles::Contribution,
     press: Option<&std::sync::Arc<[u8]>>,
-) -> Plan {
-    Plan::Archive(ArchivePlan {
+) -> ArchivePlan {
+    ArchivePlan {
         source: 0,
         names: "out.pdf".parse().expect("a pattern"),
         target,
@@ -857,7 +840,7 @@ fn plan_under(
         tool_outputs: ToolOutputs::new(),
         external_data: BTreeMap::new(),
         clock: pdf_transform::archive::Clock::System,
-    })
+    }
 }
 
 /// One document converted to `target` under one profile's contribution and, where given, the
@@ -878,9 +861,9 @@ fn convert_under(
     let conformed = pdf_archive::check(&document, target).verdict() == Verdict::Conforms;
     drop(document);
     let sinks = MemorySinks::new();
-    let report = apply(
+    let report = pdf_transform::archive::convert(
         &plan_under(target, contribution, press),
-        &[Source::new(bytes)],
+        &[&Source::new(bytes)],
         &sinks,
         &Policy::default(),
         &Budget::default(),
@@ -893,13 +876,11 @@ fn convert_under(
     };
     if let Some((_, written)) = sinks.into_outputs().pop() {
         if let Some(kept) = kept {
-            kept.keep(path, &written, report.archive.as_ref());
+            kept.keep(path, &written, &report.conversion);
         }
         return Outcome::Written(conformed);
     }
-    let Some(conversion) = report.archive.as_ref() else {
-        return Outcome::Failed(named(path), "no conversion was reported".to_owned());
-    };
+    let conversion = &report.conversion;
     let mut at: Vec<_> = conversion
         .decided
         .iter()
@@ -1083,9 +1064,9 @@ fn a_refiled_composite_font_draws_every_code_as_its_source_did() {
                 pdf_transform::archive::profiles::Contribution::read(shipped.text, target)
                     .expect("a shipped profile reads for every target");
             let sinks = MemorySinks::new();
-            apply(
+            pdf_transform::archive::convert(
                 &plan_under(target, &contribution, None),
-                &[Source::new(bytes.clone())],
+                &[&Source::new(bytes.clone())],
                 &sinks,
                 &Policy::default(),
                 &Budget::default(),
@@ -1379,8 +1360,8 @@ fn preserve_sweep(root: &Path, part: &str, target: Target) -> Preserved {
             continue;
         }
         let sinks = MemorySinks::new();
-        let report = apply(
-            &Plan::Archive(ArchivePlan {
+        let report = pdf_transform::archive::convert(
+            &ArchivePlan {
                 source: 0,
                 names: "out.pdf".parse().expect("a pattern"),
                 target,
@@ -1419,8 +1400,8 @@ fn preserve_sweep(root: &Path, part: &str, target: Target) -> Preserved {
                 tool_outputs: ToolOutputs::new(),
                 external_data: BTreeMap::new(),
                 clock: pdf_transform::archive::Clock::System,
-            }),
-            &[Source::new(bytes)],
+            },
+            &[&Source::new(bytes)],
             &sinks,
             &Policy::default(),
             &Budget::default(),
@@ -1431,9 +1412,7 @@ fn preserve_sweep(root: &Path, part: &str, target: Target) -> Preserved {
                 path.display()
             )
         });
-        let Some(conversion) = report.archive.as_ref() else {
-            continue;
-        };
+        let conversion = &report.conversion;
         let marks: Vec<_> = conversion
             .preserved
             .iter()
@@ -1533,8 +1512,8 @@ fn separation_sweep(root: &Path, part: &str, target: Target, winner: &str) -> Ag
         let config = pdf_transform::archive::Configuration::read(&text, target)
             .expect("the configuration reads");
         let sinks = MemorySinks::new();
-        let report = apply(
-            &Plan::Archive(ArchivePlan {
+        let report = pdf_transform::archive::convert(
+            &ArchivePlan {
                 source: 0,
                 names: "out.pdf".parse().expect("a pattern"),
                 target,
@@ -1556,8 +1535,8 @@ fn separation_sweep(root: &Path, part: &str, target: Target, winner: &str) -> Ag
                 tool_outputs: ToolOutputs::new(),
                 external_data: BTreeMap::new(),
                 clock: pdf_transform::archive::Clock::System,
-            }),
-            &[Source::new(bytes)],
+            },
+            &[&Source::new(bytes)],
             &sinks,
             &Policy::default(),
             &Budget::default(),
@@ -1568,9 +1547,7 @@ fn separation_sweep(root: &Path, part: &str, target: Target, winner: &str) -> Ag
                 path.display()
             )
         });
-        let Some(conversion) = report.archive.as_ref() else {
-            continue;
-        };
+        let conversion = &report.conversion;
         let decided = conversion
             .decided
             .iter()

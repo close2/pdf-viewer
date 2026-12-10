@@ -2592,8 +2592,10 @@ fn field_descriptions_key(
 ///
 /// The empty string is accepted and states no fact — `doc/profiles/keep-everything.toml` writes
 /// `language = ""` with the note *empty stops rather than guessing* — so the site keeps its
-/// refusal. Any other value is held to the grammar the validator holds the file to, so a supply
-/// can never write a tag the requirement it answers would refuse (`doc/adr/2066`).
+/// refusal. Any other value is held to BCP 47, the narrower of the two grammars: the rows the
+/// value answers read RFC 3066 (ISO 19005-2 section 6.7.4 names ISO 32000-1:2008, 14.9.2), and
+/// every tag BCP 47 admits has RFC 3066's shape, so a supply can never write a tag the
+/// requirement it answers would refuse (`doc/adr/2066`).
 fn language_key(tbl: &toml::Table, site: &str) -> Result<Option<String>, ConfigError> {
     let Some(value) = tbl.get("language") else {
         return Ok(None);

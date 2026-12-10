@@ -58,12 +58,12 @@ fn both_passes(
     source: &[u8],
     plan: &mut ArchivePlan,
     budget: &Budget,
-) -> (Report, Option<Vec<u8>>) {
+) -> (Converted, Option<Vec<u8>>) {
     let once = |plan: &ArchivePlan| {
         let sinks = MemorySinks::new();
-        let report = apply(
-            &Plan::Archive(plan.clone()),
-            &[Source::new(source.to_vec())],
+        let report = pdf_transform::archive::convert(
+            &plan.clone(),
+            &[&Source::new(source.to_vec())],
             &sinks,
             &Policy::default(),
             budget,
@@ -72,7 +72,7 @@ fn both_passes(
         (report, sinks.into_outputs().pop().map(|(_, bytes)| bytes))
     };
     let (first, _) = once(plan);
-    for request in &first.requested {
+    for request in &first.report.requested {
         let result = pdf_transform::executor::execute(request).expect("the executor runs it");
         plan.tool_outputs.insert(result);
     }
@@ -123,19 +123,15 @@ fn at_part_two_the_tools_pdf_is_converted_to_part_two_before_it_is_attached() {
         &mut plan,
         &Budget::default(),
     );
-    assert!(report.requested.is_empty(), "nothing is left to run");
+    assert!(report.report.requested.is_empty(), "nothing is left to run");
     let output = output.unwrap_or_else(|| {
         panic!(
             "the document converts: {:?} {:?}",
-            report.refused,
-            report
-                .archive
-                .as_ref()
-                .map(|conversion| &conversion.derived)
+            report.report.refused, report.conversion.derived
         )
     });
     assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
-    let conversion = report.archive.as_ref().expect("a conversion report");
+    let conversion = &report.conversion;
     let row = &conversion.derived[0];
     assert_eq!(row.outcome, DerivedOutcome::Attached);
     let converted = row
@@ -183,7 +179,7 @@ fn at_part_four_the_converted_attachment_states_it_is_an_alternative() {
     );
     // ISO 32000-2 §7.11.3's Table 43: an alternative representation of content.
     assert_eq!(relationship.as_deref(), Some(&b"Alternative"[..]));
-    let row = &report.archive.as_ref().expect("a report").derived[0];
+    let row = &&report.conversion.derived[0];
     assert_eq!(
         row.converted
             .as_ref()
@@ -207,12 +203,12 @@ fn a_derived_pdf_carrying_an_attachment_is_the_inner_runs_and_no_second_program_
         &Budget::default(),
     );
     assert!(
-        report.requested.is_empty(),
+        report.report.requested.is_empty(),
         "no second program is asked for: {:?}",
-        report.requested
+        report.report.requested
     );
     assert!(output.is_none(), "and the document is refused");
-    let row = &report.archive.as_ref().expect("a report").derived[0];
+    let row = &&report.conversion.derived[0];
     let DerivedOutcome::NotConverted(sentence) = &row.outcome else {
         panic!("the tool's PDF was not taken in: {:?}", row.outcome);
     };
@@ -240,7 +236,7 @@ fn a_derived_pdf_past_what_the_budget_leaves_is_refused_by_name_before_it_is_ope
     let mut plan = plan_from(&a_derive_configuration(PART_TWO_SITE, &script), target);
     let (report, output) = both_passes(&source, &mut plan, &budget);
     assert!(output.is_none());
-    let row = &report.archive.as_ref().expect("a report").derived[0];
+    let row = &&report.conversion.derived[0];
     let DerivedOutcome::NotConverted(sentence) = &row.outcome else {
         panic!("refused by the budget: {:?}", row.outcome);
     };
@@ -309,7 +305,7 @@ fn appended_the_converted_pdfs_pages_follow_the_documents_and_the_attachment_goe
         let mut plan = plan_from(&an_appending_configuration(site, &script), target);
         let (report, output) = both_passes(&source, &mut plan, &Budget::default());
         let output = output.unwrap_or_else(|| {
-            panic!("{target} converts: {:?}", report.refused);
+            panic!("{target} converts: {:?}", report.report.refused);
         });
         assert_eq!(
             holds(&output, target).verdict(),
@@ -325,7 +321,7 @@ fn appended_the_converted_pdfs_pages_follow_the_documents_and_the_attachment_goe
             "{target}: the document's pages and then the derived file's, every one"
         );
         assert_eq!(attachments, 0, "{target}: the attachment is removed");
-        let conversion = report.archive.as_ref().expect("a conversion report");
+        let conversion = &report.conversion;
         let row = &conversion.derived[0];
         assert_eq!(row.outcome, DerivedOutcome::Attached);
         let converted = row.converted.as_ref().expect("converted");
@@ -449,7 +445,7 @@ fn appended_a_derived_page_carries_its_content_and_its_annotations_appearances()
         let mut plan = plan_from(&an_appending_configuration(site, &script), target);
         let (report, output) = both_passes(&source, &mut plan, &Budget::default());
         let output = output.unwrap_or_else(|| {
-            panic!("{target} converts: {:?}", report.refused);
+            panic!("{target} converts: {:?}", report.report.refused);
         });
         if let Ok(keep) = std::env::var("DERIVED_APPEND_KEEP") {
             std::fs::write(

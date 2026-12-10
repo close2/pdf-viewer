@@ -86,9 +86,9 @@ fn convert(source: Vec<u8>) -> Result<(), Refusal> {
     let mut authorised = Authorisations::default();
     authorised.authorise(Loss::RecoveredStructure);
     let sinks = MemorySinks::new();
-    apply(
-        &Plan::Archive(plan(Target::Two(Level::B), authorised)),
-        &[Source::new(source)],
+    pdf_transform::archive::convert(
+        &plan(Target::Two(Level::B), authorised),
+        &[&Source::new(source)],
         &sinks,
         &Policy::default(),
         &Budget::default(),

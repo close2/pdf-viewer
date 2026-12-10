@@ -52,7 +52,7 @@ fn a_widget_running_a_script() -> Vec<u8> {
 const PAINTS_IN_DEVICE_RGB: &[u8] = b"1 0 0 rg 10 10 50 50 re f";
 
 /// The statement the report names, and the output it is a page of.
-fn converted_with_statement(source: &[u8], target: Target) -> (Report, Vec<u8>, StatementPage) {
+fn converted_with_statement(source: &[u8], target: Target) -> (Converted, Vec<u8>, StatementPage) {
     let (report, output) = convert_with_plan(source, &state_every_loss(target));
     let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
     assert_eq!(

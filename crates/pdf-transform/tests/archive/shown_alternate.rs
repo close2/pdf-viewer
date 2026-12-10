@@ -146,7 +146,7 @@ fn an_alternate_with_no_oc_is_never_shown_and_the_base_stays() {
 }
 
 /// Converts `source` to part 4 with the loss `printed-rendition` authorised, or not.
-fn with_printed_rendition(source: &[u8], authorised: bool) -> (Report, Option<Vec<u8>>) {
+fn with_printed_rendition(source: &[u8], authorised: bool) -> (Converted, Option<Vec<u8>>) {
     convert(
         source,
         Target::Four(Flavour::Plain),

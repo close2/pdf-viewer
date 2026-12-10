@@ -31,11 +31,12 @@ use std::sync::Once;
 
 use pdf_archive::{Level, Target};
 use pdf_syntax::{Document, Limits};
+use pdf_transform::archive::Converted;
 use pdf_transform::archive::{
     ArchivePlan, Authorisations, Decision, FaceAuthority, FormAnswers, Loss, Losses,
 };
 use pdf_transform::tool::ToolOutputs;
-use pdf_transform::{Budget, MemorySinks, Plan, Policy, Report, Source, apply};
+use pdf_transform::{Budget, MemorySinks, Policy, Source};
 
 /// The `glyf` fixture: `.notdef`, `A` and `B`, each advanced 500 of 1 000 units, every identity
 /// record `AuditGlyf`.
@@ -139,10 +140,14 @@ fn a_page(subtype: &str, base_font: &str, flags: u32, width: u32) -> Vec<u8> {
 }
 
 /// The document converted to `target` with `authorised`: the report and the file, where written.
-fn convert(bytes: &[u8], target: Target, authorised: Authorisations) -> (Report, Option<Vec<u8>>) {
+fn convert(
+    bytes: &[u8],
+    target: Target,
+    authorised: Authorisations,
+) -> (Converted, Option<Vec<u8>>) {
     let sinks = MemorySinks::new();
-    let report = apply(
-        &Plan::Archive(ArchivePlan {
+    let report = pdf_transform::archive::convert(
+        &ArchivePlan {
             source: 0,
             names: "out.pdf".parse().expect("a pattern"),
             target,
@@ -164,8 +169,8 @@ fn convert(bytes: &[u8], target: Target, authorised: Authorisations) -> (Report,
             tool_outputs: ToolOutputs::new(),
             external_data: std::collections::BTreeMap::new(),
             clock: pdf_transform::archive::Clock::System,
-        }),
-        &[Source::new(bytes.to_vec())],
+        },
+        &[&Source::new(bytes.to_vec())],
         &sinks,
         &Policy::default(),
         &Budget::default(),
@@ -175,12 +180,10 @@ fn convert(bytes: &[u8], target: Target, authorised: Authorisations) -> (Report,
 }
 
 /// The file written, or the refusals that stopped it, by name.
-fn written(report: &Report, output: Option<Vec<u8>>) -> Vec<u8> {
+fn written(report: &Converted, output: Option<Vec<u8>>) -> Vec<u8> {
     output.unwrap_or_else(|| {
         let refused: Vec<String> = report
-            .archive
-            .as_ref()
-            .expect("an archive plan reports a conversion")
+            .conversion
             .decided
             .iter()
             .filter_map(|decided| match decided.decision {
@@ -195,15 +198,13 @@ fn written(report: &Report, output: Option<Vec<u8>>) -> Vec<u8> {
 }
 
 /// The one font the conversion substituted, as its report states it.
-fn substituted(report: &Report) -> pdf_transform::archive::SubstitutedFont {
+fn substituted(report: &Converted) -> pdf_transform::archive::SubstitutedFont {
     report
-        .archive
-        .as_ref()
-        .expect("an archive plan reports a conversion")
+        .conversion
         .substituted
         .first()
         .cloned()
-        .unwrap_or_else(|| panic!("no font substituted: {:#?}", report.archive))
+        .unwrap_or_else(|| panic!("no font substituted: {:#?}", report.conversion))
 }
 
 /// The font the page selects as `/F1`, found through the page tree: the writer may renumber.
@@ -380,9 +381,7 @@ fn a_machines_face_whose_licence_forbids_embedding_is_the_loss_machine_face() {
         "the loss is withheld, so nothing is written"
     );
     let embedded_decision = report
-        .archive
-        .as_ref()
-        .expect("an archive plan reports a conversion")
+        .conversion
         .decided
         .iter()
         .find(|decided| decided.requirement == "fonts/font-programs-embedded")

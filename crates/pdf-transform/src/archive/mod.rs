@@ -105,7 +105,7 @@
 //! output intent loses nothing and all the same changes what every device colour in the file
 //! means to a conforming reader, so the sentence saying so travels with the decision rather than
 //! being left to a caller to remember. [`Conversion`] is the report, and it reaches a caller
-//! through [`crate::Report::archive`] whether or not a file was written.
+//! through [`Converted::conversion`] whether or not a file was written.
 //!
 //! # The files, and the seam each is on
 //!
@@ -218,9 +218,12 @@ use pdf_model::Pages;
 use pdf_syntax::object::ObjectId;
 use pdf_syntax::{Document, Version};
 
+use crate::json::Value;
 use crate::pattern::{Fill, Pattern};
 use crate::tool::ToolOutputs;
-use crate::{Declined, Origin, Output, Refusal, Report, Sinks};
+use crate::{
+    Budget, Declined, Opened, Operation, Origin, Output, Policy, Refusal, Report, Sinks, Source,
+};
 
 pub use actions::RemovedAction;
 pub use actual_text::RemovedActualText;
@@ -284,7 +287,6 @@ pub use preserve::{
 use remedies::Remedies;
 pub use remedies::{DERIVED_NOT_ORIGINAL, FETCHED_BY_THE_OPERATORS_TOOL, SUPPLIED_BY_THE_OPERATOR};
 use report::describe_decision;
-use rewrite::convert;
 
 /// zlib's effort for a stream this verb re-encodes.
 ///
@@ -523,32 +525,81 @@ impl Clock {
     }
 }
 
-/// Converts one document to the target and writes it.
+/// What one conversion did: the seam's report of what it wrote, warned and declined, beside the
+/// converter's own of what it decided (ADR 5725).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Converted {
+    /// The files written, the warnings, the refusals, the tools asked for — what every verb
+    /// reports.
+    pub report: Report,
+    /// What the conversion decided, requirement by requirement.
+    ///
+    /// **A first-class output rather than a log.** `doc/adr/0927`: the owner's four permissions
+    /// to write something a producer did not are all conditional on what was written being
+    /// *named in the report the conversion produces*, per document. So it is here beside the
+    /// outputs — present whether or not a file was written, because the interesting case is
+    /// often the one where none was.
+    pub conversion: Conversion,
+}
+
+impl Converted {
+    /// RFC 0002 section 4.5's JSON: the seam's report, with this conversion in its `archive`
+    /// field.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        self.report.to_json_beside(self.conversion.to_json())
+    }
+}
+
+impl ArchivePlan {
+    /// Which of Table 22's operations a conversion performs: bit 11's, assembling.
+    ///
+    /// The sentence fits: a converted file is the document's own pages assembled into a new
+    /// one, stated so that ISO 19005 admits it. There is no Table 22 bit for "make this
+    /// archivable", and the conversion is a rewrite of the whole document, so bit 11 is the one
+    /// it falls under for the reason `split`, `merge`, `pages` and `optimize` do
+    /// ([`crate::Plan::operation`]).
+    pub const OPERATION: Operation = Operation::Assemble;
+}
+
+/// Converts one document to the target and writes it: the converter's own entry, beside the
+/// seam's [`crate::apply`] (ADR 5725).
 ///
-/// `at` is the document's position among the opened ones — one, for this verb.
+/// It opens the plan's one source and asks the policy of it through
+/// [`crate::open_and_consult`], as every verb of the seam is asked, before anything is read.
 ///
 /// # Errors
 ///
-/// [`Refusal::NoSuchSource`], [`Refusal::Reconstructed`] where the source states its structure
-/// only through this reader's recovery of a missing catalog or page tree, or states a page tree
-/// node §7.7.3.2's Table 30 makes unwalkable (ADR 2444), and the caller has not authorised
-/// [`Loss::RecoveredStructure`] or the source is one the rebuild refuses by name (ADR 2502),
-/// [`Refusal::Assembly`] where the document cannot be rewritten at all, and
-/// [`Refusal::Sink`] where the output cannot be written. A document that cannot be
-/// *converted* is not an error: it is [`Report::refused`] beside the conversion's own report,
-/// which is where a caller reads which requirement stopped it.
-pub(crate) fn run(
+/// [`crate::open_and_consult`]'s, [`Refusal::Reconstructed`] where the source states its
+/// structure only through this reader's recovery of a missing catalog or page tree, or states a
+/// page tree node §7.7.3.2's Table 30 makes unwalkable (ADR 2444), and the caller has not
+/// authorised [`Loss::RecoveredStructure`] or the source is one the rebuild refuses by name
+/// (ADR 2502), [`Refusal::Assembly`] where the document cannot be rewritten at all, and
+/// [`Refusal::Sink`] where the output cannot be written. A document that cannot be *converted*
+/// is not an error: it is [`Report::refused`] beside the conversion's own report, which is where
+/// a caller reads which requirement stopped it.
+pub fn convert(
     plan: &ArchivePlan,
-    at: usize,
-    documents: &[Document],
+    sources: &[&Source],
     sinks: &dyn Sinks,
-    report: &mut Report,
-    budget: &crate::Budget,
-) -> Result<(), Refusal> {
-    run_pass(plan, at, documents, sinks, report, true, budget)
+    policy: &Policy,
+    budget: &Budget,
+) -> Result<Converted, Refusal> {
+    let Opened {
+        documents,
+        mut report,
+    } = crate::open_and_consult(
+        &[plan.source],
+        Some(ArchivePlan::OPERATION),
+        sources,
+        *policy,
+        budget,
+    )?;
+    let conversion = run_pass(plan, 0, &documents, sinks, &mut report, true, budget)?;
+    Ok(Converted { report, conversion })
 }
 
-/// [`run`], with whether its output may be converted once more where it would otherwise be refused
+/// [`convert`]'s conversion of the opened `documents[at]`, with whether its output may be converted once more where it would otherwise be refused
 /// (`settle`, `doc/adr/2534`). The nested conversion is run with `false`, so there is one extra pass
 /// and no more.
 #[expect(
@@ -564,8 +615,8 @@ fn run_pass(
     sinks: &dyn Sinks,
     report: &mut Report,
     settling: bool,
-    budget: &crate::Budget,
-) -> Result<(), Refusal> {
+    budget: &Budget,
+) -> Result<Conversion, Refusal> {
     let document = documents.get(at).ok_or(Refusal::NoSuchSource {
         at: plan.source,
         count: documents.len(),
@@ -688,8 +739,7 @@ fn run_pass(
             pdf_model::pdfua::carried(document),
         );
         report.outputs.push(output);
-        report.archive = Some(conversion);
-        return Ok(());
+        return Ok(conversion);
     }
     // Stage 2: one decision per failed requirement.
     let (mut conversion, version, prepared) = decide_every_failure(
@@ -749,11 +799,10 @@ fn run_pass(
                 detail: report::describe_signatures(signed),
             });
         }
-        report.archive = Some(conversion);
-        return Ok(());
+        return Ok(conversion);
     }
     // Stage 3: apply, hold the output to the same target, and write it only if it stands.
-    let outcome = apply_the_decisions(
+    let written = apply_the_decisions(
         plan,
         document,
         &input,
@@ -765,14 +814,7 @@ fn run_pass(
         omit_identification,
         sinks,
         settling.then_some(budget),
-    );
-    let written = match outcome {
-        Ok(written) => written,
-        Err(refusal) => {
-            report.archive = Some(conversion);
-            return Err(refusal);
-        }
-    };
+    )?;
     match written {
         Written::Refused(declined) => report.refused.push(declined),
         Written::File(output, settlement) => {
@@ -780,8 +822,7 @@ fn run_pass(
             report.outputs.push(output);
         }
     }
-    report.archive = Some(conversion);
-    Ok(())
+    Ok(conversion)
 }
 
 /// Refuses a source whose page tree counts one page or more and which holds none of them, under
@@ -1872,7 +1913,7 @@ fn apply_the_decisions(
     departed_ids: &BTreeSet<&'static str>,
     omit_identification: bool,
     sinks: &dyn Sinks,
-    settle_under: Option<&crate::Budget>,
+    settle_under: Option<&Budget>,
 ) -> Result<Written, Refusal> {
     // Asked here for a document whose header already conformed, which is every document that
     // reaches this line without a `FileHeader` decision.
@@ -2316,7 +2357,7 @@ fn apply_the_decisions(
             }
         }
     }
-    let converted = convert(document, plan.target, &wanted, version, prepared, remedies)?;
+    let converted = rewrite::convert(document, plan.target, &wanted, version, prepared, remedies)?;
     for decided in &mut conversion.decided {
         if let Some(rewrite) = decided.decision.rewrite() {
             decided.changed = converted.applied.get(&rewrite).copied().unwrap_or(0);

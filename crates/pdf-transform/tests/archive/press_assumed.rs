@@ -105,9 +105,9 @@ fn a_press_the_operator_supplied_outranks_the_assumed_one_and_costs_no_loss() {
     let mut plan = plan_from("", target);
     plan.authorised = authorised();
     plan.profile = Some(std::sync::Arc::from(PRESS));
-    let report = apply(
-        &Plan::Archive(plan),
-        &[Source::new(source())],
+    let report = pdf_transform::archive::convert(
+        &plan,
+        &[&Source::new(source())],
         &sinks,
         &Policy::default(),
         &Budget::default(),
@@ -316,9 +316,9 @@ fn an_operators_press_does_not_reach_a_mode_one_mark_either() {
     let sinks = MemorySinks::new();
     let mut plan = plan_from("", target);
     plan.profile = Some(std::sync::Arc::from(PRESS));
-    let report = apply(
-        &Plan::Archive(plan),
-        &[Source::new(source)],
+    let report = pdf_transform::archive::convert(
+        &plan,
+        &[&Source::new(source)],
         &sinks,
         &Policy::default(),
         &Budget::default(),

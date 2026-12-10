@@ -187,8 +187,8 @@ fn a_name_keyed_program_drawn_through_a_map_is_written_cid_keyed_drawing_what_th
             panic!(
                 "{:?}\n{:?}\n{:?}",
                 conversion(&report).achieved,
-                report.refused,
-                report.warnings
+                report.report.refused,
+                report.report.warnings
             )
         });
         let held = holds(&output, target);

@@ -33,7 +33,7 @@ use pdf_archive::{Flavour, Target};
 use pdf_model::Pages;
 use pdf_syntax::serialize::{ObjectStreams, Streams};
 use pdf_syntax::{Dictionary, Document, Name, Object, ObjectId, Stream};
-use pdf_transform::archive::{ArchivePlan, Authorisations, FormAnswers};
+use pdf_transform::archive::{ArchivePlan, Authorisations, Converted, FormAnswers};
 use pdf_transform::merge::{Input, MergePlan};
 use pdf_transform::optimize::OptimizePlan;
 use pdf_transform::pages::{Angle, Edit, PagesPlan};
@@ -324,7 +324,7 @@ fn texts(bytes: &[u8]) -> Vec<String> {
 fn draw(bytes: &[u8], page: usize) -> Vec<u8> {
     let sinks = MemorySinks::new();
     run(
-        &Plan::Render(RenderPlan {
+        &Job::Seam(Plan::Render(RenderPlan {
             source: 0,
             pages: page.to_string().parse::<Selection>().expect("a selection"),
             size: Sizing::Dpi(72.0),
@@ -333,7 +333,7 @@ fn draw(bytes: &[u8], page: usize) -> Vec<u8> {
             annotations: true,
             names: "page.ppm".parse().expect("a pattern"),
             strips: None,
-        }),
+        })),
         bytes,
         &sinks,
         None,
@@ -342,22 +342,58 @@ fn draw(bytes: &[u8], page: usize) -> Vec<u8> {
     sinks.into_outputs().pop().expect("one raster").1
 }
 
-/// Runs `plan` over `source`, protected where `protect` says.
+/// A verb as the library reaches it: one of the seam's plans, or a conversion through the
+/// converter's own entry (ADR 5725).
+enum Job {
+    /// Every verb but the conversion.
+    Seam(Plan),
+    /// The conversion.
+    Archive(ArchivePlan),
+}
+
+/// What a job reported: the seam's report, or the conversion's with it.
+#[derive(Debug)]
+#[expect(
+    dead_code,
+    reason = "read through `Debug` alone, in the assertions' messages and the decryption check"
+)]
+enum Done {
+    /// A seam verb's.
+    Seam(Report),
+    /// The conversion's, boxed: it is the larger by far.
+    Archive(Box<Converted>),
+}
+
+/// Runs `job` over `source`, protected where `protect` says; the conversion takes no protection.
 fn run(
-    plan: &Plan,
+    job: &Job,
     source: &[u8],
     sinks: &MemorySinks,
     protect: Option<&Protect>,
-) -> Result<Report, Refusal> {
+) -> Result<Done, Refusal> {
     let source = Source::new(source.to_vec());
-    apply_protected(
-        plan,
-        &[&source],
-        sinks,
-        &Policy::default(),
-        &Budget::default(),
-        protect,
-    )
+    match job {
+        Job::Seam(plan) => apply_protected(
+            plan,
+            &[&source],
+            sinks,
+            &Policy::default(),
+            &Budget::default(),
+            protect,
+        )
+        .map(Done::Seam),
+        Job::Archive(plan) => {
+            assert!(protect.is_none(), "the conversion is never protected");
+            pdf_transform::archive::convert(
+                plan,
+                &[&source],
+                sinks,
+                &Policy::default(),
+                &Budget::default(),
+            )
+            .map(|converted| Done::Archive(Box::new(converted)))
+        }
+    }
 }
 
 /// One verb as these tests drive it.
@@ -401,7 +437,7 @@ impl Verb {
     }
 
     /// The plan.
-    fn plan(self) -> Plan {
+    fn plan(self) -> Job {
         let selection = |pages: &str| pages.parse::<Selection>().expect("a selection");
         let optimize = |linearize| {
             Plan::Optimize(OptimizePlan {
@@ -429,7 +465,7 @@ impl Verb {
                 names: "piece-%d.pdf".parse().expect("a pattern"),
             })
         };
-        match self {
+        let plan = match self {
             Self::Merge => Plan::Merge(MergePlan {
                 inputs: vec![Input {
                     source: 0,
@@ -451,35 +487,38 @@ impl Verb {
             }),
             Self::Optimize => optimize(false),
             Self::Linearize => optimize(true),
-            Self::Archive => Plan::Archive(ArchivePlan {
-                source: 0,
-                names: "out.pdf".parse().expect("a pattern"),
-                target: Target::Four(Flavour::Plain),
-                // ISO 19005-4 section 6.1.3 forbids encryption, so the conversion of an encrypted
-                // source is a loss somebody has to authorise.
-                authorised: Authorisations {
-                    encryption: true,
-                    ..Authorisations::default()
-                },
-                profile: None,
-                press: None,
-                substitute_fonts: true,
-                supplied_fonts: std::collections::BTreeMap::new(),
-                cjk_pack: None,
-                lgc_pack: None,
-                departures: Vec::new(),
-                claim_conformance: false,
-                forms: FormAnswers::default(),
-                derivations: Vec::new(),
-                supplies: Vec::new(),
-                preservations: Vec::new(),
-                annotation_flags: None,
-                resolutions: Vec::new(),
-                tool_outputs: ToolOutputs::new(),
-                external_data: std::collections::BTreeMap::new(),
-                clock: pdf_transform::archive::Clock::System,
-            }),
-        }
+            Self::Archive => {
+                return Job::Archive(ArchivePlan {
+                    source: 0,
+                    names: "out.pdf".parse().expect("a pattern"),
+                    target: Target::Four(Flavour::Plain),
+                    // ISO 19005-4 section 6.1.3 forbids encryption, so the conversion of an encrypted
+                    // source is a loss somebody has to authorise.
+                    authorised: Authorisations {
+                        encryption: true,
+                        ..Authorisations::default()
+                    },
+                    profile: None,
+                    press: None,
+                    substitute_fonts: true,
+                    supplied_fonts: std::collections::BTreeMap::new(),
+                    cjk_pack: None,
+                    lgc_pack: None,
+                    departures: Vec::new(),
+                    claim_conformance: false,
+                    forms: FormAnswers::default(),
+                    derivations: Vec::new(),
+                    supplies: Vec::new(),
+                    preservations: Vec::new(),
+                    annotation_flags: None,
+                    resolutions: Vec::new(),
+                    tool_outputs: ToolOutputs::new(),
+                    external_data: std::collections::BTreeMap::new(),
+                    clock: pdf_transform::archive::Clock::System,
+                });
+            }
+        };
+        Job::Seam(plan)
     }
 
     /// Each output's pages, as indices (from 1) of the source's pages.

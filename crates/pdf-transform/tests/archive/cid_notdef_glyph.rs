@@ -201,8 +201,8 @@ fn sent_to_a_fresh_cid(source: &[u8], fresh: u32, drawn: Option<u16>) {
             panic!(
                 "{:?}\n{:?}\n{:?}",
                 conversion(&report).achieved,
-                report.refused,
-                report.warnings
+                report.report.refused,
+                report.report.warnings
             )
         });
         let held = holds(&output, target);
@@ -364,8 +364,8 @@ fn given_glyphs(source: &[u8], map: Map, shared: bool) {
             panic!(
                 "{:?}\n{:?}\n{:?}",
                 conversion(&report).achieved,
-                report.refused,
-                report.warnings
+                report.report.refused,
+                report.report.warnings
             )
         });
         let held = holds(&output, target);
@@ -544,8 +544,8 @@ fn an_invalid_code_under_an_embedded_cmap_is_sent_to_a_fresh_cid_by_its_own_cmap
             panic!(
                 "{:?}\n{:?}\n{:?}",
                 conversion(&report).achieved,
-                report.refused,
-                report.warnings
+                report.report.refused,
+                report.report.warnings
             )
         });
         let held = holds(&output, target);

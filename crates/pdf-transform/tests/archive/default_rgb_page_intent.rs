@@ -313,7 +313,7 @@ fn unproved_consumers_never_take_the_new_default_route() {
 const MARKS: &[u8] = b"0.25 0.5 0.75 rg 10 10 40 40 re f\n";
 const SRGB: &[u8] = include_bytes!("../../../../data/icc/sRGB2014.icc");
 
-fn has_default_decision(report: &Report) -> bool {
+fn has_default_decision(report: &Converted) -> bool {
     conversion(report).decided.iter().any(|row| {
         matches!(
             row.decision,

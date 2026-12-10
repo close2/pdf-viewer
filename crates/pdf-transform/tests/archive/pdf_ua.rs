@@ -151,7 +151,7 @@ fn an_annotation_the_archive_removes_leaves_the_structure_tree_with_it() {
     let claim = Claim::of(&held).expect("the claim is kept");
     assert_eq!(pdfua::check(&held, &claim), Vec::new());
     assert!(matches!(
-        report.accessibility[0].settlement,
+        report.report.accessibility[0].settlement,
         Settlement::Kept(_)
     ));
 }
@@ -171,8 +171,8 @@ fn a_photographed_page_takes_the_claim_and_names_the_photograph() {
     assert_eq!(conversion(&report).photographed.len(), 1);
     let held = Document::open_with_limits(output, Limits::DEFAULT).expect("it opens");
     assert_eq!(Claim::of(&held), None, "the claim is not carried");
-    let Settlement::Removed { because, .. } = &report.accessibility[0].settlement else {
-        panic!("{:?}", report.accessibility);
+    let Settlement::Removed { because, .. } = &report.report.accessibility[0].settlement else {
+        panic!("{:?}", report.report.accessibility);
     };
     assert!(because.contains(&Unshown::PagePhotographed), "{because:?}");
 }

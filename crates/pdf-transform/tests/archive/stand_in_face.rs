@@ -63,7 +63,8 @@ fn a_note_set_in_the_stand_in_is_written_as_drawn_under_the_loss_stand_in_face()
                 rewrite: Rewrite::AppearanceDictionary,
             }
         );
-        let output = output.unwrap_or_else(|| panic!("a file is written: {:?}", report.refused));
+        let output =
+            output.unwrap_or_else(|| panic!("a file is written: {:?}", report.report.refused));
         assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
         let conversion = conversion(&report);
         let [written] = conversion.appearances.as_slice() else {

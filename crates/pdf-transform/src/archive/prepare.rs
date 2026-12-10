@@ -214,7 +214,7 @@ const NOT_ASKED_FOR: &str = "no requirement this document failed asked for this 
 
 /// Why neither construction could be prepared for a document with no readable catalog.
 ///
-/// Unreachable through [`super::run`], which refuses such a document before stage 1; it exists so that
+/// Unreachable through [`super::convert`], which refuses such a document before stage 1; it exists so that
 /// the reason a requirement is refused with is never a reason that is not the actual one.
 pub(super) const NO_CATALOG: &str = "this document has no readable catalog, so there is nowhere \
      to state an output intent or a metadata stream";

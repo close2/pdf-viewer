@@ -255,8 +255,13 @@ fn a_type1_program_under_a_cid_font_is_the_cid_keyed_cff_drawing_every_cid_as_be
             "{target:?}: {:?}",
             decision(&report, FILED)
         );
-        let output = output
-            .unwrap_or_else(|| panic!("{:?}\n{:?}", conversion(&report).achieved, report.refused));
+        let output = output.unwrap_or_else(|| {
+            panic!(
+                "{:?}\n{:?}",
+                conversion(&report).achieved,
+                report.report.refused
+            )
+        });
         let held = holds(&output, target);
         assert_eq!(held.verdict(), Verdict::Conforms, "{}", held.render());
         assert_eq!(

@@ -125,7 +125,7 @@ pub(super) fn convert(
     };
     let sinks = MemorySinks::new();
     let mut report = Report::default();
-    run_pass(
+    let conversion = run_pass(
         &inner,
         0,
         std::slice::from_ref(&document),
@@ -164,9 +164,6 @@ pub(super) fn convert(
             stopped.join("; ")
         ));
     }
-    let conversion = report
-        .archive
-        .ok_or_else(|| format!("{what} was not converted to {target}"))?;
     let (_, output) = sinks
         .into_outputs()
         .pop()

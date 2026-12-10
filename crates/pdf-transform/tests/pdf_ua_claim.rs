@@ -212,7 +212,7 @@ fn pages(text: &str) -> Selection {
     clippy::too_many_lines,
     reason = "one list, one entry per operation of doc/todo/81 section 1, read top to bottom"
 )]
-fn operations() -> Vec<(&'static str, Plan, bool)> {
+fn seam_operations() -> Vec<(&'static str, Plan, bool)> {
     let names = || "out.pdf".parse().expect("a pattern");
     let attach = |on_page: Option<OnPage>| {
         Plan::Attachments(AttachmentsPlan {
@@ -363,16 +363,37 @@ fn operations() -> Vec<(&'static str, Plan, bool)> {
             false,
         ),
         ("update SetInformation Title removed", title(None), false),
+    ]
+}
+
+/// A verb as the library reaches it: one of the seam's plans, or a conversion through the
+/// converter's own entry (ADR 5725).
+#[derive(Debug, Clone)]
+enum Job {
+    /// Every operation but the conversion.
+    Seam(Plan),
+    /// The conversion.
+    Archive(ArchivePlan),
+}
+
+/// [`seam_operations`], then the archive's four targets.
+fn operations() -> Vec<(&'static str, Job, bool)> {
+    let mut all: Vec<(&'static str, Job, bool)> = seam_operations()
+        .into_iter()
+        .map(|(name, plan, second)| (name, Job::Seam(plan), second))
+        .collect();
+    all.extend([
         ("archive 2b", archive(Target::Two(Level::B)), false),
         ("archive 2u", archive(Target::Two(Level::U)), false),
         ("archive 2a", archive(Target::Two(Level::A)), false),
         ("archive 4", archive(Target::Four(Flavour::Plain)), false),
-    ]
+    ]);
+    all
 }
 
 /// An archival conversion to `target`, authorising nothing.
-fn archive(target: Target) -> Plan {
-    Plan::Archive(ArchivePlan {
+fn archive(target: Target) -> Job {
+    Job::Archive(ArchivePlan {
         source: 0,
         names: "out.pdf".parse().expect("a pattern"),
         target,
@@ -401,19 +422,32 @@ fn archive(target: Target) -> Plan {
 type Outputs = Vec<(String, Vec<u8>)>;
 
 /// What one operation did to one input's claim: `Ok` for each output, or the refusal.
-fn run(bytes: &[u8], plan: &Plan, second: bool) -> Result<(Report, Outputs), Refusal> {
+fn run(bytes: &[u8], job: &Job, second: bool) -> Result<(Report, Outputs), Refusal> {
     let sinks = MemorySinks::new();
     let mut sources = vec![Source::new(bytes.to_vec())];
     if second {
         sources.push(Source::new(bytes.to_vec()));
     }
-    let report = apply(
-        plan,
-        &sources,
-        &sinks,
-        &Policy::default(),
-        &Budget::default(),
-    )?;
+    let report = match job {
+        Job::Seam(plan) => apply(
+            plan,
+            &sources,
+            &sinks,
+            &Policy::default(),
+            &Budget::default(),
+        )?,
+        Job::Archive(plan) => {
+            let borrowed: Vec<&Source> = sources.iter().collect();
+            pdf_transform::archive::convert(
+                plan,
+                &borrowed,
+                &sinks,
+                &Policy::default(),
+                &Budget::default(),
+            )?
+            .report
+        }
+    };
     Ok((report, sinks.into_outputs()))
 }
 
@@ -483,7 +517,7 @@ fn every_operation_keeps_the_claim_and_the_part_or_names_the_loss() {
         // Page 2's `/Redact` is what `redact` applies; every other operation carries it, so it is
         // tagged nowhere and the input itself fails part 1's section 7.18.1 — the gate reads the input
         // without it for every operation but redaction.
-        let mut runs: Vec<(String, Plan, bool, Vec<u8>)> = Vec::new();
+        let mut runs: Vec<(String, Job, bool, Vec<u8>)> = Vec::new();
         for (operation, plan, second) in operations() {
             let annots = if operation == "redact" { "14 0 R" } else { "" };
             // The archive meets a page of text in an unembedded font with a substitute face, and
@@ -861,7 +895,7 @@ fn a_table_cut_by_a_deleted_page_takes_the_claim() {
             edit: Edit::DeletePage { page: 2 },
             names: "out.pdf".parse().expect("a pattern"),
         });
-        let (report, _) = run(&bytes, &plan, false).expect("it deletes");
+        let (report, _) = run(&bytes, &Job::Seam(plan), false).expect("it deletes");
         assert!(
             matches!(settlement_of(&report, "out.pdf"), Settlement::Removed { because, .. }
                 if because == &[Unshown::TableCut]),
@@ -872,7 +906,10 @@ fn a_table_cut_by_a_deleted_page_takes_the_claim() {
 }
 
 /// Runs `plan` over two different documents, `first` as source 0 and `second` as source 1.
-fn run_two(first: &[u8], second: &[u8], plan: &Plan) -> (Report, Outputs) {
+fn run_two(first: &[u8], second: &[u8], job: &Job) -> (Report, Outputs) {
+    let Job::Seam(plan) = job else {
+        panic!("two documents are run through a seam verb");
+    };
     let sinks = MemorySinks::new();
     let sources = vec![Source::new(first.to_vec()), Source::new(second.to_vec())];
     let report = apply(
@@ -887,7 +924,7 @@ fn run_two(first: &[u8], second: &[u8], plan: &Plan) -> (Report, Outputs) {
 }
 
 /// The plan `operations` lists under `name`.
-fn operation(name: &str) -> Plan {
+fn operation(name: &str) -> Job {
     operations()
         .into_iter()
         .find(|(operation, ..)| *operation == name)
@@ -1049,7 +1086,8 @@ fn a_duplicated_page_takes_the_claim() {
         }],
         names: "out.pdf".parse().expect("a pattern"),
     });
-    let (report, outputs) = run(&claiming(Part::One, ""), &plan, false).expect("it inserts");
+    let (report, outputs) =
+        run(&claiming(Part::One, ""), &Job::Seam(plan), false).expect("it inserts");
     let output = Document::open(outputs[0].1.clone()).expect("it opens");
     assert_eq!(Claim::of(&output), None);
     let loss = report.accessibility[0]
@@ -1456,7 +1494,8 @@ fn pages_merged_from_inside_a_chapter_take_the_claim() {
         information: Vec::new(),
         names: "out.pdf".parse().expect("a pattern"),
     });
-    let (report, outputs) = run(&chapter_and_section(), &plan, false).expect("it merges");
+    let (report, outputs) =
+        run(&chapter_and_section(), &Job::Seam(plan), false).expect("it merges");
     let settled = settlement_of(&report, &outputs[0].0);
     assert!(
         matches!(settled, Settlement::Removed { because, .. } if because.contains(&Unshown::HeadingSequence)),
@@ -1720,7 +1759,8 @@ fn a_language_the_person_states_keeps_the_claim() {
         })
     };
 
-    let (report, outputs) = run(&input, &title("de-AT"), false).expect("it sets the title");
+    let (report, outputs) =
+        run(&input, &Job::Seam(title("de-AT")), false).expect("it sets the title");
     assert!(matches!(
         settlement_of(&report, &outputs[0].0),
         Settlement::Kept(_)
@@ -1735,7 +1775,7 @@ fn a_language_the_person_states_keeps_the_claim() {
     );
     assert_eq!(packet.title(), Some("Zwei Seiten"));
 
-    let (report, outputs) = run(&input, &attach("de"), false).expect("it attaches");
+    let (report, outputs) = run(&input, &Job::Seam(attach("de")), false).expect("it attaches");
     assert!(matches!(
         settlement_of(&report, &outputs[0].0),
         Settlement::Kept(_)
@@ -1770,7 +1810,7 @@ fn a_language_the_person_states_keeps_the_claim() {
 
     for plan in [title("not a tag"), attach("en_US")] {
         assert!(matches!(
-            run(&input, &plan, false),
+            run(&input, &Job::Seam(plan), false),
             Err(Refusal::Pattern(_))
         ));
     }

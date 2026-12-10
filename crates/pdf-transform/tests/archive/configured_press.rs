@@ -54,15 +54,15 @@ fn converted(
     authorised: Authorisations,
     profile: Option<&[u8]>,
     press: Option<&[u8]>,
-) -> (Report, Option<Vec<u8>>) {
+) -> (Converted, Option<Vec<u8>>) {
     let sinks = MemorySinks::new();
     let mut plan = plan_from("", target);
     plan.authorised = authorised;
     plan.profile = profile.map(std::sync::Arc::from);
     plan.press = press.map(std::sync::Arc::from);
-    let report = apply(
-        &Plan::Archive(plan),
-        &[Source::new(source.to_vec())],
+    let report = pdf_transform::archive::convert(
+        &plan,
+        &[&Source::new(source.to_vec())],
         &sinks,
         &Policy::default(),
         &Budget::default(),

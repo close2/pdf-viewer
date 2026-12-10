@@ -111,8 +111,8 @@ fn given_glyphs(source: &[u8], shared: bool) {
             panic!(
                 "{:?}\n{:?}\n{:?}",
                 conversion(&report).achieved,
-                report.refused,
-                report.warnings
+                report.report.refused,
+                report.report.warnings
             )
         });
         let held = holds(&output, target);

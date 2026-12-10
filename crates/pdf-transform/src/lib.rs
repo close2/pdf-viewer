@@ -485,14 +485,6 @@ pub enum Plan {
     Optimize(optimize::OptimizePlan),
     /// One document's `/Redact` annotations applied — ISO 32000-2 §12.5.6.23, `doc/questions/A64`.
     Redact(redact::RedactPlan),
-    /// One document converted to a stated part and level of ISO 19005 (PDF/A).
-    ///
-    /// `doc/questions/A22` names the verb; `doc/rfc/0006` argues the design, and
-    /// `doc/pdf-a-conversion-limits.md` is its specification of behaviour. The one verb of this
-    /// suite whose output is *judged* before it is written: [`archive`] validates what it
-    /// produced against the same target, and refuses to write a file that would fail a
-    /// requirement its source met.
-    Archive(archive::ArchivePlan),
     /// One document edited **in place**, by §7.5.6's incremental update: a page taken out, a
     /// document's pages carried in, or §14.3.3's entries set.
     ///
@@ -519,7 +511,6 @@ impl Plan {
             Self::Pages(plan) => plan.source,
             Self::Optimize(plan) => plan.source,
             Self::Redact(plan) => plan.source,
-            Self::Archive(plan) => plan.source,
             Self::Update(plan) => plan.source,
             Self::Merge(plan) => plan.inputs.first().map_or(0, |input| input.source),
         }
@@ -599,17 +590,9 @@ impl Plan {
             // operation of its own — there is no bit for "make this smaller" — and answering
             // `None` would make the one verb whose whole output is a derived file the one verb
             // no policy is asked about.
-            //
-            // **`archive` is the same answer again, and the sentence still fits**: a converted
-            // file is the document's own pages assembled into a new one, stated so that ISO
-            // 19005 admits it. There is no Table 22 bit for "make this archivable", and the
-            // conversion is a rewrite of the whole document, so bit 11 is the one it falls
-            // under for the reason the three verbs above it do.
-            Self::Split(_)
-            | Self::Merge(_)
-            | Self::Pages(_)
-            | Self::Optimize(_)
-            | Self::Archive(_) => Some(Operation::Assemble),
+            Self::Split(_) | Self::Merge(_) | Self::Pages(_) | Self::Optimize(_) => {
+                Some(Operation::Assemble)
+            }
             // **Redaction is a content modification, and bit 4 is the residual it falls under.**
             // §12.5.6.23's second phase removes content — none of bits 6 (annotate), 9 (fill) or
             // 11 (assemble pages) — so it is Table 22's "[m]odify the contents of the document by
@@ -1064,14 +1047,6 @@ pub struct Report {
     /// Items this program declined, by name. Non-empty means [`Exit::Refused`], or
     /// [`Exit::Partial`] where [`Self::outputs`] is not empty.
     pub refused: Vec<Declined>,
-    /// What a conversion to ISO 19005 did, where the plan was one.
-    ///
-    /// **A first-class output rather than a log.** `doc/adr/0927`: the owner's four permissions
-    /// to write something a producer did not are all conditional on what was written being
-    /// *named in the report the conversion produces*, per document. So it is here beside the
-    /// outputs — present whether or not a file was written, because the interesting case is
-    /// often the one where none was.
-    pub archive: Option<archive::Conversion>,
     /// Per-page departures from a clause's full semantics: what was done, and what was
     /// deliberately not.
     ///
@@ -1269,8 +1244,8 @@ pub enum Origin {
     },
     /// One document converted to a part and level of ISO 19005 — `archive`'s output.
     ///
-    /// What was *done* to it is [`Report::archive`], which is a report rather than an origin:
-    /// it exists for a refused conversion too, and no output would carry it.
+    /// What was *done* to it is [`archive::Converted::conversion`], which is a report rather than
+    /// an origin: it exists for a refused conversion too, and no output would carry it.
     Archived {
         /// Which source.
         source: usize,
@@ -1361,10 +1336,20 @@ impl Report {
         }
     }
 
-    /// The report as RFC 0002 section 4.5's JSON.
+    /// The report as RFC 0002 section 4.5's JSON, its `archive` field `null`.
     #[must_use]
     pub fn to_json(&self) -> Value {
-        Value::Object(self.json_fields())
+        self.to_json_beside(Value::Null)
+    }
+
+    /// The report as RFC 0002 section 4.5's JSON, with `archive` as that field's value.
+    ///
+    /// The field is a shape of the output a caller reads, not a part of this seam: the converter,
+    /// which reports through its own type, writes its conversion there, and every other verb
+    /// writes `null` through [`Report::to_json`] (ADR 5725).
+    #[must_use]
+    pub fn to_json_beside(&self, archive: Value) -> Value {
+        Value::Object(self.json_fields(archive))
     }
 
     /// RFC 0002 section 4.5's JSON for a run that ended in a failure instead of a report: every
@@ -1372,7 +1357,7 @@ impl Report {
     /// and the sentence standard error carries (2397-C07).
     #[must_use]
     pub fn failure_to_json(exit: Exit, detail: &str) -> Value {
-        let mut fields = Self::default().json_fields();
+        let mut fields = Self::default().json_fields(Value::Null);
         fields.push((
             "error".to_owned(),
             Value::Object(vec![
@@ -1384,7 +1369,7 @@ impl Report {
     }
 
     /// The report's fields, in RFC 0002 section 4.5's order.
-    fn json_fields(&self) -> Vec<(String, Value)> {
+    fn json_fields(&self, archive: Value) -> Vec<(String, Value)> {
         vec![
             (
                 "outputs".to_owned(),
@@ -1409,12 +1394,7 @@ impl Report {
                         .collect(),
                 ),
             ),
-            (
-                "archive".to_owned(),
-                self.archive
-                    .as_ref()
-                    .map_or(Value::Null, archive::Conversion::to_json),
-            ),
+            ("archive".to_owned(), archive),
             (
                 "refused".to_owned(),
                 Value::Array(
@@ -1764,8 +1744,62 @@ fn run_plan(
     protect: Option<&Protect>,
 ) -> Result<Report, Refusal> {
     let wanted = plan.sources();
+    let Opened {
+        documents: opened,
+        mut report,
+    } = open_and_consult(&wanted, plan.operation(), sources, policy, budget)?;
+
+    // Every verb but `merge` reads one document, and `Plan::sources` gave it first.
+    let first = opened.first().ok_or(Refusal::NoSuchSource {
+        at: plan.source(),
+        count: sources.len(),
+    })?;
+    match plan {
+        Plan::Render(plan) => render::run(plan, first, sinks, budget, &mut report)?,
+        Plan::Images(plan) => images::run(plan, first, sinks, &mut report)?,
+        Plan::Attachments(plan) => attachments::run(plan, first, sinks, &mut report)?,
+        Plan::Split(plan) => split::run(plan, first, sinks, protect, &mut report)?,
+        Plan::Merge(plan) => merge::run(plan, &wanted, &opened, sinks, protect, &mut report)?,
+        Plan::Pages(plan) => pages::run(plan, 0, &opened, sinks, protect, &mut report)?,
+        Plan::Optimize(plan) => optimize::run(plan, 0, &opened, sinks, protect, &mut report)?,
+        Plan::Redact(plan) => redact::run(plan, 0, &opened, sinks, protect, &mut report)?,
+        Plan::Update(plan) => update::run(plan, &wanted, &opened, sinks, &mut report)?,
+    }
+    Ok(report)
+}
+
+/// The documents a run reads, opened, and the report the policy's answers began.
+#[derive(Debug)]
+pub struct Opened {
+    /// One document per source asked for, in the order they were asked for.
+    pub documents: Vec<Document>,
+    /// Empty but for a warning per document the policy answered *warn* about.
+    pub report: Report,
+}
+
+/// Opens the sources at `wanted` and asks the policy about `operation` of each, once: the first
+/// half of every verb, [`apply`]'s and the converter's own entry's alike (ADR 5725).
+///
+/// The policy is asked here, once per document, and nowhere else: this is the place a host
+/// supplies its answer, and every verdict has an arm — a pipe's answer to *ask* included.
+/// [`consult`] is the call, so that a host which asked the same question a round trip earlier and
+/// is now acting on the answer cannot be told something different (ADR 0874). `None` asks
+/// nothing, for a plan that only lists.
+///
+/// # Errors
+///
+/// [`Refusal::NoSuchSource`] for a position past `sources`, the source's own refusal where it
+/// does not open, and [`Refusal::Restricted`] or [`Refusal::Unanswered`] where the policy says
+/// *on* or *ask*.
+pub fn open_and_consult(
+    wanted: &[usize],
+    operation: Option<Operation>,
+    sources: &[&Source],
+    policy: Policy,
+    budget: &Budget,
+) -> Result<Opened, Refusal> {
     let mut opened = Vec::with_capacity(wanted.len());
-    for at in &wanted {
+    for at in wanted {
         let source = sources.get(*at).ok_or(Refusal::NoSuchSource {
             at: *at,
             count: sources.len(),
@@ -1773,12 +1807,7 @@ fn run_plan(
         opened.push(source.open(*at, budget.limits)?);
     }
     let mut report = Report::default();
-
-    // The policy is asked here, once per document, and nowhere else: this is the place a host
-    // supplies its answer, and every verdict has an arm — a pipe's answer to *ask* included.
-    // [`consult`] is the call, so that a host which asked the same question a round trip earlier
-    // and is now acting on the answer cannot be told something different (ADR 0874).
-    if let Some(operation) = plan.operation() {
+    if let Some(operation) = operation {
         for (position, at) in wanted.iter().enumerate() {
             let Some(document) = opened.get(position) else {
                 continue;
@@ -1799,25 +1828,10 @@ fn run_plan(
             }
         }
     }
-
-    // Every verb but `merge` reads one document, and `Plan::sources` gave it first.
-    let first = opened.first().ok_or(Refusal::NoSuchSource {
-        at: plan.source(),
-        count: sources.len(),
-    })?;
-    match plan {
-        Plan::Render(plan) => render::run(plan, first, sinks, budget, &mut report)?,
-        Plan::Images(plan) => images::run(plan, first, sinks, &mut report)?,
-        Plan::Attachments(plan) => attachments::run(plan, first, sinks, &mut report)?,
-        Plan::Split(plan) => split::run(plan, first, sinks, protect, &mut report)?,
-        Plan::Merge(plan) => merge::run(plan, &wanted, &opened, sinks, protect, &mut report)?,
-        Plan::Pages(plan) => pages::run(plan, 0, &opened, sinks, protect, &mut report)?,
-        Plan::Optimize(plan) => optimize::run(plan, 0, &opened, sinks, protect, &mut report)?,
-        Plan::Redact(plan) => redact::run(plan, 0, &opened, sinks, protect, &mut report)?,
-        Plan::Archive(plan) => archive::run(plan, 0, &opened, sinks, &mut report, budget)?,
-        Plan::Update(plan) => update::run(plan, &wanted, &opened, sinks, &mut report)?,
-    }
-    Ok(report)
+    Ok(Opened {
+        documents: opened,
+        report,
+    })
 }
 
 /// What [`apply`] would decide about one operation on one document, asked *before* committing to

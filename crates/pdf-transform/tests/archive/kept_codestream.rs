@@ -156,7 +156,7 @@ fn drawn(held: &Document) -> Vec<u8> {
 
 /// `source` converted to `target` under the profile `text`, which must answer the site with the
 /// transcode and write a conforming file.
-fn kept(name: &str, text: &str, target: Target, source: &[u8]) -> (pdf_transform::Report, Vec<u8>) {
+fn kept(name: &str, text: &str, target: Target, source: &[u8]) -> (super::Converted, Vec<u8>) {
     let (report, output) = convert_with_plan(source, &planned(text, target));
     let answered = decision(&report, ROW);
     let Decision::Configured { rewrite, .. } = answered else {

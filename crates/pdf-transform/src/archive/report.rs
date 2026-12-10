@@ -4,7 +4,7 @@
 //! condition, that **what was written is reported**, named per document rather than inferable from
 //! a diff. [`Conversion`] is that report — what conformed already, what was decided and under which
 //! clause, what was refused and why, what was lost with authorisation, and what holding the
-//! *output* to the target found — and it reaches a caller through [`crate::Report::archive`]
+//! *output* to the target found — and it reaches a caller through [`super::Converted::conversion`]
 //! whether or not a file was written.
 //!
 //! Nothing here changes a document or takes a decision. It words what the other three files did,

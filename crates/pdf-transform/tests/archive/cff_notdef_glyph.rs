@@ -112,8 +112,8 @@ fn a_code_on_notdef_and_a_code_on_no_glyph_are_given_glyphs_of_their_own() {
             panic!(
                 "{:?}\n{:?}\n{:?}",
                 conversion(&report).achieved,
-                report.refused,
-                report.warnings
+                report.report.refused,
+                report.report.warnings
             )
         });
         let held = holds(&output, target);

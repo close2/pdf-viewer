@@ -38,8 +38,8 @@
 //! written, 5 refused in part with files written, 6 this program could not run, 1 a usage error.
 //!
 //! **This program is the first consumer of `pdf_transform`'s seam and nothing more**: it turns
-//! argv into a [`pdf_transform::Plan`], opens paths into [`pdf_transform::Source`]s and [`pdf_transform::Sinks`], and prints what
-//! [`pdf_transform::apply`] reports. Everything a document means is decided below it.
+//! argv into a [`pdf_transform::Plan`] or a [`pdf_transform::archive::ArchivePlan`], opens paths into [`pdf_transform::Source`]s and [`pdf_transform::Sinks`], and prints what
+//! [`pdf_transform::apply`] or [`pdf_transform::archive::convert`] reports. Everything a document means is decided below it.
 //!
 //! **Passwords never appear on the command line.** An argv password is visible in `/proc` and in
 //! every shell history, so there is no `--password` flag — deliberately, and this sentence is
@@ -55,8 +55,8 @@ use std::sync::{Arc, Mutex};
 use pdf_model::icc::Identification;
 use pdf_transform::archive::profiles::Contribution;
 use pdf_transform::archive::{
-    ArchivePlan, Authorisations, CjkPack, Collection, Configuration, ExternalData, LgcFace,
-    LgcPack, Loss, PackFiles, sites,
+    ArchivePlan, Authorisations, CjkPack, Collection, Configuration, Conversion, Converted,
+    ExternalData, LgcFace, LgcPack, Loss, PackFiles, sites,
 };
 use pdf_transform::attachments::{Action, AttachmentsPlan, OnPage, Payload, parse_iso_8601};
 use pdf_transform::images::ImagesPlan;
@@ -74,8 +74,8 @@ use pdf_transform::update::{INFORMATION_KEYS, InfoEntry};
 use pdf_syntax::serialize::{ObjectStreams, Streams};
 use pdf_transform::confined::{Reading, World};
 use pdf_transform::{
-    Access, Budget, Exit, Level, Listed, Plan, Policy, Protect, Refusal, Report, Secret, Sinks,
-    Source, apply_protected,
+    Access, Budget, Exit, Level, Listed, Operation, Plan, Policy, Protect, Refusal, Report, Secret,
+    Sinks, Source, apply_protected,
 };
 
 /// `print!` to the world's standard output.
@@ -181,7 +181,7 @@ impl Failure {
 fn ask_before_the_operation(
     io: &mut dyn World,
 
-    plan: &Plan,
+    job: &Job,
     sources: &[Source],
     policy: &mut Policy,
     budget: &Budget,
@@ -189,11 +189,11 @@ fn ask_before_the_operation(
     if policy.restrictions != Level::Ask || !io.is_terminal() {
         return Ok(());
     }
-    let Some(operation) = plan.operation() else {
+    let Some(operation) = job.operation() else {
         return Ok(());
     };
     let mut asked = false;
-    for at in plan.sources() {
+    for at in job.sources() {
         let Some(source) = sources.get(at) else {
             continue;
         };
@@ -786,18 +786,18 @@ fn run(io: &mut dyn World, given: Vec<String>) -> Result<Exit, Failure> {
                 .to_owned(),
         ));
     }
-    let mut plan = plan(io, &arguments, output)?;
-    let or_else = or_else_target(&arguments, &plan)?;
-    let sources = open_inputs(io, &arguments, &plan)?;
+    let mut job = job(io, &arguments, output)?;
+    let or_else = or_else_target(&arguments, &job)?;
+    let sources = open_inputs(io, &arguments, &job)?;
 
     let mut policy = policy(&arguments)?;
     let mut budget = Budget::default();
     if let Some(max_pixels) = arguments.parsed::<u64>(&["--max-pixels"])? {
         budget.max_pixels = max_pixels;
     }
-    ask_before_the_operation(io, &plan, &sources, &mut policy, &budget)?;
+    ask_before_the_operation(io, &job, &sources, &mut policy, &budget)?;
 
-    let protect = protection(io, &arguments, &plan)?;
+    let protect = protection(io, &arguments, &job)?;
     let borrowed: Vec<&Source> = sources.iter().collect();
     let attempt = Attempt {
         arguments: &arguments,
@@ -808,15 +808,16 @@ fn run(io: &mut dyn World, given: Vec<String>) -> Result<Exit, Failure> {
         to_stdout,
     };
 
-    let mut report = convert(io, &attempt, &mut plan)?;
+    let mut done = convert(io, &attempt, &mut job)?;
     if let Some(second) = or_else
-        && report.outputs.is_empty()
-        && report.archive.is_some()
+        && done.report.outputs.is_empty()
+        && done.conversion.is_some()
     {
-        report = fall_back(io, &attempt, &plan, report, second)?;
+        done = fall_back(io, &attempt, &job, done, second)?;
     }
 
-    name_the_profile(io, &arguments, &mut report)?;
+    name_the_profile(io, &arguments, done.conversion.as_mut())?;
+    let report = &done.report;
     for warning in &report.warnings {
         match warning.page {
             Some(page) => errln!(io, "warning: page {page}: {}", warning.detail),
@@ -836,13 +837,13 @@ fn run(io: &mut dyn World, given: Vec<String>) -> Result<Exit, Failure> {
     // stderr with the other diagnostics whatever `-o` and `--report` say: stdout carries bytes or
     // the JSON report, so this is the report's one place for a person — and under `--report=json`
     // a host that hands on both, the C library's session, reads its lines here (ADR 4553).
-    if let Some(conversion) = &report.archive {
+    if let Some(conversion) = &done.conversion {
         err!(io, "{}", conversion.render());
     }
     if json {
-        out!(io, "{}", report.to_json().render());
+        out!(io, "{}", done.to_json().render());
     } else if !to_stdout {
-        print_listing(io, &report);
+        print_listing(io, report);
     }
     Ok(report.exit(
         arguments.switch("--strict"),
@@ -867,19 +868,85 @@ struct Attempt<'a> {
     to_stdout: bool,
 }
 
-/// Applies `plan` until nothing it asked for is outstanding, and answers the last pass's report.
-fn convert(io: &mut dyn World, attempt: &Attempt<'_>, plan: &mut Plan) -> Result<Report, Failure> {
+/// What the command line asks for: a plan the seam carries out, or a conversion to ISO 19005,
+/// which the converter carries out through its own entry and reports through its own type
+/// (ADR 5725).
+enum Job {
+    /// Every verb but `archive`.
+    Seam(Plan),
+    /// `archive`.
+    Archive(ArchivePlan),
+}
+
+impl Job {
+    /// Which of Table 22's operations the job performs, if any.
+    fn operation(&self) -> Option<Operation> {
+        match self {
+            Self::Seam(plan) => plan.operation(),
+            Self::Archive(_) => Some(ArchivePlan::OPERATION),
+        }
+    }
+
+    /// Every source the job reads, ascending and without repeats.
+    fn sources(&self) -> Vec<usize> {
+        match self {
+            Self::Seam(plan) => plan.sources(),
+            Self::Archive(plan) => vec![plan.source],
+        }
+    }
+}
+
+/// One pass's answer: the seam's report, and the conversion's own where the job was one.
+struct Done {
+    /// What every verb reports.
+    report: Report,
+    /// What the conversion decided, where the job was `archive`.
+    conversion: Option<Conversion>,
+}
+
+impl Done {
+    /// RFC 0002 section 4.5's JSON, its `archive` field the conversion's or `null`.
+    fn to_json(&self) -> pdf_transform::json::Value {
+        match &self.conversion {
+            Some(conversion) => self.report.to_json_beside(conversion.to_json()),
+            None => self.report.to_json(),
+        }
+    }
+}
+
+/// Carries `job` out until nothing it asked for is outstanding, and answers the last pass.
+fn convert(io: &mut dyn World, attempt: &Attempt<'_>, job: &mut Job) -> Result<Done, Failure> {
     let mut passes = 0_usize;
     loop {
         let sinks = io.sinks(attempt.to_stdout);
-        let report = apply_protected(
-            &*plan,
-            attempt.sources,
-            &*sinks,
-            attempt.policy,
-            attempt.budget,
-            attempt.protect,
-        )?;
+        let done = match &*job {
+            Job::Seam(plan) => Done {
+                report: apply_protected(
+                    plan,
+                    attempt.sources,
+                    &*sinks,
+                    attempt.policy,
+                    attempt.budget,
+                    attempt.protect,
+                )?,
+                conversion: None,
+            },
+            // No protection reaches here: [`protection`] refused it for `archive` as a usage
+            // error before any pass.
+            Job::Archive(plan) => {
+                let Converted { report, conversion } = pdf_transform::archive::convert(
+                    plan,
+                    attempt.sources,
+                    &*sinks,
+                    attempt.policy,
+                    attempt.budget,
+                )?;
+                Done {
+                    report,
+                    conversion: Some(conversion),
+                }
+            }
+        };
         // The pass answered, so its outputs are whole: put in place now, and not before — a
         // verb that failed returned above, and its sinks, dropped there, keep nothing it wrote
         // (ADR 3812).
@@ -895,20 +962,20 @@ fn convert(io: &mut dyn World, attempt: &Attempt<'_>, plan: &mut Plan) -> Result
         // true while `apply` itself starts nothing: a pass that needs an external program returns
         // the invocations as data, this program runs them through the one shared executor, puts
         // the results in the plan and applies again. The caller *is* our own converter program.
-        if report.requested.is_empty() {
+        if done.report.requested.is_empty() {
             // **The same two-pass shape, for the one other thing `apply` will not do itself.**
             // A conversion whose source keeps a stream's data outside the file needs those bytes
             // handed to it, and `apply` opens no path (`doc/questions/A54`, RFC 0002 section 9).
             // So a pass names the streams, this program resolves what its own rule permits, and
             // the next pass is a pure function of what came back (`doc/adr/1199`).
-            if resolve_the_external_data(io, attempt.arguments, &report, plan) {
+            if resolve_the_external_data(io, attempt.arguments, &done, job) {
                 passes = passes.saturating_add(1);
                 if passes > MOST_TOOL_PASSES {
-                    return Ok(report);
+                    return Ok(done);
                 }
                 continue;
             }
-            return Ok(report);
+            return Ok(done);
         }
         passes = passes.saturating_add(1);
         if passes > MOST_TOOL_PASSES {
@@ -919,8 +986,8 @@ fn convert(io: &mut dyn World, attempt: &Attempt<'_>, plan: &mut Plan) -> Result
                  forever (CLAUDE.md principle 3)"
             )));
         }
-        if !carry_out_the_requests(io, &report, plan)? {
-            return Ok(report);
+        if !carry_out_the_requests(io, &done.report, job)? {
+            return Ok(done);
         }
     }
 }
@@ -938,14 +1005,14 @@ fn convert(io: &mut dyn World, attempt: &Attempt<'_>, plan: &mut Plan) -> Result
 fn fall_back(
     io: &mut dyn World,
     attempt: &Attempt<'_>,
-    first_plan: &Plan,
-    mut first: Report,
+    first_job: &Job,
+    mut first: Done,
     second: pdf_archive::Target,
-) -> Result<Report, Failure> {
-    let Plan::Archive(archive) = first_plan else {
+) -> Result<Done, Failure> {
+    let Job::Archive(archive) = first_job else {
         return Ok(first);
     };
-    let refused_first = std::mem::take(&mut first.refused);
+    let refused_first = std::mem::take(&mut first.report.refused);
     errln!(
         io,
         "note: {} refused ({} reason(s)); --or-else-to asks for {second} where it does",
@@ -954,9 +1021,9 @@ fn fall_back(
     );
     let second_plan = archive_plan(io, attempt.arguments, archive.names.clone(), second, false)?;
     refuse_a_tool_across_targets(&second_plan)?;
-    let mut second_plan = Plan::Archive(second_plan);
-    let mut second_report = convert(io, attempt, &mut second_plan)?;
-    let written = !second_report.outputs.is_empty();
+    let mut second_job = Job::Archive(second_plan);
+    let mut second_done = convert(io, attempt, &mut second_job)?;
+    let written = !second_done.report.outputs.is_empty();
     if !written {
         let led = |target: pdf_archive::Target, declined: pdf_transform::Declined| {
             pdf_transform::Declined {
@@ -970,19 +1037,19 @@ fn fall_back(
             .map(|declined| led(archive.target, declined))
             .collect();
         both.extend(
-            std::mem::take(&mut second_report.refused)
+            std::mem::take(&mut second_done.report.refused)
                 .into_iter()
                 .map(|declined| led(second, declined)),
         );
-        second_report.refused = both;
+        second_done.report.refused = both;
     }
-    if let Some(conversion) = second_report.archive.as_mut() {
+    if let Some(conversion) = second_done.conversion.as_mut() {
         conversion.fallback = Some(pdf_transform::archive::Fallback {
             requested: archive.target,
             refused: refused_first,
         });
     }
-    Ok(second_report)
+    Ok(second_done)
 }
 
 /// `--restrictions`: how much of what the document asserts over its reader this run obeys, `off`
@@ -1008,9 +1075,9 @@ fn policy(arguments: &Arguments) -> Result<Policy, Failure> {
 fn name_the_profile(
     io: &mut dyn World,
     arguments: &Arguments,
-    report: &mut Report,
+    conversion: Option<&mut Conversion>,
 ) -> Result<(), Failure> {
-    if let Some(conversion) = report.archive.as_mut()
+    if let Some(conversion) = conversion
         && let Some((_, text)) = configuration_text(io, arguments)?
     {
         conversion.configuration = Contribution::read(&text, conversion.target)
@@ -1042,9 +1109,9 @@ const MOST_TOOL_PASSES: usize = 4;
 fn carry_out_the_requests(
     io: &mut dyn World,
     report: &Report,
-    plan: &mut Plan,
+    job: &mut Job,
 ) -> Result<bool, Failure> {
-    let Plan::Archive(archive) = plan else {
+    let Job::Archive(archive) = job else {
         // No other verb asks for one, and a verb that did would need its own field: a request is
         // returned by the plan that wants it, so there is nothing here to guess at.
         return Ok(false);
@@ -1095,18 +1162,18 @@ fn carry_out_the_requests(
 fn resolve_the_external_data(
     io: &mut dyn World,
     arguments: &Arguments,
-    report: &Report,
-    plan: &mut Plan,
+    done: &Done,
+    job: &mut Job,
 ) -> bool {
     if !arguments.switch("--resolve-external-data") {
         return false;
     }
-    let Plan::Archive(archive) = plan else {
+    let Job::Archive(archive) = job else {
         // No other verb reads a stream's file specification, and a verb that did would name its
         // own field: what a plan needs is returned by the plan that needs it.
         return false;
     };
-    let Some(conversion) = &report.archive else {
+    let Some(conversion) = &done.conversion else {
         return false;
     };
     let source = arguments
@@ -1220,8 +1287,8 @@ fn beside_the_document(
     Ok(directory.join(single))
 }
 
-/// The plan the verb and its flags describe.
-fn plan(io: &mut dyn World, arguments: &Arguments, output: Option<&str>) -> Result<Plan, Failure> {
+/// The job the verb and its flags describe.
+fn job(io: &mut dyn World, arguments: &Arguments, output: Option<&str>) -> Result<Job, Failure> {
     let pages = arguments
         .parsed::<Selection>(&["--pages"])?
         .unwrap_or_else(Selection::all);
@@ -1231,7 +1298,7 @@ fn plan(io: &mut dyn World, arguments: &Arguments, output: Option<&str>) -> Resu
             .parse()
             .map_err(|error| Failure::Usage(format!("-o: {error}")))
     };
-    match arguments.verb.as_str() {
+    let plan = match arguments.verb.as_str() {
         "render" => {
             let dpi = arguments.parsed::<f32>(&["--dpi"])?;
             let scale_to = arguments.value(&["--scale-to"]);
@@ -1307,7 +1374,7 @@ fn plan(io: &mut dyn World, arguments: &Arguments, output: Option<&str>) -> Resu
         "redact" => redact_plan(arguments, names("redact")?).map(Plan::Redact),
         "archive" => {
             let target = archive_target(arguments)?;
-            archive_plan(io, arguments, names("archive")?, target, true).map(Plan::Archive)
+            return archive_plan(io, arguments, names("archive")?, target, true).map(Job::Archive);
         }
         "attachments" => Ok(Plan::Attachments(AttachmentsPlan {
             source: 0,
@@ -1315,7 +1382,8 @@ fn plan(io: &mut dyn World, arguments: &Arguments, output: Option<&str>) -> Resu
         })),
         "" => Err(Failure::Usage("no verb given".to_owned())),
         other => Err(Failure::Usage(format!("no such verb: {other:?}"))),
-    }
+    };
+    plan.map(Job::Seam)
 }
 
 /// `archive`: the target, and the losses the caller has authorised.
@@ -1412,12 +1480,12 @@ fn archive_target(arguments: &Arguments) -> Result<pdf_archive::Target, Failure>
 /// whatever the first conversion would have done.
 fn or_else_target(
     arguments: &Arguments,
-    plan: &Plan,
+    job: &Job,
 ) -> Result<Option<pdf_archive::Target>, Failure> {
     let Some(word) = arguments.value(&["--or-else-to"]) else {
         return Ok(None);
     };
-    let Plan::Archive(archive) = plan else {
+    let Job::Archive(archive) = job else {
         return Err(Failure::Usage(
             "--or-else-to belongs to archive: it names the target to try where --to refuses"
                 .to_owned(),
@@ -2541,9 +2609,9 @@ fn information_entries(arguments: &Arguments) -> Result<Vec<InfoEntry>, Failure>
 fn open_inputs(
     io: &mut dyn World,
     arguments: &Arguments,
-    plan: &Plan,
+    job: &Job,
 ) -> Result<Vec<Source>, Failure> {
-    let wanted = if matches!(plan, Plan::Merge(_)) {
+    let wanted = if matches!(job, Job::Seam(Plan::Merge(_))) {
         arguments.positional.len()
     } else {
         1
@@ -2800,7 +2868,7 @@ fn directory_or_pattern(output: Option<&str>, what: &str) -> Result<Pattern, Fai
 fn protection(
     io: &mut dyn World,
     arguments: &Arguments,
-    plan: &Plan,
+    job: &Job,
 ) -> Result<Option<Protect>, Failure> {
     let owner = arguments.parsed::<u32>(&["--encrypt-owner-fd"])?;
     let user = arguments.parsed::<u32>(&["--encrypt-user-fd"])?;
@@ -2811,8 +2879,10 @@ fn protection(
     // produces a PNG, a listing or an appended update, none of which an encryption dictionary
     // belongs in. A flag that was silently ignored would be worse than one refused.
     if !matches!(
-        plan,
-        Plan::Split(_) | Plan::Merge(_) | Plan::Pages(_) | Plan::Optimize(_) | Plan::Redact(_)
+        job,
+        Job::Seam(
+            Plan::Split(_) | Plan::Merge(_) | Plan::Pages(_) | Plan::Optimize(_) | Plan::Redact(_)
+        )
     ) {
         return Err(Failure::Usage(
             "--encrypt-owner-fd and --encrypt-user-fd apply to split, merge, pages, optimize and \

@@ -545,7 +545,7 @@ fn where_arial_is_drawn_from_a_machines_cff_face() -> Option<Vec<u8>> {
 }
 
 /// The losses the conversion names for the fixture's one font.
-fn losses_of(report: &Report) -> Losses {
+fn losses_of(report: &Converted) -> Losses {
     conversion(report)
         .substituted
         .first()

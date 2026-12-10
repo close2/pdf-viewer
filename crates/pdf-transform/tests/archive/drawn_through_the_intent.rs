@@ -89,7 +89,7 @@ fn device_rgb_ramps() -> String {
 }
 
 /// The sentence the report states for `row`, which has to be the output intent's.
-fn intent_sentence(report: &Report, row: &str) -> &'static str {
+fn intent_sentence(report: &Converted, row: &str) -> &'static str {
     let Decision::Stated {
         rewrite,
         reinterprets,
@@ -249,7 +249,7 @@ const PROFILES: [(&str, &str, bool); 4] = [
 ];
 
 /// Converts `source` to `target` under the shipped profile `text`, as `--config` would.
-fn convert_under(source: &[u8], text: &str, target: Target) -> (Report, Option<Vec<u8>>) {
+fn convert_under(source: &[u8], text: &str, target: Target) -> (Converted, Option<Vec<u8>>) {
     let config =
         pdf_transform::archive::Configuration::read(text, target).expect("the profile reads");
     let plan = ArchivePlan {
@@ -257,9 +257,9 @@ fn convert_under(source: &[u8], text: &str, target: Target) -> (Report, Option<V
         ..plan_from(text, target)
     };
     let sinks = MemorySinks::new();
-    let report = apply(
-        &Plan::Archive(plan),
-        &[Source::new(source.to_vec())],
+    let report = pdf_transform::archive::convert(
+        &plan,
+        &[&Source::new(source.to_vec())],
         &sinks,
         &Policy::default(),
         &Budget::default(),
@@ -325,9 +325,9 @@ fn a_cmyk_intent_the_operator_supplied_is_named_as_their_press() {
     let sinks = MemorySinks::new();
     let mut plan = plan_from("", target);
     plan.profile = Some(std::sync::Arc::from(PRESS));
-    let report = apply(
-        &Plan::Archive(plan),
-        &[Source::new(part_two_drawing("1 0 0 0 k 0 0 200 200 re f"))],
+    let report = pdf_transform::archive::convert(
+        &plan,
+        &[&Source::new(part_two_drawing("1 0 0 0 k 0 0 200 200 re f"))],
         &sinks,
         &Policy::default(),
         &Budget::default(),
@@ -745,9 +745,9 @@ fn an_rgb_intent_the_operator_supplied_says_the_drawing_moves_where_it_does() {
     let mut plan = plan_from("", target);
     plan.profile = Some(std::sync::Arc::from(wider_rgb_profile()));
     let sinks = MemorySinks::new();
-    let report = apply(
-        &Plan::Archive(plan),
-        &[Source::new(source.clone())],
+    let report = pdf_transform::archive::convert(
+        &plan,
+        &[&Source::new(source.clone())],
         &sinks,
         &Policy::default(),
         &Budget::default(),
@@ -803,9 +803,9 @@ fn a_grey_intent_the_operator_supplied_says_the_drawing_moves_where_it_does() {
     let mut plan = plan_from("", target);
     plan.profile = Some(std::sync::Arc::from(linear_grey_profile()));
     let sinks = MemorySinks::new();
-    let report = apply(
-        &Plan::Archive(plan),
-        &[Source::new(source.clone())],
+    let report = pdf_transform::archive::convert(
+        &plan,
+        &[&Source::new(source.clone())],
         &sinks,
         &Policy::default(),
         &Budget::default(),

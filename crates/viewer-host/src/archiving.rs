@@ -37,7 +37,7 @@ use pdf_archive::Target;
 use pdf_transform::archive::profiles::{self, Contribution};
 use pdf_transform::archive::{ArchivePlan, Conversion, UNTRUSTED_INPUT_WARNING};
 use pdf_transform::tool::ToolOutputs;
-use pdf_transform::{Budget, Level, MemorySinks, Plan, Policy, Report, Source};
+use pdf_transform::{Budget, Level, MemorySinks, Policy, Source};
 use viewer_core::{Archiving, Command, DocumentId, Secret};
 
 /// The word that chooses a window's conversion: `--archive <target>:<profile>`.
@@ -424,8 +424,8 @@ pub fn convert(
         None => Source::new(bytes),
     };
     let (written, json) = match planned(&asked, &mut lines) {
-        Some(planned) => match passes(planned.plan, source, &mut lines) {
-            Some((report, sinks)) => said(&report, sinks, &planned.name, &mut lines),
+        Some(planned) => match passes(planned.plan, &source, &mut lines) {
+            Some((done, sinks)) => said(&done, sinks, &planned.name, &mut lines),
             None => (None, None),
         },
         None => (None, None),
@@ -622,14 +622,14 @@ fn configured_press(
     }
 }
 
-/// Applies the plan until no pass asks for a tool it has not had, running each request through
-/// the one shared executor (`doc/questions/A54`); `None` where `apply` refused outright, and the
+/// Converts until no pass asks for a tool it has not had, running each request through the one
+/// shared executor (`doc/questions/A54`); `None` where the converter refused outright, and the
 /// last line says why.
 fn passes(
     mut plan: ArchivePlan,
-    source: Source,
+    source: &Source,
     lines: &mut Vec<String>,
-) -> Option<(Report, MemorySinks)> {
+) -> Option<(pdf_transform::archive::Converted, MemorySinks)> {
     let sources = [source];
     let policy = Policy {
         restrictions: Level::Off,
@@ -638,25 +638,20 @@ fn passes(
     let mut passes = 0_usize;
     loop {
         let sinks = MemorySinks::new();
-        let report = match pdf_transform::apply(
-            &Plan::Archive(plan.clone()),
-            &sources,
-            &sinks,
-            &policy,
-            &budget,
-        ) {
-            Ok(report) => report,
+        let done = match pdf_transform::archive::convert(&plan, &sources, &sinks, &policy, &budget)
+        {
+            Ok(done) => done,
             Err(refusal) => {
                 lines.push(format!("cannot convert: {refusal}"));
                 return None;
             }
         };
         passes = passes.saturating_add(1);
-        if report.requested.is_empty() || passes > MOST_TOOL_PASSES {
-            return Some((report, sinks));
+        if done.report.requested.is_empty() || passes > MOST_TOOL_PASSES {
+            return Some((done, sinks));
         }
         let mut learned = false;
-        for request in &report.requested {
+        for request in &done.report.requested {
             if plan.tool_outputs.get(&request.id).is_some() {
                 continue;
             }
@@ -675,30 +670,30 @@ fn passes(
             }
         }
         if !learned {
-            return Some((report, sinks));
+            return Some((done, sinks));
         }
     }
 }
 
 /// The report's lines, the file where one was written, and the JSON with its `profile` field.
 fn said(
-    report: &Report,
+    done: &pdf_transform::archive::Converted,
     sinks: MemorySinks,
     profile: &str,
     lines: &mut Vec<String>,
 ) -> (Option<Vec<u8>>, Option<String>) {
-    let json = report.archive.as_ref().map(|conversion| {
-        let mut named: Conversion = conversion.clone();
-        named.configuration = Some(profile.to_owned());
-        lines.extend(
-            conversion
-                .render()
-                .lines()
-                .filter(|line| !line.trim().is_empty())
-                .map(str::to_owned),
-        );
-        named.to_json().render()
-    });
+    let report = &done.report;
+    let conversion = &done.conversion;
+    let mut named: Conversion = conversion.clone();
+    named.configuration = Some(profile.to_owned());
+    lines.extend(
+        conversion
+            .render()
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(str::to_owned),
+    );
+    let json = Some(named.to_json().render());
     for warning in &report.warnings {
         match warning.page {
             Some(page) => lines.push(format!("page {page}: {}", warning.detail)),
@@ -711,11 +706,7 @@ fn said(
             declined.subject, declined.detail
         ));
     }
-    let achieved = report
-        .archive
-        .as_ref()
-        .is_some_and(|conversion| conversion.achieved.is_some());
-    let written = if achieved {
+    let written = if conversion.achieved.is_some() {
         sinks
             .into_outputs()
             .into_iter()

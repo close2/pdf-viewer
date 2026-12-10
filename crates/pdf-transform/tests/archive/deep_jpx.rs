@@ -168,7 +168,7 @@ fn drawn(held: &Document) -> Vec<u8> {
 }
 
 /// The conversion of `source` under a profile whose `preserve` answers the baseline site.
-fn converted(source: &[u8]) -> (pdf_transform::Report, Vec<u8>) {
+fn converted(source: &[u8]) -> (super::Converted, Vec<u8>) {
     let target = Target::Two(Level::B);
     let plan = plan_from(&keep_everything(), target);
     let (report, output) = convert_with_plan(source, &plan);

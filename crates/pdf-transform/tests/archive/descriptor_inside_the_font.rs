@@ -45,7 +45,7 @@ fn a_descriptor_inside_the_font_named(name: &str) -> Vec<u8> {
 }
 
 /// The conversion of `source` under the shipped profile `name` at `target`.
-fn under(source: &[u8], name: &str, target: Target) -> (Report, Option<Vec<u8>>) {
+fn under(source: &[u8], name: &str, target: Target) -> (Converted, Option<Vec<u8>>) {
     let text = pdf_transform::archive::profiles::named(name)
         .expect("a shipped profile")
         .text;

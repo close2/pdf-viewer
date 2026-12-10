@@ -113,7 +113,7 @@ fn a_thousand_pages_inheriting_one_dictionary_are_each_given_it() {
             let output = output.unwrap_or_else(|| {
                 panic!(
                     "{target}, by reference {by_reference}: {:?}\n{:?}",
-                    report.refused, report.warnings
+                    report.report.refused, report.report.warnings
                 )
             });
             let held = holds(&output, target);

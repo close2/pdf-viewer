@@ -46,13 +46,13 @@ fn attempt(
     source: &[u8],
     target: Target,
     authorised: Authorisations,
-) -> Result<(Report, Option<Vec<u8>>), pdf_transform::Refusal> {
+) -> Result<(Converted, Option<Vec<u8>>), pdf_transform::Refusal> {
     let mut plan = plan_from("", target);
     plan.authorised = authorised;
     let sinks = MemorySinks::new();
-    let report = apply(
-        &Plan::Archive(plan),
-        &[Source::new(source.to_vec())],
+    let report = pdf_transform::archive::convert(
+        &plan,
+        &[&Source::new(source.to_vec())],
         &sinks,
         &Policy::default(),
         &Budget::default(),
@@ -61,7 +61,7 @@ fn attempt(
 }
 
 /// The conversion to `target` with the loss authorised, held to the target again.
-fn recovered(source: &[u8], target: Target) -> (Report, Document, Vec<u8>) {
+fn recovered(source: &[u8], target: Target) -> (Converted, Document, Vec<u8>) {
     let (report, output) = attempt(source, target, authorised()).expect("the conversion applies");
     let output = written(&report, output);
     assert_eq!(
@@ -909,7 +909,7 @@ fn a_root_naming_a_parent_beside_a_child_the_file_does_not_hold_is_still_rebuilt
         Err(refusal) => refusal.to_string(),
         Ok((report, output)) => {
             assert!(output.is_none(), "nothing is written unauthorised");
-            format!("{:?}", report.refused)
+            format!("{:?}", report.report.refused)
         }
     };
     assert!(declined.contains("names no dictionary"), "{declined}");
@@ -1307,9 +1307,9 @@ fn refused_under_every_profile_with_the_checker_s_sentence(source: &[u8]) -> Str
                 pdf_transform::archive::Configuration::read(&text, target).expect("it reads");
             let mut plan = plan_from(&text, target);
             plan.authorised = configuration.authorisations(target);
-            let refusal = apply(
-                &Plan::Archive(plan),
-                &[Source::new(source.to_vec())],
+            let refusal = pdf_transform::archive::convert(
+                &plan,
+                &[&Source::new(source.to_vec())],
                 &MemorySinks::new(),
                 &Policy::default(),
                 &Budget::default(),
@@ -1398,15 +1398,15 @@ fn t02_03_006_is_refused_by_name_with_exit_4_and_the_checker_s_sentence() {
 
 /// The conversion of `source` to `target` under the profile `text`, with the authorisations it
 /// states: the report and the file written.
-fn converted_under(text: &str, target: Target, source: &[u8]) -> (Report, Vec<u8>) {
+fn converted_under(text: &str, target: Target, source: &[u8]) -> (Converted, Vec<u8>) {
     let mut plan = plan_from(text, target);
     plan.authorised = pdf_transform::archive::Configuration::read(text, target)
         .expect("it reads")
         .authorisations(target);
     let sinks = MemorySinks::new();
-    let report = apply(
-        &Plan::Archive(plan),
-        &[Source::new(source.to_vec())],
+    let report = pdf_transform::archive::convert(
+        &plan,
+        &[&Source::new(source.to_vec())],
         &sinks,
         &Policy::default(),
         &Budget::default(),
@@ -1417,7 +1417,7 @@ fn converted_under(text: &str, target: Target, source: &[u8]) -> (Report, Vec<u8
 }
 
 /// The text of every page the report names as the statement, its white space removed.
-fn statement_text(report: &Report, output: &[u8]) -> String {
+fn statement_text(report: &Converted, output: &[u8]) -> String {
     let statement = conversion(report).statement.as_ref().expect("a statement");
     let document = Document::open_with_limits(output.to_vec(), Limits::DEFAULT).expect("it opens");
     let pages = pdf_model::Pages::new(&document);

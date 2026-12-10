@@ -200,8 +200,8 @@ fn a_cid_the_charset_does_not_hold_is_given_a_copy_of_notdef_under_its_own_cid()
             panic!(
                 "{:?}\n{:?}\n{:?}",
                 conversion(&report).achieved,
-                report.refused,
-                report.warnings
+                report.report.refused,
+                report.report.warnings
             )
         });
         let held = holds(&output, target);
@@ -261,8 +261,8 @@ fn a_code_whose_own_cid_is_0_is_sent_to_a_fresh_cid_given_a_copy_of_notdef() {
             panic!(
                 "{:?}\n{:?}\n{:?}",
                 conversion(&report).achieved,
-                report.refused,
-                report.warnings
+                report.report.refused,
+                report.report.warnings
             )
         });
         let held = holds(&output, target);

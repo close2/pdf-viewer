@@ -95,7 +95,7 @@ flowchart TD
 
     ASK --> PROFILE
     PROFILE -->|"Contribution::read"| PLAN
-    PLAN -->|"apply_protected, archive::run"| CHECK
+    PLAN -->|"archive::convert"| CHECK
     PLAN -->|"before or beside the decisions"| NOSOURCE
     CHECK -->|"Verdict::Conforms and nothing to cut"| COPY
     CHECK -->|"conversion.proceeds() is false"| REFUSE
@@ -227,8 +227,9 @@ when a base may name a base, or when the library starts reading the file itself.
 **Question answered:** which requirements does the document fail, and what does the converter do
 about each one?
 
-`crates/pdf-transform/src/lib.rs::apply_protected` sends the plan to
-`crates/pdf-transform/src/archive/mod.rs::run`, which is `run_pass` with settling allowed. Before
+`crates/pdf-transform/src/archive/mod.rs::convert` is the converter's own entry (ADR 5725): it
+opens the source and asks the policy through `crates/pdf-transform/src/lib.rs::open_and_consult`,
+as every verb of the seam is asked, and runs `run_pass` with settling allowed. Before
 anything is judged, `refuse_a_document_holding_none_of_its_pages` refuses a source whose page tree
 counts pages and holds none (ADR 2670), and `rebuild_a_declined_structure` asks whether the
 source states its catalog and page tree at all; one that does not is refused unless the profile
@@ -519,7 +520,7 @@ Three readers, three forms, one source. `crates/pdf-transform/src/archive/report
 what one conversion did — what conformed already, each requirement decided under its clause with
 its places and what changed, what was refused and why, what was lost with authorisation, every
 appearance constructed, every face substituted, and the output's own verdict — and it reaches the
-caller through `crate::Report::archive` whether or not a file was written.
+caller through `archive::Converted::conversion`, beside the seam's `Report`, whether or not a file was written.
 
 - **For a person**, `Conversion::render` on the error stream. The invoice's opens
   *PDF/A-2b: 141 of the requirements this file was held to were already met*, gives each decided

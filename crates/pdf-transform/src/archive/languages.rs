@@ -1,11 +1,15 @@
 //! ISO 19005-2 section 6.7.4: a `/Lang` that is not a language identifier, restated.
 //!
 //! The subclause's one requirement is that a `/Lang` the catalog, a structure element or a
-//! marked-content property list does state be a language identifier as ISO 32000-2 §14.9.2.2
-//! defines one:
-//!
-//! > A language identifier shall either be the empty text string, to indicate that the language
-//! > is unknown, or a Language-Tag as defined in BCP 47.
+//! marked-content property list does state be a language identifier as ISO 32000-1:2008, 14.9.2
+//! defines one — the subclause names that edition and that clause, and there a language
+//! identifier is the empty text string, for a language that is unknown, or a `Language-Tag` as
+//! RFC 3066 defines one. ISO 32000-2 §14.9.2.2 keeps the empty string and names BCP 47 instead,
+//! whose grammar is narrower, so a tag of RFC 3066's shape that BCP 47 refuses (`en-a`) conforms
+//! to the edition a PDF/A-2 file is held to and is left as its producer wrote it. The two rows
+//! this walk answers bind part 2 alone, so RFC 3066 is the walk's one grammar
+//! (`pdf_model::structure::rfc_3066_language_tag`, the reading `pdf_archive`'s rows take; ADR 5709
+//! reads a part 2 row in the edition part 2 names).
 //!
 //! **What is written in its place is one of the two values that sentence admits.** Correcting a
 //! malformed tag — `en_US` to `en-US`, `EN-GB` with a stray byte after it to `EN-GB` — is this
@@ -180,16 +184,15 @@ impl Restated {
     }
 }
 
-/// Whether a stated `/Lang` is a language identifier §14.9.2.2 defines.
+/// Whether a stated `/Lang` is a language identifier ISO 32000-1:2008, 14.9.2.2 defines.
 ///
-/// The same reading `pdf_archive`'s two rows take, through the one BCP 47 grammar this project
-/// has: a text string that is empty or well formed. Anything that is not a text string at all is
-/// not one either.
+/// The same reading `pdf_archive`'s two rows take: a text string that is empty or an RFC 3066
+/// tag. Anything that is not a text string at all is not one either.
 fn is_identifier(stated: &Object) -> bool {
     match stated {
         Object::String(bytes) => {
             let text = pdf_syntax::text_string(bytes);
-            text.is_empty() || pdf_model::structure::well_formed_language_tag(&text)
+            text.is_empty() || pdf_model::structure::rfc_3066_language_tag(&text)
         }
         _ => false,
     }
@@ -582,7 +585,7 @@ fn lang_of_property_list(operands: &[(Operand, usize, usize)]) -> Option<Span> {
             let stated = match value {
                 Operand::String(bytes) => {
                     let text = pdf_syntax::text_string(bytes);
-                    if text.is_empty() || pdf_model::structure::well_formed_language_tag(&text) {
+                    if text.is_empty() || pdf_model::structure::rfc_3066_language_tag(&text) {
                         return None;
                     }
                     text.chars().take(STATED_SHOWN).collect()
@@ -672,7 +675,7 @@ mod tests {
     }
 
     /// ISO 32000-2 §14.9.2.3's EXAMPLE 1 is a property list whose `/Lang` is well formed, so the
-    /// walk names nothing in it; the same list with a tag BCP 47 does not admit is named, by the
+    /// walk names nothing in it; the same list with a tag neither RFC 3066 nor BCP 47 admits is named, by the
     /// span of the value alone.
     #[test]
     fn the_standard_s_example_passes_and_its_malformed_twin_is_named_by_span() {
@@ -739,6 +742,31 @@ mod tests {
         assert!(left.streams.is_empty());
         assert_eq!(left.places(Class::Marked), 0);
         assert!(left.marked_obstacle.is_some());
+    }
+
+    /// ISO 19005-2 section 6.7.4 sends a `/Lang` to ISO 32000-1:2008, 14.9.2, whose grammar is
+    /// RFC 3066's: `en-a`, a singleton with nothing after it, is a tag there and no BCP 47 tag, so
+    /// the walk leaves it as the producer wrote it. `en_US` is a tag under neither.
+    #[test]
+    fn an_rfc_3066_tag_bcp_47_refuses_is_left_as_it_stands() {
+        assert!(operands_of(b"/Span <</Lang (en-a)>> BDC EMC").is_empty());
+        assert_eq!(operands_of(b"/Span <</Lang (en_US)>> BDC EMC").len(), 1);
+        let catalog = |lang: &str| {
+            let text = format!(
+                "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Lang ({lang}) >>\nendobj\n\
+                 2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n\
+                 trailer\n<< /Root 1 0 R /Size 3 >>\n%%EOF\n"
+            );
+            let document =
+                Document::open(text.into_bytes()).expect("the fixture is a well-formed file");
+            let values = Values {
+                catalog: "",
+                marked: "",
+            };
+            restate(&document, None, None, values).catalog.is_some()
+        };
+        assert!(!catalog("en-a"));
+        assert!(catalog("en_US"));
     }
 
     #[test]

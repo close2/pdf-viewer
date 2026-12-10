@@ -27,7 +27,7 @@
 use pdf_syntax::Document;
 
 use super::{ArchivePlan, Conversion, Report, hold_the_output_to_the_target, run_pass};
-use crate::{Refusal, Sinks};
+use crate::Sinks;
 
 /// What the second conversion produced, held to the target against the *source's* verdict.
 pub(super) struct Second {
@@ -58,7 +58,7 @@ pub(super) fn second_conversion(
     let document = Document::open_with_limits(first.to_vec(), budget.limits).ok()?;
     let sinks = crate::MemorySinks::new();
     let mut report = Report::default();
-    let ran: Result<(), Refusal> = run_pass(
+    let conversion = run_pass(
         plan,
         0,
         std::slice::from_ref(&document),
@@ -66,9 +66,8 @@ pub(super) fn second_conversion(
         &mut report,
         false,
         budget,
-    );
-    ran.ok()?;
-    let conversion = report.archive?;
+    )
+    .ok()?;
     let (_, bytes) = sinks.into_outputs().pop()?;
     let (output, achieved) =
         hold_the_output_to_the_target(source, &bytes, input, plan.target).ok()?;

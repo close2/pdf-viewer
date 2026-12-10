@@ -179,8 +179,8 @@ fn a_difference_naming_no_glyph_in_the_list_is_restated_in_the_program() {
         panic!(
             "{:?}\n{:?}\n{:?}",
             conversion(&report).achieved,
-            report.refused,
-            report.warnings
+            report.report.refused,
+            report.report.warnings
         )
     });
     let held = holds(&output, Target::Two(Level::B));
@@ -277,8 +277,8 @@ fn a_program_with_no_unicode_subtable_gets_the_two_subtables_too() {
         panic!(
             "{:?}\n{:?}\n{:?}",
             conversion(&report).achieved,
-            report.refused,
-            report.warnings
+            report.report.refused,
+            report.report.warnings
         )
     });
     assert_eq!(cmap_records(&source), vec![(1, 0)]);
@@ -442,7 +442,8 @@ fn restated_and_unmoved(source: &[u8], row: &str) {
         ),
         "{decided:?}"
     );
-    let output = output.unwrap_or_else(|| panic!("{:?}\n{:?}", report.refused, report.warnings));
+    let output = output
+        .unwrap_or_else(|| panic!("{:?}\n{:?}", report.report.refused, report.report.warnings));
     let held = holds(&output, Target::Two(Level::B));
     assert_eq!(held.verdict(), Verdict::Conforms, "{}", held.render());
     for (code, (after, before)) in glyphs_of(&output).iter().zip(&before).enumerate() {
@@ -553,7 +554,8 @@ fn a_font_the_file_did_not_embed_is_restated_over_the_face_the_conversion_embeds
         ),
         "{decided:?}"
     );
-    let output = output.unwrap_or_else(|| panic!("{:?}\n{:?}", report.refused, report.warnings));
+    let output = output
+        .unwrap_or_else(|| panic!("{:?}\n{:?}", report.report.refused, report.report.warnings));
     let checked = holds(&output, Target::Two(Level::B));
     assert_eq!(checked.verdict(), Verdict::Conforms, "{}", checked.render());
     assert_eq!(
@@ -601,7 +603,8 @@ fn a_font_the_file_did_not_embed_is_restated_over_the_face_carrying_its_fitting(
         ),
         "{decided:?}"
     );
-    let output = output.unwrap_or_else(|| panic!("{:?}\n{:?}", report.refused, report.warnings));
+    let output = output
+        .unwrap_or_else(|| panic!("{:?}\n{:?}", report.report.refused, report.report.warnings));
     let checked = holds(&output, Target::Two(Level::B));
     assert_eq!(checked.verdict(), Verdict::Conforms, "{}", checked.render());
     assert!(matches!(
@@ -643,7 +646,8 @@ fn a_font_the_substitution_makes_a_type1_one_has_no_truetype_route_left_to_state
         ),
         "{decided:?}"
     );
-    let output = output.unwrap_or_else(|| panic!("{:?}\n{:?}", report.refused, report.warnings));
+    let output = output
+        .unwrap_or_else(|| panic!("{:?}\n{:?}", report.report.refused, report.report.warnings));
     let checked = holds(&output, Target::Two(Level::B));
     assert_eq!(checked.verdict(), Verdict::Conforms, "{}", checked.render());
     let written = Document::open_with_limits(output, Limits::DEFAULT).expect("it opens");
@@ -743,7 +747,8 @@ fn answered_by_the_photograph(source: &[u8]) -> Vec<u8> {
         ),
         "{decided:?}"
     );
-    let output = output.unwrap_or_else(|| panic!("{:?}\n{:?}", report.refused, report.warnings));
+    let output = output
+        .unwrap_or_else(|| panic!("{:?}\n{:?}", report.report.refused, report.report.warnings));
     let checked = holds(&output, Target::Two(Level::B));
     assert_eq!(checked.verdict(), Verdict::Conforms, "{}", checked.render());
     assert_eq!(conversion(&report).photographed.len(), 1);
@@ -814,7 +819,7 @@ fn a_symbolic_truetype_font_no_operator_shows_loses_its_encoding_without_a_progr
         decision(&report, STATES_AN_ENCODING),
         Decision::Mechanical(Rewrite::SymbolicTrueTypeEncodingRemoved)
     );
-    let output = output.unwrap_or_else(|| panic!("{:?}", report.refused));
+    let output = output.unwrap_or_else(|| panic!("{:?}", report.report.refused));
     let checked = holds(&output, Target::Two(Level::B));
     assert_eq!(checked.verdict(), Verdict::Conforms, "{}", checked.render());
     // For veraPDF, the second reader of every archive fixture's output.
@@ -836,7 +841,7 @@ fn a_symbolic_truetype_font_no_operator_shows_loses_its_encoding_without_a_progr
         decision(&report, STATES_AN_ENCODING),
         Decision::Mechanical(Rewrite::SymbolicTrueTypeEncodingRemoved)
     );
-    let output = output.unwrap_or_else(|| panic!("{:?}", report.refused));
+    let output = output.unwrap_or_else(|| panic!("{:?}", report.report.refused));
     let checked = holds(&output, Target::Two(Level::U));
     assert_eq!(checked.verdict(), Verdict::Conforms, "{}", checked.render());
     if let Some(directory) = std::env::var_os("PDF_ARCHIVE_ARTIFACTS") {
@@ -881,7 +886,7 @@ fn the_page_font(document: &Document) -> Dictionary {
 /// The output at level U of a source whose shown TrueType font is exempt from ISO 19005-2
 /// section 6.2.11.7.2's `/ToUnicode` through its encoding, which the conversion removes; held to
 /// the level, written for veraPDF as `name`, and its font's map read back.
-fn converted_at_level_u(source: &[u8], name: &str) -> (super::Report, Dictionary, Document) {
+fn converted_at_level_u(source: &[u8], name: &str) -> (super::Converted, Dictionary, Document) {
     let held = holds(source, Target::Two(Level::U));
     assert!(
         held.failures()
@@ -894,8 +899,8 @@ fn converted_at_level_u(source: &[u8], name: &str) -> (super::Report, Dictionary
         panic!(
             "{:?}\n{:?}\n{:?}",
             conversion(&report).achieved,
-            report.refused,
-            report.warnings
+            report.report.refused,
+            report.report.warnings
         )
     });
     let checked = holds(&output, Target::Two(Level::U));

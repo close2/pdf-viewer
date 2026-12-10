@@ -37,7 +37,7 @@ fn every_font_loss() -> Authorisations {
 }
 
 /// The converted font's entry, converted to `target` with every font loss authorised.
-fn converted(source: &[u8], target: Target) -> (Report, Vec<u8>) {
+fn converted(source: &[u8], target: Target) -> (Converted, Vec<u8>) {
     let (report, output) = convert(source, target, every_font_loss());
     let output = written(&report, output);
     assert_eq!(

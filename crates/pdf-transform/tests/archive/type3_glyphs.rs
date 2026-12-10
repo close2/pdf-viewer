@@ -88,7 +88,7 @@ fn procedure_of(bytes: &[u8], glyph: &str) -> String {
 
 /// Every target the requirement is stated at, and the profiles: no loss is taken, so every
 /// profile carries the rewrite, `refuse-any-loss` included.
-fn each_conversion(source: &[u8], check: impl Fn(&str, Target, &Report, Vec<u8>)) {
+fn each_conversion(source: &[u8], check: impl Fn(&str, Target, &Converted, Vec<u8>)) {
     for target in [Target::Two(Level::B), Target::Four(Flavour::Plain)] {
         for profile in ["as-shown", "refuse-any-loss"] {
             let text = pdf_transform::archive::profiles::named(profile)
