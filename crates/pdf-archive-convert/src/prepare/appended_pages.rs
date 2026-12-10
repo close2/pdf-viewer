@@ -59,6 +59,7 @@ pub(super) fn the_preserved_pages(
     document: &Document,
     input: &pdf_archive::Report,
     failed: &BTreeSet<&'static str>,
+    relocated_by_default: bool,
     properties: Result<&Cleaned, &Because>,
     fresh: Result<&Fresh, &Because>,
     forbidden: Result<&ForbiddenAnnotations, &Because>,
@@ -193,10 +194,16 @@ pub(super) fn the_preserved_pages(
         Vec::new()
     };
     let outside_the_tree = tagged::marks_may_stand_outside(plan.authorised, plan.target);
+    // ADR 6149: where nobody answered the site and all the removal takes is appearances, the
+    // relocation is the default — and only the relocation. Every way the operator's `preserve`
+    // would reach an appended page instead (a tagged document, marks with nowhere to land, either
+    // of ADR 1123's two refusals) leaves the default untaken and the row's loss standing.
+    let by_default = |site: &&'static str| relocated_by_default && failed.contains(site);
     let annotation_site = SUBTYPE_REQUIREMENTS
         .into_iter()
-        .find(|site| asked(site))
+        .find(|site| asked(site) || by_default(site))
         .map(|site| {
+            let defaulted = !asked(site);
             // **Before the relocation is planned, not after.** `doc/adr/1163`: marks put back onto
             // the producer's own page are drawn by operators no marked-content sequence brackets,
             // which §14.8.2.2.1 makes an artifact in a tagged document — and the marks are the
@@ -206,6 +213,24 @@ pub(super) fn the_preserved_pages(
             // every mark takes an appended page as an artifact: the answer the owner gave is for
             // an appended page, and a producer's own page is the producer's tagging (ADR 3509).
             let tagged = tagged::describes_its_content(document);
+            if defaulted {
+                if tagged {
+                    return Ok(None);
+                }
+                let removals = forbidden.map_err(|because| *because)?;
+                let Ok(marks) = marks_of(document, removals) else {
+                    return Ok(None);
+                };
+                // A refused relocation leaves the numbers it took unused rather than numbering
+                // objects nothing writes.
+                let before = spare.next;
+                let relocated = relocate_marks(document, site, removals, &marks, spare)?;
+                if !relocated.fallback.is_empty() {
+                    spare.next = before;
+                    return Ok(None);
+                }
+                return Ok(Some((site, relocated, Vec::new())));
+            }
             if tagged && !outside_the_tree {
                 return Err(Because::NotBuiltYet(tagged::MARKS_IN_A_TAGGED_DOCUMENT));
             }
@@ -225,12 +250,17 @@ pub(super) fn the_preserved_pages(
                 } else {
                     Vec::new()
                 };
-                return Ok((site, all_appended(&marks, TAGGED_PRODUCER_PAGE), stated));
+                return Ok(Some((
+                    site,
+                    all_appended(&marks, TAGGED_PRODUCER_PAGE),
+                    stated,
+                )));
             }
             relocate_marks(document, site, removals, &marks, spare)
-                .map(|relocated| (site, relocated, Vec::new()))
+                .map(|relocated| Some((site, relocated, Vec::new())))
         })
-        .transpose()?;
+        .transpose()?
+        .flatten();
     let (annotation_site, marks_stated) = match annotation_site {
         Some((site, relocated, stated)) => (Some((site, relocated)), stated),
         None => (None, Vec::new()),

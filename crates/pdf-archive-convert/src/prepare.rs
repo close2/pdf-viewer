@@ -1367,11 +1367,19 @@ impl Prepared {
         if source.is_encrypted() && !std::ptr::eq(source, document) {
             stated_raised.push(("file-structure/no-encryption", 1));
         }
+        // ADR 6149: the removal's marks are relocated though nobody asked, where all they gave a
+        // reader was their appearance.
+        let relocated_by_default = super::relocated_by_default::applies(
+            plan,
+            document,
+            forbidden_annotations.as_ref().ok(),
+        );
         let preserved = the_preserved_pages(
             plan,
             document,
             input,
             &failed,
+            relocated_by_default,
             properties.as_ref(),
             fresh.as_ref(),
             forbidden_annotations.as_ref(),

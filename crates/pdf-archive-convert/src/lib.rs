@@ -189,6 +189,7 @@ pub mod profiles;
 mod protection;
 mod reader_resources;
 mod recovered;
+mod relocated_by_default;
 mod remedies;
 mod removed_structure;
 mod report;
@@ -1078,6 +1079,7 @@ fn decide_every_failure(
         actions::met_by_resetting_nothing(&mut conversion.decided, input, document);
         actions::met_by_triggers_that_never_fire(&mut conversion.decided, removals);
     }
+    relocated_by_default::met_by_the_relocation(&mut conversion.decided, plan, &prepared);
     // What the appended pages carry is the report's to say and the packet's to record, and both
     // are read off the one composition rather than recomputed: `doc/adr/1014` section 5's *a page
     // was appended, carrying this, from there, placed so*.

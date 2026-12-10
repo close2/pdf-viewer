@@ -369,6 +369,13 @@ ISO 19005-2 section 6.3.1 forbids annotation subtypes not defined in ISO 32000-1
   this converter's choice. An annotation that states no normal appearance stream refuses by name:
   there are no marks of the producer's to keep, and constructing some would be preserving a picture
   this program drew.
+- **Where the appearance is all an annotation gives, its relocation is the default (ADR 6149).** A
+  Screen with no action or title, or a subtype no reader has a handler for (§12.5.3's Invisible
+  flag), whose entries are Table 166's identifying ones, whose `/AP` is one `/N` stream and whose
+  `/F` draws it on screen and on paper at the page's scale, gives a reader nothing but that stream.
+  Where every annotation the removal takes is one, no operator answered the site, and ADR 1123
+  relocates every mark onto the producer's own page, the row is mechanical. A mark that would take
+  the appended page instead leaves the loss standing.
 - **`FileAttachment` annotations are §3.1's problem in a different dictionary**: in PDF/A-4 they
   force PDF/A-4f, and the *annotation* is what forces it, not just the name tree.
 
