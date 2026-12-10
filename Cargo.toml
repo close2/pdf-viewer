@@ -264,7 +264,9 @@ cpal = { version = "0.18.2", default-features = false }
 # own feature, and the roots are this machine's own trust store through `rustls-native-certs` —
 # which certificates a person trusts is their setting and not this program's.
 ureq = { version = "3.4.2", default-features = false, features = ["rustls-no-provider"] }
-ipp = { version = "8.0.0", default-features = false, features = ["client"] }
+# `ipp` encodes an operation and parses an answer, and no more: without its `client` feature it
+# brings no HTTP client of its own, and the one it offers followed redirects (ADR 6277).
+ipp = { version = "8.0.0", default-features = false }
 rustls = { version = "0.23.45", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8.4"
 

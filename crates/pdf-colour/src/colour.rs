@@ -1534,17 +1534,17 @@ mod tests {
         (byte(colour.r), byte(colour.g), byte(colour.b))
     }
 
-    /// The pure inks must land on the published appearances of the process inks.
+    /// The corners of the cube are the press this processor assumes, and that is a choice.
     ///
     /// §8.6.4.4 defines no conversion and **§10.4.2.5 defines one**, which §10.4.2.1 offers
     /// to "a less-capable PDF processor" as a "crude approximation". So this pins a
-    /// deliberate choice between two ranked answers rather than a derivation — see
-    /// `CMYK_CORNERS` for the choice and for the three sources that outrank it. What the
-    /// test defends is that the choice stays made: these sixteen values are the whole of it,
-    /// and a conversion that moves any of them has stopped assuming the press we said we
-    /// were assuming.
+    /// deliberate choice between two ranked answers rather than a derivation. `CMYK_CORNERS`
+    /// gives the choice, the three sources that outrank it, and where its numbers came from:
+    /// other renderers' output, which makes them a choice and nothing more (ADR 6279,
+    /// `doc/questions/Q2260`). The test holds the choice in place: these values are all of it,
+    /// and a conversion that moves any of them has stopped assuming the stated press.
     #[test]
-    fn the_process_inks_are_the_published_ink_appearances() {
+    fn the_assumed_press_is_these_sixteen_corners() {
         let cmyk = |c, m, y, k| bytes(ColourSpace::Cmyk.to_rgb(&[c, m, y, k]));
 
         assert_eq!(cmyk(0.0, 0.0, 0.0, 0.0), (255, 255, 255), "paper");

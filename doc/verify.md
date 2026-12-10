@@ -1003,6 +1003,48 @@ cd fuzz && cargo +nightly fuzz run media_sound -- -max_total_time=600   # the me
   # confined worker does, and a reply as the unconfined host reads it. The decoder answers exactly
   # the samples the request's bytes hold, and what the worker encodes the host reads back the same.
   # Seeded by `fuzz/seed_media_sound.py`, every encoding and width §13.3 names.
+cd fuzz && cargo +nightly fuzz run sandbox_response -- -max_total_time=600 -rss_limit_mb=2048
+  # the parent's reading of the image worker's reply (review 2307, S12): `pdf_sandbox`'s response
+  # header and payload parsers, reached through `in_process::decode_response`, which runs the
+  # parent's own `parse_response_header`, `parse_response` and, for a bulk in the shared region,
+  # `region_length` and `parse_response_with`. `jbig2` and `jpx` call `decode_here` and skip the
+  # wire. Every length an answer states is recomputed from its bytes, and a worker's sentence holds
+  # no control character. Seeded by `fuzz/seed_sandbox_response.py`, one answer of each kind inline
+  # and in the region. The worker's own encoder is compiled for tests alone on Linux, so the round
+  # trip is `protocol`'s unit tests'.
+cd fuzz && cargo +nightly fuzz run media_wire -- -max_total_time=600 -rss_limit_mb=2048
+  # the media worker's movie and video wire (review 2307, S12): `decode_box_request`, `decode_boxed`,
+  # `decode_movie_request`, `decode_track`, `decode_units`, `decode_pcm`, `decode_video_track`,
+  # `decode_video_run`, `decode_picture` and `decode_run_end`, the first byte choosing one, with the
+  # file's length and the track's picture size from the next two. What decodes re-encodes to its own
+  # bytes, and lies inside the bounds the decoder documents. `media_sound` reaches the sample and
+  # layout half of the module. Seeded by `fuzz/seed_media_wire.py`, one message of each layout.
+cd fuzz && cargo +nightly fuzz run transport_frame -- -max_total_time=300 -rss_limit_mb=1024
+  # `confined_transport::frame::parse_header` and a walk over frames read from the input (review
+  # 2307, S12): a header is accepted exactly when its length is within `MAX_MESSAGE`, and the
+  # walk counts every byte once. **`Host::next_header`'s interleaving of resource requests, notices
+  # and answers is not reached**: it is bound to a live child process and its pipes, and the stream
+  # layer above the header is `confined_stream`'s. Seeded by `fuzz/seed_transport_frame.py`, runs
+  # of frames at and past each bound, because seven of a length's eight bytes must be zero.
+cd fuzz && cargo +nightly fuzz run sound_wire -- -max_total_time=300 -rss_limit_mb=2048
+  # the sound helper's two pipes (review 2307, S12): `quorra_sound::wire::read_order` and
+  # `read_reply` over the input read as orders and as replies. What is read re-encodes to the bytes
+  # it came from, a run of samples stays within `MAX_SAMPLES` and a text within `MAX_TEXT`. A
+  # `SAMPLES` count reserves up to 64 MiB before a sample is read, which is why the memory limit.
+  # Seeded by `fuzz/seed_sound_wire.py`.
+cd fuzz && cargo +nightly fuzz run font_request -- -max_total_time=300 -rss_limit_mb=1024
+  # the font port's description as the unconfined broker decodes it (review 2307, S12):
+  # `pdf_font::provider::decode_styled_request` and `decode_identity`. A weight in Table 120's
+  # `1..=1000`, a width in `1..=9`, as many characters as the bytes carry, and a description that
+  # re-encodes to the same. `open_a_face` is not called: past the decoder it reads this machine's
+  # files. Seeded by `fuzz/seed_font_request.py`.
+cd fuzz && cargo +nightly fuzz run script_request -- -max_total_time=600 -rss_limit_mb=2048
+  # `pdf_script::wire`'s request, outcome, question, answer and finished run, decoded straight from
+  # the input (review 2307, S12) where `script_wire` reaches the first three only behind the
+  # worker's frame and never `decode_answer` or `decode_resumed`. What decodes re-encodes to what
+  # decodes the same. Seeded by `fuzz/seed_script_request.py`: the encodings `wire_seeds` writes
+  # taken out of their frames (so the arm builds that example), and answers and finished runs built
+  # there. **A `pdf_script::wire::VERSION` bump** is read by the seeder from the source.
 cd fuzz && cargo +nightly fuzz run confined_stream -- -max_total_time=600   # a stream's framing
   # from both sides (ADR 3501): the host's `Reception` over any run of frames a worker sends, and the
   # worker's reading of a host's open request and control frames. No grant passes the window or the

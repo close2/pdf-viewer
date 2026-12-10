@@ -362,3 +362,85 @@ fn an_address_or_an_event_that_is_not_a_printer_or_a_grant_is_refused() {
         Some(crate::printing::MIN_DPI / 72.0)
     );
 }
+
+/// Stands up a listener that answers one request with `head` and `body` as they are, whatever
+/// the request was, and hands back the address it listens at.
+fn raw_endpoint(head: String, body: Vec<u8>) -> (String, std::thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let address = format!(
+        "ipp://127.0.0.1:{}/printers/test",
+        listener.local_addr().expect("bound").port()
+    );
+    let handle = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("a connection");
+        let mut reader = BufReader::new(stream);
+        let mut request_line = String::new();
+        reader.read_line(&mut request_line).expect("a request line");
+        drop(http_body(&mut reader));
+        let mut stream = reader.into_inner();
+        // The client may close once it has read what it accepts, so a failed write here is the
+        // client's refusal, not the test's failure.
+        drop(stream.write_all(head.as_bytes()));
+        drop(stream.write_all(&body));
+    });
+    (address, handle)
+}
+
+/// A redirect is a host the person did not name, so it is not followed, which is
+/// `crate::submit`'s rule for every other transmission: a `302` to a second listener reaches it
+/// with nothing, and a `302` to `https://` is an exchange that failed rather than a panic in the
+/// unconfined host (2307-S07).
+#[test]
+fn a_printer_s_redirect_is_not_followed() {
+    let elsewhere = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let elsewhere_port = elsewhere.local_addr().expect("bound").port();
+    for location in [
+        format!("http://127.0.0.1:{elsewhere_port}/printers/test"),
+        "https://127.0.0.1:1/printers/test".to_owned(),
+    ] {
+        let (address, served) = raw_endpoint(
+            format!(
+                "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\
+                 Connection: close\r\n\r\n"
+            ),
+            Vec::new(),
+        );
+        let answered = Printer::at(&address)
+            .expect("an ipp address")
+            .accepts(grant());
+        assert!(
+            matches!(answered, Err(SubmissionError::Exchange(_))),
+            "{location}: {answered:?}"
+        );
+        served.join().expect("the endpoint");
+    }
+    elsewhere
+        .set_nonblocking(true)
+        .expect("a listener that can be asked without waiting");
+    assert!(
+        matches!(elsewhere.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+        "the redirect's host was connected to"
+    );
+}
+
+/// A printer's answer is read to `ANSWER_LIMIT` bytes and no further: one byte more is an
+/// exchange that failed, not an answer held whole (2307-S08, ADR 6277).
+#[test]
+fn an_answer_past_the_limit_is_refused_rather_than_read() {
+    let length = usize::try_from(super::ANSWER_LIMIT).expect("a mebibyte fits") + 1;
+    let (address, served) = raw_endpoint(
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/ipp\r\nContent-Length: {length}\r\n\
+             Connection: close\r\n\r\n"
+        ),
+        vec![0; length],
+    );
+    let answered = Printer::at(&address)
+        .expect("an ipp address")
+        .accepts(grant());
+    assert!(
+        matches!(&answered, Err(SubmissionError::Exchange(why)) if why.contains("longer than")),
+        "{answered:?}"
+    );
+    served.join().expect("the endpoint");
+}

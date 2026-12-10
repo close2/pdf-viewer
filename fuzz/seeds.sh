@@ -175,6 +175,27 @@ seed() {
     script) python3 "$here/seed_script.py" "$root/$t" > /dev/null ;;
     # One request of every encoding and width §13.3 names, built rather than taken from a document.
     media_sound) python3 "$here/seed_media_sound.py" "$root/$t" > /dev/null ;;
+    # The image worker's reply as the parent reads it: one answer of each kind, inline and through
+    # the shared region, each beside a variant the parent refuses (review 2307, S12).
+    sandbox_response) python3 "$here/seed_sandbox_response.py" "$root/$t" > /dev/null ;;
+    # The movie and video wire's requests and replies, one message of each layout.
+    media_wire) python3 "$here/seed_media_wire.py" "$root/$t" > /dev/null ;;
+    # Runs of transport frames, at and past each bound the host reads a frame to.
+    transport_frame) python3 "$here/seed_transport_frame.py" "$root/$t" > /dev/null ;;
+    # Runs of the sound helper's orders and replies, built rather than taken from a device.
+    sound_wire) python3 "$here/seed_sound_wire.py" "$root/$t" > /dev/null ;;
+    # The font port's descriptions and identities, every family and collection and the ends of
+    # Table 120's weights and widths.
+    font_request) python3 "$here/seed_font_request.py" "$root/$t" > /dev/null ;;
+    # `pdf_script::wire`'s encodings, taken out of the frames `script_wire`'s seeds hold them in
+    # (so that is seeded into a scratch directory first) beside answers and finished runs built here.
+    script_request)
+        (cd "$tree" && cargo build -q -p pdf-script-worker --example wire_seeds)
+        framed=$(mktemp -d)
+        "$(built)/debug/examples/wire_seeds" "$framed" > /dev/null
+        python3 "$here/seed_script_request.py" "$framed" "$root/$t" > /dev/null
+        rm -rf "$framed"
+        ;;
     # An MP4 file's sound track in each table form 14496-12 gives, built rather than fetched.
     media_mp4) python3 "$here/seed_media_mp4.py" "$root/$t" > /dev/null ;;
     # H.264's conformance bitstreams as elementary streams (the first byte 0 chooses that reading)

@@ -11,10 +11,13 @@
 //!
 //! # Where these numbers come from
 //!
-//! Generated from `doc/pdf.js/src/core/metrics.js`, which is Apache-2.0 and therefore
-//! redistributable. They are Adobe's published metrics for the standard 14, and they are
-//! *facts about a typeface* rather than a font program: no outline, no design, just the
-//! advance each named glyph takes.
+//! They are Adobe's published metrics for the standard 14 (ISO 32000-2 §9.6.2.2 names the
+//! fonts), and they are *facts about a typeface* rather than a font program: no outline, no
+//! design, just the advance each named glyph takes. The primary source is Adobe's Core 14 AFM
+//! files in `data/standard-fonts/afm/`, and the test `every_table_is_its_afm_file` holds every
+//! table equal to its file. The tables were generated from `doc/pdf.js/src/core/metrics.js`,
+//! which is Apache-2.0 and therefore redistributable; that is the transcription's history, and
+//! the AFM files are what it is checked against.
 //!
 //! The URW metric clones installed on a typical Linux system carry the same numbers, but
 //! are AGPL-3.0, and deriving this table from those would put a copyleft obligation on
@@ -966,106 +969,90 @@ mod tests {
         }
     }
 
-    /// Values taken from the specification's own published metrics.
+    /// Every face's table is its Adobe Core 14 AFM file's `C`/`WX`/`N` lines, both ways round.
+    ///
+    /// ISO 32000-2 §9.6.2.2 names the standard 14 fonts by their PostScript names, and Table
+    /// 109 makes `/Widths` "optional in PDF 1.0-1.7 for the standard 14 fonts", so a file may
+    /// leave their widths to the processor. Those widths are the fonts' own, as their vendor
+    /// published them: Adobe's Core 14 AFM files, which `data/standard-fonts/afm/` holds as
+    /// published (ADR 1916). So the witness is the AFM file, all of its glyphs: every name it
+    /// states has its `WX` in the table, and the table states no name the file does not. Courier's
+    /// four files are read too, which is what proves [`StandardFont::width`]'s one number and its
+    /// borrowed glyph list (ADR 6280).
     #[test]
-    fn known_widths_are_what_the_specification_says() {
-        assert_eq!(StandardFont::Helvetica.width("space"), Some(278.0));
-        assert_eq!(StandardFont::Helvetica.width("A"), Some(667.0));
-        assert_eq!(StandardFont::HelveticaBold.width("A"), Some(722.0));
-        assert_eq!(StandardFont::TimesRoman.width("A"), Some(722.0));
-        assert_eq!(StandardFont::ZapfDingbats.width("a1"), Some(974.0));
-        // Courier is fixed pitch, and every glyph it has is the same width.
-        assert_eq!(StandardFont::Courier.width("A"), Some(600.0));
-        assert_eq!(StandardFont::Courier.width("i"), Some(600.0));
+    fn every_table_is_its_afm_file() {
+        let afm =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/standard-fonts/afm");
+        for (file, face) in [
+            ("Helvetica", StandardFont::Helvetica),
+            ("Helvetica-Bold", StandardFont::HelveticaBold),
+            ("Helvetica-Oblique", StandardFont::HelveticaOblique),
+            ("Helvetica-BoldOblique", StandardFont::HelveticaBoldOblique),
+            ("Times-Roman", StandardFont::TimesRoman),
+            ("Times-Bold", StandardFont::TimesBold),
+            ("Times-Italic", StandardFont::TimesItalic),
+            ("Times-BoldItalic", StandardFont::TimesBoldItalic),
+            ("Courier", StandardFont::Courier),
+            ("Courier-Bold", StandardFont::Courier),
+            ("Courier-Oblique", StandardFont::Courier),
+            ("Courier-BoldOblique", StandardFont::Courier),
+            ("Symbol", StandardFont::Symbol),
+            ("ZapfDingbats", StandardFont::ZapfDingbats),
+        ] {
+            let path = afm.join(format!("{file}.afm"));
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            let stated = afm_widths(&text);
+            assert!(!stated.is_empty(), "{file}.afm states no character metrics");
+            for (name, width) in &stated {
+                assert_eq!(
+                    face.width(name),
+                    Some(*width),
+                    "{file}.afm gives {name} the width {width}"
+                );
+            }
+            let mut table = face.glyph_names();
+            table.sort_unstable();
+            let mut named: Vec<&str> = stated.iter().map(|(name, _)| name.as_str()).collect();
+            named.sort_unstable();
+            assert_eq!(table, named, "{face:?}'s glyphs against {file}.afm's");
+        }
         // A glyph no standard face has must be absent rather than zero.
         assert_eq!(StandardFont::Helvetica.width("notaglyphname"), None);
     }
 
-    /// The metrics must match a font drawn independently to the same specification.
-    ///
-    /// The URW clones shipped with Ghostscript reproduce the standard-14 advances by
-    /// design — that is their entire purpose. They are AGPL, so their numbers cannot be
-    /// *copied* into this crate, but nothing stops us reading them at test time to check
-    /// that the numbers taken from pdf.js are right. Two independent sources, one
-    /// specification.
-    ///
-    /// Skipped where those fonts are not installed, since it checks the table rather than
-    /// the machine.
-    #[test]
-    fn the_metrics_agree_with_an_independently_drawn_metric_clone() {
-        use skrifa::prelude::{LocationRef, Size};
-        use skrifa::{FontRef, MetadataProvider};
-
-        let clones = [
-            (
-                "/usr/share/fonts/gsfonts/NimbusSans-Regular.otf",
-                StandardFont::Helvetica,
-            ),
-            (
-                "/usr/share/fonts/gsfonts/NimbusSans-Bold.otf",
-                StandardFont::HelveticaBold,
-            ),
-            (
-                "/usr/share/fonts/gsfonts/NimbusRoman-Regular.otf",
-                StandardFont::TimesRoman,
-            ),
-            (
-                "/usr/share/fonts/gsfonts/NimbusMonoPS-Regular.otf",
-                StandardFont::Courier,
-            ),
-        ];
-
-        let mut compared = 0usize;
-        for (path, face) in clones {
-            let Ok(bytes) = std::fs::read(path) else {
+    /// The name and `WX` of every line between an AFM file's `StartCharMetrics` and
+    /// `EndCharMetrics`, as Adobe Technical Note #5004 writes them: `key value ;` pairs.
+    fn afm_widths(text: &str) -> Vec<(String, f32)> {
+        let mut inside = false;
+        let mut widths = Vec::new();
+        for line in text.lines() {
+            if line.starts_with("StartCharMetrics") {
+                inside = true;
                 continue;
-            };
-            let Ok(font) = FontRef::new(&bytes) else {
+            }
+            if line.starts_with("EndCharMetrics") {
+                break;
+            }
+            if !inside {
                 continue;
-            };
-            let charmap = font.charmap();
-            let metrics = font.glyph_metrics(Size::unscaled(), LocationRef::default());
-            let upem = f32::from(
-                font.metrics(Size::unscaled(), LocationRef::default())
-                    .units_per_em,
-            );
-
-            // A sample across the Latin set: letters, digits and punctuation of visibly
-            // different widths, so a table shifted by one entry cannot pass.
-            for (glyph_name, character) in [
-                ("space", ' '),
-                ("A", 'A'),
-                ("W", 'W'),
-                ("i", 'i'),
-                ("m", 'm'),
-                ("period", '.'),
-                ("zero", '0'),
-                ("percent", '%'),
-                ("question", '?'),
-            ] {
-                let Some(expected) = face.width(glyph_name) else {
-                    continue;
-                };
-                let Some(glyph) = charmap.map(character) else {
-                    continue;
-                };
-                let Some(advance) = metrics.advance_width(glyph) else {
-                    continue;
-                };
-                let actual = advance / upem * 1000.0;
-                compared += 1;
-                assert!(
-                    (actual - expected).abs() <= 1.0,
-                    "{path}: {glyph_name} is {expected} in our table but {actual} in the font"
-                );
+            }
+            let mut name = None;
+            let mut width = None;
+            for pair in line.split(';') {
+                let mut words = pair.split_whitespace();
+                match (words.next(), words.next()) {
+                    (Some("N"), Some(value)) => name = Some(value.to_owned()),
+                    (Some("WX"), Some(value)) => width = value.parse::<f32>().ok(),
+                    _ => {}
+                }
+            }
+            match (name, width) {
+                (Some(name), Some(width)) => widths.push((name, width)),
+                _ => panic!("a character metrics line without N and WX: {line}"),
             }
         }
-
-        if compared == 0 {
-            println!("skipped: no URW metric clones installed");
-        } else {
-            println!("compared {compared} advances against installed metric clones");
-        }
+        widths
     }
 
     /// Whether the Adobe Glyph List gives this name a character inside Latin-1.

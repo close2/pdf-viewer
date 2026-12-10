@@ -88,6 +88,9 @@ pdf-script-worker = { path = "../crates/pdf-script-worker" }
 pdf-media-worker = { path = "../crates/pdf-media-worker" }
 # A stream's framing from both sides, the host's reception above all (`confined_stream`, ADR 3501).
 confined-transport = { path = "../crates/confined-transport" }
+# The sound helper's two pipes, whose readers a window and the helper each run over the other's
+# bytes (`sound_wire`); without the device, so that no audio library is built for a fuzz run.
+quorra-sound = { path = "../crates/quorra-sound", default-features = false }
 
 [profile.release]
 debug = true
@@ -326,6 +329,48 @@ bench = false
 [[bin]]
 name = "media_sound"
 path = "fuzz_targets/media_sound.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sandbox_response"
+path = "fuzz_targets/sandbox_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "media_wire"
+path = "fuzz_targets/media_wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "transport_frame"
+path = "fuzz_targets/transport_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sound_wire"
+path = "fuzz_targets/sound_wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "font_request"
+path = "fuzz_targets/font_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "script_request"
+path = "fuzz_targets/script_request.rs"
 test = false
 doc = false
 bench = false

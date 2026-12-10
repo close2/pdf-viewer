@@ -414,8 +414,9 @@ the dictionary states:
    selecting it says in its `repaired` (ADR 6261).
 2. **No `/Widths`, and one of §9.6.2.2's fourteen**, which Table 109 lets omit the array
    ("Required; optional in PDF 1.0-1.7 for the standard 14 fonts"): **the published metrics of the
-   face it names** first — `crates/pdf-font/src/standard_metrics.rs::for_request` and its `width` by
-   glyph name, so the running example's line is laid out by Times-Roman's metrics and not by the
+   face it names** first — Adobe's Core 14 AFM files, which the test `every_table_is_its_afm_file`
+   holds the compiled-in tables equal to (ADR 6280) —
+   `crates/pdf-font/src/standard_metrics.rs::for_request` and its `width` by glyph name, so the running example's line is laid out by Times-Roman's metrics and not by the
    Foxit face's, and the layout is a property of the document rather than of the face this tree
    happened to carry (ADRs 0007, 2687). ADR 2146 has the PDF/A converter, `pdf-archive-convert`,
    write the same widths into the dictionary when it embeds that face, so the converted file lays
@@ -482,7 +483,7 @@ flowchart TD
 `crates/pdf-font/src/metrics.rs`, `crates/pdf-font/src/standard_metrics.rs`,
 `crates/pdf-model/src/content/text/placement.rs`, `crates/pdf-model/src/content/text/show.rs`,
 `crates/pdf-font/src/loading/glyphs.rs`, `crates/pdf-font/src/loading/opening.rs`,
-`crates/pdf-font/src/loading.rs`, ADR 0007, ADR 2146, ADR 2687, ADR 2898, ADR 2942, ADR 3046, ADR 6261 and
+`crates/pdf-font/src/loading.rs`, ADR 0007, ADR 2146, ADR 2687, ADR 2898, ADR 2942, ADR 3046, ADR 6261, ADR 6280 and
 ADR 6021, which says why no file of the PDF/A crates is named here. Redraw it when the advance stops being a table built at load, when the order of the width
 sources changes, or when `LoadedFont::program_advance` starts being read by layout.
 

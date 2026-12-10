@@ -72,6 +72,63 @@ pub fn decode_here(request: &Request<'_>) -> Result<Decoded, SandboxError> {
     decode::here(request)
 }
 
+/// Reads a worker's answer as the parent does, from bytes given in place of a pipe: the header's
+/// five bytes, the payload the header announces and, for an answer the worker put in the shared
+/// region, the region's bytes.
+///
+/// It exists for the `sandbox_response` fuzz target as [`decode_here`] exists for `jbig2` and
+/// `jpx`: the parent's reading of a reply is a parser over bytes a compromised worker chose, and
+/// the decoders it calls are crate-private. This runs exactly them — `parse_response_header`, then
+/// `parse_response`, or `region_length` and `parse_response_with` where the header says the bulk
+/// is in the region — and adds only what the parent's pipe read gives for free: a payload whose
+/// length is not the one the header states is refused, as a read of that many bytes would have
+/// returned or failed. A region answer's stated length is taken from `region`'s front, and one
+/// past `region` is refused, as the parent's mapping refuses a length past what it asked for.
+///
+/// # Errors
+///
+/// [`SandboxError::Malformed`] for a header that is not five bytes or names no answer, a payload
+/// that is not the length announced, or an answer whose parts do not agree; and the
+/// [`SandboxError::Undecodable`] a worker's own refusal carries.
+#[doc(hidden)]
+pub fn decode_response(
+    header: &[u8],
+    payload: &[u8],
+    region: &[u8],
+) -> Result<Decoded, SandboxError> {
+    let malformed = |detail: &str| SandboxError::Malformed {
+        detail: detail.to_owned(),
+    };
+    let header = <[u8; protocol::RESPONSE_HEADER_LEN]>::try_from(header)
+        .map_err(|_| malformed("a response header that is not five bytes"))?;
+    let shape = protocol::parse_response_header(header)
+        .ok_or_else(|| malformed("unrecognised response header"))?;
+    if shape.payload_len != payload.len() {
+        return Err(malformed(
+            "a payload that is not the length its header states",
+        ));
+    }
+    if !shape.in_region {
+        return protocol::parse_response(shape, payload);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let (head, bulk) = protocol::region_length(payload)?;
+        let samples = usize::try_from(bulk)
+            .ok()
+            .and_then(|length| region.get(..length))
+            .ok_or_else(|| malformed("an answer in the region longer than the region"))?;
+        protocol::parse_response_with(shape, head, Some(samples.to_vec()))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = region;
+        Err(malformed(
+            "an answer in a region, which this platform has none of",
+        ))
+    }
+}
+
 /// Decodes in this process, waiting while the decoding thread has spent less than `timeout` of
 /// processor time on it, and at most ten times `timeout` of wall clock, the worker's ceiling.
 ///

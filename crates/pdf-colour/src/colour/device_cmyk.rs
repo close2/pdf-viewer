@@ -62,10 +62,27 @@ pub(super) fn channel(value: f32) -> f32 {
 /// profile directly. All three are implemented and all three win over this table, which is
 /// reached only when the document names no press at all.
 ///
-/// The press assumed is standard process inks, at their published sRGB appearances:
-/// `#00AEEF` cyan, `#EC008C` magenta, `#FFF200` yellow, `#231F20` black, with the
-/// overprints that follow from them. Written as eight-bit values because that is the
-/// precision at which ink appearances are published.
+/// # Where the sixteen numbers come from, and what they are not
+///
+/// **They are a choice, and their source is other renderers' output.** The table was read off a
+/// swatch of the sixteen pure-ink corners drawn by poppler, mupdf and Ghostscript, which agreed
+/// to within a level. Principle 5 makes that evidence and never a derivation, so nothing here is
+/// derived. Of the sixteen, only paper's white follows from the clause, as the absence of ink.
+///
+/// - **The four single inks** are within a level of the sRGB appearances process inks are
+///   commonly published at (`#00AEEF` cyan, `#EC008C` magenta, `#FFF200` yellow, `#231F20`
+///   black). Cyan's green is 173 here against 174 there, so even these are not that list.
+/// - **The eleven multi-ink corners follow from no model.** Multiplying the four inks'
+///   appearances, the simplest overprint model, gives red (236, 0, 0) against (237, 28, 36)
+///   here, and cyan with black (0, 21, 30) against (0, 15, 36). They are the renderers'
+///   numbers and nothing else.
+///
+/// A checkable source exists and is not yet taken: a named press characterisation, evaluated
+/// at its sixteen corners through `crate::icc`. That changes what every `DeviceCMYK` page
+/// shows, and which press to assume is the owner's choice, so it is asked
+/// (`doc/questions/Q2260`, ADR 6279). Until it is answered, this table is the choice in force,
+/// and it is held as one by `the_assumed_press_is_these_sixteen_corners`. Eight-bit values,
+/// because that is the precision the swatches were read at.
 ///
 /// # And the crude answer was measured rather than dismissed
 ///
@@ -76,10 +93,9 @@ pub(super) fn channel(value: f32) -> f32 {
 /// **802 agreeing and 88 contradicted pages to 800 and 90**. So the standard's own lower
 /// branch is worse here than its higher one, which is what §10.4.2.1 says to expect of it.
 ///
-/// Other readers land within a level of these numbers. That is evidence that assuming
-/// standard process inks is the conventional reading of §10.3.2's licence — not evidence that
-/// these numbers are correct, because the clause states no destination for them to be correct
-/// against.
+/// Because the numbers came from other readers, agreeing with those readers is no evidence
+/// about them. It shows only that assuming process inks is the conventional reading of
+/// §10.3.2's licence.
 #[rustfmt::skip]
 pub(super) const CMYK_CORNERS: [[u8; 3]; 16] = [
     //  R    G    B      c m y k
@@ -108,9 +124,6 @@ pub(super) const CMYK_CORNERS: [[u8; 3]; 16] = [
 /// interpolation an ICC lookup table uses over its own grid, so the fallback behaves like
 /// the profiles it stands in for rather than like a different kind of thing.
 ///
-/// Interior points land within one level of what other readers produce, which are
-/// themselves up to 53 levels apart from each other there — so this agrees with all of
-/// them more closely than they agree among themselves.
 pub(super) fn cmyk(c: f32, m: f32, y: f32, k: f32) -> Color {
     let (c, m, y, k) = (channel(c), channel(m), channel(y), channel(k));
     let weights = [1.0 - c, c];

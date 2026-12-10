@@ -2946,14 +2946,12 @@ version = "8.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b845ac766857ac8a0746a488c40e1727b99c21ab5707ae83856630ba698cf7e"
 dependencies = [
- "base64",
  "bytes",
  "enum-as-inner",
  "enum-primitive-derive",
  "http",
  "num-traits",
  "thiserror 2.0.21",
- "ureq",
 ]
 
 [[package]]

@@ -3487,23 +3487,26 @@ mod tests {
         );
     }
 
-    /// Independent evaluators of the same profile should agree with us.
+    /// A real press profile's patches are what its own tables give, evaluated independently.
     ///
-    /// This is corroboration, not a definition: the ICC encoding decides what this profile
-    /// means, and the tests above pin that directly. What agreement here adds is evidence
-    /// that we read a *real* profile's tags the way their author intended — a profile with
-    /// curves, a sixteen-cubed CLUT and four input channels exercises far more of the
-    /// format than anything hand-assembled. If it ever disagrees, the profile's own tables
-    /// decide who is wrong, not the majority.
+    /// The expected values are derived, not observed: `tools/cmyk-profile-derivation.py`
+    /// evaluates this profile from the standards alone, in double precision — ICC.1's `lut8Type`
+    /// (input tables, the four-dimensional table interpolated over its sixteen corners, output
+    /// tables) under the colorimetric intent's `A2B1`, the PCS's 8-bit Lab encoding to D50 XYZ by
+    /// its Annex A, ISO/CD 18619 (2013) section 4.2.3's black for an output-capable CMYK source
+    /// (Lab black through `B2A0`, then `A2B1`) with sections 4.2.6 and 4.2.7's scale and offset,
+    /// ICC.1 Annex E.3's Bradford adaptation to D65, and IEC 61966-2-1's primaries and encoding.
+    /// A profile with curves, an eleven-point grid and four input channels exercises far more of
+    /// the format than anything hand-assembled, and the script is the second reading of it.
     ///
-    /// **One level everywhere, the darkest patch included.** That patch is where black point
-    /// compensation does its work, and it was eight until this profile's black point began
-    /// coming from ISO/CD 18619 (2013) section 4.2.3's own branch for an output-capable CMYK
-    /// source — the profile carries a "from CIE" table, so the draft takes the connection
-    /// space's black through it rather than walking device corners, which is what the readers
-    /// this agrees with do. The bound is a ratchet and it moves one way (ADR 1253).
+    /// **No tolerance but one.** Every channel is asserted exactly, except the black patch's red,
+    /// whose derived value is 27.509 of 255 — 0.009 above a rounding boundary, closer than this
+    /// evaluator's single precision and its folded adaptation-and-primaries matrix (held to 1e-3
+    /// by `a_folded_matrix_equals_adapting_then_converting`) can place it. Its 27 or 28 is
+    /// therefore one level either way of a value the standards state, and the bound says so
+    /// (ADR 6280).
     #[test]
-    fn a_real_cmyk_profile_agrees_with_independent_evaluators() {
+    fn a_real_cmyk_profile_is_what_its_own_tables_give() {
         let Some(data) = corpus_cmyk_profile() else {
             println!("skipped: the pdf.js submodule is not checked out");
             return;
@@ -3511,29 +3514,29 @@ mod tests {
         let profile = Profile::parse(&data).expect("a real CMYK profile parses");
         assert_eq!(profile.channels(), 4);
 
-        // patch, expected, tolerance
+        // patch, derived by tools/cmyk-profile-derivation.py, tolerance per channel
         let cases = [
-            ([0.0, 0.0, 0.0, 0.0], (255, 255, 255), 0),
-            ([1.0, 0.0, 0.0, 0.0], (0, 158, 226), 2),
-            ([0.0, 1.0, 0.0, 0.0], (229, 0, 126), 2),
-            ([0.0, 0.0, 1.0, 0.0], (255, 237, 0), 2),
-            ([0.5, 0.0, 0.0, 0.0], (130, 207, 245), 2),
-            ([0.0, 0.0, 0.0, 1.0], (27, 27, 24), 1),
-            ([1.0, 1.0, 1.0, 1.0], (0, 0, 0), 1),
+            ([0.0, 0.0, 0.0, 0.0], (255, 255, 255), [0, 0, 0]),
+            ([1.0, 0.0, 0.0, 0.0], (0, 158, 226), [0, 0, 0]),
+            ([0.0, 1.0, 0.0, 0.0], (229, 0, 126), [0, 0, 0]),
+            ([0.0, 0.0, 1.0, 0.0], (255, 237, 0), [0, 0, 0]),
+            ([0.5, 0.0, 0.0, 0.0], (130, 207, 245), [0, 0, 0]),
+            // 27.509, 26.684, 24.405 before rounding.
+            ([0.0, 0.0, 0.0, 1.0], (28, 27, 24), [1, 0, 0]),
+            ([1.0, 1.0, 1.0, 1.0], (0, 0, 0), [0, 0, 0]),
         ];
         for (input, expected, tolerance) in cases {
             let got = bytes(profile.to_rgb(&input));
-            let worst = [
+            let away = [
                 got.0.abs_diff(expected.0),
                 got.1.abs_diff(expected.1),
                 got.2.abs_diff(expected.2),
-            ]
-            .into_iter()
-            .max()
-            .unwrap_or(0);
+            ];
             assert!(
-                worst <= tolerance,
-                "{input:?}: got {got:?}, other readers give {expected:?} ({worst} away)"
+                away.iter()
+                    .zip(tolerance)
+                    .all(|(away, bound)| *away <= bound),
+                "{input:?}: got {got:?}, the profile's own tables give {expected:?}"
             );
         }
     }

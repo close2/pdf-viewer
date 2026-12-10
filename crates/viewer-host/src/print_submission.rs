@@ -28,7 +28,10 @@
 
 use std::time::Duration;
 
-use ipp::prelude::{IppClient, IppOperationBuilder, IppPayload, Uri};
+use std::io::Read as _;
+
+use ipp::prelude::{IppOperationBuilder, IppPayload, Uri};
+use ipp::request::IppRequestResponse;
 
 /// How long one IPP exchange may take before the job is said to have failed.
 ///
@@ -36,6 +39,17 @@ use ipp::prelude::{IppClient, IppOperationBuilder, IppPayload, Uri};
 /// takes seconds. A minute is long enough for the second and short enough that a printer which
 /// never answers is reported rather than waited for.
 const EXCHANGE: Duration = Duration::from_secs(60);
+
+/// The most of a printer's answer that is read: one mebibyte, a choice (ADR 6277).
+///
+/// RFC 8011 bounds no answer. What this module asks for is two attributes of a printer and the
+/// `job-id` of a job, a few hundred bytes. Even a whole `Get-Printer-Attributes` answer of a
+/// large print system is tens of kilobytes. A printer that answers more than this is said to have
+/// failed rather than read without end, as `crate::submit::RESPONSE_LIMIT` bounds a form's answer.
+const ANSWER_LIMIT: u64 = 1024 * 1024;
+
+/// RFC 3510 section 4's default port for an `ipp` URI with none written.
+const IPP_PORT: u16 = 631;
 
 /// What the core's grant of a print says a submission may do.
 ///
@@ -161,10 +175,7 @@ impl Printer {
             .attributes(["document-format-supported", "color-supported"])
             .build()
             .map_err(|error| SubmissionError::Exchange(error.to_string()))?;
-        let response = self
-            .client()
-            .send(operation)
-            .map_err(|error| exchange(&error))?;
+        let response = self.send(operation)?;
         let status = response.header().status_code();
         if !status.is_success() {
             return Err(SubmissionError::Refused(status.to_string()));
@@ -218,10 +229,7 @@ impl Printer {
             .document_format(PDF)
             .build()
             .map_err(|error| SubmissionError::Exchange(error.to_string()))?;
-        let response = self
-            .client()
-            .send(operation)
-            .map_err(|error| exchange(&error))?;
+        let response = self.send(operation)?;
         let status = response.header().status_code();
         if !status.is_success() {
             return Err(SubmissionError::Refused(status.to_string()));
@@ -234,18 +242,79 @@ impl Printer {
         }))
     }
 
-    /// The blocking client, built per exchange: a print is an operation after open, so nothing
-    /// of IPP is constructed until the first job asks (RFC 0009 section 2.11).
-    fn client(&self) -> IppClient {
-        IppClient::builder(self.uri.clone())
-            .request_timeout(EXCHANGE)
+    /// Sends one operation over HTTP (RFC 8010 section 4) and reads the printer's answer.
+    ///
+    /// **The agent is built the way `crate::submit` builds one, not by `ipp`'s client**, because
+    /// that client follows redirects and offers no way to stop it. A redirect names a host the
+    /// person did not choose, so it is refused, which is the rule for every transmission this host
+    /// makes (ADR 6277, review 2307 finding S07). Refusing it also keeps an `https` hop out of a
+    /// TLS stack this module never configured. The answer is read to at most [`ANSWER_LIMIT`]
+    /// bytes, and the whole exchange takes at most [`EXCHANGE`].
+    ///
+    /// Built per exchange: a print is an operation after open, so nothing of HTTP or IPP is
+    /// constructed until the first job asks (RFC 0009 section 2.11).
+    fn send(
+        &self,
+        operation: impl Into<IppRequestResponse>,
+    ) -> Result<IppRequestResponse, SubmissionError> {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(EXCHANGE))
+            .max_redirects(0)
+            .http_status_as_error(false)
             .build()
+            .into();
+        let mut request = operation.into().into_read();
+        let mut answer = agent
+            .post(&http_address(&self.uri))
+            .header("Content-Type", "application/ipp")
+            .send(ureq::SendBody::from_reader(&mut request))
+            .map_err(|error| SubmissionError::Exchange(error.to_string()))?;
+        let status = answer.status();
+        if status.is_redirection() {
+            let to = answer
+                .headers()
+                .get("location")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("nowhere stated");
+            return Err(SubmissionError::Exchange(format!(
+                "the printer answered HTTP {status} to {to}, and a redirect is not followed"
+            )));
+        }
+        if !status.is_success() {
+            return Err(SubmissionError::Exchange(format!(
+                "the printer answered HTTP {status}"
+            )));
+        }
+        let mut body = Vec::new();
+        answer
+            .body_mut()
+            .as_reader()
+            .take(ANSWER_LIMIT.saturating_add(1))
+            .read_to_end(&mut body)
+            .map_err(|error| {
+                SubmissionError::Exchange(format!("the answer could not be read: {error}"))
+            })?;
+        if u64::try_from(body.len()).unwrap_or(u64::MAX) > ANSWER_LIMIT {
+            return Err(SubmissionError::Exchange(format!(
+                "the printer's answer is longer than {ANSWER_LIMIT} bytes"
+            )));
+        }
+        ipp::parser::IppParser::new(ipp::reader::IppReader::new(std::io::Cursor::new(body)))
+            .parse()
+            .map_err(|error| SubmissionError::Exchange(error.to_string()))
     }
 }
 
-/// An exchange that failed below IPP, worded.
-fn exchange(error: &ipp::error::IppError) -> SubmissionError {
-    SubmissionError::Exchange(error.to_string())
+/// The HTTP address an IPP URI is reached at: RFC 3510 section 4 maps `ipp://host/path` to
+/// `http://host:631/path`, its own port where none is written. An `http` URI is its own address.
+fn http_address(uri: &Uri) -> String {
+    if uri.scheme_str() != Some("ipp") {
+        return uri.to_string();
+    }
+    let host = uri.host().unwrap_or_default();
+    let port = uri.port_u16().unwrap_or(IPP_PORT);
+    let path = uri.path_and_query().map_or("/", |path| path.as_str());
+    format!("http://{host}:{port}{path}")
 }
 
 #[cfg(test)]
