@@ -4068,22 +4068,58 @@ fn for_each_recorded_action(document: &Document, mut visit: impl FnMut(usize, &D
 /// property: it reads the property to decide whether a requirement on the trailer binds, and
 /// section 6.6.5 is not among the subclauses A021 names.
 fn file_identifier_changes_with_history(exam: &Examination<'_>, findings: &mut Findings) {
+    identifier_kept_where_history_grew(exam.document, findings, &mut |revision| {
+        let mut history = Vec::new();
+        for_each_recorded_action(revision, |_, action| history.push(action.clone()));
+        history
+    });
+}
+
+/// The body of [`file_identifier_changes_with_history`], with the read of one revision's history
+/// handed in so that a test can count how many revisions it costs.
+///
+/// **The identifier is read first, because the obligation is the cheap half.** The sentence is an
+/// implication — an entry added *then* the changing identifier modified — so an update that moved
+/// the identifier satisfies it whatever its history says, and only a pair of revisions stating the
+/// same changing identifier can fail it. Each trailer's `ID` is in the cross-reference walk
+/// itself, while each history is a catalog and a packet read through a revision's empty object
+/// caches: 0.5 s on a 65 563-object file whose catalog sits in an object stream (ADR 6037). So the
+/// first walk reads no object, and a file of one revision, or one whose every update moved the
+/// identifier, is answered by it.
+///
+/// **The second walk is the comparison as it always was**, run only where two revisions that name
+/// a catalog state identifiers that could be equal. The superset is deliberate: a revision whose
+/// `Root` names no dictionary is passed over, which pairs its neighbours, so the first walk asks
+/// of *any* two catalog-naming revisions rather than of consecutive ones, and an identifier stated
+/// by reference counts as possibly equal to every other. Each revision's history is read at most
+/// once and carried forward, so a revision is never read again for the pair it closes.
+fn identifier_kept_where_history_grew(
+    document: &Document,
+    findings: &mut Findings,
+    read_history: &mut impl FnMut(&Document) -> Vec<Detail>,
+) {
+    let mut stated: Vec<StatedIdentifier> = Vec::new();
+    document.each_revision(|revision| {
+        if revision.trailer().get("Root").is_some() {
+            stated.push(StatedIdentifier::of(revision));
+        }
+    });
+    let may_be_kept = stated
+        .iter()
+        .enumerate()
+        .any(|(later, now)| stated[..later].iter().any(|was| was.may_equal(now)));
+    if !may_be_kept {
+        return;
+    }
     let mut previous: Option<(Vec<Detail>, Option<Object>)> = None;
     let mut ordinal = 0usize;
-    exam.document.each_revision(|revision| {
+    document.each_revision(|revision| {
         ordinal = ordinal.saturating_add(1);
         if revision.catalog().is_err() {
             return;
         }
-        let mut history = Vec::new();
-        for_each_recorded_action(revision, |_, action| history.push(action.clone()));
-        let changing = revision
-            .trailer()
-            .get("ID")
-            .and_then(Object::as_array)
-            .filter(|parts| parts.len() == 2)
-            .and_then(|parts| parts.get(1))
-            .map(|part| revision.resolve(part));
+        let history = read_history(revision);
+        let changing = changing_identifier(revision);
         if let Some((earlier_history, earlier_changing)) = &previous
             && adds_an_entry(earlier_history, &history)
             && let (Some(was), Some(now)) = (earlier_changing, &changing)
@@ -4100,6 +4136,54 @@ fn file_identifier_changes_with_history(exam: &Examination<'_>, findings: &mut F
         }
         previous = Some((history, changing));
     });
+}
+
+/// The second string of a revision's two-entry trailer `ID`, resolved through that revision.
+fn changing_identifier(revision: &Document) -> Option<Object> {
+    revision
+        .trailer()
+        .get("ID")
+        .and_then(Object::as_array)
+        .filter(|parts| parts.len() == 2)
+        .and_then(|parts| parts.get(1))
+        .map(|part| revision.resolve(part))
+}
+
+/// What one catalog-naming revision's trailer states of the changing identifier, read without
+/// fetching an object.
+enum StatedIdentifier {
+    /// No two-entry `ID`: nothing to compare, so equal to nothing.
+    Absent,
+    /// A direct second string, compared as it stands.
+    Direct(Object),
+    /// A second entry stated by reference, which only a read could compare, so it may equal any
+    /// identifier.
+    ByReference,
+}
+
+impl StatedIdentifier {
+    fn of(revision: &Document) -> Self {
+        match revision
+            .trailer()
+            .get("ID")
+            .and_then(Object::as_array)
+            .filter(|parts| parts.len() == 2)
+            .and_then(|parts| parts.get(1))
+        {
+            None => Self::Absent,
+            Some(Object::Reference(_)) => Self::ByReference,
+            Some(part) => Self::Direct(part.clone()),
+        }
+    }
+
+    /// Whether the two could be the same identifier once read.
+    fn may_equal(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Absent, _) | (_, Self::Absent) => false,
+            (Self::Direct(one), Self::Direct(two)) => one == two,
+            (Self::ByReference, _) | (_, Self::ByReference) => true,
+        }
+    }
 }
 
 /// Whether `after` holds an entry `before` does not, each entry of `before` matching one of
@@ -4264,9 +4348,10 @@ mod tests {
         file_identifier_changes_with_history, identification_amendment_form,
         identification_conformance_level, identification_declares_flavour_f,
         identification_declares_level_a, identification_part_four, identification_part_two,
-        identification_revision_year, identification_states_no_flavour, packet_header,
-        properties_use_known_schemas, provenance_recorded_action_fields_four, states_attribute,
-        value_type_is_defined, xmp_packet_header_attributes, xmp_packets_meet_the_xmp_data_model,
+        identification_revision_year, identification_states_no_flavour,
+        identifier_kept_where_history_grew, packet_header, properties_use_known_schemas,
+        provenance_recorded_action_fields_four, states_attribute, value_type_is_defined,
+        xmp_packet_header_attributes, xmp_packets_meet_the_xmp_data_model,
         xmp_packets_state_one_rdf_element, xmp_packets_well_formed,
     };
     use super::{
@@ -4438,6 +4523,27 @@ mod tests {
             found(file_identifier_changes_with_history, &document(&one)),
             0
         );
+    }
+
+    /// ISO 19005-2 section 6.6.5's sentence binds only where the changing identifier stayed, so a
+    /// revision's history is read only where two revisions state the same one: none for a file
+    /// written once or for an update that moved the identifier, both where it was kept (ADR 6037).
+    #[test]
+    fn a_history_is_read_only_where_the_identifier_was_kept() {
+        let one = history_of(&["created"]);
+        let two = history_of(&["created", "saved"]);
+        let reads = |document: &Document| {
+            let mut count = 0usize;
+            let mut findings = Findings::default();
+            identifier_kept_where_history_grew(document, &mut findings, &mut |_| {
+                count = count.saturating_add(1);
+                Vec::new()
+            });
+            count
+        };
+        assert_eq!(reads(&document(&one)), 0);
+        assert_eq!(reads(&updated(&one, "BB", &two, "CC")), 0);
+        assert_eq!(reads(&updated(&one, "BB", &two, "BB")), 2);
     }
 
     /// How many places a predicate found, which is all most of these assertions need.
