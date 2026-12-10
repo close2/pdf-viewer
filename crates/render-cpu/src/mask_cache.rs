@@ -232,6 +232,11 @@ pub(crate) struct MaskCache {
     /// The marks a clip chain's own buffers declined to the library's converter, kept until the
     /// draw asks (ADR 2280); the marks [`MaskCache::scratch`]'s buffers declined are kept there.
     declined: Vec<area::UnionDecline>,
+    /// Buffers finished transparency groups handed back, for the next group of this band to draw
+    /// into instead of allocating its own (ADR 5565): a buffer the width of the surface, allocated
+    /// zeroed for every group, was `memset`'s 12.4 % of `poppler-57-0` at 1:1. At most
+    /// [`GROUP_BUFFERS_KEPT`]; a group nested deeper allocates the rest as before.
+    group_buffers: Vec<tiny_skia::Pixmap>,
     /// Pixels of mask every chain this cache built was converted over: what a clip costs to
     /// build, counted so that a test can hold it to the columns the chain admits (ADR 5365).
     #[cfg(test)]
@@ -245,6 +250,15 @@ pub(crate) struct MaskCache {
     /// for byte.
     #[cfg(test)]
     pub(crate) whole_groups: bool,
+    /// How many group buffers are kept between groups, [`GROUP_BUFFERS_KEPT`] but where a test
+    /// keeps none, allocating every group a buffer of its own as this backend did before ADR 5565,
+    /// to hold a reused buffer to a fresh one byte for byte.
+    #[cfg(test)]
+    pub(crate) group_buffers_kept: usize,
+    /// Group buffers allocated rather than reused, counted so that a test can hold a band's groups
+    /// to the buffers they nest in (ADR 5565).
+    #[cfg(test)]
+    pub(crate) group_buffers_allocated: usize,
 }
 
 /// Largest total size of the masks a [`MaskCache`] holds, in bytes.
@@ -268,7 +282,45 @@ pub(crate) struct MaskCache {
 /// [`DisplayList::add_clip`]: pdf_render::DisplayList::add_clip
 pub(crate) const MASK_BUDGET: usize = 32 << 20;
 
+/// How many group buffers a [`MaskCache`] keeps between groups: a group and the one it nests
+/// draw into two at once, which is how deep most pages nest, and keeping more would hold the
+/// sheets a rare deep nesting allocated for the rest of the band.
+const GROUP_BUFFERS_KEPT: usize = 2;
+
 impl MaskCache {
+    /// A buffer of `width` × `height` a finished group handed back, holding whatever that group
+    /// left in it — the caller clears what it reads (`groups::initial_backdrop`).
+    pub(crate) fn take_group_buffer(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> Option<tiny_skia::Pixmap> {
+        let Some(at) = self
+            .group_buffers
+            .iter()
+            .position(|buffer| buffer.width() == width && buffer.height() == height)
+        else {
+            #[cfg(test)]
+            {
+                self.group_buffers_allocated = self.group_buffers_allocated.saturating_add(1);
+            }
+            return None;
+        };
+        Some(self.group_buffers.swap_remove(at))
+    }
+
+    /// Keeps `buffer`, a finished group's, for the next group, unless [`GROUP_BUFFERS_KEPT`] are
+    /// kept already.
+    pub(crate) fn give_back_group_buffer(&mut self, buffer: tiny_skia::Pixmap) {
+        #[cfg(test)]
+        let kept = self.group_buffers_kept;
+        #[cfg(not(test))]
+        let kept = GROUP_BUFFERS_KEPT;
+        if self.group_buffers.len() < kept {
+            self.group_buffers.push(buffer);
+        }
+    }
+
     /// A cache for one target, bounded by `budget` bytes.
     ///
     /// The budget is a parameter rather than [`MASK_BUDGET`] itself because a page drawn in
@@ -289,12 +341,17 @@ impl MaskCache {
             reach: Arc::new(HashMap::new()),
             composited: Arc::new(Composited::new(COMPOSITED_LIMIT)),
             declined: Vec::new(),
+            group_buffers: Vec::new(),
             #[cfg(test)]
             converted: 0,
             #[cfg(test)]
             whole_width: false,
             #[cfg(test)]
             whole_groups: false,
+            #[cfg(test)]
+            group_buffers_kept: GROUP_BUFFERS_KEPT,
+            #[cfg(test)]
+            group_buffers_allocated: 0,
         }
     }
 

@@ -26,6 +26,7 @@ mod drawn_ahead_in_strips;
 mod edge_coverage;
 mod empty_clip;
 mod fill_rules;
+mod first_row_of_a_surface;
 mod folding_stroke_under_a_clip;
 mod four_component_page;
 mod glimpsed_draw;

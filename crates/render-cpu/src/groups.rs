@@ -102,7 +102,8 @@ impl CpuRasterizer {
         // per pixel, exactly the page-level construction in `rasterize` one scope down.
         // §11.4.6 with `isolated: false` is the other construction with a buffer discipline
         // of its own; everything else is one buffer and one pass.
-        let mut buffer = self.group_buffer(pixmap, list, &group, (surface, band), masks, depth)?;
+        let mut buffer =
+            self.group_buffer(pixmap, list, &group, (surface, band, window), masks, depth)?;
 
         // The elements may have evicted the soft mask this group is painted through, since
         // they share the cache; rebuilding it is what makes eviction safe here as it is for
@@ -139,51 +140,77 @@ impl CpuRasterizer {
                 width: surface.width(),
                 height: band.height,
             })?;
-        let Some(window) = window else {
-            return composite_back(&mut rows, &buffer, top, &group, blit_mask);
+        let composited = match window {
+            None => composite_back(&mut rows, &buffer, top, &group, blit_mask),
+            Some(window) => composite_window(
+                &mut rows,
+                &buffer,
+                (surface, band, window),
+                &group,
+                blit_mask,
+            ),
         };
+        // The next group of this band draws into it, clearing only what it will read
+        // (ADR 5565).
+        masks.give_back_group_buffer(buffer);
+        composited
+    }
+}
 
-        // Only the window comes back (ADR 5461): its pixels of the band, the buffer and the
-        // mask are cut out, composited by the very per-pixel arithmetic the band would have
-        // been, and the band's are put back. Every pixel outside it is one the composite would
-        // have left as it found it ([`group_window`]), and inside it each pixel is computed
-        // from the same three values as before, so the page is the same to the byte.
-        let in_band = Shown {
-            top: window.top.saturating_sub(band.top),
-            ..window
-        };
-        let at_band = Surface::showing(
+/// Composites `window` of a group's finished `buffer`, which covers `surface`, onto `rows`, the
+/// band's rows of the surface, through `blit_mask`: [`composite_back`] over the window alone.
+///
+/// # Errors
+///
+/// As [`composite_back`], and [`CpuRasterError::Allocation`] if the window does not lie inside the
+/// band.
+fn composite_window(
+    rows: &mut tiny_skia::PixmapMut<'_>,
+    buffer: &tiny_skia::Pixmap,
+    (surface, band, window): (Surface, Band, Shown),
+    group: &Group<'_>,
+    blit_mask: Option<&tiny_skia::Mask>,
+) -> Result<(), CpuRasterError> {
+    // Only the window comes back (ADR 5461): its pixels of the band, the buffer and the
+    // mask are cut out, composited by the very per-pixel arithmetic the band would have
+    // been, and the band's are put back. Every pixel outside it is one the composite would
+    // have left as it found it ([`group_window`]), and inside it each pixel is computed
+    // from the same three values as before, so the page is the same to the byte.
+    let in_band = Shown {
+        top: window.top.saturating_sub(band.top),
+        ..window
+    };
+    let at_band = Surface::showing(
+        surface.page,
+        Shown {
+            left: surface.shown.left,
+            top: 0,
+            width: surface.width(),
+            height: band.height,
+        },
+    );
+    let mut part = cut_window(&rows.as_ref(), at_band, in_band)?;
+    let drawn = cut_window(
+        &buffer.as_ref(),
+        Surface::showing(
             surface.page,
             Shown {
                 left: surface.shown.left,
                 top: 0,
                 width: surface.width(),
-                height: band.height,
+                height: surface.rows.height,
             },
-        );
-        let mut part = cut_window(&rows.as_ref(), at_band, in_band)?;
-        let drawn = cut_window(
-            &buffer.as_ref(),
-            Surface::showing(
-                surface.page,
-                Shown {
-                    left: surface.shown.left,
-                    top: 0,
-                    width: surface.width(),
-                    height: surface.rows.height,
-                },
-            ),
-            Shown {
-                top: window.top.saturating_sub(surface.rows.top),
-                ..window
-            },
-        )?;
-        let mask = blit_mask
-            .map(|mask| cut_mask(mask, at_band, in_band))
-            .transpose()?;
-        composite_back(&mut part.as_mut(), &drawn, 0, &group, mask.as_ref())?;
-        put_window(&mut rows, at_band, in_band, &part)
-    }
+        ),
+        Shown {
+            top: window.top.saturating_sub(surface.rows.top),
+            ..window
+        },
+    )?;
+    let mask = blit_mask
+        .map(|mask| cut_mask(mask, at_band, in_band))
+        .transpose()?;
+    composite_back(&mut part.as_mut(), &drawn, 0, group, mask.as_ref())?;
+    put_window(rows, at_band, in_band, &part)
 }
 
 /// Composites a group's finished `buffer` onto `rows`, whose first row is the buffer's row
@@ -291,7 +318,7 @@ impl CpuRasterizer {
         pixmap: &tiny_skia::PixmapMut<'_>,
         list: &DisplayList,
         group: &Group<'_>,
-        (surface, band): (Surface, Band),
+        (surface, band, window): (Surface, Band, Option<Shown>),
         masks: &mut MaskCache,
         depth: usize,
     ) -> Result<tiny_skia::Pixmap, CpuRasterError> {
@@ -301,7 +328,8 @@ impl CpuRasterizer {
         if !group.isolated && group.compose == Compose::Knockout {
             return self.knockout_on_backdrop(pixmap, list, group, surface, band, masks, depth);
         }
-        let mut buffer = initial_backdrop(pixmap, surface, band, group)?;
+        let reused = masks.take_group_buffer(surface.width(), surface.rows.height);
+        let mut buffer = initial_backdrop(pixmap, surface, band, group, (reused, window))?;
         self.encode(
             &mut buffer.as_mut(),
             list,
@@ -910,6 +938,16 @@ fn put_window(
     Ok(())
 }
 
+/// The buffer a group's elements are drawn into: transparent for an isolated group, and for a
+/// non-isolated one the page's pixels, its backdrop — each over the pixels the group's result is
+/// read back from, its `window` where it has one and its band across the surface where not.
+///
+/// A buffer `reused` from a finished group (ADR 5565) holds that group's pixels, and only what is
+/// read back is cleared or copied. Every other pixel stays as the last group left it: the elements
+/// drawn there change it pixel by pixel from what it held, nothing reads it into a pixel that is
+/// read back, and [`CpuRasterizer::draw_group`] composites back only the window. A fresh buffer is
+/// allocated zeroed, so an isolated group's needs nothing more.
+///
 /// # Errors
 ///
 /// [`CpuRasterError::Allocation`] if the buffer does not fit or `band` lies outside it, and
@@ -920,6 +958,7 @@ fn initial_backdrop(
     surface: Surface,
     band: Band,
     group: &Group<'_>,
+    (reused, window): (Option<tiny_skia::Pixmap>, Option<Shown>),
 ) -> Result<tiny_skia::Pixmap, CpuRasterError> {
     if !group.isolated && (group.compose != Compose::Over || group.into != Compose::Over) {
         return Err(CpuRasterError::UnsupportedCommand(
@@ -929,36 +968,42 @@ fn initial_backdrop(
                 .to_owned(),
         ));
     }
-    let mut buffer = tiny_skia::Pixmap::new(surface.width(), surface.rows.height).ok_or(
-        CpuRasterError::Allocation {
-            width: surface.width(),
-            height: surface.rows.height,
-        },
-    )?;
-    if group.isolated {
+    let unplaced = || CpuRasterError::Allocation {
+        width: surface.width(),
+        height: band.height,
+    };
+    let reused_one = reused.is_some();
+    let mut buffer = match reused {
+        Some(buffer) => buffer,
+        None => tiny_skia::Pixmap::new(surface.width(), surface.rows.height).ok_or(
+            CpuRasterError::Allocation {
+                width: surface.width(),
+                height: surface.rows.height,
+            },
+        )?,
+    };
+    if group.isolated && !reused_one {
         return Ok(buffer);
     }
+    let read = window.unwrap_or(Shown {
+        left: surface.shown.left,
+        top: band.top,
+        width: surface.width(),
+        height: band.height,
+    });
     // A byte copy rather than a `Source` draw: both move the band's bytes unchanged, and the
-    // slice arithmetic is `Band::rows`'s, over the same rows of both buffers.
-    let stride = (surface.width() as usize).saturating_mul(4);
-    let start = (band.top.saturating_sub(surface.rows.top) as usize).saturating_mul(stride);
-    let end = start.saturating_add((band.height as usize).saturating_mul(stride));
-    let source = pixmap
-        .as_ref()
-        .data()
-        .get(start..end)
-        .ok_or(CpuRasterError::Allocation {
-            width: surface.width(),
-            height: band.height,
-        })?;
-    buffer
-        .data_mut()
-        .get_mut(start..end)
-        .ok_or(CpuRasterError::Allocation {
-            width: surface.width(),
-            height: band.height,
-        })?
-        .copy_from_slice(source);
+    // slice arithmetic is `window_rows`'s, over the same rows of both buffers.
+    for (row, _) in window_rows(surface, read) {
+        let into = buffer
+            .data_mut()
+            .get_mut(row.clone())
+            .ok_or_else(unplaced)?;
+        if group.isolated {
+            into.fill(0);
+        } else {
+            into.copy_from_slice(pixmap.as_ref().data().get(row).ok_or_else(unplaced)?);
+        }
+    }
     Ok(buffer)
 }
 
@@ -1171,6 +1216,72 @@ mod tests {
         }
     }
 
+    /// A band's groups draw into the buffers a finished group handed back, cleared only over the
+    /// pixels each reads back, and the page is the page drawn with a fresh buffer for every group,
+    /// byte for byte, on a page, a strip and a window alike (ADR 5565). Each fresh buffer was
+    /// allocated zeroed across the surface, `memset`'s 12.4 % of `poppler-57-0`; here 98 groups,
+    /// one in seven nesting another, are held to the two buffers a group and its nested one need.
+    #[test]
+    fn a_group_drawn_into_a_reused_buffer_is_the_group_drawn_into_a_fresh_one() {
+        let (list, target) = groups_across_a_wide_sheet(98);
+        let surfaces = [
+            Surface::whole(target),
+            Surface {
+                rows: Band {
+                    top: 101,
+                    height: 57,
+                },
+                ..Surface::whole(target)
+            },
+            Surface::showing(
+                target,
+                Shown {
+                    left: 211,
+                    top: 47,
+                    width: 389,
+                    height: 160,
+                },
+            ),
+        ];
+        let rasterizer = CpuRasterizer::new();
+        for surface in surfaces {
+            let draw = |fresh: bool, whole_groups: bool| {
+                let mut pixmap = tiny_skia::Pixmap::new(surface.width(), surface.rows.height)
+                    .expect("a small surface");
+                let mut masks = MaskCache::new(surface, true, MASK_BUDGET);
+                if fresh {
+                    masks.group_buffers_kept = 0;
+                }
+                masks.whole_groups = whole_groups;
+                rasterizer
+                    .encode(
+                        &mut pixmap.as_mut(),
+                        &list,
+                        list.commands(),
+                        surface,
+                        &mut masks,
+                        0,
+                        Compose::Over,
+                    )
+                    .expect("the list draws");
+                (pixmap, masks.group_buffers_allocated)
+            };
+            let (fresh, drawn) = draw(true, false);
+            for whole_groups in [false, true] {
+                let (reused, allocated) = draw(false, whole_groups);
+                assert!(
+                    allocated <= 2,
+                    "{allocated} group buffers allocated on {surface:?} for {drawn} groups"
+                );
+                assert!(
+                    reused.data() == fresh.data(),
+                    "a group drawn into a reused buffer differs on {surface:?} \
+                     (whole groups: {whole_groups})"
+                );
+            }
+        }
+    }
+
     /// The backdrop buffer holds the band's rows of the page and transparency elsewhere.
     ///
     /// [`initial_backdrop`]'s crop rests on one claim — no buffer row outside the group's
@@ -1208,7 +1319,7 @@ mod tests {
             into: Compose::Over,
             blending: None,
         };
-        let buffer = initial_backdrop(&page.as_mut(), surface, band, &group)
+        let buffer = initial_backdrop(&page.as_mut(), surface, band, &group, (None, None))
             .expect("a small buffer allocates");
 
         let stride = target.width as usize * 4;

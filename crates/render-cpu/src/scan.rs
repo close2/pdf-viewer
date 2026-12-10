@@ -61,6 +61,7 @@
 //! whole does; the surface is asked as well, because it is the surface's coordinates the library
 //! is handed (ADR 2166).
 
+mod hairline_edge;
 mod surface_edge;
 
 /// The largest device coordinate the anti-aliased scan converter's arithmetic can express.
@@ -1569,6 +1570,11 @@ pub(crate) fn stroke(
     // (ADR 2166).
     let place = Place::of(placed);
     paint.anti_alias = keep_anti_alias(paint.anti_alias, library_reaches(path, place, outset));
+    // A hairline is drawn on the page's grid and clear of the surface's edges, where the library's
+    // blitters would move it into the surface (ADR 5565).
+    if hairline_edge::stroke(pixmap, path, &paint, style, place, clip.mask()) {
+        return;
+    }
     pixmap.stroke_path(path, &paint, style, place.at, clip.mask());
 }
 
