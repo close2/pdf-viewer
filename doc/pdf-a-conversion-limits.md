@@ -616,6 +616,11 @@ the value is not one the schema describes.
   extended `±hh:mm` is — and only the working draft's one-format rule refuses it; the colon writes
   the same instant in its date's and time's format. A basic date or time beside extended elements
   keeps the removal. Every restated property is listed in the report with the producer's value.
+- **An integer or a truth value outside its type's spelling is restated where it names one
+  value** (ADR 6077). `8.0` names the integer eight and `false` the value `False` names, so each is
+  written in its type's spelling. A numeral with a non-zero fraction names no integer, and a
+  quotient such as `256/1` is the `Rational` notation of a type the property does not have: both
+  keep the removal.
 
 ---
 

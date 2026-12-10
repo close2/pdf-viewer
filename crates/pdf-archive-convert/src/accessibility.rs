@@ -168,11 +168,13 @@ pub(super) fn bearing(rewrite: Rewrite, photographed: bool) -> Option<Unshown> {
         // information dictionary's entries are supplements, which write only into a silence;
         // an amendment identifier is `pdfaid`'s; a header attribute and stray character data
         // express no property; an array of one item restated as ordered or as unordered states
-        // the same value (ADRs 4610, 6029).
+        // the same value (ADRs 4610, 6029), as does a date, an integer or a truth value restated
+        // in its type's spelling (ADRs 4717, 6077).
         Rewrite::IdentificationSchema
         | Rewrite::OneItemArrayOrdered
         | Rewrite::OneItemArrayUnordered
         | Rewrite::DateZoneInOneFormat
+        | Rewrite::ValueInItsTypesSpelling
         | Rewrite::MetadataStreamType
         | Rewrite::ExtensionSchemaSpellings
         | Rewrite::ExtensionSchemaDescribed

@@ -14,7 +14,7 @@ use super::super::decision::Because;
 use super::super::sites;
 use super::{
     Cleaned, Fresh, NO_CATALOG, NO_SPARE_OBJECT, NOT_A_PACKET, NOT_ASKED_FOR, SCHEMA_REQUIREMENT,
-    Spare,
+    Spare, same_value,
 };
 use pdf_archive::{Flavour, Level, Target};
 use pdf_archive::{MisusedProperty, Outcome};
@@ -352,6 +352,7 @@ pub(super) fn prepare_properties(
     let mut restated = Vec::new();
     let mut unordered = Vec::new();
     let mut dates = Vec::new();
+    let mut spellings = Vec::new();
     let mut replaced: usize = 0;
     for at in schema_packets(document, input, SCHEMA_REQUIREMENT) {
         // The fresh packet states no property at all, so there is nothing here to cut out of it
@@ -402,17 +403,20 @@ pub(super) fn prepare_properties(
             }
             // A date whose difference from UTC alone is written in basic format beside an
             // extended date and time is the same instant with a colon between the difference's
-            // hours and minutes (ADR 4717), restated as the array is: kept only where the
-            // property is inside its schema afterwards.
-            let candidate = xmp::restate_simple_value(
-                &bytes,
-                &property.name,
-                pdf_archive::iso_8601::zone_in_the_expressions_format,
-            )
-            .map_err(|_| Because::NotBuiltYet(PACKET_NOT_CUTTABLE))?;
-            if answers(&candidate, &bytes, &property.name, catalog) {
+            // hours and minutes (ADR 4717); an integer written `8.0`, or a truth value written
+            // `false`, names one of its type's values in another spelling (ADR 6077).
+            let zone = pdf_archive::iso_8601::zone_in_the_expressions_format;
+            if let Some(candidate) = simple_value_restated(&bytes, &property.name, zone, catalog)? {
                 bytes = candidate;
                 dates.push(property);
+            } else if let Some(candidate) = simple_value_restated(
+                &bytes,
+                &property.name,
+                same_value::in_its_types_spelling,
+                catalog,
+            )? {
+                bytes = candidate;
+                spellings.push(property);
             }
         }
         let misused = outside_their_schemas(&bytes, catalog_packet.as_deref());
@@ -440,8 +444,22 @@ pub(super) fn prepare_properties(
         restated,
         unordered,
         dates,
+        spellings,
         replaced,
     })
+}
+
+/// `packet` with every simple value of `name` restated by `restate`, where that puts the property
+/// inside its schema; nothing where it does not, so the property keeps the removal.
+fn simple_value_restated(
+    packet: &[u8],
+    name: &XmpName,
+    restate: fn(&str) -> Option<String>,
+    catalog_packet: Option<&[u8]>,
+) -> Result<Option<Vec<u8>>, Because> {
+    let candidate = xmp::restate_simple_value(packet, name, restate)
+        .map_err(|_| Because::NotBuiltYet(PACKET_NOT_CUTTABLE))?;
+    Ok(answers(&candidate, packet, name, catalog_packet).then_some(candidate))
 }
 
 /// Whether a restated packet answers the requirement at `name`: it differs from the packet before

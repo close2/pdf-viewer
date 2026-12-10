@@ -337,6 +337,15 @@ pub enum Rewrite {
     /// its spelling is outside the grammar. `pdf_archive::iso_8601::zone_in_the_expressions_format`
     /// adds the colon and nothing else, and nothing is lost (ADR 4717).
     DateZoneInOneFormat,
+    /// A metadata integer written as a decimal numeral whose fraction is all zeros, or a truth
+    /// value written as `True` or `False` in other letter case, is written in its type's spelling.
+    ///
+    /// ISO 19005-2 section 6.6.2.3.1. The XMP Specification spells an `Integer` as a decimal
+    /// integer with an optional sign and a `Boolean` as one of two words; `8.0` names the integer
+    /// eight and `false` the value `False` names, so the restatement states the same value and
+    /// nothing is lost. A numeral naming no integer, and a quotient, keep the removal
+    /// (`super::prepare::same_value`, ADR 6077).
+    ValueInItsTypesSpelling,
     /// Every extension schema container field spelled with another prefix gains the required one,
     /// and every property category stated in other letter case is restated in the closed choice's
     /// own.
@@ -1590,6 +1599,10 @@ impl Rewrite {
                  beside an extended-format date and time, is stated with that difference in \
                  extended format, which is the same instant"
             }
+            Self::ValueInItsTypesSpelling => {
+                "a metadata integer written with a fraction of zeros, or a truth value written in \
+                 other letter case, is written in its type's own spelling, which is the same value"
+            }
             Self::MetadataStreamType => {
                 "a metadata stream a /Metadata entry names, and stating no /Type, states /Type \
                  /Metadata"
@@ -2171,6 +2184,7 @@ impl Rewrite {
             Self::OneItemArrayOrdered => "one-item-array-ordered",
             Self::OneItemArrayUnordered => "one-item-array-unordered",
             Self::DateZoneInOneFormat => "date-zone-in-one-format",
+            Self::ValueInItsTypesSpelling => "value-in-its-types-spelling",
             Self::FreshMetadataPacket => "fresh-metadata-packet",
             Self::MetadataStreamType => "metadata-stream-type",
             Self::ExtensionSchemaSpellings => "extension-schema-spellings",
@@ -2357,6 +2371,7 @@ pub(super) fn convert(
     if (wanted.contains(&Rewrite::OneItemArrayOrdered)
         || wanted.contains(&Rewrite::OneItemArrayUnordered)
         || wanted.contains(&Rewrite::DateZoneInOneFormat)
+        || wanted.contains(&Rewrite::ValueInItsTypesSpelling)
         || wanted.contains(&Rewrite::PropertyOutsideItsSchema))
         && let Ok(cleaned) = &prepared.properties
     {
@@ -2368,6 +2383,9 @@ pub(super) fn convert(
         }
         if !cleaned.dates.is_empty() {
             applied.insert(Rewrite::DateZoneInOneFormat, cleaned.dates.len());
+        }
+        if !cleaned.spellings.is_empty() {
+            applied.insert(Rewrite::ValueInItsTypesSpelling, cleaned.spellings.len());
         }
     }
     Ok(Converted { bytes, applied })
@@ -4466,6 +4484,7 @@ impl Rewriter<'_> {
             || self.wants(Rewrite::OneItemArrayOrdered)
             || self.wants(Rewrite::OneItemArrayUnordered)
             || self.wants(Rewrite::DateZoneInOneFormat)
+            || self.wants(Rewrite::ValueInItsTypesSpelling)
             || self.wants(Rewrite::ExtensionContainerDiscarded)
             || self.wants(Rewrite::FreshMetadataPacket)
             || self.wants(Rewrite::AmendmentIdentifierRemoved)

@@ -278,7 +278,8 @@ impl Rewriter<'_> {
         if (self.wants(Rewrite::PropertyOutsideItsSchema)
             || self.wants(Rewrite::OneItemArrayOrdered)
             || self.wants(Rewrite::OneItemArrayUnordered)
-            || self.wants(Rewrite::DateZoneInOneFormat))
+            || self.wants(Rewrite::DateZoneInOneFormat)
+            || self.wants(Rewrite::ValueInItsTypesSpelling))
             && let Some(packet) = self.cleaned.and_then(|cleaned| cleaned.packets.get(&id))
         {
             self.count_framing(id, applied);

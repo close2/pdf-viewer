@@ -2042,6 +2042,81 @@ fn a_date_whose_zone_alone_is_basic_is_restated_and_nothing_is_lost() {
     );
 }
 
+/// ISO 19005-2 section 6.6.2.3.1 by restatement rather than removal (ADR 6077): the XMP
+/// Specification spells an `Integer` as a decimal integer and a `Boolean` as `True` or `False`.
+/// `tiff:SamplesPerPixel` written `8.0` names the integer eight, and `xmpRights:Marked` written
+/// `FALSE` names the value `False` names, so each is written in its type's spelling, nothing is
+/// cut and nobody's authorisation is needed. `2.3` names no integer and keeps the removal.
+#[test]
+fn an_integer_with_a_zero_fraction_and_a_truth_value_in_other_case_are_restated_and_nothing_is_lost()
+ {
+    let packet = |samples: &str| {
+        let mut packet = String::new();
+        packet.push_str("<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n");
+        packet.push_str("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n");
+        packet.push_str("<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n");
+        packet.push_str("<rdf:Description rdf:about=\"\" ");
+        packet.push_str("xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" ");
+        packet.push_str("xmlns:tiff=\"http://ns.adobe.com/tiff/1.0/\" ");
+        packet.push_str("xmlns:xmpRights=\"http://ns.adobe.com/xap/1.0/rights/\">\n");
+        packet
+            .push_str("<pdfaid:part>2</pdfaid:part>\n<pdfaid:conformance>B</pdfaid:conformance>\n");
+        packet.push_str("<tiff:SamplesPerPixel>");
+        packet.push_str(samples);
+        packet.push_str("</tiff:SamplesPerPixel>\n");
+        packet.push_str("<xmpRights:Marked>FALSE</xmpRights:Marked>\n");
+        packet.push_str("</rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>");
+        Conforming {
+            metadata: Packet::Stated(packet),
+            ..Conforming::part_two()
+        }
+        .build()
+    };
+    let target = Target::Two(Level::B);
+
+    let (report, output) = convert(&packet("8.0"), target, Authorisations::default());
+    assert_eq!(
+        decision(&report, "metadata/properties-use-known-schemas"),
+        Decision::Mechanical(Rewrite::ValueInItsTypesSpelling)
+    );
+    let output = output.expect("nothing is lost, so it converts unauthorised");
+    assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
+    // For veraPDF, the second reader of every archive fixture's output.
+    if let Some(directory) = std::env::var_os("PDF_ARCHIVE_ARTIFACTS") {
+        let path = std::path::Path::new(&directory).join("value-in-its-types-spelling.pdf");
+        std::fs::write(path, &output).expect("the artifact is written");
+    }
+    let conversion = conversion(&report);
+    assert!(conversion.removed.is_empty(), "no property went");
+    let mut stated: Vec<&str> = conversion
+        .restated_properties
+        .iter()
+        .map(|property| property.stated.as_str())
+        .collect();
+    stated.sort_unstable();
+    assert_eq!(
+        stated,
+        ["8.0", "FALSE"],
+        "the report keeps the producer's spelling"
+    );
+    let written = String::from_utf8_lossy(&output);
+    assert!(written.contains("<tiff:SamplesPerPixel>8</tiff:SamplesPerPixel>"));
+    assert!(written.contains("<xmpRights:Marked>False</xmpRights:Marked>"));
+
+    let (report, output) = convert(&packet("2.3"), target, Authorisations::default());
+    assert!(
+        output.is_none(),
+        "a numeral naming no integer is not rounded"
+    );
+    assert_eq!(
+        decision(&report, "metadata/properties-use-known-schemas"),
+        Decision::Unauthorised {
+            losses: Losses::one(Loss::MetadataProperty),
+            rewrite: Rewrite::PropertyOutsideItsSchema,
+        }
+    );
+}
+
 /// One packet describing an extension schema, with the four value-type prefixes the caller
 /// chooses rather than the four ISO 19005-2 section 6.6.2.3.3's tables require.
 ///
