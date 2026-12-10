@@ -26,8 +26,6 @@
 
 mod support;
 
-use std::process::Command;
-
 use pdf_model::Pages;
 use pdf_syntax::serialize::{ObjectStreams, Streams};
 use pdf_syntax::{Document, Limits, Object};
@@ -131,15 +129,6 @@ fn draw(bytes: &[u8], index: usize) -> Option<Vec<u8>> {
     .ok()?;
     let mut outputs = sinks.into_outputs();
     (!outputs.is_empty()).then(|| outputs.remove(0).1)
-}
-
-/// `qpdf --check` on these bytes, where qpdf is installed: `Some(accepted)`.
-fn qpdf_accepts(bytes: &[u8]) -> Option<bool> {
-    let directory = support::scratch_dir::ScratchDir::new("pdfv-optimize");
-    let path = directory.join("out.pdf");
-    std::fs::write(&path, bytes).ok()?;
-    let output = Command::new("qpdf").arg("--check").arg(&path).output().ok();
-    Some(output?.status.success())
 }
 
 /// The rewritten document holds the same pages, drawn the same way, and is smaller.
@@ -369,16 +358,13 @@ fn a_tagged_document_keeps_its_tagging() {
     );
 }
 
-/// Foreign evidence, principle 5's register: what qpdf makes of a file this program wrote.
+/// A rewritten document holds §7.5's file structure, read by this tree's own reader, with what qpdf
+/// makes of it printed beside it as evidence (principle 5).
 #[test]
-fn qpdf_reads_back_what_this_writer_wrote() {
+fn a_rewritten_document_holds_the_file_structure() {
     let bytes = std::fs::read(committed("PDF20_AN001-BPC.pdf")).expect("a committed document");
     let (_, out) = optimize(&bytes);
-    match qpdf_accepts(&out) {
-        Some(true) => {}
-        Some(false) => panic!("qpdf --check refused the rewritten document"),
-        None => eprintln!("skipped: qpdf is not installed"),
-    }
+    support::assert_file_structure(&out, "the rewritten document");
 }
 
 /// A document whose `/Root` names something that is not a dictionary is refused with RFC 0002

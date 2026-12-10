@@ -415,8 +415,10 @@ pub enum Reservation {
         /// What the comparison with the signed revision came to.
         why: binding::Later,
     },
-    /// §12.8.1's question 1 was not answered at all — an unreadable range, an unknown digest, a
-    /// signature value that is not a CMS object.
+    /// §12.8.1's question 1 was not answered at all: every [`Integrity`] but `Unchanged`,
+    /// `Changed` and `UnderTheSignersKey` — an unreadable range or one outside this file, an
+    /// unknown digest, no signature value, a value that is not a CMS object, or one that records
+    /// no digest of the document and signs something other than its bytes.
     #[error("whether the document changed since it was signed could not be decided")]
     ChangeNotDecided,
     /// The signature does not verify under the key in the signer's certificate.

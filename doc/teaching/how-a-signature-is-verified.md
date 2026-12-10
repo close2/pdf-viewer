@@ -168,7 +168,8 @@ those bytes still hash to what the signature recorded?
 
 The answer is `crates/pdf-signature/src/signature.rs::Integrity`, and its variants are the point:
 `Changed` and `Unchanged` name the digest; `UnderTheSignersKey` says nothing records the digest in
-the open; `RangeNotInThisFile`, `RangeNotReadable`, `UnknownDigest`, `NoSignatureValue` and
+the open; `NoDigestOfTheDocument` says the value records no digest of the document and its
+signature is over something other than the document's bytes; `RangeNotInThisFile`, `RangeNotReadable`, `UnknownDigest`, `NoSignatureValue` and
 `Unreadable` each say why the question was not answered rather than answering it wrongly. **A
 matching digest proves less than a mismatching one**: the recorded digest sits beside the
 signature, so whoever edits the document can edit it too. A difference proves the bytes moved; an
@@ -189,7 +190,7 @@ flowchart TD
     BIND["Binding::of_range<br/>the gap holds only the value, the range covers its revision"]
     WHICH["Signature::integrity: the recorded digest, chosen by /SubFilter"]
     DIGEST["Signature::signed_digests: the file read once, a window at a time"]
-    ANSWER["Integrity: Changed, Unchanged, UnderTheSignersKey, or why not"]
+    ANSWER["Integrity: Changed, Unchanged, UnderTheSignersKey, NoDigestOfTheDocument, or why not"]
 
     FORM --> WALK --> READ --> PERMS --> COVER --> BIND
     PERMS --> WHICH --> DIGEST --> ANSWER
@@ -512,11 +513,15 @@ withholding the verdict of stage 5.
    `notes.rs` calls: without an anchored path it is a `Reservation` naming why — no anchor, no path,
    the path refused.
 2. **The checks run in §12.8.1's order, and the first failure is the answer.** `Verdict::reached`
-   asks question 1 (`Changed` stops it; `UnderTheSignersKey` does not, since question 2 answers it),
+   asks question 1 (`Changed` stops it as `Reservation::TheDocumentChanged`; every variant but
+   `Unchanged` and `UnderTheSignersKey` stops it as `Reservation::ChangeNotDecided`, so
+   `NoDigestOfTheDocument` is a change not decided; `UnderTheSignersKey` does not stop it, since
+   question 2 answers it),
    then reads the `Binding` of stage 1 — `Reservation::RangeLeavesBytesUnsigned` where the range
    hides bytes, and `Reservation::ChangedAfterSigning` where the later changes are `binding::Later`
-   `NotPermitted`, `NotRanked` or `NotCompared` against §12.8.2.2's Table 257, §12.8.2.3's Table 258
-   or §12.8.2.4's FieldMDP (ADR 3937). The level and the rights ranked against are the ones the
+   `NotPermitted`, `NotRanked` or `NotCompared` against §12.8.2.2's Table 257, the `/P` of
+   §12.7.5.5's Table 236 in the signature's own field's `/Lock` (`signature.rs::field_lock_of`,
+   ADR 5669), §12.8.2.3's Table 258 or §12.8.2.4's FieldMDP (ADR 3937). The level and the rights ranked against are the ones the
    **signed revision** states, not the current file: `signature.rs::certification` reads the `/P`
    of the `DocMDP` transform in the signature's own `/Reference` (§12.8.1 makes that transform what
    certifies; `/Perms` adds prevention), and `signature.rs::usage_rights_of` reads Table 258's
@@ -598,8 +603,8 @@ flowchart TD
 `crates/viewer-core/src/notes.rs` (`about_one`, `verdicts`, `changed`, `verifies`, `signatures`),
 `crates/viewer-core/src/open/deferred.rs`, `crates/viewer-core/src/viewer/navigation.rs`,
 `crates/viewer-host/src/report.rs`, `crates/viewer-ui/src/bin/quorra/dispatch.rs`,
-`crates/pdf-signature/src/signature.rs` (`certification`, `usage_rights_of`), ADR 1044, ADR 1076,
-ADR 3937, ADR 4058 and ADR 4063. Redraw it when a second function can make a `Valid`, when the
+`crates/pdf-signature/src/signature.rs` (`certification`, `field_lock_of`,
+`usage_rights_of`), ADR 1044, ADR 1076, ADR 3937, ADR 4058, ADR 4063 and ADR 5669. Redraw it when a second function can make a `Valid`, when the
 level or the rights stop being read from the signed revision, when the order of
 `Verdict::reached`'s checks or the `Binding` it reads changes, or when the report moves in front of the first page.
 

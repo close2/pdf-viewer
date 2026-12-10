@@ -66,16 +66,6 @@ fn attach(
     Ok(outputs.remove(0).1)
 }
 
-/// `qpdf --check` on the file, where qpdf is installed: `Some(accepted)`.
-fn qpdf_accepts(path: &std::path::Path) -> Option<bool> {
-    let output = Command::new("qpdf")
-        .arg("--check")
-        .arg(path)
-        .output()
-        .ok()?;
-    Some(output.status.success())
-}
-
 /// The names §7.7.4's tree files the document's embedded files under, in tree order.
 fn tree_names(document: &Document) -> Vec<String> {
     attachments(document)
@@ -129,13 +119,7 @@ fn a_file_is_attached_by_an_update_the_source_stays_under_and_this_reader_reads_
     let again = attach(&source, payload, "notes.txt", Some("a note"), None).expect("attached");
     assert_eq!(updated, again);
 
-    let dir = support::scratch_dir::ScratchDir::new("pdf-transform-writer");
-    let path = dir.join("attached.pdf");
-    std::fs::write(&path, &updated).expect("written");
-    match qpdf_accepts(&path) {
-        Some(accepted) => assert!(accepted, "qpdf --check does not accept the update"),
-        None => eprintln!("qpdf is not installed; the foreign-reader evidence was not taken"),
-    }
+    support::assert_file_structure(&updated, "the update");
 }
 
 /// `--date`: Table 45's `/CreationDate` and `/ModDate` in §7.9.4's form, read back as the
@@ -216,12 +200,7 @@ fn attaching_into_an_existing_tree_keeps_its_files_and_the_clauses_order() {
         other => panic!("a name the tree holds is refused: {other:?}"),
     }
 
-    let dir = support::scratch_dir::ScratchDir::new("pdf-transform-writer-tree");
-    let path = dir.join("twice.pdf");
-    std::fs::write(&path, &twice).expect("written");
-    if let Some(accepted) = qpdf_accepts(&path) {
-        assert!(accepted, "qpdf --check does not accept the chained updates");
-    }
+    support::assert_file_structure(&twice, "the chained updates");
 }
 
 /// The four levels against the two kinds of restriction, asked once in `apply`.
@@ -535,12 +514,7 @@ fn a_file_attached_to_a_page_is_listed_there_and_its_icon_is_drawn_inside_its_re
     assert!(inside > 0);
     assert_eq!(outside, 0, "nothing outside /Rect changed");
 
-    let dir = support::scratch_dir::ScratchDir::new("pdf-transform-writer-page");
-    let path = dir.join("on-page.pdf");
-    std::fs::write(&path, &updated).expect("written");
-    if let Some(accepted) = qpdf_accepts(&path) {
-        assert!(accepted, "qpdf --check does not accept the update");
-    }
+    support::assert_file_structure(&updated, "the update");
 }
 
 /// Where nobody states a rectangle or an icon: `OnPage`'s documented default square, and Table
@@ -690,12 +664,7 @@ fn a_file_removed_is_gone_from_the_tree_and_its_objects_are_marked_free_in_place
         other => panic!("a name the tree no longer holds is refused: {other:?}"),
     }
 
-    let dir = support::scratch_dir::ScratchDir::new("pdf-transform-writer-removed");
-    let path = dir.join("removed.pdf");
-    std::fs::write(&path, &removed).expect("written");
-    if let Some(accepted) = qpdf_accepts(&path) {
-        assert!(accepted, "qpdf --check does not accept the update");
-    }
+    support::assert_file_structure(&removed, "the update");
 }
 
 /// Through the program: the flags, the exit status, and the listing of the output.
@@ -919,13 +888,8 @@ fn a_names_dictionary_that_is_indirect_is_the_object_rewritten_and_the_catalog_i
         [(1, "table.csv".to_owned())]
     );
 
-    let dir = support::scratch_dir::ScratchDir::new("pdf-transform-writer-names");
     for (file, bytes) in [("attached.pdf", &updated), ("removed.pdf", &none_left)] {
-        let path = dir.join(file);
-        std::fs::write(&path, bytes).expect("written");
-        if let Some(accepted) = qpdf_accepts(&path) {
-            assert!(accepted, "qpdf --check does not accept {file}");
-        }
+        support::assert_file_structure(bytes, file);
     }
 }
 

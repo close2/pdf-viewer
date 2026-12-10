@@ -2571,9 +2571,63 @@ fn modifications(compared: &Compared, notes: &mut Vec<String>) {
         }
         ranked_by_rights(comparison, rights, notes);
     }
+    if let Some(lock) = compared.lock {
+        ranked_by_field_lock(comparison, lock, notes);
+    }
     for transform in &compared.field_mdps {
         ranked_by_field_mdp(comparison, transform, notes);
     }
+}
+
+/// Table 236's sentence: how the changes after a signature rank against the `/P` its own field's
+/// `/Lock` states (§12.7.5.5, review 2387 Y30).
+fn ranked_by_field_lock(
+    comparison: &pdf_signature::revision::Comparison,
+    level: pdf_signature::signature::Modification,
+    notes: &mut Vec<String>,
+) {
+    use pdf_signature::revision::Judgement;
+
+    let ranking = comparison.rank(level);
+    notes.push(match ranking.judgement() {
+        Judgement::NoChangeToRank => format!(
+            "that signature's field locks the document at §12.7.5.5's Table 236 {}, and there \
+             is no modification to rank against it",
+            stated_level(level)
+        ),
+        Judgement::WithinWhatIsPermitted {
+            objects,
+            disregarded,
+            ..
+        } => format!(
+            "every one of those changes is one the {} its field's /Lock states permits: \
+             {objects} object(s) ranked against §12.7.5.5's Table 236{}. That is a statement \
+             about objects and not a verdict on the signature",
+            stated_level(level),
+            if disregarded == 0 {
+                String::new()
+            } else {
+                format!(
+                    ", and {disregarded} more in update(s) that erratum #131 has Table 236 not \
+                     count as changes to the document"
+                )
+            }
+        ),
+        Judgement::NotPermitted { objects, .. } => format!(
+            "{objects} of those changes are ones the {} that signature's field /Lock states does \
+             not permit, and §12.7.5.5's Table 236 says they shall invalidate the signature — \
+             object(s) {}",
+            stated_level(level),
+            numbers(ranking.not_permitted.named())
+        ),
+        Judgement::NotClassified { objects, .. } => format!(
+            "the {} that signature's field /Lock states forbids none of those changes and this \
+             program will not say they are permitted either: {objects} of them are none of the \
+             operations §12.7.5.5's Table 236 names — object(s) {}",
+            stated_level(level),
+            numbers(ranking.unrankable.named())
+        ),
+    });
 }
 
 /// §12.8.2.4's sentence: how the changes after a signature rank against a `FieldMDP` transform it
@@ -2638,6 +2692,10 @@ struct Compared {
     rights_restated: Option<RightsRestated>,
     /// §12.8.2.4's transforms this signature states (review 2319 G02).
     field_mdps: Vec<pdf_signature::signature::FieldMdp>,
+    /// §12.7.5.5's Table 236 level this signature's own field's `/Lock` states: the signed
+    /// revision's, and a later revision's only where the signed one states none, as for `level`
+    /// (review 2387 Y30, ADR 5669).
+    lock: Option<pdf_signature::signature::Modification>,
     /// `None` where there is nothing to compare: the range covers the whole file and no transform
     /// asks.
     comparison:
@@ -2693,6 +2751,15 @@ impl Compared {
             }
             _ => (current_level, None),
         };
+        // Table 236's `/P` is read where `level` is, and for its reason: the lock is the signer's
+        // statement, so a later revision may not lift it (ADR 5669).
+        let lock = match comparison.as_ref() {
+            Some(Ok(comparison)) => {
+                pdf_signature::signature::field_lock_of(comparison.signed_revision(), signature)
+                    .or_else(|| pdf_signature::signature::field_lock_of(document, signature))
+            }
+            _ => pdf_signature::signature::field_lock_of(document, signature),
+        };
         // §12.8.2.3's rights are the signer's, so they are read where the signer stated them: the
         // revision the signature signed, which a later catalog cannot widen, narrow or drop
         // (ADR 4063). Where the two states cannot be compared, the current catalog's reading is
@@ -2725,6 +2792,7 @@ impl Compared {
             rights,
             rights_restated,
             field_mdps,
+            lock,
             comparison,
         }
     }
@@ -2741,7 +2809,7 @@ impl Compared {
     }
 
     /// What the comparison came to where it stops the word: the first transform, in the order
-    /// `/DocMDP`, `/UR3`, `FieldMDP`, whose ranking does not permit what changed, could not rank
+    /// `/DocMDP`, Table 236's `/Lock` level, `/UR3`, `FieldMDP`, whose ranking does not permit what changed, could not rank
     /// it, or was never asked because the two states could not be compared (ADR 3937).
     fn later(&self) -> Option<pdf_signature::verdict::binding::Later> {
         use pdf_signature::revision::{FieldJudgement, Judgement, RightsJudgement};
@@ -2750,6 +2818,7 @@ impl Compared {
         let Ok(comparison) = self.comparison.as_ref()? else {
             return [
                 self.level.map(|_| Transform::DocMdp),
+                self.lock.map(|_| Transform::FieldLock),
                 self.rights.as_ref().map(|_| Transform::UsageRights),
                 (!self.field_mdps.is_empty()).then_some(Transform::FieldMdp),
             ]
@@ -2769,6 +2838,23 @@ impl Compared {
                 Judgement::NotClassified { objects, .. } => {
                     return Some(Later::NotRanked {
                         transform: Transform::DocMdp,
+                        objects,
+                    });
+                }
+                _ => {}
+            }
+        }
+        if let Some(lock) = self.lock {
+            match comparison.rank(lock).judgement() {
+                Judgement::NotPermitted { objects, .. } => {
+                    return Some(Later::NotPermitted {
+                        transform: Transform::FieldLock,
+                        objects,
+                    });
+                }
+                Judgement::NotClassified { objects, .. } => {
+                    return Some(Later::NotRanked {
+                        transform: Transform::FieldLock,
                         objects,
                     });
                 }

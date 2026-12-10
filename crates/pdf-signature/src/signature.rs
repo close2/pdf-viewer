@@ -3546,14 +3546,7 @@ pub fn field_locks(document: &Document) -> Vec<FieldSelection> {
 pub fn field_lock_permissions(document: &Document) -> Option<Modification> {
     let mut least: Option<i64> = None;
     for_each_signed_field(document, |field, _signature| {
-        let lock = document.get_key(field, "Lock");
-        let Some(level) = lock
-            .as_dict()
-            .and_then(|lock| document.get_key(lock, "P").as_integer())
-        else {
-            return;
-        };
-        if (1..=3).contains(&level) {
+        if let Some(level) = lock_level(document, field) {
             least = Some(least.map_or(level, |standing: i64| standing.min(level)));
         }
     });
@@ -3563,6 +3556,71 @@ pub fn field_lock_permissions(document: &Document) -> Option<Modification> {
         // The range above is what leaves three values, and 3 is the third of them.
         _ => Some(Modification::FormFillingAndAnnotation),
     }
+}
+
+/// §12.7.5.5's Table 236 `/P` that binds `signature` itself: the level its own field's `/Lock`
+/// states, where §12.7.5.5 does not have it ignored (review 2387 Y30, ADR 5669).
+///
+/// [`field_lock_permissions`] answers for the document, which is what this reader may change; this
+/// answers for one signature, because the entry's values are about *that* signature's validity —
+///
+/// > 1 No changes to the document are permitted; any change to the document shall invalidate the
+/// > signature.
+///
+/// — and "\[t]he new permission applies to any incremental changes to the document following the
+/// signature of which this key is part".
+///
+/// **A level greater than one already in effect is `None`.** The same entry:
+///
+/// > If MDP permission is already in effect from an earlier incremental save section or the
+/// > original part of the document, the number shall specify permissions less than or equal to the
+/// > permissions already in effect based on signatures earlier in the document.
+///
+/// and "\[i]f the number specifies greater permissions than an MDP value already in effect, the
+/// new number is ignored". Asked of the revision `signature` signed, every other signed field and
+/// the `/DocMDP` certification there are earlier in the document than this one, so what is in
+/// effect is the least of their levels; an ignored number states nothing about this signature,
+/// and the earlier signature that set the stricter level is judged by its own.
+///
+/// `None` as well where the field states no `/Lock`, no `/P`, or a `/P` outside 1..=3 — the reading
+/// [`field_lock_permissions`] gives such a value, for its reason — and Table 236's own "absence of
+/// this key shall result in no effect on signature validation rules".
+#[must_use]
+pub fn field_lock_of(document: &Document, signature: &Signature) -> Option<Modification> {
+    let mut own: Option<i64> = None;
+    let mut in_effect: Option<i64> = permissions(document).doc_mdp.and_then(|level| match level {
+        Modification::None => Some(1),
+        Modification::FormFilling => Some(2),
+        Modification::FormFillingAndAnnotation => Some(3),
+        Modification::Unknown(_) => None,
+    });
+    for_each_signed_field(document, |field, dict| {
+        let Some(level) = lock_level(document, field) else {
+            return;
+        };
+        if own.is_none() && read(document, dict).as_ref() == Some(signature) {
+            own = Some(level);
+        } else {
+            in_effect = Some(in_effect.map_or(level, |standing| standing.min(level)));
+        }
+    });
+    let own = own?;
+    if in_effect.is_some_and(|standing| own > standing) {
+        return None;
+    }
+    match own {
+        1 => Some(Modification::None),
+        2 => Some(Modification::FormFilling),
+        // `lock_level` answers only 1..=3, and 3 is the third of them.
+        _ => Some(Modification::FormFillingAndAnnotation),
+    }
+}
+
+/// Table 236's `/P` of `field`'s `/Lock`, where it is one of the entry's three values.
+fn lock_level(document: &Document, field: &Dictionary) -> Option<i64> {
+    let lock = document.get_key(field, "Lock");
+    let level = document.get_key(lock.as_dict()?, "P").as_integer()?;
+    (1..=3).contains(&level).then_some(level)
 }
 
 /// The Table 256 `/TransformMethod` names this document states, each once, ascending.
@@ -4348,8 +4406,8 @@ mod tests {
     use super::{
         Authenticity, Coverage, Excluded, Family, Integrity, Modification, PadesDeparture,
         PadesProfile, ProfileAttribute, ReferenceDigest, Signature, Signed, SignedEnd,
-        SigningCertificateBinding, ess, legal, permissions, security_store, signatures,
-        signing_certificate_bindings,
+        SigningCertificateBinding, ess, field_lock_of, legal, permissions, security_store,
+        signatures, signing_certificate_bindings,
     };
     use crate::cms::{Digest, fixtures};
     use crate::x509_fixtures::{CERTIFICATE, EC_CERTIFICATE, PKCS1_SIGNATURE, hex};
@@ -4384,6 +4442,75 @@ mod tests {
             objects.len().saturating_add(1)
         );
         out.into_bytes()
+    }
+
+    /// §12.7.5.5's Table 236 `/P` binds the signature whose field states it, and a number greater
+    /// than one already in effect "is ignored" (review 2387 Y30, ADR 5669). Two signed fields:
+    /// the first locks at `first`, the second at `second`; `/Perms` names no certification unless
+    /// `doc_mdp` is given.
+    #[test]
+    fn a_fields_lock_level_binds_its_own_signature_unless_a_stricter_one_is_in_effect() {
+        let two_locks = |first: &str, second: &str, doc_mdp: &str| {
+            let perms = if doc_mdp.is_empty() {
+                String::new()
+            } else {
+                "/Perms << /DocMDP 9 0 R >>".to_owned()
+            };
+            let catalog = format!(
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [3 0 R 4 0 R] >> {perms} >>"
+            );
+            let first_field =
+                format!("<< /FT /Sig /T (One) /V 5 0 R /Lock << /Action /All {first} >> >>");
+            let second_field =
+                format!("<< /FT /Sig /T (Two) /V 6 0 R /Lock << /Action /All {second} >> >>");
+            let certification = format!(
+                "<< /Type /Sig /ByteRange [0 1 2 3] /Contents <00> /Name (C) /Reference [<< \
+                 /TransformMethod /DocMDP /TransformParams << /P {doc_mdp} >> >>] >>"
+            );
+            let objects = [
+                catalog.as_str(),
+                "<< /Type /Pages /Count 0 /Kids [] >>",
+                first_field.as_str(),
+                second_field.as_str(),
+                "<< /Type /Sig /ByteRange [0 1 2 3] /Contents <00> /Name (A) >>",
+                "<< /Type /Sig /ByteRange [0 1 2 3] /Contents <01> /Name (B) >>",
+                "<< /Unused true >>",
+                "<< /Unused true >>",
+                certification.as_str(),
+            ];
+            document(&objects)
+        };
+        let of = |doc: &Document, name: &str| {
+            let found = signatures(doc);
+            let signature = found
+                .iter()
+                .find(|signature| signature.name.as_deref() == Some(name))
+                .expect("the named signature");
+            field_lock_of(doc, signature)
+        };
+
+        // Each states its own level, and the other's equal or stricter one does not ignore it.
+        let doc = two_locks("/P 2", "/P 2", "");
+        assert_eq!(of(&doc, "A"), Some(Modification::FormFilling));
+        assert_eq!(of(&doc, "B"), Some(Modification::FormFilling));
+
+        // "If the number specifies greater permissions than an MDP value already in effect, the
+        // new number is ignored": B's 3 is greater than A's 1, and A's 1 stands.
+        let doc = two_locks("/P 1", "/P 3", "");
+        assert_eq!(of(&doc, "A"), Some(Modification::None));
+        assert_eq!(of(&doc, "B"), None);
+
+        // A certification at /P 2 is an MDP permission in effect as well.
+        let doc = two_locks("/P 3", "", "2");
+        assert_eq!(of(&doc, "A"), None);
+        let doc = two_locks("/P 1", "", "2");
+        assert_eq!(of(&doc, "A"), Some(Modification::None));
+
+        // "There is no default value; absence of this key shall result in no effect on signature
+        // validation rules", and a value outside 1..=3 is none of the entry's.
+        let doc = two_locks("", "/P 7", "");
+        assert_eq!(of(&doc, "A"), None);
+        assert_eq!(of(&doc, "B"), None);
     }
 
     /// A certification signature, its permissions, and what its range covers.

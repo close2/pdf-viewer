@@ -26,7 +26,6 @@ mod support;
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::process::Command;
 
 use pdf_model::Pages;
 use pdf_model::page_label::PageLabels;
@@ -133,15 +132,6 @@ fn encoded_contents(document: &Document, index: usize) -> Option<Vec<u8>> {
         _ => return None,
     }
     Some(out)
-}
-
-/// `qpdf --check` on these bytes, where qpdf is installed: `Some(accepted)`.
-fn qpdf_accepts(bytes: &[u8]) -> Option<bool> {
-    let directory = support::scratch_dir::ScratchDir::new("pdfv-merge");
-    let path = directory.join("merged.pdf");
-    std::fs::write(&path, bytes).ok()?;
-    let output = Command::new("qpdf").arg("--check").arg(&path).output().ok();
-    Some(output?.status.success())
 }
 
 /// The named destination an outline item or annotation states, as §12.3.2.3 and §12.6.4.2 put
@@ -652,19 +642,34 @@ fn what_the_merge_does_not_carry_is_named() {
     }
 }
 
-/// Foreign evidence, in principle 5's register: `qpdf --check` accepts what this program wrote.
+/// A merged document holds §7.5's file structure — `startxref`, every offset, `/Size` — read by this
+/// tree's own reader, with `qpdf --check`'s verdict printed beside it as evidence (principle 5).
 #[test]
-fn qpdf_accepts_a_merged_document() {
+fn a_merged_document_holds_the_file_structure() {
     let first = std::fs::read(committed(FIRST)).expect("a committed document");
     let second = std::fs::read(committed(SECOND)).expect("a committed document");
     let (_, merged) = merge(&[(&first, "1-2"), (&second, "1-3")], false).expect("it merges");
-    match qpdf_accepts(&merged) {
-        Some(true) => {}
-        Some(false) => panic!("qpdf --check refused a document this program wrote"),
-        // A machine without qpdf runs every other assertion here; failing would make this a
-        // coin toss on the environment rather than a statement about the file.
-        None => eprintln!("skipped: qpdf is not installed"),
-    }
+    support::assert_file_structure(&merged, "the merged document");
+}
+
+/// The structure check can fail: one byte inserted after the header moves every object one byte
+/// past the offset §7.5.4's entry states, and the check names them (review 2308 T05, ADR 5670).
+#[test]
+fn the_file_structure_check_names_an_offset_that_misses_its_object() {
+    let first = std::fs::read(committed(FIRST)).expect("a committed document");
+    let (_, merged) = merge(&[(&first, "1")], false).expect("it merges");
+    support::assert_file_structure(&merged, "the merged page");
+    let header_end = merged
+        .iter()
+        .position(|&byte| byte == b'\n')
+        .expect("a header line");
+    let mut shifted = merged.clone();
+    shifted.insert(header_end.saturating_add(1), b'\n');
+    let faults = support::file_structure_faults(&shifted);
+    assert!(
+        faults.iter().any(|fault| fault.contains("§7.5.4")),
+        "{faults:?}"
+    );
 }
 
 /// A one-page document with one filled text field called `Name`.
@@ -1386,9 +1391,7 @@ fn a_merged_files_information_dictionary_and_packet_agree() {
         packet.text(pdf_model::xmp::XMP, "CreateDate"),
         Some("2026-10-01T12:00:00+02:00")
     );
-    if let Some(accepted) = qpdf_accepts(&bytes) {
-        assert!(accepted, "qpdf --check rejects the merged file");
-    }
+    support::assert_file_structure(&bytes, "the merged file");
 }
 
 /// A merged PDF 2.0 file states the deprecated entries in §14.3.2's packet alone.
@@ -1436,9 +1439,7 @@ fn a_merged_pdf_2_0_file_states_the_deprecated_entries_in_the_packet_alone() {
         packet.text(pdf_model::xmp::XMP, "CreateDate"),
         Some("2026-10-01T12:00:00+02:00")
     );
-    if let Some(accepted) = qpdf_accepts(&bytes) {
-        assert!(accepted, "qpdf --check rejects the merged file");
-    }
+    support::assert_file_structure(&bytes, "the merged file");
 }
 
 /// A one-page tagged document in the standard structure namespace for PDF 2.0: a root listing
@@ -1565,9 +1566,7 @@ fn two_pdf_2_0_documents_are_written_inside_one() {
             );
         }
     }
-    if let Some(accepted) = qpdf_accepts(&bytes) {
-        assert!(accepted, "qpdf --check rejects the merged file");
-    }
+    support::assert_file_structure(&bytes, "the merged file");
 }
 
 /// Elements in PDF 1.7's namespace are outside Annex L, and a merge of two such roots is

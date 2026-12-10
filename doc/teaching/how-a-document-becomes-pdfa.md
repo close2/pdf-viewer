@@ -85,7 +85,7 @@ flowchart TD
     PROFILE["stage 1: the profile, read and checked<br/>pdf-transform/src/profiles.rs, pdf-transform/src/archive/config.rs, pdf-transform/src/archive/toml.rs<br/>ADR 1942, ADR 1954"]
     PLAN["ArchivePlan: target, authorised, remedies, tools<br/>pdf-transform/src/archive/mod.rs"]
     CHECK["stage 2: the verdict, then one decision per failure<br/>pdf-archive/src/lib.rs, pdf-transform/src/archive/decision.rs, pdf-transform/src/archive/prepare.rs<br/>ADR 0947"]
-    COPY["already conforms: copied byte for byte"]
+    COPY["conforms, structure as written, nothing to cut, no unmet claim: copied byte for byte"]
     REFUSE["a decision that does not proceed: refused by name, nothing written"]
     NOSOURCE["a source with none of its pages, a declined structure, an unstatable loss:<br/>Err(Refusal::Reconstructed), exit 4, nothing written<br/>ADR 2670, ADR 2502, ADR 2596"]
     APPLY["stage 3: the remedy<br/>pdf-transform/src/archive/rewrite.rs and the remedy modules<br/>ADR 0927, ADR 1014"]
@@ -97,7 +97,7 @@ flowchart TD
     PROFILE -->|"Contribution::read"| PLAN
     PLAN -->|"apply_protected, archive::run"| CHECK
     PLAN -->|"before or beside the decisions"| NOSOURCE
-    CHECK -->|"Verdict::Conforms"| COPY
+    CHECK -->|"Verdict::Conforms and nothing to cut"| COPY
     CHECK -->|"conversion.proceeds() is false"| REFUSE
     CHECK -->|"every decision proceeds"| APPLY
     APPLY --> SETTLE
@@ -170,8 +170,10 @@ converter asks, so its answer can be written down in advance**, in a file. That 
    `crates/pdf-transform/src/profiles.rs::Contribution` splits the configuration into what a
    conversion consumes: `authorised` (a `discard` at a site the decision table answers with a
    loss *is* `--authorise <that loss>`, read off the same table by `loss_sites`), the departures,
-   the form answers, the `derive`, `supply` and `preserve` rows, the tools they declare, and
-   `unbuilt` — the sites the profile answers with a remedy this version does not carry out, which
+   the form answers, the per-object `annotation_flags` answers, the `derive`, `supply` and
+   `preserve` rows, the `resolutions` (the `preserve` rows that fetch what a stream keeps outside
+   the file), the tools they declare, the `press` the profile names by path, and `unbuilt` — the
+   sites the profile answers with a remedy this version does not carry out, which
    the command line names on its error stream so an operator sees the intent was read.
    `crates/pdf-transform/src/bin/quorra-transform.rs::archive_plan` folds them, and each
    `--authorise` flag, into one `crates/pdf-transform/src/archive/mod.rs::ArchivePlan`.
@@ -190,7 +192,9 @@ The first authorises `image-smoothing`. The second authorises the losses the fon
 a face this program ships in place of one nobody embedded, and the photographed page of ADR 2516
 where no face can carry the text — and the invoice will need only the first of those. **A profile
 is a lower bound on what a conversion may lose, never an instruction to lose it** (ADR 1942): a
-`discard` at a site the document meets does nothing.
+`discard` at a site the document meets does nothing. The third row's `discard` authorises
+`stand-in-face` and `field-appearances`, losses a decision takes only where a constructed
+appearance is set in a stand-in face or a field's toggle is left blank.
 
 ```mermaid
 flowchart TD
@@ -200,7 +204,7 @@ flowchart TD
     PARSE["toml.rs::parse: the fixed subset"]
     BASE["base.rs: a shipped profile under the operator's file, one level"]
     READ["Configuration::read against one target<br/>site_identifier, site_remedy, check_rows; qualified rows win<br/>try = [...] resolved per target, pdf-transform/src/archive/config/steps.rs"]
-    CONTRIB["Contribution::read<br/>authorised, departures, forms, derivations, supplies, preservations, unbuilt, tools"]
+    CONTRIB["Contribution::read<br/>authorised, departures, forms, annotation_flags, derivations, supplies, preservations, resolutions, unbuilt, tools, press"]
     FLAGS["--authorise, --font, --output-intent-profile, --no-substitute"]
     PLAN["archive_plan: one ArchivePlan, data only"]
 
@@ -239,9 +243,12 @@ recovered (ADR 2502).
    never dropped. **Nothing in the converter re-reads ISO 19005**; a requirement the validator
    cannot see is one the converter cannot answer. The invoice fails eight of the requirements
    PDF/A-2b binds and meets 141.
-2. **A source that already conforms is copied, not rewritten.** `copy_the_source` writes its bytes
-   unchanged: a rewrite of a file that needs nothing can only lose, and the first thing it would
-   lose is the byte range a signature covers.
+2. **A source that already conforms is copied, not rewritten** — where its verdict is `Conforms`,
+   its structure was read as written (no `recovered-structure`), `copied_whole` finds nothing in
+   its trailer the archive may not carry, and it claims no PDF/UA conformance it does not meet
+   (`accessibility::unshown`). `copy_the_source` then writes its bytes unchanged: a rewrite of a file that needs nothing can only lose, and the first thing it would
+   lose is the byte range a signature covers. A conforming source that fails one of those
+   conditions goes through the decisions like any other.
 3. **What every decision needs is worked out once.**
    `crates/pdf-transform/src/archive/prepare.rs::Prepared` holds one `Result<_, Because>` per
    construction the decisions may call for — the output intent and which shipped profile it embeds
@@ -250,14 +257,25 @@ recovered (ADR 2502).
    `crates/pdf-transform/src/archive/remedies.rs::Remedies` does the same for the `derive`,
    `supply` and fetched `preserve` rows, and a row whose program has not run yet is a request
    returned to the caller rather than a process started here.
-4. **One decision per failed requirement.** `decide_every_failure` walks the failures and asks
-   `configured` first — the operator's answer to a requirement the table would refuse — and
-   otherwise `crates/pdf-transform/src/archive/decision.rs::decide`. That function is a pure
-   function from a requirement's identifier to an answer: a requirement the serializer meets by
-   construction (`WRITER_EMITS`) is a whole-file rewrite; one with a row in `REMEDIES` takes that
-   row's `Answer`; one in `REFUSED_BY_NAME` is refused with its own sentence; anything else is
-   refused as not built yet. A compound requirement takes the most constraining of its parts'
-   answers (`decide_as_underlying`).
+4. **One decision per failed requirement.** `decide_every_failure` walks the failed judgements,
+   and the requirements the source met that the file to be written would fail
+   (`raised_judgements`), and skips a requirement the caller departed from. Each is answered from
+   the first of four places that has an answer: what the file itself settles
+   (`decided_by_the_file`), the pages a `derive` row appended (`appended_pages`), the operator's
+   answer to a requirement the table would refuse (`configured`), and last
+   `crates/pdf-transform/src/archive/decision.rs::decide`. That function takes the validator's
+   report, the failed judgement, the plan's authorisations with the operator's answers, and
+   `Prepared`, so its answer depends on this document and not on the identifier alone. It first
+   answers the rows a page photograph or a written repair settles, from what `Prepared` built;
+   then a requirement the serializer meets by construction (`WRITER_EMITS`) is a whole-file
+   rewrite, except where the failure is inside a content stream; then a row in `REMEDIES` takes
+   that row's `Answer`, a compound requirement taking the most constraining of its parts'
+   answers (`decide_as_underlying`); only a requirement with no `REMEDIES` row is looked up in
+   `REFUSED_BY_NAME`, and one in neither is refused as not built yet. The three tables are
+   concatenations of per-family slices under `crates/pdf-transform/src/archive/decision/`. Four
+   passes then rewrite the decided rows whose requirement another row's remedy already meets
+   (`met_by_the_replacement`, `met_by_the_restatement`, `met_by_the_retyping`,
+   `met_by_the_removal`).
 
 The answer is a `crates/pdf-transform/src/archive/decision.rs::Decision`, and its six variants are
 six different things rather than six degrees of one:
@@ -301,11 +319,13 @@ flowchart TD
     RUN["pdf-transform/src/archive/mod.rs::run_pass"]
     REBUILD["rebuild_a_declined_structure<br/>ADR 2502, loss recovered-structure"]
     CHECK["pdf_archive::check: Examination, table::binding, one Judgement per requirement<br/>pdf-archive/src/lib.rs, pdf-archive/src/report.rs"]
-    CONFORMS["Verdict::Conforms: copy_the_source"]
-    PREPARED["Prepared::of: one Result per construction<br/>pdf-transform/src/archive/prepare.rs; Remedies::of for derive, supply, fetch"]
-    EACH["decide_every_failure: for each Failed judgement"]
-    CONFIGURED["configured: the operator's answer first"]
-    DECIDE["decision.rs::decide<br/>WRITER_EMITS, REMEDIES, REFUSED_BY_NAME, decide_as_underlying"]
+    CONFORMS["Verdict::Conforms, structure as written, copied_whole, no unmet PDF/UA claim: copy_the_source"]
+    PREPARED["Prepared::of: one Result per construction, the XMP packet among them<br/>(pdf-transform/src/archive/prepare/metadata.rs::the_packet: one xmpMM:History entry per recorded action;<br/>unless_recorded withdraws a remedy the packet cannot record)<br/>pdf-transform/src/archive/prepare.rs; Remedies::of for derive, supply, fetch"]
+    EACH["decide_every_failure: for each Failed or raised judgement, departures skipped"]
+    FILE["decided_by_the_file, then appended_pages"]
+    CONFIGURED["configured: the operator's answer"]
+    DECIDE["decision.rs::decide(input, judgement, authorised and configured, prepared)<br/>photograph and repair answers, WRITER_EMITS, REMEDIES (REFUSED_BY_NAME on a miss), decide_as_underlying"]
+    MET["met_by_the_replacement, restatement, retyping, removal<br/>rewrite rows another remedy meets"]
     DECISION["Decision: Mechanical, Stated, Authorised, Unauthorised, Configured, Refused(Because)"]
     REFUSED["report.refused, nothing written"]
     NOPAGE["refuse_a_document_holding_none_of_its_pages<br/>Err(Refusal::Reconstructed), ADR 2670"]
@@ -315,24 +335,27 @@ flowchart TD
     REBUILD -->|"declined, loss not authorised"| DECLINED["Err(Refusal::Reconstructed)"]
     CHECK --> CONFORMS
     CHECK --> PREPARED --> EACH
-    EACH --> CONFIGURED
+    EACH --> FILE
+    FILE -->|"None"| CONFIGURED
+    FILE -->|"Some"| MET
     CONFIGURED -->|"None"| DECIDE
-    CONFIGURED -->|"Some"| DECISION
-    DECIDE --> DECISION
+    CONFIGURED -->|"Some"| MET
+    DECIDE --> MET --> DECISION
     DECISION -->|"a stated loss"| UNSTATED
     DECISION -->|"any does not proceed"| REFUSED
     DECISION -->|"all proceed"| STAGE3["stage 3"]
 ```
 
 **Maintenance note.** Depends on: `crates/pdf-transform/src/archive/mod.rs`,
-`crates/pdf-transform/src/archive/decision.rs`, `crates/pdf-transform/src/archive/prepare.rs`,
+`crates/pdf-transform/src/archive/decision.rs`, `crates/pdf-transform/src/archive/decision/`,
+`crates/pdf-transform/src/archive/prepare.rs`, `crates/pdf-transform/src/archive/prepare/metadata.rs`,
 `crates/pdf-transform/src/archive/remedies.rs`, `crates/pdf-transform/src/archive/recovered.rs`,
 `crates/pdf-archive/src/lib.rs`, `crates/pdf-archive/src/report.rs`,
 `crates/pdf-archive/src/examination.rs`, ADR 0947, ADR 0816, ADR 2502, ADR 2596 and ADR 2670.
 Redraw it when a refusal joins or leaves the routes outside the decision list, when the
 decision table stops being one answer per requirement, when a sixth kind of *no* joins `Because`,
-when the configured answer stops coming before the table's, or when a conforming source is
-rewritten.
+when the configured answer stops coming before the table's, when a fifth place answers a
+requirement before `decide`, or when the conditions on copying a conforming source change.
 
 ## Stage 3 — the remedy (`pdf-transform`)
 
@@ -390,25 +413,26 @@ a form XObject from the annotation's own `/DA`, as Table 177 says the text is fo
 §12.7.4.3's variable text rules). That stream names `/Helv` — a face nothing in the file embeds —
 and **no pass over the source saw it**, because it did not exist when stage 2 surveyed the fonts.
 
-**Every remedy that writes something is conditional on the file saying so.**
-`crates/pdf-transform/src/archive/prepare/metadata.rs::the_packet` composes the XMP packet with one
+**Every remedy that writes something is conditional on the file saying so.** The packet that says
+so is composed in stage 2: `Prepared::of` calls
+`crates/pdf-transform/src/archive/prepare/metadata.rs::the_packet`, which builds the XMP packet with one
 `xmpMM:History` entry per action the conversion records, from a `Recording` that names each — the
 faces substituted, the images unsmoothed, the default colour spaces written, the pages preserved,
 the facts supplied — at the instant the plan's `Clock` gives (ADR 2306). Where the packet will not
 take the entry, `unless_recorded` turns the remedy back into a refusal: the permission and its
-condition are one thing.
+condition are one thing. Stage 3's `Rewriter` only inserts the packet `Prepared` holds, and
+`Conversion::recorded` carries the same actions into the report.
 
 ```mermaid
 flowchart TD
     DECISIONS["the proceeding decisions"]
     WANTED["apply_the_decisions: rewrites_wanted"]
     CONVERT["rewrite.rs::convert: the serializer's closure walk, Rewriter replacing objects<br/>pdf-transform/src/archive/rewrite.rs and its concern modules"]
-    STATE["rewrite or statement<br/>output intent, XMP packet, shipped face: prepare.rs, fonts.rs"]
+    STATE["rewrite or statement<br/>output intent, XMP packet, shipped face, each built in stage 2's Prepared: prepare.rs, pdf-transform/src/archive/prepare/metadata.rs, fonts.rs"]
     REMOVE["removal under a Loss<br/>smoothing.rs, transfer.rs, boundaries.rs, actions.rs"]
     SUPPLY["a fact the operator supplied<br/>--font, supplied_cmyk.rs, a supply row<br/>ADR 2130, ADR 2518"]
     PAGE["a page: preserve.rs::compose, in_place.rs, pdf-transform/src/archive/fonts/photographed.rs<br/>ADR 1014, ADR 1123, ADR 2394"]
     STATEMENT["a page stating a loss: append-statement<br/>pdf-transform/src/archive/statement.rs, ADRs 2562, 2600"]
-    PACKET["pdf-transform/src/archive/prepare/metadata.rs::the_packet: one xmpMM:History entry per recorded action<br/>unless_recorded withdraws a remedy the packet cannot record"]
     BYTES["the converted bytes, and per-rewrite counts"]
 
     DECISIONS --> WANTED --> CONVERT
@@ -417,7 +441,6 @@ flowchart TD
     SUPPLY --> CONVERT
     PAGE --> CONVERT
     STATEMENT --> CONVERT
-    PACKET --> CONVERT
     CONVERT --> BYTES
 ```
 
@@ -450,8 +473,10 @@ the same plan.** `crates/pdf-transform/src/archive/settle.rs::second_conversion`
 output and runs `run_pass` over it with settling cleared — one extra pass and no more, so no input
 can deepen it — writing to memory sinks only; the constructed stream is now ordinary content, and
 the font pass embeds Liberation Sans for `Helv` without a second implementation. The second output
-is taken only where all four hold: settling is allowed, the conversion constructed appearances, the
-first output does not stand, and the second does. `settle::fold` adds what the second pass decided
+is taken only where settling is allowed, the first output does not stand, and one of three things
+is true — the conversion constructed appearances, the output fails a requirement the source met (a
+regression), or a requirement this pass changed something for still fails — and the second output
+stands. `settle::fold` adds what the second pass decided
 to the first pass's report, and `Conversion::settled` names each requirement it answered.
 
 Then the last two checks. `stands_as_departed` is `conforms`, narrowed only by a departure the
@@ -465,7 +490,7 @@ flowchart TD
     BYTES["the converted bytes"]
     HOLD["hold_the_output_to_the_target<br/>Document::open, pdf_archive::check at the same target"]
     ACHIEVED["Achieved: conforms, still_failing, regressions"]
-    SETTLE{"settling, appearances constructed,<br/>and the first output does not stand?"}
+    SETTLE{"settling allowed, the first output does not stand, and<br/>appearances constructed, a regression, or a changed row still failing?"}
     SECOND["settle.rs::second_conversion: run_pass over the output, settling cleared<br/>ADR 2534"]
     FOLD["settle::fold: Conversion::settled, the second pass's rows and faces"]
     STANDS{"stands_as_departed and no signature remains?"}
@@ -482,7 +507,7 @@ flowchart TD
 **Maintenance note.** Depends on: `crates/pdf-transform/src/archive/mod.rs`,
 `crates/pdf-transform/src/archive/settle.rs`, `crates/pdf-transform/src/archive/report.rs`,
 `crates/pdf-archive/src/lib.rs`, ADR 0947 and ADR 2534. Redraw it when a second pass may run for a
-reason other than constructed appearances, when settling may nest, or when a file can be written
+reason other than those three, when settling may nest, or when a file can be written
 whose output verdict was not taken.
 
 ## Stage 5 — the report, and the file's own history (`pdf-transform`, `pdf-model`)
@@ -508,7 +533,8 @@ caller through `crate::Report::archive` whether or not a file was written.
 - **For a program**, `Conversion::to_json` under `--report=json`: the same report as RFC 0002
   section 4.5's JSON, one key per field — `decided` with each row's `decision` word and `rewrite`,
   `achieved`, `substituted_fonts`, `constructed_appearances`, `recorded_in_xmp_history`, `settled`.
-- **For the archive's later reader**, the file itself: the `xmpMM:History` entries stage 3 composed
+- **For the archive's later reader**, the file itself: the `xmpMM:History` entries stage 2 composed
+  and stage 3 inserted
   (`pdf-model/src/xmp.rs` writes them into the packet). The invoice's output carries three, each an
   action `converted` with its parameters — the font substituted for `F1` by the first pass, the
   image unsmoothed, and the font substituted for `Helv` by the second.
@@ -516,8 +542,14 @@ caller through `crate::Report::archive` whether or not a file was written.
 **The caller's loop closes the walk.** `crates/pdf-transform/src/bin/quorra-transform.rs::convert`
 applies the plan, and where `report.requested` names an external program a `derive` row declared,
 `carry_out_the_requests` runs each through `crates/pdf-transform/src/executor.rs::execute` — the one
-shared executor, also the window's — puts the results in the plan and applies again, at most
-`MOST_TOOL_PASSES` times. So `apply` never starts a process, and a pass handed a full set of
+shared executor, also the window's — puts the results in the plan and applies again; where nothing is requested and the caller passed
+`--resolve-external-data`, `resolve_the_external_data` fetches the streams a pass named as kept
+outside the file and applies again. Each extra pass counts against `MOST_TOOL_PASSES` (4): a tool
+request still outstanding past it is `Failure::CouldNotRun`, exit status 6, because a
+configuration whose requests never settle is a defect here rather than the operator's mistake.
+The exit statuses are `crates/pdf-transform/src/lib.rs::Exit`'s: 0 written, 1 a usage error, 2 an
+error, 3 written with warnings, 4 refused with nothing written, 5 refused with some output written,
+6 could not run. So `apply` never starts a process, and a pass handed a full set of
 recorded results is a pure function of its inputs. `--or-else-to` is the same caller asking for a
 second target only where the first refused. The binary itself runs the program confined, in
 `crates/pdf-transform/src/bin/quorra-transform-worker.rs`, with the plan crossing as its command
@@ -531,21 +563,26 @@ flowchart TD
     XMP["the file's xmpMM:History: one converted entry per recorded action<br/>pdf-model/src/xmp.rs"]
     REQ{"report.requested empty?"}
     EXEC["carry_out_the_requests: executor.rs::execute, results into the plan"]
-    AGAIN["apply again, at most MOST_TOOL_PASSES"]
-    DONE["exit status: 0 written, 4 refused by name"]
+    AGAIN["apply again, at most MOST_TOOL_PASSES;<br/>a tool request past it: exit 6"]
+    RESOLVE{"--resolve-external-data, and a stream resolved?"}
+    DONE["exit status: 0 written, 3 warnings, 4 refused, 5 refused in part, 6 could not run"]
 
     CONV --> TEXT
     CONV --> JSON
     CONV --> REQ
-    XMP -. "written in stage 3, read by any later reader" .- CONV
+    XMP -. "composed in stage 2, inserted in stage 3, read by any later reader" .- CONV
     REQ -->|"no"| EXEC --> AGAIN
-    REQ -->|"yes"| DONE
+    REQ -->|"yes"| RESOLVE
+    RESOLVE -->|"yes: resolve_the_external_data"| AGAIN
+    RESOLVE -->|"no"| DONE
 ```
 
 **Maintenance note.** Depends on: `crates/pdf-transform/src/archive/report.rs`,
 `crates/pdf-transform/src/archive/prepare.rs`, `crates/pdf-model/src/xmp.rs`,
 `crates/pdf-transform/src/bin/quorra-transform.rs`, `crates/pdf-transform/src/executor.rs`,
-`crates/pdf-transform/src/bin/quorra-transform-worker.rs`, ADR 0927 and ADR 2140. Redraw it when a
+`crates/pdf-transform/src/bin/quorra-transform-worker.rs`, `crates/pdf-transform/src/lib.rs`
+(`Exit`, `Report::exit`), `crates/pdf-transform/src/profiles.rs`, ADR 0927 and ADR 2140. Redraw it
+when an exit status joins or leaves, when a
 field joins the report without joining both its forms, when the statement page
 (`Conversion.statement`) stops being named in the report, or when the tool loop leaves the caller.
 

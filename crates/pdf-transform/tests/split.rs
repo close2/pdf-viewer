@@ -23,7 +23,6 @@ mod support;
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::process::Command;
 
 use pdf_model::Pages;
 use pdf_model::destination::Destination;
@@ -100,15 +99,6 @@ fn draw(bytes: &[u8]) -> Option<Vec<u8>> {
     .ok()?;
     let mut outputs = sinks.into_outputs();
     (!outputs.is_empty()).then(|| outputs.remove(0).1)
-}
-
-/// `qpdf --check` on these bytes, where qpdf is installed: `Some(accepted)`.
-fn qpdf_accepts(bytes: &[u8]) -> Option<bool> {
-    let directory = support::scratch_dir::ScratchDir::new("pdfv-split");
-    let path = directory.join("piece.pdf");
-    std::fs::write(&path, bytes).ok()?;
-    let output = Command::new("qpdf").arg("--check").arg(&path).output().ok();
-    Some(output?.status.success())
 }
 
 /// Every page becomes a file, each holding exactly the page it names.
@@ -537,19 +527,16 @@ fn empty_exit() -> u8 {
     Refusal::NoBookmarks { at: 0, depth: 1 }.exit().code()
 }
 
-/// Foreign evidence, in principle 5's register: `qpdf --check` accepts what this program wrote.
+/// A piece this program wrote holds §7.5's file structure, read by this tree's own reader.
 ///
-/// Agreement raises confidence that §7.5.4, §7.5.5 and §14.4 were read right on the way out; it
-/// is never the definition of right, and a disagreement would be a question for the standard.
+/// `qpdf --check`'s verdict is printed beside it: agreement raises confidence that §7.5.4 and
+/// §7.5.5 were read right on the way out; it is never the definition of right, and a disagreement
+/// would be a question for the standard.
 #[test]
-fn qpdf_accepts_a_piece_this_program_wrote() {
+fn a_piece_this_program_wrote_holds_the_file_structure() {
     let bytes = std::fs::read(committed("PDF20_AN001-BPC.pdf")).expect("a committed document");
     let (_, outputs) = split(&bytes, "1", Pieces::EachPage);
-    match qpdf_accepts(&outputs[0].1) {
-        Some(true) => {}
-        Some(false) => panic!("qpdf --check refused a piece this program wrote"),
-        None => eprintln!("skipped: qpdf is not installed"),
-    }
+    support::assert_file_structure(&outputs[0].1, "the first piece");
 }
 
 /// A one-page document whose §7.9.6 `/Dests` tree states a null key between two real ones.

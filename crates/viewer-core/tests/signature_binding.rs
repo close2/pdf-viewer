@@ -215,6 +215,39 @@ fn a_locked_field_changed_after_signing_withholds_the_word_and_is_named() {
     assert!(!notes.contains("FieldMDP transform locks ("), "{notes}");
 }
 
+/// **A signed field whose `/Lock` states Table 236's `/P 1` withholds the word from a change after
+/// it** (§12.7.5.5: "1 No changes to the document are permitted; any change to the document shall
+/// invalidate the signature", review 2387 Y30). The update gives the fixture's signature field a
+/// lock dictionary and page 1 a content stream; the control states the same lock without `/P`,
+/// whose "absence … shall result in no effect on signature validation rules", and is still the
+/// word.
+#[test]
+fn a_change_a_signed_fields_lock_does_not_permit_withholds_the_word() {
+    let locked = |lock: &str| {
+        let [page, content] = a_page_drawn_on();
+        updated(&[
+            page,
+            (
+                5,
+                b"<< /FT /Sig /T (PadesFixture) /V 4 0 R /Subtype /Widget \
+                  /Rect [20 20 180 60] /P 3 0 R /Lock 7 0 R >>"
+                    .to_vec(),
+            ),
+            content,
+            (7, lock.as_bytes().to_vec()),
+        ])
+    };
+    let notes = report(&locked("<< /Type /SigFieldLock /Action /All /P 1 >>"));
+    assert!(!notes.contains("is locally valid"), "{notes}");
+    assert!(
+        notes.contains("that signature is not called valid here")
+            && notes.contains("§12.7.5.5's Table 236 does not permit"),
+        "{notes}"
+    );
+    let notes = report(&locked("<< /Type /SigFieldLock /Action /All >>"));
+    assert!(notes.contains("signature is locally valid"), "{notes}");
+}
+
 /// The certified fixture's page 1 given a content stream, which Table 257's `/P 1` does not permit.
 fn a_page_drawn_on() -> [(u32, Vec<u8>); 2] {
     [

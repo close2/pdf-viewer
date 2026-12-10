@@ -26,7 +26,6 @@
 mod support;
 
 use std::collections::BTreeSet;
-use std::process::Command;
 
 use pdf_model::Pages;
 use pdf_model::page_label::PageLabels;
@@ -111,15 +110,6 @@ fn rotation(document: &Document, index: usize) -> i64 {
         dict = next.clone();
     }
     0
-}
-
-/// `qpdf --check` on these bytes, where qpdf is installed: `Some(accepted)`.
-fn qpdf_accepts(bytes: &[u8]) -> Option<bool> {
-    let directory = support::scratch_dir::ScratchDir::new("pdfv-pages");
-    let path = directory.join("edited.pdf");
-    std::fs::write(&path, bytes).ok()?;
-    let output = Command::new("qpdf").arg("--check").arg(&path).output().ok();
-    Some(output?.status.success())
 }
 
 /// One committed document read, or the test skipped where `doc/specs` is not checked out.
@@ -569,8 +559,10 @@ fn the_same_edit_twice_writes_the_same_bytes() {
     assert_eq!(first, second, "RFC 0002 section 9's first layer");
 }
 
+/// What this verb writes holds §7.5's file structure, read by this tree's own reader, with
+/// `qpdf --check`'s verdict printed beside it as evidence (principle 5).
 #[test]
-fn qpdf_accepts_what_this_verb_writes() {
+fn what_this_verb_writes_holds_the_file_structure() {
     let Some((bytes, _)) = source(FIVE_PAGES) else {
         eprintln!("skipped: {FIVE_PAGES} is not checked out");
         return;
@@ -586,11 +578,7 @@ fn qpdf_accepts_what_this_verb_writes() {
         ],
     )
     .expect("the edit");
-    match qpdf_accepts(&out) {
-        Some(true) => {}
-        Some(false) => panic!("qpdf --check refused the edited document"),
-        None => eprintln!("skipped: qpdf is not installed"),
-    }
+    support::assert_file_structure(&out, "the edited document");
 }
 
 #[test]

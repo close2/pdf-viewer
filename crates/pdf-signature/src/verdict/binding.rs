@@ -83,6 +83,8 @@ pub enum Transform {
     UsageRights,
     /// §12.8.2.4's `FieldMDP`, ranked by the fields Table 259 selects.
     FieldMdp,
+    /// §12.7.5.5's `/P` in a signed field's `/Lock`, ranked by Table 236 (ADR 5669).
+    FieldLock,
 }
 
 impl Transform {
@@ -93,6 +95,7 @@ impl Transform {
             Self::DocMdp => "§12.8.2.2's Table 257",
             Self::UsageRights => "§12.8.2.3's Table 258",
             Self::FieldMdp => "§12.8.2.4's FieldMDP",
+            Self::FieldLock => "§12.7.5.5's Table 236",
         }
     }
 }

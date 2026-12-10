@@ -1011,3 +1011,114 @@ pub(crate) fn info_text(document: &Document, key: &str) -> Option<String> {
         _ => None,
     }
 }
+
+/// What ISO 32000-2 §7.5's file structure requires of `bytes` and they do not hold, read by this
+/// tree's own reader; empty where every requirement below holds (review 2308 T05).
+///
+/// The clauses `qpdf --check` stands in for, so that a test's verdict on a file this program wrote
+/// is derived from the standard and qpdf's is corroboration printed beside it (principle 5):
+///
+/// 1. §7.5.5's `startxref` names the last cross-reference section, §7.5.6's `/Prev` chain reaches
+///    every earlier one, and each section reads whole: the reader neither rebuilt the table by
+///    scanning, nor cut the chain, nor lost an entry a stream's `/Index` declared.
+/// 2. §7.5.4: an in-use entry is "the number of bytes from the beginning of the file to the
+///    beginning of the object", and §7.3.10 begins an indirect object with its number, its
+///    generation and `obj` — so the bytes at every such offset are that header.
+/// 3. Table 15's `/Size` "shall be 1 greater than the highest object number defined in the PDF
+///    file", and an object past it "shall be ignored": no object this file uses is numbered at or
+///    past `/Size`.
+/// 4. Every object the table names loads without a repair this reader had to make.
+pub(crate) fn file_structure_faults(bytes: &[u8]) -> Vec<String> {
+    let document = match Document::open(bytes.to_vec()) {
+        Ok(document) => document,
+        Err(error) => return vec![format!("does not open: {error}")],
+    };
+    let mut faults = Vec::new();
+    if document.was_recovered() {
+        faults
+            .push("the cross-reference table was rebuilt by scanning (§7.5.4, §7.5.5)".to_owned());
+    }
+    if document.cross_reference_chain_was_cut() {
+        faults.push("a /Prev names a section that does not read (§7.5.6)".to_owned());
+    }
+    if document.cross_reference_entries_lost() > 0 {
+        faults.push(format!(
+            "{} cross-reference entries declared and not carried (§7.5.8.2)",
+            document.cross_reference_entries_lost()
+        ));
+    }
+    let numbers: Vec<u32> = document.xref().object_numbers().collect();
+    for &number in &numbers {
+        let id = document.defined_id(number);
+        if let Some(pdf_syntax::xref::Location::Offset(offset)) = document.xref().location(number) {
+            let header = format!("{} {} obj", id.number, id.generation);
+            let at = offset.saturating_add(document.offset_origin());
+            if !bytes
+                .get(at..)
+                .is_some_and(|rest| rest.starts_with(header.as_bytes()))
+            {
+                faults.push(format!(
+                    "object {number}'s offset {offset} is not `{header}` (§7.5.4)"
+                ));
+            }
+        }
+        let _ = document.get(id);
+    }
+    let size = document.trailer().get("Size").and_then(Object::as_integer);
+    match (size, numbers.last()) {
+        (None, _) => faults.push("the trailer states no /Size (Table 15)".to_owned()),
+        (Some(size), Some(&highest)) if i64::from(highest) >= size => faults.push(format!(
+            "object {highest} is at or past /Size {size} (Table 15)"
+        )),
+        _ => {}
+    }
+    let misfiled = document.misfiled_objects();
+    if !misfiled.is_empty() {
+        faults.push(format!(
+            "objects {misfiled:?} were found by their header, not their entry (§7.5.4)"
+        ));
+    }
+    for repair in document.repairs() {
+        faults.push(format!(
+            "read with a repair: {} ({})",
+            repair.class.name, repair.class.clause
+        ));
+    }
+    faults
+}
+
+/// Asserts that `bytes` hold §7.5's file structure ([`file_structure_faults`]), and prints what
+/// `qpdf --check` makes of them beside it.
+///
+/// **The assertion is the standard's and the print is qpdf's**: principle 5 makes another reader
+/// evidence about this tree's reading, so agreement raises confidence and a refusal is a question
+/// to take back to §7.5 — never a failure by itself, and never a pass skipped on a machine that
+/// lacks the program (review 2308 T05).
+pub(crate) fn assert_file_structure(bytes: &[u8], what: &str) {
+    let faults = file_structure_faults(bytes);
+    assert!(
+        faults.is_empty(),
+        "{what} breaks §7.5's file structure: {faults:?}"
+    );
+    println!(
+        "{what}: qpdf --check {}",
+        match qpdf_check(bytes) {
+            Some(true) => "accepts it",
+            Some(false) => "refuses it, which is a question for §7.5 rather than a verdict",
+            None => "was not run, qpdf is not installed",
+        }
+    );
+}
+
+/// `qpdf --check` on these bytes, where qpdf is installed: `Some(accepted)`.
+fn qpdf_check(bytes: &[u8]) -> Option<bool> {
+    let directory = scratch_dir::ScratchDir::new("pdfv-qpdf-check");
+    let path = directory.join("checked.pdf");
+    std::fs::write(&path, bytes).ok()?;
+    let output = std::process::Command::new("qpdf")
+        .arg("--check")
+        .arg(&path)
+        .output()
+        .ok()?;
+    Some(output.status.success())
+}
