@@ -37,8 +37,9 @@
 //! simpler than four variants naming the combinations, and it costs a predicate that wants
 //! neither exactly one field access it never makes.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use pdf_syntax::{Dictionary, Document, Object, ObjectId};
 
@@ -68,6 +69,9 @@ pub struct Examination<'a> {
     pages: OnceCell<Vec<pdf_model::Page>>,
     /// Every span of the file that is PDF syntax, lexed once; see [`Self::hexadecimal_spans`].
     spans: OnceCell<Vec<HexadecimalSpan>>,
+    /// What the whole read decoded of the streams the hexadecimal walk lexes; see
+    /// [`Self::take_syntax_data`].
+    syntax_data: RefCell<BTreeMap<ObjectId, Arc<[u8]>>>,
     /// What the file reaches from its trailer, walked once; see [`Self::reaches`].
     reach: OnceCell<Reach>,
     /// Section 6.2.2's exempt population, computed once; see [`Self::exempt`].
@@ -114,6 +118,7 @@ impl<'a> Examination<'a> {
             annotations: OnceCell::new(),
             pages: OnceCell::new(),
             spans: OnceCell::new(),
+            syntax_data: RefCell::new(BTreeMap::new()),
             reach: OnceCell::new(),
             exempt: OnceCell::new(),
             fonts: OnceCell::new(),
@@ -155,7 +160,20 @@ impl<'a> Examination<'a> {
         self.read_whole.get_or_init(|| {
             let _ = self.objects();
             let _ = self.survey();
-            crate::repairs::decode_every_stream(self);
+            // Every stream decoded once, and what the hexadecimal walk lexes kept for it, so
+            // that walk decodes none of them a second time (ADR 6085).
+            let wanted = crate::table::file_structure::syntax_stream_ids(self);
+            let mut kept = BTreeMap::new();
+            crate::repairs::decode_every_stream(self, |id, stream, data| {
+                if wanted.contains(&id)
+                    || crate::table::file_structure::states_object_stream(stream)
+                {
+                    kept.insert(id, Arc::clone(data));
+                }
+            });
+            // `replace` and `take` are the only uses of this cell and neither lends a borrow
+            // out, so no borrow is outstanding for either to panic on.
+            drop(self.syntax_data.replace(kept));
             crate::table::fonts::load_every_font(self);
         });
     }
@@ -229,6 +247,18 @@ impl<'a> Examination<'a> {
     pub(crate) fn hexadecimal_spans(&self) -> &[HexadecimalSpan] {
         self.spans
             .get_or_init(|| crate::table::file_structure::hexadecimal_spans(self))
+    }
+
+    /// The decoded data the whole read kept for [`Self::hexadecimal_spans`], handed over once.
+    ///
+    /// **Held between two rows, and only so long.** The whole read decodes every stream for the
+    /// reader's log, and the hexadecimal walk lexes the object streams and content streams among
+    /// them; keeping those decodes until the walk takes them is what spares it a second run of
+    /// their filters, which a memo bounded at [`pdf_syntax::document::DECODED_BUDGET`] cannot
+    /// spare for a stream larger than itself (ADR 6085). Empty where the whole read has not run,
+    /// and the walk then decodes as it always did.
+    pub(crate) fn take_syntax_data(&self) -> BTreeMap<ObjectId, Arc<[u8]>> {
+        self.syntax_data.take()
     }
 
     /// Every font dictionary written directly inside another object, each with that object.

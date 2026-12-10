@@ -2279,9 +2279,19 @@ pub(crate) struct HexadecimalSpan {
 /// Reading the file whole instead of a window per object was tried first and refuted: 274 ms
 /// became 266 ms, an 8 ms saving for 19 MB retained, so the cost is the lexing and not the
 /// reading.
+///
+/// **The streams' data is the whole read's** (ADR 6085). [`Examination::read_whole`] decodes every
+/// stream for the reader's log before this runs, and a decode past the memo's budget is not kept,
+/// so decoding the object streams and content streams again here ran their filters a second time:
+/// 4.1 G of 60.8 G instructions over the thirty dearest files at PDF/A-4. The whole read now keeps
+/// those decodes and this takes them; the walk itself, and when it reads the log, are unchanged.
 pub(crate) fn hexadecimal_spans(exam: &Examination<'_>) -> Vec<HexadecimalSpan> {
     let document = exam.document;
     let mut out = Vec::new();
+    // What the whole read kept of the streams lexed here, taken rather than decoded a second
+    // time (ADR 6085); a stream it did not keep is decoded here, as it always was.
+    let mut kept = exam.take_syntax_data();
+    let mut held = |id: ObjectId| kept.remove(&id);
 
     // The file's own syntax, object by object. Bounded by where the next object begins, because
     // §7.3.10's `endobj` is what ends one and a producer that omitted it would otherwise have
@@ -2314,25 +2324,7 @@ pub(crate) fn hexadecimal_spans(exam: &Examination<'_>) -> Vec<HexadecimalSpan> 
         record_span(&mut out, Where::object(*id), &lexer);
     }
 
-    // §7.5.7's object streams: objects with no `N G obj` header, in a stream's decoded data.
-    for (id, object) in exam.objects() {
-        let Some(stream) = object.as_stream() else {
-            continue;
-        };
-        let is_object_stream = document
-            .get_key(&stream.dict, "Type")
-            .as_name()
-            .is_some_and(|name| name.as_bytes() == b"ObjStm");
-        if !is_object_stream {
-            continue;
-        }
-        let Some(data) = document.decoded_stream_data(stream) else {
-            continue;
-        };
-        let mut lexer = Lexer::new(&data);
-        while lexer.next_token().is_some() {}
-        record_span(&mut out, Where::object(*id), &lexer);
-    }
+    object_stream_spans(exam, &mut held, &mut out);
 
     // §7.8.2's content streams, as far as a page's own `/Contents`.
     let mut seen = std::collections::BTreeSet::new();
@@ -2355,7 +2347,9 @@ pub(crate) fn hexadecimal_spans(exam: &Examination<'_>) -> Vec<HexadecimalSpan> 
             let Some(stream) = resolved.as_stream() else {
                 continue;
             };
-            let Some(data) = document.decoded_stream_data(stream) else {
+            let Some(data) = (item.as_reference().and_then(&mut held))
+                .or_else(|| document.decoded_stream_data(stream))
+            else {
                 continue;
             };
             let resources = document
@@ -2379,7 +2373,7 @@ pub(crate) fn hexadecimal_spans(exam: &Examination<'_>) -> Vec<HexadecimalSpan> 
         let Some(stream) = object.as_stream() else {
             continue;
         };
-        let Some(data) = document.decoded_stream_data(stream) else {
+        let Some(data) = held(id).or_else(|| document.decoded_stream_data(stream)) else {
             continue;
         };
         let resources = document
@@ -2396,6 +2390,82 @@ pub(crate) fn hexadecimal_spans(exam: &Examination<'_>) -> Vec<HexadecimalSpan> 
     }
 
     out
+}
+
+/// §7.5.7's object streams: objects with no `N G obj` header, in a stream's decoded data, each
+/// read from what `held` gives for it before decoding it here.
+fn object_stream_spans(
+    exam: &Examination<'_>,
+    held: &mut impl FnMut(ObjectId) -> Option<std::sync::Arc<[u8]>>,
+    out: &mut Vec<HexadecimalSpan>,
+) {
+    let document = exam.document;
+    for (id, object) in exam.objects() {
+        let Some(stream) = object.as_stream() else {
+            continue;
+        };
+        let is_object_stream = document
+            .get_key(&stream.dict, "Type")
+            .as_name()
+            .is_some_and(|name| name.as_bytes() == b"ObjStm");
+        if !is_object_stream {
+            continue;
+        }
+        let Some(data) = held(*id).or_else(|| document.decoded_stream_data(stream)) else {
+            continue;
+        };
+        let mut lexer = Lexer::new(&data);
+        while lexer.next_token().is_some() {}
+        record_span(out, Where::object(*id), &lexer);
+    }
+}
+
+/// The content streams [`hexadecimal_spans`] lexes: each page's `/Contents`, and the streams the
+/// survey opened. What the whole read keeps for that walk (ADR 6085); a stream named here and not
+/// lexed costs only its keeping, and one lexed and not named here is decoded by the walk itself.
+///
+/// Read from the population already fetched rather than by resolving anything, for the reason
+/// [`states_object_stream`] gives.
+pub(crate) fn syntax_stream_ids(exam: &Examination<'_>) -> std::collections::BTreeSet<ObjectId> {
+    let mut ids = std::collections::BTreeSet::new();
+    for page in exam.pages() {
+        match page.dict.get("Contents") {
+            Some(Object::Reference(id)) => {
+                ids.insert(*id);
+            }
+            Some(Object::Array(items)) => ids.extend(items.iter().filter_map(Object::as_reference)),
+            _ => {}
+        }
+    }
+    // §7.7.3.3's `/Contents` may name an array of streams by reference; its streams are kept too.
+    for (id, object) in exam.objects() {
+        if let Object::Array(items) = object
+            && ids.contains(id)
+        {
+            ids.extend(items.iter().filter_map(Object::as_reference));
+        }
+    }
+    ids.extend(
+        exam.survey()
+            .opened_streams()
+            .iter()
+            .filter_map(|opened| opened.object),
+    );
+    ids
+}
+
+/// Whether a stream says, in its own dictionary, that it is one of §7.5.7's object streams.
+///
+/// Read from the dictionary as written rather than through `Document::get_key`, because this is
+/// asked in the middle of the whole read and resolving a reference there would read an object at a
+/// moment the reader's log does not expect it (ADR 6085); a `/Type` written as a reference is not
+/// recognised here, and the walk then decodes that stream itself.
+pub(crate) fn states_object_stream(stream: &Stream) -> bool {
+    stream
+        .dict
+        .get("Type")
+        .and_then(Object::as_name)
+        .is_some_and(|name| name.as_bytes() == b"ObjStm")
 }
 
 /// Lexes one decoded content stream, stepping over §8.9.7's inline image data, and keeps what
@@ -3717,6 +3787,68 @@ mod tests {
         assert!(
             judged(&literal, hexadecimal_string_digits).met(),
             "a literal string states no hexadecimal digits at all"
+        );
+    }
+
+    /// The hexadecimal walk reads a stream's data from the decode the whole read already makes for
+    /// the reader's log, rather than decoding it again (ADR 6085).
+    ///
+    /// The content stream is past the decoded memo's budget, which is the case that costs: a memo
+    /// keeps no decode that large, so a second reader of the data is a second run of its filters,
+    /// counted as a second miss.
+    #[test]
+    fn the_hexadecimal_walk_decodes_no_stream_the_whole_read_decoded() {
+        use std::fmt::Write as _;
+        let budget = Document::empty().decoded_streams().budget;
+        let content = "<414> Tj\n".repeat(budget / 9 + 1);
+        let encoded = pdf_syntax::serialize::flate_encode(content.as_bytes(), 6)
+            .unwrap_or_else(|| panic!("a text the encoder refused"));
+        let mut file = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for body in [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 4 0 R >>".to_owned(),
+            format!(
+                "<< /Length {} /Filter /FlateDecode >>\nstream\n",
+                encoded.len()
+            ),
+        ] {
+            offsets.push(file.len());
+            let number = offsets.len();
+            file.extend_from_slice(format!("{number} 0 obj\n{body}").as_bytes());
+            if number == 4 {
+                file.extend_from_slice(&encoded);
+                file.extend_from_slice(b"\nendstream");
+            }
+            file.extend_from_slice(b"\nendobj\n");
+        }
+        let start = file.len();
+        let mut tail = String::from("xref\n0 5\n0000000000 65535 f \n");
+        for offset in &offsets {
+            let _ = writeln!(tail, "{offset:010} 00000 n ");
+        }
+        let _ = write!(
+            tail,
+            "trailer << /Size 5 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n"
+        );
+        file.extend_from_slice(tail.as_bytes());
+        let document = Document::open(file).unwrap_or_else(|_| Document::empty());
+
+        let exam = Examination::new(&document, Target::Two(crate::target::Level::B));
+        let _ = exam.objects();
+        let _ = exam.survey();
+        let before = document.decoded_streams().misses;
+        exam.read_whole();
+        let spans = exam.hexadecimal_spans();
+        assert_eq!(
+            document.decoded_streams().misses.saturating_sub(before),
+            1,
+            "the one stream is decoded once"
+        );
+        assert!(
+            spans.iter().any(|span| span.strings.completed > 0),
+            "the stream's odd strings were counted from that decode"
         );
     }
 

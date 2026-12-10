@@ -22,8 +22,9 @@
 //! no row that [`crate::table::requirements`] does not hold.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
-use pdf_syntax::{Object, ObjectId, Repair, Site};
+use pdf_syntax::{Object, ObjectId, Repair, Site, Stream};
 
 use crate::examination::Examination;
 use crate::finding::{Findings, Where};
@@ -562,16 +563,24 @@ fn what(repair: &Repair) -> String {
 
 /// Decodes every stream of the population, the codec of an image excepted, so that a stream whose
 /// filters stop short is in the log whether or not a row asked for its data.
-pub(crate) fn decode_every_stream(exam: &Examination<'_>) {
+///
+/// `keep` is handed each stream this decodes whole with the data it decoded to, so that a reader
+/// wanting the same data later can be given it rather than decode it a second time (ADR 6085). An
+/// image codec's stream is not handed over: what its codec produces is samples, which no reader
+/// of this crate lexes.
+pub(crate) fn decode_every_stream(
+    exam: &Examination<'_>,
+    mut keep: impl FnMut(ObjectId, &Stream, &Arc<[u8]>),
+) {
     let document = exam.document;
-    for (_, object) in exam.objects() {
+    for (id, object) in exam.objects() {
         let Object::Stream(stream) = object else {
             continue;
         };
         if document.image_codec(stream).is_some() {
             let _ = document.image_stream_reported(stream);
-        } else {
-            let _ = document.decoded_stream_data_reported(stream);
+        } else if let Ok(decoded) = document.decoded_stream_data_reported(stream) {
+            keep(*id, stream, &decoded.data);
         }
     }
 }
