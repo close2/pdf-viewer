@@ -559,6 +559,44 @@ fn a_form_read_again_and_again_charges_what_it_keeps_every_time() {
     );
 }
 
+/// 2491-Q11: a stroke's dash array is charged where the stroke is made, from the stroke itself.
+///
+/// Each stroke clones the dash array in force when it is made (§8.4.3.6), so a form that sets a
+/// long dash, strokes once and restores the state keeps one copy of the array per reading. The
+/// budget charged the commands added since its check at the dash in force *at the check*, which
+/// after `Q` is none, so sixty-four such strokes were charged as dashless (ADR 5848).
+#[test]
+fn a_dash_set_and_restored_around_each_stroke_is_charged_for_every_stroke() {
+    const DASH: usize = 4096;
+    const READS: usize = 64;
+    let form = format!("q [{}] 0 d 0 0 m 100 100 l S Q\n", "1 ".repeat(DASH));
+    let objects = format!(
+        "5 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] /Length {} >>\n\
+         stream\n{form}\nendstream\nendobj\n",
+        form.len()
+    );
+    let document = page(
+        &"/F Do\n".repeat(READS),
+        "<< /XObject << /F 5 0 R >> >>",
+        &objects,
+    );
+    let page = pdf_model::Pages::new(&document)
+        .get(0)
+        .expect("the fixture has a page");
+    let interpretation = pdf_model::interpret(&document, &page);
+    assert!(
+        interpretation.unsupported.is_empty(),
+        "nothing is refused: {:?}",
+        interpretation.unsupported
+    );
+    let floor = READS * DASH * size_of::<f32>();
+    assert!(
+        interpretation.list_bytes >= floor,
+        "sixty-four strokes charge sixty-four dash arrays: {} < {floor}",
+        interpretation.list_bytes
+    );
+}
+
 /// …and a stream of *many tokens and few operators* is not refused at all.
 ///
 /// The shape of a hand-traced drawing, all cubic Béziers and no text: §7.8.2 puts an operator

@@ -928,11 +928,11 @@ fn a_page_the_reader_reaches_at_two_indices_is_carried_once_and_a_kid_naming_no_
 {
     // Table 30 makes a node's /Count the number of leaves beneath it. Node 3 states two and holds
     // one page, its other kid a reference to an object the file does not define, which §7.3.10
-    // makes a reference to the null object, so the reader skips node 3 by the two it states and
-    // lands on node 5's page again: one object at two indices. Node 5's second kid is an object
+    // makes a reference to the null object, so a lookup by index skips node 3 by the two it states
+    // and lands on node 5's page again, while the walk of the /Kids arrays, which Table 30 makes
+    // the count's definition, finds it once (ADR 5847). Node 5's second kid is an object
     // the file holds that is no dictionary, which declines the source (ADR 2558, ADR 3905); node
-    // 5's /Count of one did not count it. The rebuild carries page 6 once rather than reserving its
-    // object twice, and the root's /Count of three against the two pages written is no page lost,
+    // 5's /Count of one did not count it. The rebuild carries page 6 once, and the root's /Count of three against the two pages written is no page lost,
     // because the third leaf it counted is a kid naming no object, which Table 30's /Kids arrays
     // do not make a page (A727, ADR 2596).
     let source = file(
@@ -948,16 +948,22 @@ fn a_page_the_reader_reaches_at_two_indices_is_carried_once_and_a_kid_naming_no_
         "/Root 1 0 R",
     );
     let reader = Document::open_with_limits(source.clone(), Limits::DEFAULT).expect("it opens");
-    let drawn: Vec<Option<ObjectId>> = pdf_model::Pages::new(&reader)
+    let pages = pdf_model::Pages::new(&reader);
+    let walked: Vec<Option<ObjectId>> = pages
         .every()
         .into_iter()
         .map(|page| page.and_then(|page| page.id))
         .collect();
     let six = Some(ObjectId::new(6, 0));
     assert_eq!(
-        drawn,
-        [Some(ObjectId::new(4, 0)), six, six],
-        "the shape under test: the reader answers two indices with object 6"
+        walked,
+        [Some(ObjectId::new(4, 0)), six],
+        "the walk finds object 6 once"
+    );
+    assert_eq!(
+        pages.get(2).and_then(|page| page.id),
+        six,
+        "the shape under test: a lookup by index reaches object 6 a second time"
     );
     for target in TARGETS {
         let (report, document, _) = recovered(&source, target);

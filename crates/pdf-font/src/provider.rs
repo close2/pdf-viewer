@@ -94,22 +94,72 @@ static ASK: OnceLock<Ask> = OnceLock::new();
 /// Whether anything has been armed at all, read on the fast path without touching the `OnceLock`.
 static ARMED: AtomicBool = AtomicBool::new(false);
 
-/// One remembered offer: the request as it went out, and what came back.
-type Offered = (Vec<u8>, Option<(Arc<[u8]>, String)>);
+/// What one request was answered: a face's program and the broker's name for it, or nothing.
+type Answer = Option<(Arc<[u8]>, String)>;
+
+/// How many requests the memo of offers remembers (review 2492's U09, ADR 5846).
+///
+/// A key is a family, a style, a `skip` under `substitute::MAX_OFFERS`, and either the characters
+/// a registered character collection samples or **one character** a substituted composite font
+/// shows and its face does not draw (ADR 3067) — so the keys a document can make are bounded by
+/// the characters it shows, which a document chooses, and a worker that is reused keeps them past
+/// the document. The descriptions alone are a few thousand keys (five families, the styles
+/// `substitute::Style` reads, the collections); past this many a request is still asked and
+/// answered, and only not remembered, so the cost of a document that names more is one round trip
+/// each, never a memo that grows with it.
+const MAX_OFFERS_HELD: usize = 1 << 12;
 
 /// Offers already made, so a miss costs one round trip rather than one per page.
 ///
-/// **Bounded by the description rather than by a ceiling**, which is why there is no eviction: a
-/// key is a family (five), a style (nine weights, two slopes, nine widths — `substitute::Style`
-/// reads a `/FontWeight` as the nearest of Table 120's hundreds — and none or one of five
-/// character collections), a `skip` under
-/// `substitute::MAX_OFFERS`, and either the characters a registered character collection samples
-/// or one character a substituted composite font shows and its face does not draw (ADR 3067).
-/// The keys are small, and the programs are held once each however many keys answered them: an
-/// answer whose bytes equal one already held is kept as that one, so what this holds is at most
-/// the machine's faces for the families a document names — the same population
-/// `substitute::LOADED` holds in a process that reads them itself.
-static OFFERS: OnceLock<RwLock<Vec<Offered>>> = OnceLock::new();
+/// A map from the request as it went out to its answer, at most [`MAX_OFFERS_HELD`] of them, and
+/// the programs held once each by the broker's name for them: an answer whose name and bytes equal
+/// one already held is kept as that one, so what this holds is at most the machine's faces for the
+/// families a document names — the same population `substitute::LOADED` holds in a process that
+/// reads them itself. A name is compared before any bytes, so an answer costs one comparison of
+/// its program at most, against the one program held under its name.
+#[derive(Default)]
+struct Offers {
+    /// Each remembered request's answer.
+    answers: std::collections::HashMap<Vec<u8>, Answer>,
+    /// Each program held, by the broker's name for it.
+    programs: std::collections::HashMap<String, Arc<[u8]>>,
+}
+
+impl Offers {
+    /// The answer remembered for `asked`, if it is remembered.
+    fn held(&self, asked: &[u8]) -> Option<&Answer> {
+        self.answers.get(asked)
+    }
+
+    /// Remembers `answer` for `asked` while fewer than [`MAX_OFFERS_HELD`] are, and answers it with
+    /// the program held once under its name.
+    fn keep(&mut self, asked: Vec<u8>, answer: Option<(Vec<u8>, String)>) -> Answer {
+        let answer = answer.map(|(program, name)| {
+            let held = self
+                .programs
+                .get(&name)
+                .filter(|held| ***held == *program)
+                .map(Arc::clone);
+            // not a repair: not a value the file states: `held` is this process's own earlier copy
+            //   of the same bytes under the same name; the fallback keeps the bytes just received.
+            let program = held.unwrap_or_else(|| {
+                let program = Arc::<[u8]>::from(program);
+                if self.programs.len() < MAX_OFFERS_HELD {
+                    self.programs.insert(name.clone(), Arc::clone(&program));
+                }
+                program
+            });
+            (program, name)
+        });
+        if self.answers.len() < MAX_OFFERS_HELD {
+            self.answers.insert(asked, answer.clone());
+        }
+        answer
+    }
+}
+
+/// The memo of offers this process has made, [`Offers`].
+static OFFERS: OnceLock<RwLock<Offers>> = OnceLock::new();
 
 /// Arms this process to ask its broker for faces it cannot look up itself.
 ///
@@ -154,9 +204,9 @@ pub fn offered(
     }
     let asked = encode_request(request, style, wanted, skip);
 
-    let memo = OFFERS.get_or_init(|| RwLock::new(Vec::new()));
+    let memo = OFFERS.get_or_init(|| RwLock::new(Offers::default()));
     if let Ok(held) = memo.read()
-        && let Some((_, answer)) = held.iter().find(|(cached, _)| *cached == asked)
+        && let Some(answer) = held.held(&asked)
     {
         return answer.clone();
     }
@@ -167,19 +217,7 @@ pub fn offered(
     let Ok(mut held) = memo.write() else {
         return answer.map(|(program, name)| (Arc::<[u8]>::from(program), name));
     };
-    // The same face answering another key is held once.
-    let answer = answer.map(|(program, name)| {
-        let known = held
-            .iter()
-            .filter_map(|(_, known)| known.as_ref())
-            .find(|(bytes, _)| **bytes == *program)
-            .map(|(bytes, _)| Arc::clone(bytes));
-        // not a repair: not a value the file states: `known` is this process's own earlier copy
-        //   of the same bytes, held once; the fallback keeps the bytes just received.
-        (known.unwrap_or_else(|| Arc::from(program)), name)
-    });
-    held.push((asked, answer.clone()));
-    answer
+    held.keep(asked, answer)
 }
 
 /// The broker's side: matches a request against this machine and reads the face it names.
@@ -396,8 +434,8 @@ pub fn decode_identity(bytes: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_identity, decode_request, decode_styled_request, encode_identity, encode_request,
-        offered, open_a_face,
+        MAX_OFFERS_HELD, Offers, decode_identity, decode_request, decode_styled_request,
+        encode_identity, encode_request, offered, open_a_face,
     };
     use crate::substitute::{Collection, Family, Request, Style};
 
@@ -482,5 +520,41 @@ mod tests {
             standard: false,
         };
         assert!(offered(request, Style::of(request), &[], 0).is_none());
+    }
+
+    /// 2492-U09: a document that shows many characters its substituted face lacks makes one key
+    /// each, and the memo holds no more than [`MAX_OFFERS_HELD`] of them while every answer
+    /// shares the one program its name already holds (ADR 5846).
+    #[test]
+    fn offers_past_the_memos_bound_are_answered_and_not_kept() {
+        let face = vec![7u8; 1 << 16];
+        let mut offers = Offers::default();
+        let mut first = None;
+        for character in 0..(MAX_OFFERS_HELD * 2) {
+            let asked = u32::try_from(character)
+                .expect("a few thousand fit")
+                .to_be_bytes()
+                .to_vec();
+            let answer = offers
+                .keep(asked, Some((face.clone(), "face.ttf".to_owned())))
+                .expect("the face answers");
+            let first = first.get_or_insert_with(|| std::sync::Arc::clone(&answer.0));
+            assert!(
+                std::sync::Arc::ptr_eq(first, &answer.0),
+                "every answer is the one program held"
+            );
+        }
+        assert_eq!(offers.answers.len(), MAX_OFFERS_HELD, "the memo is bounded");
+        assert_eq!(offers.programs.len(), 1, "the program is held once");
+        assert!(
+            offers.held(&0u32.to_be_bytes()).is_some(),
+            "a remembered request is found"
+        );
+        assert!(
+            offers
+                .held(&u32::try_from(MAX_OFFERS_HELD).expect("fits").to_be_bytes())
+                .is_none(),
+            "one past the bound is asked again"
+        );
     }
 }

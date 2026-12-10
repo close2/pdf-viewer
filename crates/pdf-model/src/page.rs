@@ -1175,9 +1175,7 @@ impl Pages<'_> {
         )
     }
 
-    /// Every index's page, in order: what `(0..self.len()).map(|at| self.get(at))` returns, from
-    /// one walk of the tree instead of one walk per page — an index `get` answers `None` for is
-    /// `None` here too, so a caller's page numbers are the ones `get` would have given it.
+    /// Every page the tree holds, in order, from one walk of the tree instead of one walk per page.
     ///
     /// [`Self::get`] skips a subtree by its `/Count` and walks a `/Kids` array entry by entry, so
     /// asking it for every page of a tree whose root holds *n* leaves directly costs *n*²/2 node
@@ -1185,13 +1183,17 @@ impl Pages<'_> {
     /// `6-1-12-t01-fail-a.pdf` — ten thousand pages in one `/Kids` array — held one report for
     /// minutes doing exactly that (ADR 1953).
     ///
-    /// **The walk is used only where it is provably the same answer.** `get` reaches a page by
-    /// skipping each subtree whose `/Count` it trusts, so the two agree wherever every such
-    /// `/Count` equals the pages a walk finds beneath it, and wherever the walk stays inside the
-    /// visit bound `get` itself observes (a single lookup visits a subset of this walk's nodes).
-    /// Table 30 makes the first the writer's obligation — the count "shall" be consistent with
-    /// the descendants — and a file that breaks it, or a tree past the bound, is answered by the
-    /// per-page lookups instead, so no page moves to a different index in either case.
+    /// **The walk's leaves are the answer, and nothing is sized from `/Count`** (review 2497's
+    /// D10, ADR 5847). ISO 32000-2 Table 30 calls `/Count` redundant — the `/Kids` arrays are what
+    /// "definitively determines the number of descendant pages" — so where a `/Count` disagrees
+    /// with the pages beneath it the walk's order is the tree's, and where the counts agree it is
+    /// exactly what [`Self::get`] answers index by index. The answer is as long as the pages the
+    /// walk found, never padded to a root `/Count` the file states: a caller reads an index past
+    /// it as a page the tree does not hold, which is what `get`'s `None` there said.
+    ///
+    /// Only a tree past the walk's visit bound, which a lookup that skips subtrees by trusted
+    /// counts reaches later, is answered by the per-page lookups, and a recovered document's
+    /// scanned pages by them too.
     #[must_use]
     pub fn every(&self) -> Vec<Option<Page>> {
         if self.scanned.is_empty()
@@ -1207,11 +1209,8 @@ impl Pages<'_> {
                 0,
                 self.boundaries,
             );
-            if every.exact {
-                // Past the pages the walk found, `get` walks the whole tree and finds none.
-                let mut pages: Vec<Option<Page>> = every.pages.into_iter().map(Some).collect();
-                pages.resize_with(self.count, || None);
-                return pages;
+            if !every.bounded {
+                return every.pages.into_iter().map(Some).collect();
             }
         }
         (0..self.count).map(|at| self.get(at)).collect()
@@ -1897,31 +1896,23 @@ fn find_leaf(
     None
 }
 
-/// What [`every_leaf`] has gathered, and whether it is still [`Pages::get`]'s answer.
+/// What [`every_leaf`] has gathered, and whether it stopped short of pages a lookup can reach.
+#[derive(Default)]
 struct Every {
     /// The pages in the order the walk reached them.
     pages: Vec<Page>,
-    /// `false` once the walk met something a per-page lookup would read differently.
-    exact: bool,
-}
-
-impl Default for Every {
-    fn default() -> Self {
-        Self {
-            pages: Vec::new(),
-            exact: true,
-        }
-    }
+    /// `true` once the walk stopped at the visit bound, or at a leaf whose dictionary cannot be
+    /// copied out, short of pages a per-page lookup can still reach.
+    bounded: bool,
 }
 
 /// [`find_leaf`]'s walk taken to the end, building every leaf it reaches; returns how many.
 ///
 /// It reads each node exactly as `find_leaf` does — the same two bounds, the same cycle test, a
-/// `/Kids` entry that is no dictionary stepped over, `/Type /Pages` without `/Kids` no page —
-/// and records the three places a lookup could answer differently: a subtree whose trusted
-/// `/Count` is not the number of pages found beneath it, the visit bound, which a lookup that
-/// skips subtrees reaches later than this walk does, and a leaf whose dictionary cannot be
-/// copied out. [`Pages::every`] falls back to the lookups at any of them.
+/// `/Kids` entry that is no dictionary stepped over, `/Type /Pages` without `/Kids` no page — and
+/// records the two places it stops short of pages a lookup can still reach: the visit bound, which
+/// a lookup that skips subtrees reaches later than this walk does, and a leaf whose dictionary
+/// cannot be copied out. [`Pages::every`] falls back to the lookups at either.
 fn every_leaf(
     document: &Document,
     node: Node<'_>,
@@ -1931,11 +1922,11 @@ fn every_leaf(
     depth: usize,
     boundaries: Boundaries,
 ) -> usize {
-    if !every.exact || depth > MAX_TREE_DEPTH {
+    if every.bounded || depth > MAX_TREE_DEPTH {
         return 0;
     }
     if walk.visited > MAX_NODES_VISITED {
-        every.exact = false;
+        every.bounded = true;
         return 0;
     }
     // Charged before the node is read, so an entry naming no dictionary costs the budget
@@ -1950,7 +1941,7 @@ fn every_leaf(
             return 0;
         }
         let Some(dict) = node.dictionary(document) else {
-            every.exact = false;
+            every.bounded = true;
             return 0;
         };
         let inherited = inherited.overlay(document, node, walk);
@@ -1975,20 +1966,6 @@ fn every_leaf(
             walk.visited = walk.visited.saturating_add(1);
             continue;
         }
-        // The `/Count` `find_leaf` would skip this subtree by, read by the same test.
-        // not a repair: one that is not trusted has the subtree walked, as `find_leaf` does.
-        let trusted = kid
-            .key(document, "Count")
-            .as_ref()
-            .and_then(Object::as_integer)
-            .and_then(|value| usize::try_from(value).ok())
-            .filter(|&count| count > 0)
-            .filter(|_| {
-                kid.key(document, "Kids")
-                    .as_ref()
-                    .and_then(Object::as_array)
-                    .is_some_and(|kids| !kids.is_empty())
-            });
         walk.enter(node);
         let beneath = every_leaf(
             document,
@@ -2000,9 +1977,6 @@ fn every_leaf(
             boundaries,
         );
         walk.leave(node);
-        if trusted.is_some_and(|count| count != beneath) {
-            every.exact = false;
-        }
         found = found.saturating_add(beneath);
     }
     found

@@ -767,11 +767,27 @@ pub struct DisplayList {
     pushed: Pushed,
 }
 
-/// How many commands a list has ever been given, wherever they now are (ADR 5607).
+/// How many commands a list has ever been given, wherever they now are (ADR 5607), and how many
+/// dash-array elements the strokes among them carried (ADR 5848).
 ///
 /// A record of the building, invisible to equality for [`TakenBack`]'s reason.
 #[derive(Debug, Clone, Copy, Default)]
-struct Pushed(usize);
+struct Pushed {
+    /// Every command pushed or appended at the top level.
+    commands: usize,
+    /// The dash-array elements of every `Stroke` among them, each of which owns its copy.
+    dash_elements: usize,
+}
+
+impl Pushed {
+    /// Counts one command given to the list.
+    fn count(&mut self, command: &Command) {
+        self.commands = self.commands.saturating_add(1);
+        if let Command::Stroke { stroke, .. } = command {
+            self.dash_elements = self.dash_elements.saturating_add(stroke.dash_array.len());
+        }
+    }
+}
 
 impl PartialEq for Pushed {
     /// Always equal: the record is of the building, and the list compares what was built.
@@ -1459,7 +1475,7 @@ impl DisplayList {
     /// Appends a drawing command.
     pub fn push(&mut self, command: Command) {
         self.bounds.forget();
-        self.pushed.0 = self.pushed.0.saturating_add(1);
+        self.pushed.count(&command);
         self.commands.push(command);
     }
 
@@ -1484,7 +1500,9 @@ impl DisplayList {
         self.bounds.forget();
         let more = pieces.iter().map(Vec::len).fold(0, usize::saturating_add);
         self.commands.reserve_exact(more);
-        self.pushed.0 = self.pushed.0.saturating_add(more);
+        for command in pieces.iter().flatten() {
+            self.pushed.count(command);
+        }
         for mut piece in pieces {
             self.commands.append(&mut piece);
         }
@@ -1509,7 +1527,18 @@ impl DisplayList {
     /// carries the count with it.
     #[must_use]
     pub fn commands_pushed(&self) -> usize {
-        self.pushed.0
+        self.pushed.commands
+    }
+
+    /// How many dash-array elements the `Stroke` commands among [`Self::commands_pushed`] carried,
+    /// each stroke counted with its own array however the graphics state changed after it.
+    ///
+    /// A stroke clones the dash array in force when it was made, so a budget that priced the
+    /// commands by the dash in force at some later moment would charge `q [...] d ... S Q` as
+    /// dashless and a fill drawn before a long `d` as dashed (review 2491's Q11, ADR 5848).
+    #[must_use]
+    pub fn dash_elements_pushed(&self) -> usize {
+        self.pushed.dash_elements
     }
 
     /// Removes and returns every command pushed after `at`, leaving the clips behind.

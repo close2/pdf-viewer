@@ -508,8 +508,8 @@ fn pages_found_by_scanning_are_in_object_number_order_and_counted() {
 
 /// Each page's object and width, through the lookups and through [`pdf_model::Pages::every`].
 ///
-/// `every` is defined as the lookups' answer (ADR 1953), so the assertion is equality, page for
-/// page, whichever of its two routes a tree takes.
+/// Where every `/Count` is true the walk's leaves are the lookups' answer (ADR 1953, ADR 5847), so
+/// the assertion is equality, page for page.
 fn both_ways(bytes: Vec<u8>) -> Vec<Option<(Option<pdf_syntax::ObjectId>, f32)>> {
     let document = Document::open(bytes).expect("the fixture opens");
     let pages = pdf_model::Pages::new(&document);
@@ -548,10 +548,11 @@ fn every_page_in_one_walk_is_every_page_looked_up() {
     assert_eq!(widths, [Some(150.0), Some(300.0), Some(200.0)]);
 }
 
-/// A `/Count` that is false: the lookups skip by it and the walk cannot, so `every` answers by
-/// the lookups and the page the skip lands on is still the one at its index.
+/// A `/Count` that is false: ISO 32000-2 Table 30 calls `/Count` redundant and the `/Kids` arrays
+/// what "definitively determines the number of descendant pages", so `every` answers the pages
+/// the arrays hold, in their order, where the lookups skip by the false count (ADR 5847).
 #[test]
-fn a_false_count_beneath_the_root_is_answered_by_the_lookups() {
+fn a_false_count_beneath_the_root_is_answered_by_the_kids() {
     let bytes = b"%PDF-1.7\n\
          1 0 obj\n<< /Type /Pages /Count 3 /Kids [2 0 R 7 0 R] >>\nendobj\n\
          2 0 obj\n<< /Type /Pages /Parent 1 0 R /Count 1 /Kids [3 0 R 5 0 R] >>\nendobj\n\
@@ -561,15 +562,69 @@ fn a_false_count_beneath_the_root_is_answered_by_the_lookups() {
          4 0 obj\n<< /Type /Catalog /Pages 1 0 R >>\nendobj\n\
          trailer\n<< /Root 4 0 R /Size 8 >>\n%%EOF\n"
         .to_vec();
-    let walked = both_ways(bytes);
-    let widths: Vec<Option<f32>> = walked
+    let document = Document::open(bytes).expect("the fixture opens");
+    let widths: Vec<Option<f32>> = pdf_model::Pages::new(&document)
+        .every()
         .into_iter()
-        .map(|page| page.map(|(_, width)| width))
+        .map(|page| page.map(|page| page.media_box[2]))
         .collect();
     assert_eq!(
         widths,
-        [Some(100.0), Some(200.0), None],
-        "the skip by object 2's /Count lands on object 7 at index 1"
+        [Some(100.0), Some(300.0), Some(200.0)],
+        "object 2's two kids, then object 7"
+    );
+}
+
+/// 2497-D10: a root `/Count` of 2^20 over 16 384 empty nodes, one node whose `/Count` is false and
+/// one page is answered by one walk and sized by the page it finds: no answer padded to the
+/// root's count, and no lookup per index it states, which was 2^20 lookups of 2^14 nodes each
+/// (ADR 5847).
+#[test]
+fn a_root_count_far_past_its_pages_sizes_nothing() {
+    const EMPTY: usize = 1 << 14;
+    use std::fmt::Write as _;
+    let mut body = String::from("%PDF-1.7\n");
+    let mut kids: Vec<String> = (0..EMPTY).map(|at| format!("{} 0 R", at + 10)).collect();
+    kids.push("2 0 R".to_owned());
+    write!(
+        body,
+        "1 0 obj\n<< /Type /Pages /Count 1048576 /MediaBox [0 0 100 100] /Kids [{}] >>\nendobj\n\
+         2 0 obj\n<< /Type /Pages /Parent 1 0 R /Count 5 /Kids [3 0 R] >>\nendobj\n\
+         3 0 obj\n<< /Type /Page /Parent 2 0 R >>\nendobj\n",
+        kids.join(" ")
+    )
+    .expect("writing to a String cannot fail");
+    for at in 0..EMPTY {
+        write!(
+            body,
+            "{} 0 obj\n<< /Type /Pages /Parent 1 0 R /Count 0 /Kids [] >>\nendobj\n",
+            at + 10
+        )
+        .expect("writing to a String cannot fail");
+    }
+    write!(
+        body,
+        "4 0 obj\n<< /Type /Catalog /Pages 1 0 R >>\nendobj\n\
+         trailer\n<< /Root 4 0 R /Size {} >>\n%%EOF\n",
+        EMPTY + 10
+    )
+    .expect("writing to a String cannot fail");
+    let document = Document::open(body.into_bytes()).expect("the fixture opens");
+    let started = std::time::Instant::now();
+    let pages = pdf_model::Pages::new(&document).every();
+    let elapsed = started.elapsed();
+    assert_eq!(pages.len(), 1, "one entry for the one page the tree holds");
+    assert_eq!(
+        pages
+            .first()
+            .and_then(Option::as_ref)
+            .and_then(|page| page.id)
+            .map(|id| id.number),
+        Some(3)
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "one walk, not one per stated index: {elapsed:?}"
     );
 }
 

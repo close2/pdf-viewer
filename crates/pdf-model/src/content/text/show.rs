@@ -231,7 +231,7 @@ impl Interpreter<'_> {
         }
 
         for &code in &codes {
-            if self.glyph_spent_the_list(state, text) {
+            if self.glyph_spent_the_list(text) {
                 break;
             }
             let advance_em = font.advance(code);
@@ -275,7 +275,7 @@ impl Interpreter<'_> {
     ///
     /// A show after the bound was spent inside an earlier string of the same `TJ` draws nothing:
     /// no operator after the one that spent it is to run.
-    fn glyph_spent_the_list(&mut self, state: &GraphicsState, text: &TextObject) -> bool {
+    fn glyph_spent_the_list(&mut self, text: &TextObject) -> bool {
         if self.list_budget.reached() {
             return true;
         }
@@ -287,7 +287,7 @@ impl Interpreter<'_> {
             text.clip.commands().len(),
             text.composited.len(),
         );
-        self.list_spent(state.stroke.dash_array.len(), held) || self.abandoned()
+        self.list_spent(held) || self.abandoned()
     }
 
     /// Counts into `name`'s page-wide tally the codes of one show string that drew `.notdef` in

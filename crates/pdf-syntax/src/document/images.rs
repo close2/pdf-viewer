@@ -74,6 +74,37 @@ impl Document {
         Ok(ImageStream { codec, parms, data })
     }
 
+    /// [`Self::image_stream_reported`], decoding no more than the `most` bytes the image's own grid
+    /// can use where the chain has no codec (review 2493's Y04, ADR 5845).
+    ///
+    /// Behind no codec the decoded bytes *are* the samples, and ISO 32000-2 §7.3.8.2 names an
+    /// image among the streams whose decoded length "can be inferred from the stream's
+    /// attributes": rows times row bytes, which only the image's reader can compute. The standard
+    /// says nothing of sample data past that length, so a stream carrying more is not refused —
+    /// refusing it would lose a picture the file draws — and its excess is not decoded either,
+    /// by [`Self::decoded_prefix`]'s window. A chain no window can run (a predicted stage, ADR
+    /// 3273) is decoded under the document's own bound as before, and so is every chain ending in
+    /// a codec, whose input length nothing in the dictionary states.
+    ///
+    /// # Errors
+    ///
+    /// [`StreamRefusal`], whose variants are the reasons.
+    pub fn image_stream_within(
+        &self,
+        stream: &Stream,
+        most: usize,
+    ) -> Result<ImageStream, StreamRefusal> {
+        if self.image_codec(stream).is_some() || self.pumping(stream).is_none() {
+            return self.image_stream_reported(stream);
+        }
+        let decoded = self.decoded_prefix(stream, most)?;
+        Ok(ImageStream {
+            codec: None,
+            parms: None,
+            data: decoded.data,
+        })
+    }
+
     /// Which image codec this stream's `/Filter` ends in, decoding nothing.
     ///
     /// [`Self::image_stream`] answers the same question and runs the chain to do it. A caller

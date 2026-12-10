@@ -241,8 +241,7 @@ impl Interpreter<'_> {
                     machine.text_object.clip.commands().len(),
                     machine.text_object.composited.len(),
                 );
-                if self.list_spent(machine.state.stroke.dash_array.len(), held) || self.abandoned()
-                {
+                if self.list_spent(held) || self.abandoned() {
                     self.release_saved_state(initial.saturating_add(machine.saved_bytes()));
                     return None;
                 }

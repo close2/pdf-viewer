@@ -187,3 +187,101 @@ fn a_sixteen_bit_separation_converts_each_value_once() {
     );
     outcome.assert_within_bounds();
 }
+
+/// One image of `side` × `side` `DeviceGray` 8-bit samples whose `/FlateDecode` stream inflates
+/// to `inflated` zero bytes, as object 1, with `predicted` naming a PNG predictor in its
+/// `/DecodeParms`.
+fn inflating_image(side: usize, inflated: usize, predicted: bool) -> Document {
+    use std::io::Write as _;
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    let chunk = vec![0u8; 1 << 20];
+    let mut left = inflated;
+    while left > 0 {
+        let now = left.min(chunk.len());
+        encoder
+            .write_all(&chunk[..now])
+            .expect("writing to a vector cannot fail");
+        left -= now;
+    }
+    let data = encoder
+        .finish()
+        .expect("finishing into a vector cannot fail");
+    let parms = if predicted {
+        format!(" /DecodeParms << /Predictor 15 /Columns {side} >>")
+    } else {
+        String::new()
+    };
+    let image = hostile_shapes::stream(
+        &format!(
+            "/Type /XObject /Subtype /Image /Width {side} /Height {side} /BitsPerComponent 8 \
+             /ColorSpace /DeviceGray /Filter /FlateDecode{parms}"
+        ),
+        &data,
+    );
+    let catalog = b"<< /Type /Catalog /Pages 3 0 R >>".to_vec();
+    let pages = b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec();
+    Document::open(hostile_shapes::file(&[image, catalog, pages], 2, ""))
+        .expect("the fixture opens")
+}
+
+/// Decodes object 1 of `document` as an image drawn from no resources.
+fn image_parts(document: &Document) -> pdf_model::image::Parts {
+    let stream = match document.get(ObjectId {
+        number: 1,
+        generation: 0,
+    }) {
+        Object::Stream(stream) => Some(stream),
+        _ => None,
+    }
+    .expect("object 1 is the image");
+    decode_parts(
+        document,
+        &stream,
+        &Dictionary::default(),
+        Color::BLACK,
+        &Conversion::device(),
+        &mut MaskCache::default(),
+    )
+    .expect("the image decodes")
+}
+
+/// 2493-Y04: a 1 × 1 image whose stream inflates to 512 MiB decodes the one byte its grid uses.
+///
+/// §7.3.8.2 makes an image's decoded length inferable from its dictionary, and the standard says
+/// nothing of data past it, so the image draws; the excess is not decoded, because the chain
+/// runs through a window to the grid's own length (ADR 5845). Decoded whole, the 512 MiB pass
+/// the 64 MiB the child is allowed.
+#[test]
+fn an_image_whose_stream_inflates_past_its_grid_decodes_only_its_grid() {
+    let bounds = hostile_shapes::Bounds::new(Duration::from_secs(30), 64 << 20).counted_by(
+        counting_allocator::count_from_here,
+        counting_allocator::peak,
+    );
+    let outcome = hostile_shapes::in_a_child(bounds, || {
+        let document = inflating_image(1, 512 << 20, false);
+        let parts = image_parts(&document);
+        assert!(
+            matches!(parts.picture, Picture::Complete(_)),
+            "the image is drawn whole"
+        );
+    });
+    println!(
+        "Y04, a 1 x 1 image over 512 MiB of data: peak {:?} bytes, {:?}",
+        outcome.peak, outcome.processor
+    );
+    outcome.assert_within_bounds();
+}
+
+/// The control beside it: a predicted chain, which no window runs, is decoded under the
+/// document's own bound as before and still draws its grid (ADR 5845).
+#[test]
+fn a_predicted_image_whose_rows_fit_its_grid_still_draws() {
+    let side = 64;
+    // PNG prediction: each row is a tag byte and `side` samples (§7.4.4.4).
+    let document = inflating_image(side, side * (side + 1), true);
+    let parts = image_parts(&document);
+    assert!(
+        matches!(parts.picture, Picture::Complete(_)),
+        "the predicted image is drawn whole"
+    );
+}

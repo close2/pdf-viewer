@@ -328,7 +328,7 @@ impl Interpreter<'_> {
                     match cell.repeat(&mut self.list, by) {
                         Ok(copied) => {
                             self.charge_copied(copied);
-                            if self.list_spent(0, 0) {
+                            if self.list_spent(0) {
                                 return;
                             }
                             copy_bytes = self.list_budget.charged().saturating_sub(before);

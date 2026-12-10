@@ -81,8 +81,10 @@ pub(super) fn decode_parts_in(
         _ => None,
     };
 
-    // Every filter before the codec has run; the codec, if there is one, has not.
-    let source = image_source(document, stream)?;
+    // Every filter before the codec has run; the codec, if there is one, has not. Behind no codec
+    // the chain runs no further than the grid's own bytes (ADR 5845).
+    let most = grid_bytes(at, stream, (is_mask, into), (width, height));
+    let source = image_source(document, stream, most)?;
 
     // §11.6.5.2's pre-blending is undone here rather than after the raster exists, because
     // the clause says where: "inversion of the pre-blending shall precede the colour
@@ -791,7 +793,7 @@ pub fn filter_samples(document: &Document, stream: &Stream) -> Result<FilterSamp
     if samples > MAX_SAMPLES {
         return Err(ImageError::TooLarge { samples });
     }
-    let source = image_source(document, stream)?;
+    let source = image_source(document, stream, None)?;
     match source.codec.as_deref() {
         Some(b"DCTDecode" | b"DCT") => {
             let stated = source
@@ -1023,6 +1025,51 @@ fn beside<A, B: Send, There: FnOnce() -> B + Send>(
     (first, second)
 }
 
+/// The bytes an image's samples occupy on its stated grid, where its chain has no codec and they
+/// are therefore the decoded stream itself: ISO 32000-2 §8.9.5.1's rows of
+/// `ceil(width × components × bits / 8)` bytes, `height` of them — the length §7.3.8.2 calls
+/// inferable from the stream's attributes.
+///
+/// `None` where a codec stands at the chain's end, whose input length nothing states, and where
+/// the depth or the colour space does not read: the route that reads them refuses those by name,
+/// and the bound is then the document's (ADR 5845). An image mask is one bit of one component
+/// (Table 87); an absent depth is read as `samples_of`'s repair reads it, 8.
+fn grid_bytes(
+    at: Dictionaries,
+    stream: &Stream,
+    (is_mask, into): (bool, &Conversion),
+    (width, height): (u32, u32),
+) -> Option<usize> {
+    let Dictionaries {
+        document,
+        dict,
+        resources,
+    } = at;
+    if document.image_codec(stream).is_some() {
+        return None;
+    }
+    let (bits, components) = if is_mask {
+        (1u64, 1u64)
+    } else {
+        let bits = match document.get_key(dict, "BitsPerComponent") {
+            // not a repair: a decline: no length is inferred, and the decode keeps the document's bound.
+            Object::Integer(bits @ (1 | 2 | 4 | 8 | 16)) => u64::try_from(bits).ok()?,
+            Object::Null => 8,
+            _ => return None,
+        };
+        // not a repair: a decline: no length is inferred, and the decode keeps the document's bound.
+        let space = colour_space(document, dict, resources, into).ok()?;
+        // not a repair: a decline: no length is inferred, and the decode keeps the document's bound.
+        (bits, u64::try_from(space.components()).ok()?)
+    };
+    let row = u64::from(width)
+        .checked_mul(components)?
+        .checked_mul(bits)?
+        .div_ceil(8);
+    // not a repair: a decline: no length is inferred, and the decode keeps the document's bound.
+    usize::try_from(row.checked_mul(u64::from(height))?).ok()
+}
+
 /// The stream's data with every filter before the codec run, or the reason it gave none.
 ///
 /// A filter this reader runs that met bytes its grammar does not admit is named apart from every
@@ -1030,18 +1077,27 @@ fn beside<A, B: Send, There: FnOnce() -> B + Send>(
 /// "convert the information back to its original form", and bytes that break the filter's own
 /// format are the stream's fault rather than this reader's, where a filter this reader does not
 /// run, a bound it sets or a chain Table 5 does not admit is not that statement (ADR 3325).
-fn image_source(document: &Document, stream: &Stream) -> Result<ImageStream, ImageError> {
-    document
-        .image_stream_reported(stream)
-        .map_err(|refusal| ImageError::Malformed {
-            detail: match refusal {
-                StreamRefusal::Filter {
-                    why: FilterRefusal::Corrupt,
-                    ..
-                } => super::NOT_WHAT_ITS_FILTER_ADMITS.to_owned(),
-                _ => "stream did not decode".to_owned(),
-            },
-        })
+///
+/// `most`, where it is known, is the grid's own length in bytes, and a chain behind no codec
+/// decodes no further than it ([`Document::image_stream_within`], ADR 5845).
+fn image_source(
+    document: &Document,
+    stream: &Stream,
+    most: Option<usize>,
+) -> Result<ImageStream, ImageError> {
+    most.map_or_else(
+        || document.image_stream_reported(stream),
+        |most| document.image_stream_within(stream, most),
+    )
+    .map_err(|refusal| ImageError::Malformed {
+        detail: match refusal {
+            StreamRefusal::Filter {
+                why: FilterRefusal::Corrupt,
+                ..
+            } => super::NOT_WHAT_ITS_FILTER_ADMITS.to_owned(),
+            _ => "stream did not decode".to_owned(),
+        },
+    })
 }
 
 #[cfg(test)]

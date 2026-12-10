@@ -21,8 +21,9 @@
 //! nothing for this bound beyond that one comparison, and no mark pays anything as it is drawn
 //! (ADR 1507 section 2). The slow path charges, from the list's and the readback's own counts:
 //!
-//! - **each command added since the last check**, at a command's own size plus the dash array the
-//!   graphics state then carries — a stroke clones it. What is counted is every command the list
+//! - **each command added since the last check**, at a command's own size, and each stroke's dash
+//!   array, which the stroke cloned when it was made — counted by the list as it is given the
+//!   stroke, so a dash set and restored between two checks is charged (ADR 5848). What is counted is every command the list
 //!   was ever given (`DisplayList::commands_pushed`), so a run wrapped into one group, a soft mask
 //!   or a knockout is charged for each of its elements and for the group, whether or not a check
 //!   fell while they were drawn (ADR 5607);
@@ -176,6 +177,10 @@ pub(super) struct ListBudget {
     /// when it was last charged — a count that wrapping a run into a group never lowers, so a
     /// group's elements are charged whether or not a check fell while they were drawn (ADR 5607).
     commands_seen: usize,
+    /// How many dash-array elements the list's strokes had carried
+    /// ([`pdf_render::DisplayList::dash_elements_pushed`]) when it was last charged: each stroke's
+    /// own dash, charged once (review 2491's Q11, ADR 5848).
+    dash_seen: usize,
     /// Glyphs shown since the last check, so that one show string — or one `TJ` of many — asks
     /// the bound every [`CHECK_EVERY`] glyphs as the loop asks it every [`CHECK_EVERY`] operators
     /// (ADR 5607).
@@ -249,13 +254,21 @@ impl ListBudget {
     }
 
     /// Adds a later piece's charge to this one's, less `returned` bytes of clips the joined
-    /// table already held, and takes the joined list's lengths as seen (ADR 1880).
-    pub(super) fn absorb(&mut self, piece: Self, returned: usize, commands: usize, clips: usize) {
+    /// table already held, and takes the joined list's lengths as seen (ADR 1880): its commands and
+    /// their dash elements ever pushed, and its clips.
+    pub(super) fn absorb(
+        &mut self,
+        piece: Self,
+        returned: usize,
+        (commands, dash): (usize, usize),
+        clips: usize,
+    ) {
         self.charged = self
             .charged
             .saturating_add(piece.charged)
             .saturating_sub(returned);
         self.commands_seen = commands;
+        self.dash_seen = dash;
         self.clips_charged = clips;
         self.held_back = 0;
         // The readback a piece charged is moved with it (the last piece's text), so what it saw
@@ -360,6 +373,17 @@ impl Interpreter<'_> {
     pub(super) fn charge_copied(&mut self, copied: usize) {
         let commands = self.list.commands();
         let from = commands.len().saturating_sub(copied);
+        // The copies' own top-level dashes, which the list counted as they were pushed.
+        // not a repair: a slice of this reader's own command list, not a value the file states.
+        let dashes =
+            commands
+                .get(from..)
+                .unwrap_or_default()
+                .iter()
+                .fold(0_usize, |total, command| match command {
+                    Command::Stroke { stroke, .. } => total.saturating_add(stroke.dash_array.len()),
+                    _ => total,
+                });
         // not a repair: a slice of this reader's own command list, not a value the file states.
         let bytes = commands
             .get(from..)
@@ -372,19 +396,19 @@ impl Interpreter<'_> {
         budget.charged = budget.charged.saturating_add(bytes);
         // Charged here in full, so the next check does not charge them again as drawn.
         budget.commands_seen = budget.commands_seen.saturating_add(copied);
+        budget.dash_seen = budget.dash_seen.saturating_add(dashes);
     }
 
     /// The loop's slow path: charges what the list gained since the last check and says whether
-    /// it has spent [`MAX_LIST_BYTES`], reporting the refusal the first time it has. `dash` is
-    /// the dash array's length in the graphics state the commands were drawn under.
+    /// it has spent [`MAX_LIST_BYTES`], reporting the refusal the first time it has.
     ///
     /// `held` is what the run holds that is not in the list yet ([`held_bytes`]): the path under
     /// construction and the text object's clip, each of which grows by an operator or a glyph and
     /// is charged only when it is painted or becomes a clip — an operator that may never come.
     /// They are asked as bytes about to be added rather than charged, because a path ended by `n`
     /// is freed and keeps nothing (review 2491's Q02, ADR 5607).
-    pub(super) fn list_spent(&mut self, dash: usize, held: usize) -> bool {
-        self.charge_gained(dash);
+    pub(super) fn list_spent(&mut self, held: usize) -> bool {
+        self.charge_gained();
         self.list_budget.next_check = self.operations.saturating_add(CHECK_EVERY);
         self.list_past(held)
     }
@@ -405,17 +429,22 @@ impl Interpreter<'_> {
     /// [`crate::Interpretation::list_bytes`] is the whole list's charge. The run is over and cut
     /// nothing, so there is no refusal to report here.
     pub(super) fn settle_list_charge(&mut self) {
-        self.charge_gained(0);
+        self.charge_gained();
     }
 
     /// Charges the commands and clips the list gained since the last charge.
-    fn charge_gained(&mut self, dash: usize) {
+    fn charge_gained(&mut self) {
         let count = self.list.commands_pushed();
+        let dash = self.list.dash_elements_pushed();
         let budget = &mut self.list_budget;
         let added = count.saturating_sub(budget.commands_seen);
-        let each = COMMAND_BYTES.saturating_add(elements(dash, size_of::<f32>()));
-        budget.charged = budget.charged.saturating_add(elements(added, each));
+        let dashes = dash.saturating_sub(budget.dash_seen);
+        budget.charged = budget
+            .charged
+            .saturating_add(elements(added, COMMAND_BYTES))
+            .saturating_add(elements(dashes, size_of::<f32>()));
         budget.commands_seen = count;
+        budget.dash_seen = dash;
         self.charge_clips();
         self.charge_readback();
     }
