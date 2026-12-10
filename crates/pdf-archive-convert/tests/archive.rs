@@ -4725,6 +4725,101 @@ fn a_type_three_font_naming(name: &str) -> Vec<u8> {
     .build()
 }
 
+/// A Type 3 font showing codes 0x41 and 0x42, whose `/Differences` names them `A` and `name`, with
+/// a producer's `/ToUnicode` that maps 0x41 alone — the Type 3 twin of
+/// [`a_type1_font_mapping_one_of_two_codes_with`], reaching `fonts/to-unicode-maps-every-shown-code`
+/// through the validator's reading of a Type 3 font's codes as its bytes (ADR 5886).
+fn a_type_three_font_mapping_one_of_two_codes_with(name: &str) -> Vec<u8> {
+    let glyph = b"1000 0 0 0 1000 1000 d1\n0 0 1000 1000 re f\n".to_vec();
+    let cmap = "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
+         /CMapName /Test def\n/CMapType 2 def\n\
+         1 begincodespacerange\n<00> <FF>\nendcodespacerange\n\
+         1 beginbfchar\n<41> <0041>\nendbfchar\n\
+         endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n";
+    Conforming {
+        resources: "/Font << /F1 6 0 R >> /ColorSpace << /CS0 [/CalGray << /WhitePoint \
+                    [0.9505 1.0 1.089] >>] >>"
+            .to_owned(),
+        contents: Some((
+            String::new(),
+            b"/CS0 cs 0 sc BT /F1 12 Tf 10 100 Td (AB) Tj ET".to_vec(),
+        )),
+        objects: vec![
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] \
+             /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs 7 0 R /Encoding 8 0 R /FirstChar 65 \
+             /LastChar 66 /Widths [1000 1000] /Resources << >> /ToUnicode 10 0 R >>"
+                .to_owned(),
+            format!("<< /A 9 0 R /{name} 9 0 R >>"),
+            format!("<< /Type /Encoding /Differences [65 /A /{name}] >>"),
+        ],
+        binary_objects: vec![
+            stream(&format!("/Length {}", glyph.len()), &glyph),
+            stream(&format!("/Length {}", cmap.len()), cmap.as_bytes()),
+        ],
+        ..Conforming::part_two()
+    }
+    .build()
+}
+
+#[test]
+fn a_type_three_fonts_shown_code_its_cmap_leaves_out_is_derived_from_its_differences() {
+    // ISO 19005-2 section 6.2.11.7.2 binds a Type 3 font's map as it binds a Type 1 font's, and
+    // the validator now reads a Type 3 font's codes as its bytes (§9.4.3, ADR 5886), so the row
+    // fires on it. Table 112 makes the font's `/Differences` "the complete character encoding",
+    // so `/A.sc` is the name §9.10.2's second method reads, and the Adobe Glyph List
+    // Specification's algorithm drops the suffix and answers U+0041; the producer's own value
+    // for 0x41 is carried across (ADR 5944, ADR 5973).
+    let source = a_type_three_font_mapping_one_of_two_codes_with("A.sc");
+    let row = "fonts/to-unicode-maps-every-shown-code";
+    assert!(
+        holds(&source, Target::Two(Level::U))
+            .failures()
+            .any(|failed| failed.id == row),
+        "the map leaves a shown code of a Type 3 font out before anything is converted"
+    );
+    let (report, output) = convert(&source, Target::Two(Level::U), Authorisations::default());
+    let decided = decision(&report, row);
+    assert_eq!(decided.rewrite(), Some(Rewrite::ToUnicode), "{decided:?}");
+    let output = output.expect("the document converts");
+    assert_eq!(
+        holds(&output, Target::Two(Level::U)).verdict(),
+        Verdict::Conforms,
+        "and what was written is held to the target again"
+    );
+    // For veraPDF, the second reader of every archive fixture's output.
+    if let Some(directory) = std::env::var_os("PDF_ARCHIVE_ARTIFACTS") {
+        let path = std::path::Path::new(&directory).join("type3-every-shown-code-mapped.pdf");
+        std::fs::write(path, &output).expect("the artifact is written");
+    }
+    let derived = derived_cmap(&output);
+    assert!(
+        derived.contains("<41> <0041>") && derived.contains("<42> <0041>"),
+        "both shown codes are mapped: {derived}"
+    );
+}
+
+#[test]
+fn a_type_three_fonts_shown_code_nothing_maps_refuses_the_row_by_name() {
+    // The Type 3 control: `/C66` is a glyph procedure's name the Adobe Glyph List's algorithm
+    // reads nothing from, and the producer's map is silent on it, so the row is refused with the
+    // sentence that says so rather than with a font this reader could not load. The sentence
+    // names a Type 3 font's procedure names beside a subsetter's labels, because no subsetter
+    // chose this one: most of the corpus's sources refused for an unlisted name hold a Type 3
+    // font (ADR 5973, ADR 5974).
+    let source = a_type_three_font_mapping_one_of_two_codes_with("C66");
+    let (report, output) = convert(&source, Target::Two(Level::U), Authorisations::default());
+    let decided = decision(&report, "fonts/to-unicode-maps-every-shown-code");
+    let Decision::Refused(Because::NotBuiltYet(why)) = &decided else {
+        panic!("a private glyph name derives nothing: {decided:?}");
+    };
+    assert!(why.contains("neither the Adobe Glyph List"), "{why}");
+    assert!(
+        why.contains("a Type 3 font's name for one of its glyph procedures"),
+        "{why}"
+    );
+    assert!(output.is_none(), "and no file is written");
+}
+
 #[test]
 fn a_type_three_fonts_differences_array_is_the_glyph_selection_the_cmap_is_derived_from() {
     // ISO 19005-2 section 6.2.11.7.2's second exemption names Type 3 beside Type 1, and for the

@@ -607,11 +607,17 @@ const NO_GLYPH_NAME: &str = "ISO 32000-2 \u{a7}9.10.2's second method maps a cod
      evidence Level U exists to require";
 
 /// Why a code whose glyph name is nobody's derives nothing.
+///
+/// The sentence names both producers of such a name because the corpus holds both: a subsetter
+/// relabelling the glyphs it kept, and a Type 3 font whose `/Differences` names its `/CharProcs`
+/// entries as it likes (§9.6.4) — `/C66` reads as a code to a person and states no character to
+/// §9.10.2, which is the whole of the refusal (ADR 5974).
 const NAME_NOT_LISTED: &str = "one of this font's referenced codes selects a glyph whose name is \
-     in neither the Adobe Glyph List nor Annex D's symbolic sets — a subsetter's private label \
-     for a glyph it kept. The name says which glyph was drawn and not which character it stands \
-     for, so no ToUnicode entry follows from it. PDF/A-2b asks nothing of text extraction and \
-     PDF/A-4 states the same rule as a recommendation";
+     in neither the Adobe Glyph List nor Annex D's symbolic sets — a label its producer chose, \
+     such as a subsetter's name for a glyph it kept or a Type 3 font's name for one of its glyph \
+     procedures. The name says which glyph was drawn and not which character it stands for, so \
+     no ToUnicode entry follows from it. PDF/A-2b asks nothing of text extraction and PDF/A-4 \
+     states the same rule as a recommendation";
 
 /// Why a document with no free object number gets no `CMap`.
 const NO_SPARE_OBJECT: &str = "this document uses every object number a conversion could give to \
