@@ -5185,11 +5185,7 @@ static READINGS: &[Reading] = &[
                 says: "a signature given a timestamp so that it can be validated after the \
                        certificate expires or is revoked, and the timestamp, comply with one of \
                        ISO 14533-3's two PAdES-T profiles",
-                carried: Carried::StatesNoRequirement(
-                    "conditional on the same need; the profile it requires is in ISO 14533-3, \
-                     which this project does not hold, and `signatures/pades-profile`'s reason \
-                     already records that half of the disjunction as unreadable here",
-                ),
+                carried: Carried::By(&["signatures/timestamped-signature-meets-a-pades-t-profile"]),
             },
             Sentence {
                 says: "a signature whose validity is to be preserved long-term follows \
@@ -5799,13 +5795,9 @@ static READINGS: &[Reading] = &[
                 ),
             },
             Sentence {
-                says: "a PDF/A-4f conforming writer is an application able to write files \
-                       meeting the PDF/A-4f requirements",
-                carried: Carried::StatesNoRequirement(
-                    "the definition of a term, and a circular one: the file such a writer \
-                     produces is judged by every other row of this table. Neither part states an \
-                     obligation on a writer that is not an obligation on its output",
-                ),
+                says: "a PDF/A-4f conforming writer can write files that meet \
+                       the PDF/A-4f requirements",
+                carried: Carried::By(&["conformance/an-embedded-files-writer-writes-the-flavour"]),
             },
             Sentence {
                 says: "a PDF/A-4f conforming processor reads and appropriately processes every \
@@ -5865,9 +5857,9 @@ static READINGS: &[Reading] = &[
                 ),
             },
             Sentence {
-                says: "a PDF/A-4e conforming writer is an application able to write files \
-                       meeting the PDF/A-4e requirements",
-                carried: Carried::StatesNoRequirement("the definition of a term, as in Annex A.1"),
+                says: "a PDF/A-4e conforming writer can write files that meet \
+                       the PDF/A-4e requirements",
+                carried: Carried::By(&["conformance/an-engineering-writer-writes-the-flavour"]),
             },
             Sentence {
                 says: "a PDF/A-4e conforming processor reads and appropriately processes every \

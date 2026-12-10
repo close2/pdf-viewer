@@ -313,6 +313,20 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
         ),
     },
     Requirement {
+        id: "signatures/timestamped-signature-meets-a-pades-t-profile",
+        asks: "A signature given a timestamp, and that timestamp, shall comply with one of \
+               ISO 14533-3's two PAdES-T profiles.",
+        clauses: Clauses::only_four("6.5.2"),
+        applies: Applies::Always,
+        check: Check::Unchecked(
+            "the sentence's condition is one a file states — a timestamp added to a signature, \
+             as a signature timestamp attribute or a document timestamp — so a file can fail it; \
+             what it would fail is ISO 14533-3's PAdES-T profile, which this project does not \
+             hold, and the half of `signatures/pades-profile` this crate can read does not \
+             narrow to it",
+        ),
+    },
+    Requirement {
         id: "signatures/timestamped-file-follows-the-base-standard",
         asks: "A timestamped conforming file shall follow the base standard's document \
                timestamp clause.",

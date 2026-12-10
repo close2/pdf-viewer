@@ -202,6 +202,31 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
         ),
     },
     Requirement {
+        id: "conformance/an-embedded-files-writer-writes-the-flavour",
+        asks: "A PDF/A-4f conforming writer shall be able to write files that meet the PDF/A-4f \
+               requirements.",
+        clauses: Clauses::only_four("A.1"),
+        applies: Applies::Flavours(&[Flavour::F]),
+        check: Check::Processor(
+            "an obligation on a writing program, which a file in front of a validator has \
+             already met or not; what such a writer writes is judged by every other row of this \
+             table, and this project's writer is `pdf-archive-convert`, whose output its \
+             `archive_corpus` test holds to them",
+        ),
+    },
+    Requirement {
+        id: "conformance/an-engineering-writer-writes-the-flavour",
+        asks: "A PDF/A-4e conforming writer shall be able to write files that meet the PDF/A-4e \
+               requirements.",
+        clauses: Clauses::only_four("B.1"),
+        applies: Applies::Flavours(&[Flavour::E]),
+        check: Check::Processor(
+            "the same obligation as `conformance/an-embedded-files-writer-writes-the-flavour`, \
+             stated separately by the engineering annex, and two rows for the reason the two \
+             processor rows above are two",
+        ),
+    },
+    Requirement {
         id: "file-structure/undescribed-data-never-renders",
         asks: "Data in a conforming file that neither the base standard nor ISO 19005 describes \
                shall not be used to render content on a page.",

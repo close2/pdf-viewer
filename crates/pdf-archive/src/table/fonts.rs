@@ -640,8 +640,15 @@ impl FontSite {
 
 /// Whether a dictionary states itself a font: ISO 32000-2 §9.6.2.1's Table 109 and §9.7.4.1's
 /// Table 115 make `/Type /Font` required of every font and `CIDFont` dictionary.
+///
+/// Compared as bytes rather than through [`named`]: every font row asks this of every dictionary
+/// in the population, and a string built per dictionary per row was an eighth of a report's
+/// samples on a file of 65 563 objects (ADR 6013).
 fn is_a_font(document: &Document, dict: &Dictionary) -> bool {
-    named(document.get_key(dict, "Type").as_name()).as_deref() == Some("Font")
+    document
+        .get_key(dict, "Type")
+        .as_name()
+        .is_some_and(|name| name.as_bytes() == b"Font")
 }
 
 /// The two halves of the font population the cross-reference table's own list does not give.

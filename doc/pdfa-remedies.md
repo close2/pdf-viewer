@@ -218,7 +218,7 @@ Answered without loss under every profile, no remedy owed: `no-needs-rendering`.
 | `digest-covers-the-whole-file` | A signature's digest shall be computed over the entire file, excluding only the signature value itself. [ISO 19005-2 section B.1; binds 2] | 1. the converter removes it behind a named loss (`signature-assertion`) — built | every profile: stop<br>**N** stop<br>**E** append-statement → stop |
 | `signature-widgets-meet-the-annotation-rules` | Every annotation belonging to a signature field shall meet the annotation flag and appearance rules (§12.5.3, §12.5.5). [ISO 19005-2 section 6.4.3, ISO 19005-4 section 6.5.1; binds 2,4] | 1. answered by the rows it routes to — built | every profile: the converter's own answer |
 
-Not a property a file can fail, so never a refusal (a processor's requirement, unchecked, or outside validation): `pades-profile` (Unchecked), `revocation-information-is-a-signed-attribute` (Unchecked), `signature-handlers-available` (Processor), `signature-is-a-single-signer-cms-object` (Unchecked), `signature-object-conforms-to-pkcs7` (Unchecked), `signatures-use-signature-fields` (Unchecked), `signatures-validated-as-the-annex-describes` (Processor), `signing-does-not-break-conformance` (Processor), `timestamped-file-follows-the-base-standard` (Unchecked).
+Not a property a file can fail, so never a refusal (a processor's requirement, unchecked, or outside validation): `pades-profile` (Unchecked), `revocation-information-is-a-signed-attribute` (Unchecked), `signature-handlers-available` (Processor), `signature-is-a-single-signer-cms-object` (Unchecked), `signature-object-conforms-to-pkcs7` (Unchecked), `signatures-use-signature-fields` (Unchecked), `signatures-validated-as-the-annex-describes` (Processor), `signing-does-not-break-conformance` (Processor), `timestamped-file-follows-the-base-standard` (Unchecked), `timestamped-signature-meets-a-pades-t-profile` (Unchecked).
 
 ### actions
 
@@ -305,7 +305,7 @@ Answered without loss under every profile, no remedy owed: `no-presentation-step
 | site | the problem | remedies — status; loss | profiles today · proposed |
 |---|---|---|---|
 
-Not a property a file can fail, so never a refusal (a processor's requirement, unchecked, or outside validation): `a-part-two-reader-also-reads-part-one` (Processor), `adheres-to-the-base-standard` (Unchecked), `an-embedded-files-processor-reads-the-plain-profile` (Processor), `an-engineering-processor-reads-the-plain-profile` (Processor), `no-deprecated-features` (Unchecked), `processor-behaviour` (Processor), `processor-reads-every-conforming-file` (Processor), `the-version-number-does-not-decide-conformance` (Processor), `undescribed-features-are-ignored` (Processor).
+Not a property a file can fail, so never a refusal (a processor's requirement, unchecked, or outside validation): `a-part-two-reader-also-reads-part-one` (Processor), `adheres-to-the-base-standard` (Unchecked), `an-embedded-files-processor-reads-the-plain-profile` (Processor), `an-embedded-files-writer-writes-the-flavour` (Processor), `an-engineering-processor-reads-the-plain-profile` (Processor), `an-engineering-writer-writes-the-flavour` (Processor), `no-deprecated-features` (Unchecked), `processor-behaviour` (Processor), `processor-reads-every-conforming-file` (Processor), `the-version-number-does-not-decide-conformance` (Processor), `undescribed-features-are-ignored` (Processor).
 
 ### document-requirements
 

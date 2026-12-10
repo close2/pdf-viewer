@@ -14,6 +14,10 @@
 //! per file to standard output as it goes (`file`, milliseconds open, milliseconds in all, the
 //! dearest stage and its milliseconds), and at the end the dearest files and the total by stage.
 //!
+//! A file that is not read or does not open has no report at all, which is a result rather than
+//! an absence: it is printed as it goes (`file`, `does not open`, the reader's error) and counted
+//! at the end, so a population whose files stop opening cannot look cheaper.
+//!
 //! `--threads` reads that many files at once; each file is still read by one thread, so a file's
 //! figure is its own, but under contention every figure rises together. Timing with one thread is
 //! the reading to quote, and more threads the way to find the files worth quoting.
@@ -63,24 +67,27 @@ fn main() {
 
     let next = AtomicUsize::new(0);
     let readings = Mutex::new(Vec::new());
+    let unopened = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         for _ in 0..threads.max(1) {
             scope.spawn(|| {
                 while let Some(path) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    if let Some(reading) = read(path) {
-                        let (stage, cost) = dearest(&reading.stages);
-                        println!(
-                            "{}\t{:.1}\t{:.1}\t{stage}\t{:.1}",
-                            reading.path.display(),
-                            milliseconds(reading.open),
-                            milliseconds(reading.total),
-                            milliseconds(cost)
-                        );
-                        readings
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .push(reading);
-                    }
+                    let Some(reading) = read(path) else {
+                        unopened.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    };
+                    let (stage, cost) = dearest(&reading.stages);
+                    println!(
+                        "{}\t{:.1}\t{:.1}\t{stage}\t{:.1}",
+                        reading.path.display(),
+                        milliseconds(reading.open),
+                        milliseconds(reading.total),
+                        milliseconds(cost)
+                    );
+                    readings
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(reading);
                 }
             });
         }
@@ -92,9 +99,10 @@ fn main() {
     readings.sort_by_key(|reading| std::cmp::Reverse(reading.total));
     let all: Duration = readings.iter().map(|reading| reading.total).sum();
     println!(
-        "\n{} files read in {:.1} s of checking; the {top} dearest:",
+        "\n{} files read in {:.1} s of checking, {} with no report; the {top} dearest:",
         readings.len(),
-        all.as_secs_f64()
+        all.as_secs_f64(),
+        unopened.into_inner()
     );
     for reading in readings.iter().take(top) {
         let (stage, cost) = dearest(&reading.stages);
@@ -136,11 +144,24 @@ fn collect(path: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
-/// One file at the six targets, stage by stage; `None` where it does not open.
+/// One file at the six targets, stage by stage; `None`, said on standard output, where it is not
+/// read or does not open.
 fn read(path: &Path) -> Option<Reading> {
-    let bytes = FileBytes::on_disk(path).ok()?;
+    let bytes = match FileBytes::on_disk(path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            println!("{}\tis not read\t{error}", path.display());
+            return None;
+        }
+    };
     let opening = Instant::now();
-    let document = Document::open(bytes).ok()?;
+    let document = match Document::open(bytes) {
+        Ok(document) => document,
+        Err(error) => {
+            println!("{}\tdoes not open\t{error}", path.display());
+            return None;
+        }
+    };
     let open = opening.elapsed();
     let mut stages: BTreeMap<&'static str, Duration> = BTreeMap::new();
     let whole = Instant::now();

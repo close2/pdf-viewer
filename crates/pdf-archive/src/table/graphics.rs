@@ -1026,7 +1026,7 @@ const RENDERING_INTENTS: [&[u8]; 4] = [
 /// dictionary's `ExtGState` table and a page's `Annots` array — so the position is what
 /// identifies them, and the walk carries it down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Position {
+pub(crate) enum Position {
     /// Nowhere in particular: only the dictionary's own entries say what it is.
     Anywhere,
     /// A resource dictionary's `ExtGState` table, whose entries are graphics states.
@@ -1058,7 +1058,7 @@ struct Site<'a> {
 /// every indirect object is visited once by the loop itself — which is what makes the walk
 /// terminate without a set of visited objects and visit each dictionary exactly once.
 fn for_each_dictionary(exam: &Examination<'_>, mut visit: impl FnMut(&Site<'_>)) {
-    let positions = positions(exam);
+    let positions = exam.graphics_positions();
     for (id, object) in exam.objects() {
         let at = positions.get(id).copied().unwrap_or(Position::Anywhere);
         descend(object, *id, at, 0, &mut visit);
@@ -1119,12 +1119,13 @@ fn descend(
 /// of sight. Resolving the table itself is what makes an indirect *table* work too: the parent's
 /// key is read through [`Document::get_key`], so a table written as its own object still hands
 /// back its entries.
-fn positions(exam: &Examination<'_>) -> BTreeMap<ObjectId, Position> {
-    let document = exam.document;
+///
+/// Read once per examination, through [`Examination::graphics_positions`], from the population
+/// [`Examination::objects`] has already fetched.
+pub(crate) fn positions(exam: &Examination<'_>) -> BTreeMap<ObjectId, Position> {
     let mut found = BTreeMap::new();
-    for number in document.xref().object_numbers() {
-        let id = document.defined_id(number);
-        collect_positions(document, &document.get(id), 0, &mut found);
+    for (_, object) in exam.objects() {
+        collect_positions(exam.document, object, 0, &mut found);
     }
     found
 }
@@ -1216,7 +1217,8 @@ fn is_halftone_site(document: &Document, site: &Site<'_>, named: &BTreeSet<Objec
 /// Every cross-referenced object a graphics state's `HT` entry or a type 5 halftone's colourant
 /// entry names by reference: the two routes ISO 32000-2 §10.6.5 and §10.6.5.6 give to a
 /// halftone.
-fn named_as_halftones(exam: &Examination<'_>) -> BTreeSet<ObjectId> {
+/// Read once per examination, through [`Examination::named_halftones`].
+pub(crate) fn named_as_halftones(exam: &Examination<'_>) -> BTreeSet<ObjectId> {
     let mut named = BTreeSet::new();
     for (_, object) in exam.objects() {
         collect_halftone_references(exam.document, object, 0, &mut named);
@@ -2953,9 +2955,9 @@ fn second_transfer_function_is_default(exam: &Examination<'_>, findings: &mut Fi
 /// ISO 19005-2 section 6.2.5, ISO 19005-4 section 6.2.5.
 fn halftone_type_is_one_or_five(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
-    let named = named_as_halftones(exam);
+    let named = exam.named_halftones();
     for_each_dictionary(exam, |site| {
-        if !is_halftone_site(document, site, &named) {
+        if !is_halftone_site(document, site, named) {
             return;
         }
         let stated = document.get_key(site.dict, "HalftoneType").as_integer();
@@ -2971,9 +2973,9 @@ fn halftone_type_is_one_or_five(exam: &Examination<'_>, findings: &mut Findings)
 /// ISO 19005-2 section 6.2.5, ISO 19005-4 section 6.2.5.
 fn no_halftone_name(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
-    let named = named_as_halftones(exam);
+    let named = exam.named_halftones();
     for_each_dictionary(exam, |site| {
-        if is_halftone_site(document, site, &named) && states(document, site.dict, "HalftoneName") {
+        if is_halftone_site(document, site, named) && states(document, site.dict, "HalftoneName") {
             findings.record(
                 Where::object(site.id).named("HalftoneName"),
                 "a halftone states a HalftoneName",
@@ -3036,9 +3038,9 @@ const TYPE_FIVE_NON_COLOURANT_KEYS: [&[u8]; 4] =
 /// `crate::errata`'s issue #314 withdrew this provision from part 4.
 fn halftone_transfer_function_only_where_required(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
-    let named = named_as_halftones(exam);
+    let named = exam.named_halftones();
     for_each_dictionary(exam, |site| {
-        if is_halftone_site(document, site, &named)
+        if is_halftone_site(document, site, named)
             && document.get_key(site.dict, "HalftoneType").as_integer() == Some(5)
         {
             for (key, value) in site.dict.iter() {
@@ -5366,6 +5368,32 @@ mod tests {
             "<< /Type /Halftone /HalftoneType 5 /Default 5 0 R >>",
         );
         assert_eq!(found(&component, halftone_type_is_one_or_five), 1);
+    }
+
+    /// The positions and the halftones named are each found once per examination and shared by
+    /// every row that reads them: the graphics rows used to find them again apiece, which on
+    /// a file of 65 563 objects was most of a report (ADR 6013). The second ask is the same
+    /// allocation, not an equal one, and what it holds is what the walk finds.
+    #[test]
+    fn positions_and_named_halftones_are_found_once_per_examination() {
+        let document = document_of(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] \
+             /Resources << /ExtGState << /GS0 4 0 R >> >> >>",
+            "<< /Type /ExtGState /HT 5 0 R >>",
+            "<< /Type /Halftone /HalftoneType 1 /Frequency 60 /Angle 45 /SpotFunction /Round >>",
+        ]);
+        let exam = Examination::new(&document, Target::Four(Flavour::Plain));
+        let positions = exam.graphics_positions();
+        assert!(std::ptr::eq(positions, exam.graphics_positions()));
+        assert_eq!(
+            positions.get(&ObjectId::new(4, 0)),
+            Some(&Position::GraphicsState)
+        );
+        let named = exam.named_halftones();
+        assert!(std::ptr::eq(named, exam.named_halftones()));
+        assert!(named.contains(&ObjectId::new(5, 0)));
     }
 
     /// The three signatures the destination profile rule turns on.

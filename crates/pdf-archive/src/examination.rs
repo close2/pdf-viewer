@@ -38,7 +38,7 @@
 //! neither exactly one field access it never makes.
 
 use std::cell::OnceCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pdf_syntax::{Dictionary, Document, Object, ObjectId};
 
@@ -78,6 +78,12 @@ pub struct Examination<'a> {
     /// Every metadata stream, by declaration or by position, found once; see
     /// [`Self::metadata_streams`].
     metadata: OnceCell<BTreeSet<ObjectId>>,
+    /// What each graphics state table and annotation array's position names, found once; see
+    /// [`Self::graphics_positions`].
+    graphics_positions: OnceCell<BTreeMap<ObjectId, crate::table::graphics::Position>>,
+    /// Every object a graphics state or a type 5 halftone names as a halftone, found once; see
+    /// [`Self::named_halftones`].
+    named_halftones: OnceCell<BTreeSet<ObjectId>>,
 }
 
 /// One annotation, with the page it is on and the object it was reached through.
@@ -112,6 +118,8 @@ impl<'a> Examination<'a> {
             exempt: OnceCell::new(),
             fonts: OnceCell::new(),
             metadata: OnceCell::new(),
+            graphics_positions: OnceCell::new(),
+            named_halftones: OnceCell::new(),
         }
     }
 
@@ -253,6 +261,29 @@ impl<'a> Examination<'a> {
                 self.objects().iter().map(|(id, object)| (*id, object)),
             )
         })
+    }
+
+    /// Which cross-referenced objects a resource dictionary's `ExtGState` table or a page's
+    /// `Annots` array names, found once (`crate::table::graphics::positions`).
+    ///
+    /// **The measurement that put this here.** The graphics rows that walk every dictionary with
+    /// its position each used to find the positions again: on
+    /// `doc/pdf.js/test/pdfs/bug1978317.pdf`'s 65 563 objects that was 130 to 245 ms a row and
+    /// 1.3 s of a 2.9 s report, against 97 ms for the object population itself.
+    /// `examples/cost.rs` prints the breakdown; ADR 6013 has the numbers before and after.
+    pub(crate) fn graphics_positions(
+        &self,
+    ) -> &BTreeMap<ObjectId, crate::table::graphics::Position> {
+        self.graphics_positions
+            .get_or_init(|| crate::table::graphics::positions(self))
+    }
+
+    /// Every cross-referenced object a graphics state's `HT` entry or a type 5 halftone's
+    /// colourant entry names, found once (`crate::table::graphics::named_as_halftones`) for the
+    /// three halftone rows that read it, for the reason [`Self::graphics_positions`] gives.
+    pub(crate) fn named_halftones(&self) -> &BTreeSet<ObjectId> {
+        self.named_halftones
+            .get_or_init(|| crate::table::graphics::named_as_halftones(self))
     }
 
     fn font_population(&self) -> &crate::table::fonts::FontPopulation {
