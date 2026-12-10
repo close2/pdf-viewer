@@ -24,7 +24,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use pdf_syntax::{Object, ObjectId, Repair, Site, Stream};
+use pdf_syntax::{Document, Object, ObjectId, Repair, Site, Stream};
 
 use crate::examination::Examination;
 use crate::finding::{Findings, Where};
@@ -563,19 +563,19 @@ fn what(repair: &Repair) -> String {
     )
 }
 
-/// Decodes every stream of the population, the codec of an image excepted, so that a stream whose
+/// Decodes every stream of `objects`, the codec of an image excepted, so that a stream whose
 /// filters stop short is in the log whether or not a row asked for its data.
 ///
 /// `keep` is handed each stream this decodes whole with the data it decoded to, so that a reader
 /// wanting the same data later can be given it rather than decode it a second time (ADR 6085). An
 /// image codec's stream is not handed over: what its codec produces is samples, which no reader
 /// of this crate lexes.
-pub(crate) fn decode_every_stream(
-    exam: &Examination<'_>,
+pub(crate) fn decode_every_stream<'o>(
+    document: &Document,
+    objects: impl IntoIterator<Item = &'o (ObjectId, Object)>,
     mut keep: impl FnMut(ObjectId, &Stream, &Arc<[u8]>),
 ) {
-    let document = exam.document;
-    for (id, object) in exam.objects() {
+    for (id, object) in objects {
         let Object::Stream(stream) = object else {
             continue;
         };

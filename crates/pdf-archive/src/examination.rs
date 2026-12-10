@@ -156,15 +156,26 @@ impl<'a> Examination<'a> {
     /// Reads every object, every content stream, every stream's data and every font once, so that
     /// the reader's log of repairs is the whole file's rather than whatever earlier rows looked
     /// at (ADR 3477, ADR 3565). Asked by every row that reads the log, and done once.
+    ///
+    /// **Whole means every read a row makes, made here first** (ADR 6133). The log is shared by
+    /// every examination of one document and only grows, so a repair a later row's read logs is
+    /// in a log-reading row's report when that read happened earlier — an earlier target's
+    /// examination, or a row scheduled before it — and absent otherwise. A report is a function
+    /// of the file only where nothing a row reads logs what this did not. So this also reads the
+    /// objects a reference reaches that no cross-reference section lists, which a row following
+    /// that reference finds by their own header (`unlisted`), and the outline, whose
+    /// titles the action rows decode as text strings.
     pub fn read_whole(&self) {
         self.read_whole.get_or_init(|| {
             let _ = self.objects();
             let _ = self.survey();
+            let unlisted = self.unlisted();
             // Every stream decoded once, and what the hexadecimal walk lexes kept for it, so
             // that walk decodes none of them a second time (ADR 6085).
             let wanted = crate::table::file_structure::syntax_stream_ids(self);
             let mut kept = BTreeMap::new();
-            crate::repairs::decode_every_stream(self, |id, stream, data| {
+            let every = self.objects().iter().chain(&unlisted);
+            crate::repairs::decode_every_stream(self.document, every, |id, stream, data| {
                 if wanted.contains(&id)
                     || crate::table::file_structure::states_object_stream(stream)
                 {
@@ -175,7 +186,46 @@ impl<'a> Examination<'a> {
             // out, so no borrow is outstanding for either to panic on.
             drop(self.syntax_data.replace(kept));
             crate::table::fonts::load_every_font(self);
+            let _ = pdf_model::outline::Outline::read(
+                self.document,
+                &pdf_model::Pages::new(self.document),
+            );
         });
+    }
+
+    /// The objects a reference in the file reaches that no cross-reference section lists, each
+    /// read once: what [`Self::objects`] leaves out and a row following a reference still reads.
+    ///
+    /// Not a population any requirement binds — ISO 19005-2 and ISO 19005-4 section 6.1.4 exempt
+    /// an object no cross-reference section names, which is why [`Self::objects`] is the table's.
+    /// It is what the whole read owes the log: an entry a section's header declared and this
+    /// reader never read is resolved by the object's own header when it is asked for, and that
+    /// resolution is a repair (`syntax/xref-offset-searched`). A reference the file writes to a
+    /// number nothing defines reads as null and is not followed.
+    ///
+    /// The walk holds each identifier once, so it is bounded by the references the file writes.
+    fn unlisted(&self) -> Vec<(ObjectId, Object)> {
+        let listed: BTreeSet<u32> = self.objects().iter().map(|(id, _)| id.number).collect();
+        let mut pending = Vec::new();
+        let trailer = Object::Dictionary(self.document.trailer().clone());
+        for (_, object) in self.objects() {
+            references_in(object, &mut pending);
+        }
+        references_in(&trailer, &mut pending);
+        let mut seen = BTreeSet::new();
+        let mut found = Vec::new();
+        while let Some(id) = pending.pop() {
+            if listed.contains(&id.number) || !seen.insert(id) {
+                continue;
+            }
+            let object = self.document.get(id);
+            if !matches!(object, Object::Null) {
+                references_in(&object, &mut pending);
+                found.push((id, object));
+            }
+        }
+        found.sort_by_key(|(id, _)| *id);
+        found
     }
 
     /// The content survey, walked once however many requirements ask for it.
@@ -360,5 +410,21 @@ impl<'a> Examination<'a> {
             }
             out
         })
+    }
+}
+
+/// Pushes every indirect reference `object` holds, at any depth, onto `into`.
+///
+/// A stack rather than recursion: the nesting is the file's, and a stack's depth is the heap's.
+fn references_in(object: &Object, into: &mut Vec<ObjectId>) {
+    let mut stack = vec![object];
+    while let Some(value) = stack.pop() {
+        match value {
+            Object::Reference(id) => into.push(*id),
+            Object::Array(items) => stack.extend(items.iter()),
+            Object::Dictionary(dict) => stack.extend(dict.iter().map(|(_, entry)| entry)),
+            Object::Stream(stream) => stack.extend(stream.dict.iter().map(|(_, entry)| entry)),
+            _ => {}
+        }
     }
 }

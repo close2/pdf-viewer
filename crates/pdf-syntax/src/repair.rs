@@ -125,58 +125,98 @@ impl Ord for Repair {
 /// kept them all would be the decompression bomb this crate's [`crate::Limits`] exist to refuse.
 /// What a validator needs of a class is that it happened and where, first; the count says how
 /// often.
+///
+/// **Which** sites are kept is the least of them in [`Site`]'s order — the file's order — and
+/// never the first to arrive. Reads happen when a caller asks for an object, so the order sites
+/// arrive in is the order of the caller's questions; a log that kept the first made a validator's
+/// report depend on which of its rows asked first (ADR 6133).
 pub const SITES_KEPT_PER_CLASS: usize = 4096;
 
-/// The repairs one reader has made, deduplicated, at most [`SITES_KEPT_PER_CLASS`] sites a class,
-/// and beside them the [`Cut`]s where its reading ran out of a bound (ADR 4393).
+/// The sites kept under one name — a repair class's or a bound's — with what each holds, and how
+/// many recordings fell past [`SITES_KEPT_PER_CLASS`].
+#[derive(Debug, Clone)]
+struct Bounded<T> {
+    /// The least sites recorded, each with what it holds.
+    sites: std::collections::BTreeMap<Site, T>,
+    /// How many recordings were at a site not kept, a site recorded twice counted twice.
+    beyond: u64,
+}
+
+impl<T> Bounded<T> {
+    /// Nothing kept.
+    const fn new() -> Self {
+        Self {
+            sites: std::collections::BTreeMap::new(),
+            beyond: 0,
+        }
+    }
+
+    /// Records `held` at `at`, or passes an existing site's holding to `again`; then, past the
+    /// bound, lets the greatest site go and counts its recordings, which `times` reads.
+    ///
+    /// Inserting before evicting is what makes the kept set the least sites whatever the order:
+    /// a site greater than every kept one is let go at once, and a lesser one takes the place of
+    /// the greatest.
+    fn record(&mut self, at: Site, held: T, again: impl FnOnce(&mut T), times: impl Fn(&T) -> u64) {
+        if let Some(existing) = self.sites.get_mut(&at) {
+            again(existing);
+            return;
+        }
+        self.sites.insert(at, held);
+        if self.sites.len() > SITES_KEPT_PER_CLASS
+            && let Some((_, evicted)) = self.sites.pop_last()
+        {
+            self.beyond = self.beyond.saturating_add(times(&evicted));
+        }
+    }
+}
+
+/// The repairs one reader has made, deduplicated, the least [`SITES_KEPT_PER_CLASS`] sites a
+/// class, and beside them the [`Cut`]s where its reading ran out of a bound (ADR 4393).
+///
+/// What it holds is a function of the repairs and cuts recorded and never of the order they
+/// were recorded in (ADR 6133).
 #[derive(Debug, Default, Clone)]
 pub struct RepairLog {
-    /// The repairs kept, in [`Repair`]'s order.
-    kept: std::collections::BTreeSet<Repair>,
-    /// Per class name, how many sites were kept and how many more were not.
-    counts: std::collections::BTreeMap<&'static str, (usize, u64)>,
-    /// The cuts kept, keyed by bound name and site (ADR 4393).
-    cuts: std::collections::BTreeMap<(&'static str, Site), Cut>,
-    /// Per bound name, how many cut sites were kept and how many more were not.
-    cut_counts: std::collections::BTreeMap<&'static str, (usize, u64)>,
+    /// Per class name, the class and its kept sites, each with how often it was recorded.
+    kept: std::collections::BTreeMap<&'static str, (&'static RepairClass, Bounded<u64>)>,
+    /// Per bound name, its kept sites, each with its cut and how often one was recorded there.
+    cuts: std::collections::BTreeMap<&'static str, Bounded<(Cut, u64)>>,
 }
 
 impl RepairLog {
     /// Records one repair; a repair already recorded is not recorded twice.
     pub fn record(&mut self, repair: Repair) {
-        if self.kept.contains(&repair) {
-            return;
-        }
-        let (kept, beyond) = self.counts.entry(repair.class.name).or_default();
-        if *kept < SITES_KEPT_PER_CLASS {
-            *kept = kept.saturating_add(1);
-            self.kept.insert(repair);
-        } else {
-            *beyond = beyond.saturating_add(1);
-        }
+        let (_, sites) = self
+            .kept
+            .entry(repair.class.name)
+            .or_insert_with(|| (repair.class, Bounded::new()));
+        sites.record(
+            repair.at,
+            1,
+            |times| *times = times.saturating_add(1),
+            |times| *times,
+        );
     }
 
     /// The repairs kept, in order.
     pub fn repairs(&self) -> impl Iterator<Item = Repair> + '_ {
-        self.kept.iter().copied()
+        self.kept
+            .values()
+            .flat_map(|(class, kept)| kept.sites.keys().map(|at| Repair::new(class, *at)))
     }
 
-    /// How many repairs of the class named `name` were recorded past the ones kept — counted as
-    /// recorded, since a site past the log cannot be told from one recorded before it.
+    /// How many repairs of the class named `name` were recorded at sites past the ones kept —
+    /// counted as recorded, since a site past the log cannot be told from one recorded before it.
     #[must_use]
     pub fn beyond_the_log(&self, name: &str) -> u64 {
-        self.counts.get(name).map_or(0, |(_, beyond)| *beyond)
+        self.kept.get(name).map_or(0, |(_, kept)| kept.beyond)
     }
 
     /// Each class the log holds a repair of, once, in name order: what a reader is told a file
     /// needed, where the sites are the validator's business.
     pub fn classes(&self) -> impl Iterator<Item = &'static RepairClass> + '_ {
-        let mut last: Option<&'static str> = None;
-        self.kept.iter().filter_map(move |repair| {
-            let new = last != Some(repair.class.name);
-            last = Some(repair.class.name);
-            new.then_some(repair.class)
-        })
+        self.kept.values().map(|(class, _)| *class)
     }
 
     /// Whether nothing was repaired.
@@ -185,31 +225,37 @@ impl RepairLog {
         self.kept.is_empty()
     }
 
-    /// Records one cut; a cut of the same bound at the same site is kept once, the first, and at
-    /// most [`SITES_KEPT_PER_CLASS`] sites of one bound are kept, the rest counted.
+    /// Records one cut; of the cuts of one bound at one site the one kept is the least by what
+    /// was spent and then by the figure, so that the order they arrived in does not choose it,
+    /// and the least [`SITES_KEPT_PER_CLASS`] sites of one bound are kept, the rest counted.
     pub fn record_cut(&mut self, cut: Cut) {
-        let key = (cut.bound.name, cut.at);
-        if self.cuts.contains_key(&key) {
-            return;
-        }
-        let (kept, beyond) = self.cut_counts.entry(cut.bound.name).or_default();
-        if *kept < SITES_KEPT_PER_CLASS {
-            *kept = kept.saturating_add(1);
-            self.cuts.insert(key, cut);
-        } else {
-            *beyond = beyond.saturating_add(1);
-        }
+        self.cuts
+            .entry(cut.bound.name)
+            .or_insert_with(Bounded::new)
+            .record(
+                cut.at,
+                (cut, 1),
+                |(kept, times)| {
+                    *times = times.saturating_add(1);
+                    if (cut.spent, cut.limit) < (kept.spent, kept.limit) {
+                        *kept = cut;
+                    }
+                },
+                |(_, times)| *times,
+            );
     }
 
     /// The cuts kept, by bound name and then by site.
     pub fn cuts(&self) -> impl Iterator<Item = Cut> + '_ {
-        self.cuts.values().copied()
+        self.cuts
+            .values()
+            .flat_map(|kept| kept.sites.values().map(|(cut, _)| *cut))
     }
 
-    /// How many cuts of the bound named `name` were recorded past the ones kept.
+    /// How many cuts of the bound named `name` were recorded at sites past the ones kept.
     #[must_use]
     pub fn cuts_beyond_the_log(&self, name: &str) -> u64 {
-        self.cut_counts.get(name).map_or(0, |(_, beyond)| *beyond)
+        self.cuts.get(name).map_or(0, |kept| kept.beyond)
     }
 }
 
@@ -575,5 +621,29 @@ mod tests {
         }
         assert_eq!(log.repairs().count(), SITES_KEPT_PER_CLASS);
         assert_eq!(log.beyond_the_log(DUPLICATE_KEY.name), 10);
+    }
+
+    /// Which sites a log keeps is a function of the sites recorded, never of their order: the
+    /// least [`SITES_KEPT_PER_CLASS`] of a class, the rest counted (ADR 6133).
+    #[test]
+    fn the_log_keeps_the_same_sites_in_either_order() {
+        let sites = 2 * SITES_KEPT_PER_CLASS;
+        let mut forwards = RepairLog::default();
+        let mut backwards = RepairLog::default();
+        for offset in 0..sites {
+            forwards.record(Repair::new(&DUPLICATE_KEY, Site::Offset(offset)));
+            backwards.record(Repair::new(
+                &DUPLICATE_KEY,
+                Site::Offset(sites - 1 - offset),
+            ));
+        }
+        let kept = |log: &RepairLog| log.repairs().map(|repair| repair.at).collect::<Vec<_>>();
+        let least: Vec<_> = (0..SITES_KEPT_PER_CLASS).map(Site::Offset).collect();
+        assert_eq!(kept(&forwards), least);
+        assert_eq!(kept(&backwards), least);
+        assert_eq!(
+            backwards.beyond_the_log(DUPLICATE_KEY.name),
+            forwards.beyond_the_log(DUPLICATE_KEY.name)
+        );
     }
 }
