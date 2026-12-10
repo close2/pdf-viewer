@@ -76,7 +76,7 @@ use super::reach::{Reached, Walk};
 use super::{Embedded, Outlines, Refusal, SystemInfo, assembled, postscript_name};
 use crate::cff::{
     ESCAPE, FontDictParts, OP_CHARSET, OP_CHARSTRINGS, OP_FD_ARRAY, OP_FD_SELECT, OP_PRIVATE,
-    OP_SUBRS, Parts, dict_ints, int5, push_operator,
+    OP_SUBRS, Parts, ProgramBudget, dict_ints, int5, push_operator,
 };
 use crate::sfnt::sfnt_tables;
 
@@ -291,6 +291,10 @@ impl Closure {
             composed: BTreeMap::new(),
         };
         let mut everything = false;
+        // One budget for every kept glyph's walk and every accented glyph's components; a face
+        // whose walks spend it is refused by name rather than kept whole, since the walks that
+        // follow a subset would spend as much again (review 2492's U10, ADR 5878).
+        let mut program = ProgramBudget::new();
         for glyph in kept {
             let font_dict = parts
                 .font_dict_of(*glyph)
@@ -301,11 +305,20 @@ impl Closure {
                 .get(usize::from(*glyph))
                 .ok_or(Refusal::Malformed("CFF "))?;
             let mut reached = Reached::new(&parts.global_subrs, &parts.font_dicts[font_dict].subrs);
-            match reached.walk(charstring) {
+            let walk = reached.walk_within(charstring, &mut program);
+            if program.spent() {
+                return Err(Refusal::PastItsBudget);
+            }
+            match walk {
                 Walk::Followed => {}
                 Walk::Unfollowable => everything = true,
                 Walk::Seac(accented) => {
-                    let Some(outline) = super::accented::composed(cff, parts, &accented) else {
+                    let Some(outline) =
+                        super::accented::composed(cff, parts, &accented, &mut program)
+                    else {
+                        if program.spent() {
+                            return Err(Refusal::PastItsBudget);
+                        }
                         return Ok(None);
                     };
                     // The composed outline calls no subroutine, so none it entered is kept for it.

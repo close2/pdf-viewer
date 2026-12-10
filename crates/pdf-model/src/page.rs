@@ -1130,10 +1130,24 @@ impl Pages<'_> {
             // catalog. So the ancestry is collected upwards here and applied from the top, which
             // is the same order `find_leaf` applies it in and gives a recovered page its
             // `/MediaBox` where its parents state one.
+            //
+            // §7.7.3.2 makes each node's `/Parent` the node above it, so a `/Parent` the climb has
+            // already passed through is a cycle the tree cannot state: every ancestor is read by
+            // then, and the climb stops there and says so rather than going round to the depth
+            // bound (review 2497's D04, ADR 5881).
             let mut ancestry = vec![dict.clone()];
             let mut current = dict.clone();
+            let mut climbed = BTreeSet::from([id]);
             let mut cut_short = true;
             for _ in 0..MAX_TREE_DEPTH {
+                if let Some(Object::Reference(parent)) = current.get("Parent")
+                    && !climbed.insert(*parent)
+                {
+                    self.document
+                        .record_repair(&repair::PAGE_TREE_CYCLE, Site::Object(id));
+                    cut_short = false;
+                    break;
+                }
                 let Some(parent) = self.document.get_key(&current, "Parent").as_dict().cloned()
                 else {
                     cut_short = false;

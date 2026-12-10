@@ -159,3 +159,37 @@ fn a_progressive_frame_past_the_budget_is_refused_by_name_in_place() {
         .map(pdf_sandbox::Decoded::Jpeg);
     assert_refused_by_name(refused, "working set", before);
 }
+
+/// A 64 × 64 page and three intermediate generic regions, each 16 384 × 16 384: 2^28 pixels
+/// apiece, the most one region may state, and 3 × 2^28 held at once, since ISO/IEC 14492 7.4.1
+/// stores an intermediate region for a later segment to refer to and the codec keeps it for the
+/// page's life (review 2493's Y03, ADR 5880).
+#[test]
+fn intermediate_regions_held_past_the_budget_together_are_refused_by_name() {
+    // 7.4.8: width, height, two resolutions, flags, striping.
+    let mut page = Vec::new();
+    for field in [64_u32, 64, 0, 0] {
+        page.extend_from_slice(&field.to_be_bytes());
+    }
+    page.extend_from_slice(&[0, 0, 0]);
+    // 7.4.1's region segment information, then 7.4.6.2's flags (template 0) and 7.4.6.3's four
+    // adaptive pixels, then two bytes of coded data.
+    let mut region = Vec::new();
+    for field in [16_384_u32, 16_384, 0, 0] {
+        region.extend_from_slice(&field.to_be_bytes());
+    }
+    region.push(0);
+    region.push(0);
+    region.extend_from_slice(&[3, 0xFF, 0xFD, 0xFF, 2, 0xFE, 0xFE, 0xFE]);
+    region.extend_from_slice(&[0xFF, 0xAC]);
+    let mut data = segment(0, 48, &page);
+    for number in 1..=3 {
+        data.extend(segment(number, 36, &region));
+    }
+    let before = peak();
+    let refused = pdf_sandbox::decode_here(&Request::Jbig2 {
+        data: &data,
+        globals: &[],
+    });
+    assert_refused_by_name(refused, "holds at once", before);
+}

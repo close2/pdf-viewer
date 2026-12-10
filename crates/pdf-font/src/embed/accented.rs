@@ -29,7 +29,7 @@ use skrifa::raw::ps::encoding::PredefinedEncoding;
 use skrifa::raw::types::Fixed;
 
 use super::reach::{Accented, Reached, Walk};
-use crate::cff::Parts;
+use crate::cff::{Parts, ProgramBudget};
 
 /// `rmoveto`, `rlineto`, `rrcurveto` and `endchar` (Adobe Technical Note #5177, Appendix A).
 const RMOVETO: u8 = 21;
@@ -42,7 +42,15 @@ const ENDCHAR: u8 = 14;
 
 /// The charstring that draws what `accented` draws in the name-keyed face `cff`, or `None` where
 /// the module documentation says the face is written whole instead.
-pub(super) fn composed(cff: &[u8], parts: &Parts<'_>, accented: &Accented) -> Option<Vec<u8>> {
+///
+/// Each component's walk is charged to `program`, the writer's budget for the face, and its
+/// evaluation is the walk's charstring again (ADR 5878).
+pub(super) fn composed(
+    cff: &[u8],
+    parts: &Parts<'_>,
+    accented: &Accented,
+    program: &mut ProgramBudget,
+) -> Option<Vec<u8>> {
     if parts.cid_keyed || accented.drew {
         return None;
     }
@@ -68,7 +76,9 @@ pub(super) fn composed(cff: &[u8], parts: &Parts<'_>, accented: &Accented) -> Op
         let charstring = parts.charstrings.get(component.to_u32() as usize)?;
         let local = &parts.font_dicts.first()?.subrs;
         let mut reached = Reached::new(&parts.global_subrs, local);
-        if let Walk::Seac(_) = reached.walk(charstring) {
+        let walk = reached.walk_within(charstring, program);
+        // A component past the budget is not evaluated; the caller names the program.
+        if matches!(walk, Walk::Seac(_)) || program.spent() {
             return None;
         }
         path.offset = offset;

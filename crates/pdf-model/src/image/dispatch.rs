@@ -35,7 +35,7 @@ use super::soft_mask::{
 };
 use super::space::{ColourSpace, Decode, Dictionaries, colour_space};
 use super::unpack::{
-    MatteTable, Painting, Prematte, Samples, matted_eight_bit_device_tables, unpack,
+    MatteTable, Painting, Prematte, Samples, carried_rows, matted_eight_bit_device_tables, unpack,
     unpack_matted_eight_bit_device,
 };
 use super::{ImageError, InFlight, MAX_SAMPLES, Parts, Picture, sample_alpha};
@@ -43,6 +43,12 @@ use super::{ImageError, InFlight, MAX_SAMPLES, Parts, Picture, sample_alpha};
 /// [`decode_parts`], told whether anything else of the page is being decoded beside it.
 ///
 /// [`decode_parts`]: super::decode_parts
+#[expect(
+    clippy::too_many_lines,
+    reason = "the decode in the order the clauses rank its parts, samples before masks; the placement \
+              of a short raster (ADR 5877) is the lines past the bound, and splitting the order would \
+              hide it"
+)]
 pub(super) fn decode_parts_in(
     document: &Document,
     stream: &Stream,
@@ -127,13 +133,19 @@ pub(super) fn decode_parts_in(
         (&entry, one_grid, eager_mask),
     );
     let SamplesOnGrid {
-        rgba,
+        mut rgba,
         grid: (raster_width, raster_height),
         opacity_included: opacity_came_with_the_samples,
         stencil_opacity,
         shortfall,
         mask_in_alpha,
     } = decoded?;
+    let (raster_height, stated_height) = placed_or_completed(
+        &mut rgba,
+        (raster_width, raster_height, height),
+        source.codec.is_none(),
+        pairs_with_a_mask(&entry, &mask),
+    );
     // §7.4.8's disagreement is read off the grid the codec has just built on, rather than off a
     // second walk of the frame header: the arm that decoded the frame is the one that knows it.
     let contradiction = contradicted_frame(&source, (raster_width, raster_height), (width, height));
@@ -180,6 +192,7 @@ pub(super) fn decode_parts_in(
                 picture,
                 shortfall,
                 contradiction,
+                stated_height,
             });
         }
     };
@@ -203,7 +216,48 @@ pub(super) fn decode_parts_in(
         picture,
         shortfall,
         contradiction,
+        stated_height,
     })
+}
+
+/// The raster's rows, and the dictionary's where the picture holds fewer and is to be placed
+/// (`Parts::stated_height`).
+///
+/// Samples behind no codec that stop short are a raster of the rows they reach, placed in the top
+/// of the unit square (`carried_rows`, ADR 5877). Every pairing of this raster with a mask raster —
+/// §11.6.5.2's soft mask eager or at device scale, its `/Matte`, §8.9.6.3's explicit mask — maps
+/// both onto the whole unit square, so where one is stated (`paired`) the raster is completed to the
+/// dictionary's rows first, unpainted as before, and the pairing sees the grid it always saw. What
+/// a short picture saves is therefore the unmasked image's, and a stencil's.
+fn placed_or_completed(
+    rgba: &mut Vec<u8>,
+    (width, rows, height): (u32, u32, u32),
+    no_codec: bool,
+    paired: bool,
+) -> (u32, Option<u32>) {
+    if !no_codec || rows >= height {
+        return (rows, None);
+    }
+    if !paired {
+        return (rows, Some(height));
+    }
+    rgba.resize(
+        (width as usize)
+            .saturating_mul(height as usize)
+            .saturating_mul(4),
+        0,
+    );
+    (height, None)
+}
+
+/// Whether a mask raster is paired with this image's by position on the unit square: an
+/// `/SMask` applied eagerly or at device scale (§11.6.5.2, with its `/Matte`), or an explicit
+/// `/Mask` (§8.9.6.3). A colour key is a test on the samples and pairs with nothing.
+fn pairs_with_a_mask(entry: &SoftMaskEntry, mask: &MaskEntry) -> bool {
+    matches!(
+        entry,
+        SoftMaskEntry::AtDeviceScale | SoftMaskEntry::Image { .. }
+    ) || matches!(mask, MaskEntry::Explicit(_))
 }
 
 /// Table 144's `/Matte` in the parent's components, the mask's samples on the parent's grid, and
@@ -419,7 +473,8 @@ pub(super) struct SamplesOnGrid {
     /// Straight-alpha RGBA8, row by row on [`Self::grid`].
     pub(super) rgba: Vec<u8>,
     /// The grid the samples are actually on, which is the dictionary's except where a
-    /// self-describing codestream states another; see [`samples_of`].
+    /// self-describing codestream states another, or where samples behind no codec stop short
+    /// of the dictionary's rows (`carried_rows`); see [`samples_of`].
     pub(super) grid: (u32, u32),
     /// §11.6.5.2's `/SMaskInData`: the opacity arrived inside the codestream, so no `/SMask`
     /// may be applied on top of it. It is in the alpha channel, except for a stencil's, which
@@ -450,8 +505,9 @@ pub(super) struct SamplesOnGrid {
 /// route a stream takes is a question about its filter chain and nothing else, while
 /// everything around it is about masks.
 ///
-/// The grid is the dictionary's for every arm but two, and both are codestreams that state
-/// their own: a `JPXDecode` codestream over the confined worker's budget is decoded at a
+/// The grid is the dictionary's for every arm but three. Samples behind no codec are built over
+/// the rows the data reaches into, fewer than the dictionary's where the stream stops short
+/// (`carried_rows`, ADR 5877). The other two are codestreams that state their own: a `JPXDecode` codestream over the confined worker's budget is decoded at a
 /// reduced resolution level (§7.4.9 NOTE 3), and a `DCTDecode` frame carries the dimensions
 /// §7.4.8 puts in the encoded data, which a malformed file can contradict. Both answer with
 /// the grid the codec produced rather than letting the caller assume the dictionary's.
@@ -536,10 +592,20 @@ fn samples_of(
                 colour_space(document, dict, resources, painting.into)?
             };
             let decode = Decode::read(document, dict, &space, bits);
+            // Only the rows the data reaches into are built; `carried_rows` has the reading and
+            // [`decode_parts`] places the shorter raster (ADR 5877).
+            //
+            // [`decode_parts`]: super::decode_parts
+            let rows = carried_rows(
+                source.data.len(),
+                width,
+                height,
+                space.components().saturating_mul(bits as usize),
+            );
             let rgba = unpack(
                 &source.data,
                 width,
-                height,
+                rows,
                 &Samples {
                     bits,
                     space: &space,
@@ -552,7 +618,7 @@ fn samples_of(
             )?;
             Ok(SamplesOnGrid {
                 rgba,
-                grid: (width, height),
+                grid: (width, rows),
                 opacity_included: false,
                 stencil_opacity: None,
                 shortfall: None,

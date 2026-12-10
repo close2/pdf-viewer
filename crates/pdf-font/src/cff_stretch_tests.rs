@@ -31,7 +31,9 @@ fn charstring(items: &[Item]) -> Vec<u8> {
 
 fn restated(items: &[Item], local: &[Vec<u8>]) -> Result<Vec<u8>, Refusal> {
     let subrs = Subroutines { global: &[], local };
-    Restatement::new(&subrs, 0.5).run_glyph(&charstring(items))
+    Restatement::new(&subrs, 0.5, super::CHARSTRING_OPERATIONS)
+        .run_glyph(&charstring(items))
+        .map(|(out, _)| out)
 }
 
 /// Section 4.3: an `hstem`'s edges are y and copied; a `vstem`'s are x, 100 and 150 from 0,

@@ -255,6 +255,78 @@ pub struct Parts {
     /// the reading. Carried with the raster for [`Self::shortfall`]'s reason: the decode is the
     /// walk that reads the frame header, and a `Do` answered from the cache says it too.
     pub contradiction: Option<String>,
+    /// The rows of the grid the dictionary states, where [`Self::picture`] holds fewer: samples
+    /// behind no codec whose stream stopped short are built over the rows the data reaches into
+    /// and no further (ISO 32000-2 §7.3.8.2, ADR 5877), and the rest of the grid is unpainted.
+    /// `None` where the picture covers the grid it states, which is every picture paired with a
+    /// mask: such a raster is completed to its rows before the pairing.
+    ///
+    /// The picture then covers the top `rows ÷ stated_height` of the unit square, where §8.9.5.1
+    /// puts an image's first rows; [`Self::placement`] is the transform that puts it there.
+    pub stated_height: Option<u32>,
+}
+
+impl Parts {
+    /// The transform from the picture's own unit square to the image's, which a caller applies
+    /// before the current transform; `None` where the picture fills the unit square.
+    ///
+    /// §8.9.5.1 maps an image's row `y` of `h` to the band from `1 − y÷h` down in image space, so a
+    /// picture of the first `r` of `h` rows is the band from `1 − r÷h` to 1: scaled by `r÷h` in
+    /// `y` and raised by `1 − r÷h`.
+    #[must_use]
+    pub fn placement(&self) -> Option<pdf_render::Transform> {
+        let stated = self.stated_height?;
+        let rows = match &self.picture {
+            Picture::Complete(image) | Picture::Masked { base: image, .. } => image.height,
+        };
+        // A ratio of two grid sides, each at most `MAX_SAMPLES`, which an `f64` holds exactly;
+        // the transform is `f32` like every other in a display list.
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a ratio in (0, 1], which an f32 holds to its precision"
+        )]
+        let fraction = (f64::from(rows) / f64::from(stated.max(1))) as f32;
+        Some(pdf_render::Transform::new(
+            1.0,
+            0.0,
+            0.0,
+            fraction,
+            0.0,
+            1.0 - fraction,
+        ))
+    }
+
+    /// The picture completed to the grid it states, for a caller that maps one raster onto the
+    /// whole unit square: the rows the stream never carried put back as unpainted rows.
+    pub(crate) fn completed(self) -> Self {
+        let Some(stated) = self.stated_height else {
+            return self;
+        };
+        let complete = |mut image: Image| {
+            let mut data = image.data.to_vec();
+            data.resize(
+                (image.width as usize)
+                    .saturating_mul(stated as usize)
+                    .saturating_mul(4),
+                0,
+            );
+            image.height = stated;
+            image.data = std::sync::Arc::from(data);
+            image
+        };
+        let picture = match self.picture {
+            Picture::Complete(image) => Picture::Complete(complete(image)),
+            Picture::Masked { base, opacity } => Picture::Masked {
+                base: complete(base),
+                opacity,
+            },
+        };
+        Self {
+            picture,
+            stated_height: None,
+            ..self
+        }
+    }
 }
 
 impl Picture {

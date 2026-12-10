@@ -385,8 +385,27 @@ const MAX_HALFTONE_CELLS: u64 = MAX_SAMPLES;
 /// few bytes of each segment that state these fields; it stops where a segment's length is 7.2.7's
 /// unknown one, which only an immediate generic region may state, so a segment after such a region
 /// is the codec's own to bound.
+///
+/// **What the codec keeps is summed as well.** An immediate region's bitmap is composed onto the
+/// page and dropped, but an intermediate region's (7.4.1's segment types 4, 20, 36 and 40) is
+/// stored for a later segment to refer to, and so is a pattern dictionary's collective bitmap: the
+/// fork keeps each for the page's life. The walk adds each such segment's pixels to what the
+/// segments before it left held, and refuses the stream where that passes [`MAX_PIXELS`] too, so
+/// a page of many intermediate regions, each inside the bound alone, is refused by name rather
+/// than held (review 2493's Y03, ADR 5880).
 fn jbig2_within_budget(stream: &[u8]) -> Result<(), String> {
     let mut at = 0usize;
+    let mut kept = 0u64;
+    let mut keep = |number: u32, pixels: u64| {
+        kept = kept.saturating_add(pixels);
+        if kept > MAX_PIXELS {
+            return Err(format!(
+                "JBIG2: segment {number} brings the bitmaps the decoder holds at once for later \
+                 segments to {kept} pixels, past the {MAX_PIXELS} this decoder is given room for"
+            ));
+        }
+        Ok(())
+    };
     while let Some(header) = segment_header(stream, at) {
         let field = |offset: usize, size: usize| -> Option<u64> {
             let from = header.data_start.checked_add(offset)?;
@@ -411,6 +430,9 @@ fn jbig2_within_budget(stream: &[u8]) -> Result<(), String> {
                          past the {MAX_PIXELS} this decoder is given room for",
                     header.number
                 ));
+            }
+            if matches!(header.kind, 4 | 20 | 36 | 40) {
+                keep(header.number, pixels)?;
             }
         }
         // 7.4.5.1: after the 17 bytes of region information, one byte of flags, then `HGW` and
@@ -444,6 +466,7 @@ fn jbig2_within_budget(stream: &[u8]) -> Result<(), String> {
                     most.saturating_add(1)
                 ));
             }
+            keep(header.number, pixels)?;
         }
         let Some(end) = header
             .length

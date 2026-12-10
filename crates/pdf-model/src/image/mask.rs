@@ -487,7 +487,7 @@ pub(crate) fn decode_reporting_frame(
         shortfall,
         contradiction,
         ..
-    } = decode_parts(document, stream, resources, fill, into, &mut masks)?;
+    } = decode_parts(document, stream, resources, fill, into, &mut masks)?.completed();
     let (image, _) = flattened(picture);
     Ok((Flattened { image, shortfall }, contradiction))
 }
@@ -523,7 +523,8 @@ pub(crate) fn decode_stencil_reporting_frame(
         pdf_render::Color::BLACK,
         into,
         &mut masks,
-    )?;
+    )?
+    .completed();
     let (image, shape) = flattened(picture);
     Ok((Flattened { image, shortfall }, shape, contradiction))
 }

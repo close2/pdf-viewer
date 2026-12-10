@@ -44,7 +44,8 @@ use super::stack_clearing::{
 };
 use super::{
     CALL_GLOBAL, CALL_LOCAL, CHARSTRING_OPERATIONS, CffError, ESCAPE_BYTE, Layout, OP_CHARSTRINGS,
-    RETURN, Subroutines, bias, dict_int, global_subroutines, index_item, index_items, open,
+    PROGRAM_BYTES, PROGRAM_PAST_ITS_BUDGET, PROGRAM_PAST_ITS_BYTES, ProgramBudget, RETURN,
+    Subroutines, bias, dict_int, global_subroutines, index_item, index_items, open,
     privates_shared,
 };
 
@@ -147,6 +148,9 @@ pub fn with_outlines_scaled(data: &[u8], scale: f64) -> Result<Vec<u8>, CffError
             .map(|(_, local)| local)
             .collect();
     let mut scaled = Vec::with_capacity(charstrings.len());
+    // One budget for every glyph's run, and one bound on what the runs write (ADR 5878).
+    let mut program = ProgramBudget::new();
+    let mut written = 0usize;
     for (index, charstring) in charstrings.iter().enumerate() {
         let glyph = u16::try_from(index).map_err(|_| CffError::Malformed {
             detail: "the CharStrings INDEX holds more glyphs than a glyph index names".to_owned(),
@@ -163,15 +167,35 @@ pub fn with_outlines_scaled(data: &[u8], scale: f64) -> Result<Vec<u8>, CffError
                 .get(usize::from(subfont))
                 .map_or(&[][..], |local| local.as_slice()),
         };
-        let restated = Restatement::new(&subrs, scale)
-            .run_glyph(charstring)
-            .map_err(|refusal| CffError::AdvanceNotRestatable {
+        let allowance = program.allowance();
+        let (restated, unspent) =
+            match Restatement::new(&subrs, scale, allowance).run_glyph(charstring) {
+                Ok(run) => run,
+                // A run stopped for want of operations the program, not the glyph, ran short of.
+                Err(Refusal::Budget) if allowance < CHARSTRING_OPERATIONS => {
+                    return Err(CffError::AdvanceNotRestatable {
+                        glyph,
+                        detail: PROGRAM_PAST_ITS_BUDGET.to_owned(),
+                    });
+                }
+                Err(refusal) => {
+                    return Err(CffError::AdvanceNotRestatable {
+                        glyph,
+                        detail: format!(
+                            "its outline could not be stated again at the horizontal scale \
+                         {scale}: {refusal}"
+                        ),
+                    });
+                }
+            };
+        program.charge(allowance, unspent);
+        written = written.saturating_add(restated.len());
+        if written > PROGRAM_BYTES {
+            return Err(CffError::AdvanceNotRestatable {
                 glyph,
-                detail: format!(
-                    "its outline could not be stated again at the horizontal scale {scale}: \
-                     {refusal}"
-                ),
-            })?;
+                detail: PROGRAM_PAST_ITS_BYTES.to_owned(),
+            });
+        }
         scaled.push(restated);
     }
     Ok(layout.with_charstrings(data, &scaled))
@@ -247,7 +271,7 @@ struct Restatement<'s, 'a> {
 }
 
 impl<'s, 'a> Restatement<'s, 'a> {
-    const fn new(subrs: &'s Subroutines<'a>, scale: f64) -> Self {
+    const fn new(subrs: &'s Subroutines<'a>, scale: f64, operations: u32) -> Self {
         Self {
             subrs,
             scale,
@@ -257,12 +281,13 @@ impl<'s, 'a> Restatement<'s, 'a> {
             at: (0.0, 0.0),
             stated: (0.0, 0.0),
             out: Vec::new(),
-            operations: CHARSTRING_OPERATIONS,
+            operations,
         }
     }
 
-    /// The glyph's new charstring, ending in the `endchar` section 3.1 requires of every one.
-    fn run_glyph(mut self, charstring: &[u8]) -> Result<Vec<u8>, Refusal> {
+    /// The glyph's new charstring, ending in the `endchar` section 3.1 requires of every one, and
+    /// what the run left of its operations.
+    fn run_glyph(mut self, charstring: &[u8]) -> Result<(Vec<u8>, u32), Refusal> {
         match self.run(charstring, 0)? {
             Ended::Glyph => {}
             Ended::Returned => {
@@ -272,7 +297,7 @@ impl<'s, 'a> Restatement<'s, 'a> {
                 self.out.push(ENDCHAR);
             }
         }
-        Ok(self.out)
+        Ok((self.out, self.operations))
     }
 
     /// An x as the new charstring states it: scaled about the origin and rounded to a whole

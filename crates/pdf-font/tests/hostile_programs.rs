@@ -319,3 +319,118 @@ fn restating_an_advance_copies_a_shared_subr_index_once() {
     );
     outcome.assert_within_bounds();
 }
+
+/// Adobe Type 1 Font Format section 7.1's encryption under the key `r`.
+fn type1_encrypt(plain: &[u8], mut r: u16) -> Vec<u8> {
+    plain
+        .iter()
+        .map(|&byte| {
+            let cipher = byte ^ u8::try_from(r >> 8).expect("a u16 shifted by 8 fits a u8");
+            r = u16::from(cipher)
+                .wrapping_add(r)
+                .wrapping_mul(52845)
+                .wrapping_add(22719);
+            cipher
+        })
+        .collect()
+}
+
+/// How many levels of subroutines each fan-out glyph enters below itself.
+const FAN_LEVELS: u8 = 8;
+/// How many calls each subroutine but the last makes to the next.
+const FAN_OUT: usize = 4;
+/// How many glyphs the fan-out program holds besides `.notdef`.
+const FAN_GLYPHS: usize = 4096;
+
+/// A Type 1 program (Adobe Type 1 Font Format chapters 2, 6 and 7) of [`FAN_GLYPHS`] glyphs, each
+/// `0 500 hsbw 0 callsubr endchar`, where subroutine `k` calls subroutine `k + 1` [`FAN_OUT`]
+/// times and the last only returns: each glyph's walk reads about 262 000 operands and operators,
+/// a quarter of one glyph's bound, and the program's about 1.07 × 10⁹.
+fn fan_out_type1() -> Vec<u8> {
+    // Section 6.2's encodings: -107..=107 in one byte, 108..=1131 in two.
+    let small = |value: u8| value.checked_add(139).expect("an operand under 108");
+    let hsbw = [small(0), 248, 136, 13];
+    let stored = |body: &[u8]| {
+        let mut plain = vec![0x5a; 4];
+        plain.extend_from_slice(body);
+        type1_encrypt(&plain, 4330)
+    };
+    let mut private = format!(
+        "dup /Private 8 dict dup begin\n/RD{{string currentfile exch readstring pop}}executeonly def\n\
+         /ND{{noaccess def}}executeonly def\n/NP{{noaccess put}}executeonly def\n/lenIV 4 def\n\
+         /Subrs {} array\n",
+        FAN_LEVELS + 1
+    )
+    .into_bytes();
+    for level in 0..=FAN_LEVELS {
+        let mut body = Vec::new();
+        if level < FAN_LEVELS {
+            for _ in 0..FAN_OUT {
+                body.extend_from_slice(&[small(level.saturating_add(1)), 10]);
+            }
+        }
+        body.push(11);
+        let body = stored(&body);
+        private.extend_from_slice(format!("dup {level} {} RD ", body.len()).as_bytes());
+        private.extend_from_slice(&body);
+        private.extend_from_slice(b" NP\n");
+    }
+    private.extend_from_slice(
+        format!("2 index /CharStrings {} dict dup begin\n", FAN_GLYPHS + 1).as_bytes(),
+    );
+    let mut glyph = |name: &str, body: &[u8]| {
+        let body = stored(body);
+        private.extend_from_slice(format!("/{name} {} RD ", body.len()).as_bytes());
+        private.extend_from_slice(&body);
+        private.extend_from_slice(b" ND\n");
+    };
+    glyph(".notdef", &[hsbw.as_slice(), &[14]].concat());
+    for index in 0..FAN_GLYPHS {
+        glyph(
+            &format!("g{index}"),
+            &[hsbw.as_slice(), &[small(0), 10, 14]].concat(),
+        );
+    }
+    private
+        .extend_from_slice(b"end\nend\nreadonly put\nnoaccess put\nmark currentfile closefile\n");
+    let mut plain = b"\xff\xff\xff\xff".to_vec();
+    plain.extend_from_slice(&private);
+    let mut data = b"%!PS-AdobeFont-1.0: Fanned 001\n/FontName /Fanned def\n\
+        /FontMatrix [0.001 0 0 0.001 0 0] readonly def\n/Encoding StandardEncoding def\n\
+        currentfile eexec\n"
+        .to_vec();
+    data.extend_from_slice(&type1_encrypt(&plain, 55665));
+    data
+}
+
+/// 2492-U10: a Type 1 program whose every glyph fans out through its subroutines is refused by
+/// name once its walks spend the one budget a program is given, before any is drawn.
+///
+/// Each glyph is a quarter of one glyph's bound, so no glyph is refused for itself; the program
+/// is about thirty-three times `cff::PROGRAM_OPERATIONS`. Walked, drawn, translated and proved
+/// glyph by glyph under the per-glyph bound alone, it is about 4 × 10⁹ operations (ADR 5878).
+#[test]
+fn a_type1_program_past_its_budget_is_refused_by_name_before_it_is_drawn() {
+    let bounds = hostile_shapes::Bounds::new(Duration::from_secs(20), 64 << 20).counted_by(
+        counting_allocator::count_from_here,
+        counting_allocator::peak,
+    );
+    let outcome = hostile_shapes::in_a_child(bounds, || {
+        let system = pdf_font::embed::SystemInfo {
+            registry: b"Adobe".to_vec(),
+            ordering: b"Identity".to_vec(),
+            supplement: 0,
+        };
+        let refused = pdf_font::type1::as_cid_keyed_cff(&fan_out_type1(), &system)
+            .expect_err("the program passes its budget");
+        assert!(
+            refused.to_string().contains("32 000 000"),
+            "refused by the program's budget: {refused}"
+        );
+    });
+    println!(
+        "U10, a fanned-out Type 1 program: peak {:?} bytes, {:?}",
+        outcome.peak, outcome.processor
+    );
+    outcome.assert_within_bounds();
+}

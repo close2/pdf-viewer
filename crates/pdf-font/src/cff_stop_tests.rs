@@ -133,14 +133,27 @@ fn a_width_before_an_empty_stack_pop_is_not_written() {
         local: &[],
     };
     assert_eq!(
-        charstring_with_advance(&[139, 139, 21, 10], 500, 0, &none),
+        charstring_with_advance(
+            &[139, 139, 21, 10],
+            500,
+            0,
+            (&none, &mut super::ProgramBudget::new())
+        ),
         Err(NotRestated::EmptyStack)
     );
     assert!(matches!(
         NotRestated::EmptyStack.refusal(1, "placement"),
         CffError::AdvanceNotRestatable { glyph: 1, detail } if detail.contains("operand stack empty")
     ));
-    assert!(charstring_with_advance(&[139, 139, 21, 139, 10], 500, 0, &none).is_ok());
+    assert!(
+        charstring_with_advance(
+            &[139, 139, 21, 139, 10],
+            500,
+            0,
+            (&none, &mut super::ProgramBudget::new())
+        )
+        .is_ok()
+    );
 }
 
 /// A subroutine's body ends at its first `return` (ADR 2628, decision 5): the bytes after it are
@@ -153,16 +166,35 @@ fn a_subroutine_is_spliced_up_to_its_first_return() {
         global: &[],
         local: &[],
     };
-    assert_eq!(subroutine_body(&subr, &[], &none), Some(3));
-    assert_eq!(subroutine_body(&[139, 139, 21], &[], &none), Some(3));
-    assert_eq!(subroutine_body(&[], &[], &none), None);
+    assert_eq!(
+        subroutine_body(&subr, &[], (&none, &mut super::ProgramBudget::new())),
+        Some(3)
+    );
+    assert_eq!(
+        subroutine_body(
+            &[139, 139, 21],
+            &[],
+            (&none, &mut super::ProgramBudget::new())
+        ),
+        Some(3)
+    );
+    assert_eq!(
+        subroutine_body(&[], &[], (&none, &mut super::ProgramBudget::new())),
+        None
+    );
     let local = [subr.to_vec()];
     let subrs = Subroutines {
         global: &[],
         local: &local,
     };
     // -107 callsubr endchar: the bias of a small INDEX makes -107 subroutine 0.
-    let restated = charstring_with_advance(&[32, 10, 14], 500, 0, &subrs).expect("restated");
+    let restated = charstring_with_advance(
+        &[32, 10, 14],
+        500,
+        0,
+        (&subrs, &mut super::ProgramBudget::new()),
+    )
+    .expect("restated");
     assert_eq!(restated, [28, 1, 244, 139, 139, 21, 14]);
 }
 
@@ -179,11 +211,15 @@ fn a_mask_counts_the_stems_the_caller_declares() {
     // hstemhm hintmask <0x0b> return
     let subr = [18, 19, 0x0b, 11];
     assert_eq!(
-        subroutine_body(&subr, &[139, 149, 159, 149], &none),
+        subroutine_body(
+            &subr,
+            &[139, 149, 159, 149],
+            (&none, &mut super::ProgramBudget::new())
+        ),
         Some(3)
     );
     assert_eq!(
-        subroutine_body(&subr, &[], &none),
+        subroutine_body(&subr, &[], (&none, &mut super::ProgramBudget::new())),
         Some(2),
         "with no stems declared the mask is empty and 11 is the return"
     );
@@ -203,8 +239,13 @@ fn a_width_behind_a_nested_call_and_a_mask_is_restated() {
         local: &local,
     };
     // -107 callsubr 0 0 rmoveto endchar
-    let restated =
-        charstring_with_advance(&[32, 10, 139, 139, 21, 14], 600, 0, &subrs).expect("restated");
+    let restated = charstring_with_advance(
+        &[32, 10, 139, 139, 21, 14],
+        600,
+        0,
+        (&subrs, &mut super::ProgramBudget::new()),
+    )
+    .expect("restated");
     // 600 0 10 20 10 hstemhm hintmask <0xc0> 0 0 rmoveto endchar
     assert_eq!(
         restated,
@@ -223,7 +264,9 @@ fn the_reserved_seac_is_found_where_the_reader_would_run_it() {
         global: &[],
         local: &local,
     };
-    let found = |charstrings: &[Vec<u8>]| first_reserved_seac(charstrings, |_| subrs());
+    let found = |charstrings: &[Vec<u8>]| {
+        first_reserved_seac(charstrings, |_| subrs(), &mut super::ProgramBudget::new())
+    };
     // 0 0 0 0 seac, glyph 1.
     assert_eq!(found(&[vec![14], vec![139, 139, 139, 139, 12, 6]]), Some(1));
     // -107 callsubr, the subroutine stating 12 6.
@@ -287,21 +330,33 @@ fn a_width_that_would_be_a_forty_ninth_operand_is_not_written() {
     let mut full = vec![139; 48];
     full.extend_from_slice(&[1, 14]);
     assert_eq!(leading_operands(&full), 48);
-    assert_eq!(first_reserved_seac(&[full.clone()], |_| none()), None);
     assert_eq!(
-        charstring_with_advance(&full, 500, 0, &none()),
+        first_reserved_seac(
+            &[full.clone()],
+            |_| none(),
+            &mut super::ProgramBudget::new()
+        ),
+        None
+    );
+    assert_eq!(
+        charstring_with_advance(&full, 500, 0, (&none(), &mut super::ProgramBudget::new())),
         Err(NotRestated::FullStack)
     );
     let mut written = vec![28, 1, 244];
     written.extend_from_slice(&full);
-    assert_eq!(first_reserved_seac(&[written], |_| none()), Some(0));
+    assert_eq!(
+        first_reserved_seac(&[written], |_| none(), &mut super::ProgramBudget::new()),
+        Some(0)
+    );
     assert!(matches!(
         NotRestated::FullStack.refusal(0, "placement"),
         CffError::AdvanceNotRestatable { glyph: 0, detail } if detail.contains("forty-ninth")
     ));
     // 46 zeros hstem endchar: the width makes 47 operands, and is written.
     let fits = [&[139; 46][..], &[1, 14]].concat();
-    assert!(charstring_with_advance(&fits, 500, 0, &none()).is_ok());
+    assert!(
+        charstring_with_advance(&fits, 500, 0, (&none(), &mut super::ProgramBudget::new())).is_ok()
+    );
 }
 
 /// A Private DICT's `Subrs` whose INDEX ends past the program (ADR 2628, decision 9): the walk

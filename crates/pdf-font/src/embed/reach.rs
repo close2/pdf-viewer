@@ -19,7 +19,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::cff::{CHARSTRING_OPERATIONS, EVALUATOR_STACK, bias, small_operand};
+use crate::cff::{CHARSTRING_OPERATIONS, EVALUATOR_STACK, ProgramBudget, bias, small_operand};
 use crate::upstream_defect::{Defect, unimplemented_type2};
 
 /// How deep subroutine calls nest before the walk stops following: Adobe Technical Note #5177's
@@ -270,6 +270,20 @@ impl<'a> Reached<'a> {
 
     /// Walks one charstring, noting what it reaches.
     pub(crate) fn walk(&mut self, charstring: &[u8]) -> Walk {
+        self.walk_given(charstring, CHARSTRING_OPERATIONS).0
+    }
+
+    /// [`Self::walk`] within what `program` has left of a writer's budget, and charged to it
+    /// (review 2492's U10, ADR 5878).
+    pub(crate) fn walk_within(&mut self, charstring: &[u8], program: &mut ProgramBudget) -> Walk {
+        let allowance = program.allowance();
+        let (walk, unspent) = self.walk_given(charstring, allowance);
+        program.charge(allowance, unspent);
+        walk
+    }
+
+    /// [`Self::walk`] given `operations`, and what it left of them.
+    fn walk_given(&mut self, charstring: &[u8], operations: u32) -> (Walk, u32) {
         let mut machine = Machine {
             // Appendix B's 48 operands, and the one allocation the walk makes.
             stack: Vec::with_capacity(48),
@@ -277,12 +291,13 @@ impl<'a> Reached<'a> {
             cleared: false,
             width: None,
             drew: false,
-            operations: CHARSTRING_OPERATIONS,
+            operations,
         };
-        match self.run(&mut machine, charstring, 0, None) {
+        let walk = match self.run(&mut machine, charstring, 0, None) {
             Ok(_) => Walk::Followed,
             Err(stop) => stop,
-        }
+        };
+        (walk, machine.operations)
     }
 
     /// Runs `code` from its first byte, following calls.

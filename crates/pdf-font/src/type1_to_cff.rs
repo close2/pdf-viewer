@@ -44,7 +44,10 @@ use skrifa::outline::OutlinePen;
 use skrifa::raw::ps::transform::FontMatrix;
 
 use super::{Program, Type1Error};
-use crate::cff::{ESCAPE, OP_FD_ARRAY, OP_FD_SELECT, int5, push_operator};
+use crate::cff::{
+    ESCAPE, OP_FD_ARRAY, OP_FD_SELECT, PROGRAM_BYTES, PROGRAM_PAST_ITS_BUDGET,
+    PROGRAM_PAST_ITS_BYTES, ProgramBudget, int5, push_operator,
+};
 use crate::embed::SystemInfo;
 use crate::embed::accented::{Path, push_operand};
 use crate::embed::cff::index;
@@ -99,15 +102,32 @@ pub fn as_cid_keyed_cff(data: &[u8], system: &SystemInfo) -> Result<Vec<u8>, Typ
     // The path is written as the interpreter draws it, so a glyph it draws wrong would be written
     // wrong, and the proof below reads it back through the same interpreter and cannot see it
     // (review 2345, T01). Such a glyph is refused here as the window refuses it (ADR 4027).
-    if let Some((glyph, defect)) = glyphs
-        .clone()
-        .find_map(|glyph| Some((glyph, program.upstream_defect(data, glyph)?)))
-    {
-        return Err(refused(&program, glyph, &defect.to_string()));
+    //
+    // That walk is the program's price, and it is paid once: every walk after it — the path drawn
+    // and translated, then drawn again from the program and from the CFF to prove the two agree —
+    // runs the same charstrings, so a program whose walks pass one budget is refused here, before
+    // any of them, and what the translation writes is held to one bound (review 2492's U10,
+    // ADR 5878).
+    let mut budget = ProgramBudget::new();
+    for glyph in glyphs.clone() {
+        if let Some(defect) = program.upstream_defect_within(data, glyph, &mut budget) {
+            return Err(refused(&program, glyph, &defect.to_string()));
+        }
+        if budget.spent() {
+            return Err(not_written(PROGRAM_PAST_ITS_BUDGET));
+        }
     }
+    let mut emitted = 0usize;
     let charstrings = glyphs
         .clone()
-        .map(|glyph| translated(&program, glyph))
+        .map(|glyph| {
+            let charstring = translated(&program, glyph)?;
+            emitted = emitted.saturating_add(charstring.len());
+            if emitted > PROGRAM_BYTES {
+                return Err(not_written(PROGRAM_PAST_ITS_BYTES));
+            }
+            Ok(charstring)
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let name = program
         .font

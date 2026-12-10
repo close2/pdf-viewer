@@ -181,6 +181,28 @@ pub(super) struct Samples<'a> {
     pub(super) matte: Option<&'a Prematte<'a>>,
 }
 
+/// The rows of a `width`-sample grid that `data` reaches into, at least one and at most `height`.
+///
+/// ISO 32000-2 §7.3.8.2 makes a stream of samples carry exactly the grid's bytes, and ADR 0343
+/// draws a stream that stops short as the samples it carries with the rest **unpainted**. The
+/// rows past the data hold no sample at all, so they are not built: the raster is the rows the
+/// data begins, the last of them possibly partial, and the picture is placed in the top part of
+/// the unit square, where §8.9.5.1 puts an image's first rows (`image::Parts::stated_height`).
+/// Building them would cost the dictionary's grid — up to 1 GiB from a 60-byte dictionary and
+/// an empty stream — for bytes that are all zero (review 2493's Y05, ADR 5877).
+///
+/// One row where the data is empty, because a raster has at least one; it is unpainted too.
+pub(super) fn carried_rows(data: usize, width: u32, height: u32, pixel_bits: usize) -> u32 {
+    let row_bytes = (width as usize).saturating_mul(pixel_bits).div_ceil(8);
+    let rows = data
+        .div_ceil(row_bytes.max(1))
+        // not a repair: a count of this reader's raster, at least the one row a raster has and at
+        // most the dictionary's height; no value of the file's is replaced.
+        .clamp(1, (height as usize).max(1));
+    // not a repair: `rows` is clamped to `height`, a `u32`, so the conversion cannot fail.
+    u32::try_from(rows).unwrap_or(height)
+}
+
 /// Unpacks raw samples into RGBA8.
 pub(super) fn unpack(
     data: &[u8],

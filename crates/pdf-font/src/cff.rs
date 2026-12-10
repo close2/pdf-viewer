@@ -722,6 +722,10 @@ pub fn readable_font_dicts(data: &[u8]) -> Result<Option<FontDictRepair>, CffErr
             own.get(index).copied().filter(|_| readable)
         })
         .collect();
+    // One budget for every glyph's walk (ADR 5878). A walk that spends it is counted as reaching
+    // a local subroutine, the side `calls_local_subr` errs on, so once the program's is spent every
+    // glyph after is counted lost without a walk.
+    let mut program = ProgramBudget::new();
     let lost = glyph_ids
         .filter(|glyph| {
             font.subfont_index(GlyphId::from(*glyph))
@@ -730,7 +734,11 @@ pub fn readable_font_dicts(data: &[u8]) -> Result<Option<FontDictRepair>, CffErr
                     .charstrings()
                     .get(usize::from(*glyph))
                     .is_some_and(|charstring| {
-                        calls_local_subr(charstring, &font, 0, &mut { CHARSTRING_OPERATIONS })
+                        let allowance = program.allowance();
+                        let mut operations = allowance;
+                        let reaches = calls_local_subr(charstring, &font, 0, &mut operations);
+                        program.charge(allowance, operations);
+                        reaches
                     })
         })
         .collect();
@@ -2125,19 +2133,25 @@ struct Subroutines<'a> {
 /// B's ten levels, where the walk passes [`CHARSTRING_OPERATIONS`] or [`EVALUATOR_STACK`], or where an escaped operator
 /// other than the four flex operators is met: an arithmetic or storage operator changes the
 /// stack by a rule this walk does not keep, and a stem count after it would be a guess.
-fn subroutine_body(subr: &[u8], head: &[u8], subrs: &Subroutines<'_>) -> Option<usize> {
+fn subroutine_body(
+    subr: &[u8],
+    head: &[u8],
+    (subrs, program): (&Subroutines<'_>, &mut ProgramBudget),
+) -> Option<usize> {
     if subr.is_empty() {
         return None;
     }
+    let allowance = program.allowance();
     let mut walk = BodyWalk {
         subrs,
         stack: Vec::new(),
         stems: 0,
-        operations: CHARSTRING_OPERATIONS,
+        operations: allowance,
     };
     // The caller's operands are numbers only, so running them pushes them and returns.
-    walk.run(head, 0)?;
-    match walk.run(subr, 1)? {
+    let end = walk.run(head, 0).and_then(|_| walk.run(subr, 1));
+    program.charge(allowance, walk.operations);
+    match end? {
         BodyEnd::Returned(at) | BodyEnd::Ended(at) => Some(at),
     }
 }
@@ -2266,7 +2280,11 @@ impl BodyWalk<'_, '_> {
 /// [`subroutine_body`] declines it. Splicing is exactly what the interpreter does, so the outline
 /// the charstring draws is unchanged — which `an_inlined_charstring_draws_what_the_call_drew`
 /// checks over every glyph of the compiled-in faces rather than asserting here.
-fn inline_leading_call(charstring: &[u8], subrs: &Subroutines<'_>) -> Option<Vec<u8>> {
+fn inline_leading_call(
+    charstring: &[u8],
+    subrs: &Subroutines<'_>,
+    program: &mut ProgramBudget,
+) -> Option<Vec<u8>> {
     let mut operands: Vec<std::ops::Range<usize>> = Vec::new();
     let mut at = 0usize;
     while let Some(&b0) = charstring.get(at) {
@@ -2285,7 +2303,7 @@ fn inline_leading_call(charstring: &[u8], subrs: &Subroutines<'_>) -> Option<Vec
                 };
                 let chosen = usize::try_from(named.checked_add(bias(table.len()))?).ok()?;
                 let body = table.get(chosen)?;
-                let keep = subroutine_body(body, charstring.get(..index.start)?, subrs)?;
+                let keep = subroutine_body(body, charstring.get(..index.start)?, (subrs, program))?;
                 let mut out = Vec::with_capacity(charstring.len().saturating_add(body.len()));
                 out.extend_from_slice(charstring.get(..index.start)?);
                 out.extend_from_slice(body.get(..keep)?);
@@ -2319,6 +2337,8 @@ enum NotRestated {
     /// The first operator is stated with every operand the argument stack holds, so a width
     /// written in front of it would be one past [`MOST_OPERANDS`] ([`leading_operands`]).
     FullStack,
+    /// The walks that find the width spent what the program is given ([`ProgramBudget`]).
+    Program,
 }
 
 impl NotRestated {
@@ -2336,6 +2356,7 @@ impl NotRestated {
                                 Adobe Technical Note #5177's Appendix B lets the argument stack \
                                 hold, so a width written in front of them would be a forty-ninth"
                 .to_owned(),
+            Self::Program => PROGRAM_PAST_ITS_BUDGET.to_owned(),
         };
         CffError::AdvanceNotRestatable { glyph, detail }
     }
@@ -2392,14 +2413,70 @@ fn pops_an_empty_stack(charstring: &[u8]) -> bool {
 /// lists as reserved and which Type 1's `seac` was.
 const RESERVED_SEAC: u8 = 6;
 
-/// How many operands and operators [`first_reserved_seac`] reads over the whole program, every
+/// How many operands and operators one writer's walks read over a whole font program, every
 /// glyph's walk and every subroutine it enters counted.
 ///
-/// One glyph's walk stops at [`CHARSTRING_OPERATIONS`], but this walk visits every glyph, and
+/// One glyph's walk stops at [`CHARSTRING_OPERATIONS`], but a writer visits every glyph, and
 /// 65 535 glyphs at that bound is work no conversion can wait for. Thirty-two million is room for
-/// 65 535 glyphs of almost five hundred operations each; a program past it is refused by name,
-/// on the side the walk errs on (ADR 2628).
-const PROGRAM_SEAC_OPERATIONS: u32 = 32_000_000;
+/// 65 535 glyphs of almost five hundred operations each (ADR 2628, which set it for
+/// [`first_reserved_seac`]); every writer walk shares it now (review 2492's U10, ADR 5878).
+pub(crate) const PROGRAM_OPERATIONS: u32 = 32_000_000;
+
+/// What is left of [`PROGRAM_OPERATIONS`] for one writer's walks of one program.
+///
+/// A writer makes one and hands it to every walk it runs over the program's charstrings; each
+/// glyph's walk is given [`Self::allowance`] and charged what it read. A program whose walks spend
+/// it is refused by the writer by name, or, where a walk's answer already errs on one side,
+/// answered on that side for every glyph after; a walk past one glyph's bound alone is answered as
+/// before. ADR 5878.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ProgramBudget {
+    /// Operands and operators left.
+    left: u32,
+}
+
+impl ProgramBudget {
+    /// The whole of [`PROGRAM_OPERATIONS`].
+    pub(crate) const fn new() -> Self {
+        Self {
+            left: PROGRAM_OPERATIONS,
+        }
+    }
+
+    /// What one glyph's walk may read: [`CHARSTRING_OPERATIONS`], or what the program has left
+    /// where that is less.
+    pub(crate) fn allowance(self) -> u32 {
+        CHARSTRING_OPERATIONS.min(self.left)
+    }
+
+    /// Charges a walk that was given `allowance` and left `unspent` of it.
+    pub(crate) fn charge(&mut self, allowance: u32, unspent: u32) {
+        self.left = self.left.saturating_sub(allowance.saturating_sub(unspent));
+    }
+
+    /// Whether nothing is left, so that a walk stopped for want of operations may have stopped
+    /// for the program's sake rather than its glyph's.
+    pub(crate) fn spent(self) -> bool {
+        self.left == 0
+    }
+}
+
+/// The most bytes of charstrings a writer emits for one program, counted before each is kept.
+///
+/// A CFF INDEX's offsets reach 4 GiB, and a writer that restates or composes charstrings — a
+/// Type 1 program's paths written as Type 2, a face stretched, an accented character composed —
+/// can emit more than it read, up to what [`PROGRAM_OPERATIONS`] lets its walks draw. Sixty-four
+/// mebibytes is several times the largest CJK program's charstrings; a program past it is refused
+/// by name before the bytes are held (review 2492's U10, ADR 5878).
+pub(crate) const PROGRAM_BYTES: usize = 64 << 20;
+
+/// The sentence a writer refuses a program with once what it writes passes [`PROGRAM_BYTES`].
+pub(crate) const PROGRAM_PAST_ITS_BYTES: &str =
+    "its charstrings, as this writer states them, pass the 64 MiB one program is given";
+
+/// The sentence a writer refuses a program with once its walks spend [`PROGRAM_OPERATIONS`].
+pub(crate) const PROGRAM_PAST_ITS_BUDGET: &str = "its charstrings, walked glyph by glyph through their subroutines, pass the bound of \
+     32 000 000 operands and operators one program is given";
 
 /// How many operands Adobe Technical Note #5177's Appendix B lets the argument stack hold.
 const MOST_OPERANDS: usize = 48;
@@ -2557,22 +2634,20 @@ fn charstring_operand(charstring: &[u8], at: usize) -> (i64, usize) {
 fn first_reserved_seac<'a>(
     charstrings: &[Vec<u8>],
     subrs_of: impl Fn(u16) -> Subroutines<'a>,
+    program: &mut ProgramBudget,
 ) -> Option<u16> {
-    let mut program = PROGRAM_SEAC_OPERATIONS;
     for (glyph, charstring) in (0..=u16::MAX).zip(charstrings) {
         let subrs = subrs_of(glyph);
+        let allowance = program.allowance();
         let mut walk = SeacWalk {
             subrs: &subrs,
             stack: Vec::new(),
             known: true,
             stems: 0,
-            operations: CHARSTRING_OPERATIONS.min(program),
+            operations: allowance,
         };
         let reached = walk.walk(charstring, 0);
-        let spent = CHARSTRING_OPERATIONS
-            .min(program)
-            .saturating_sub(walk.operations);
-        program = program.saturating_sub(spent);
+        program.charge(allowance, walk.operations);
         if reached == Reached::Reserved {
             return Some(glyph);
         }
@@ -2593,10 +2668,16 @@ fn charstring_with_advance(
     charstring: &[u8],
     advance: i64,
     nominal: i64,
-    subrs: &Subroutines<'_>,
+    (subrs, program): (&Subroutines<'_>, &mut ProgramBudget),
 ) -> Result<Vec<u8>, NotRestated> {
-    let restated =
-        charstring_restated(charstring, advance, nominal, subrs).ok_or(NotRestated::Placement)?;
+    // A walk that stopped for want of operations once the program has none left stopped for the
+    // program's sake, and is named for it (ADR 5878).
+    let restated = charstring_restated(charstring, advance, nominal, (subrs, &mut *program))
+        .ok_or(if program.spent() {
+            NotRestated::Program
+        } else {
+            NotRestated::Placement
+        })?;
     if leading_operands(&restated) > MOST_OPERANDS {
         return Err(NotRestated::FullStack);
     }
@@ -2634,7 +2715,7 @@ fn charstring_restated(
     charstring: &[u8],
     advance: i64,
     nominal: i64,
-    subrs: &Subroutines<'_>,
+    (subrs, program): (&Subroutines<'_>, &mut ProgramBudget),
 ) -> Option<Vec<u8>> {
     // A subroutinized program factors the width into a subroutine, so the call at the head is
     // spliced out until the width is where Adobe Technical Note #5177 section 3.1 puts it.
@@ -2643,7 +2724,7 @@ fn charstring_restated(
         if width_span(&charstring).is_some() {
             break;
         }
-        charstring = inline_leading_call(&charstring, subrs)?;
+        charstring = inline_leading_call(&charstring, subrs, program)?;
     }
     let charstring = charstring.as_slice();
     let span = width_span(charstring)?;
@@ -2896,8 +2977,12 @@ pub fn with_advances(data: &[u8], advances: &BTreeMap<u16, i64>) -> Result<Vec<u
             .get(usize::from(subfont_of(glyph)))
             .map_or(&[][..], |local| local.as_slice()),
     };
+    // One budget for the walk that looks for 12 6 and every walk that finds a width after it: a
+    // program that spent it on the first is refused there (ADR 2628), and on the second by name
+    // (ADR 5878).
+    let mut program = ProgramBudget::new();
     if !advances.is_empty()
-        && let Some(glyph) = first_reserved_seac(&charstrings, subrs_of)
+        && let Some(glyph) = first_reserved_seac(&charstrings, subrs_of, &mut program)
     {
         return Err(CffError::AdvanceNotRestatable {
             glyph,
@@ -2920,8 +3005,8 @@ pub fn with_advances(data: &[u8], advances: &BTreeMap<u16, i64>) -> Result<Vec<u
             .get(usize::from(subfont_of(*glyph)))
             .copied()
             .unwrap_or(0);
-        *slot =
-            charstring_with_advance(slot, *advance, against, &subrs_of(*glyph)).map_err(|why| {
+        *slot = charstring_with_advance(slot, *advance, against, (&subrs_of(*glyph), &mut program))
+            .map_err(|why| {
                 why.refusal(
                 *glyph,
                 "its charstring does not begin with one of the stack-clearing operators a width \
@@ -2983,6 +3068,8 @@ pub fn with_glyphs_emptied(
         global: &[],
         local: &[],
     };
+    // One budget for every glyph's walk (ADR 5878).
+    let mut program = ProgramBudget::new();
     for (glyph, width) in named.iter().zip(widths) {
         let not_restated = |detail: &str| CffError::AdvanceNotRestatable {
             glyph: *glyph,
@@ -3004,7 +3091,7 @@ pub fn with_glyphs_emptied(
             &[stack_clearing::ENDCHAR],
             advance,
             against,
-            &no_subroutines,
+            (&no_subroutines, &mut program),
         )
         .map_err(|why| why.refusal(*glyph, EMPTIED_WIDTH_NOT_WHOLE))?;
     }
@@ -3128,6 +3215,11 @@ pub const MOST_GLYPHS_GIVEN: usize = 256;
 /// not read; [`CffError::NoCharset`] where it states no charset; and
 /// [`CffError::AdvanceNotRestatable`] where an advance does not fit a charstring's width operand
 /// or `.notdef`'s charstring states its width where it cannot be restated.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one sequence of refusals in the order the program is read; the budget its walks share \
+              (ADR 5878) is the line past the bound, and splitting the sequence would hide the order"
+)]
 pub fn with_glyphs_given(
     data: &[u8],
     glyphs: &[GlyphToGive],
@@ -3207,6 +3299,8 @@ pub fn with_glyphs_given(
     };
     let mut added = Vec::with_capacity(glyphs.len());
     let mut suffix = 0usize;
+    // One budget for every glyph's walk (ADR 5878).
+    let mut program = ProgramBudget::new();
     for asked in glyphs {
         let name = name_for(asked, (&named, &held), &mut suffix)?;
         named.insert(name.as_bytes().to_vec());
@@ -3227,8 +3321,9 @@ pub fn with_glyphs_given(
                 &notdefs_subroutines,
             ),
         };
-        let charstring = charstring_with_advance(source, asked.advance, nominal, subroutines)
-            .map_err(|why| why.refusal(glyph, NOTDEF_NOT_RESTATED))?;
+        let charstring =
+            charstring_with_advance(source, asked.advance, nominal, (subroutines, &mut program))
+                .map_err(|why| why.refusal(glyph, NOTDEF_NOT_RESTATED))?;
         charstrings.push(charstring);
         table.extend_from_slice(&sid.to_be_bytes());
         added.push(AddedGlyph { glyph, name });

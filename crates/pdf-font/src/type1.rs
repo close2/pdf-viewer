@@ -268,7 +268,26 @@ impl Program {
             .stored
             .get_or_init(|| glyphs_given::Stored::of(data, self))
             .as_ref()?;
-        crate::upstream_defect::type1::defect(&stored.charstring(glyph)?, &self.font)
+        crate::upstream_defect::type1::defect(
+            &stored.charstring(glyph)?,
+            &self.font,
+            &mut crate::cff::ProgramBudget::new(),
+        )
+    }
+
+    /// [`Self::upstream_defect`], its walk within what `program` has left of a writer's budget
+    /// and charged to it (review 2492's U10, ADR 5878).
+    pub(crate) fn upstream_defect_within(
+        &self,
+        data: &[u8],
+        glyph: u16,
+        program: &mut crate::cff::ProgramBudget,
+    ) -> Option<crate::upstream_defect::Defect> {
+        let stored = self
+            .stored
+            .get_or_init(|| glyphs_given::Stored::of(data, self))
+            .as_ref()?;
+        crate::upstream_defect::type1::defect(&stored.charstring(glyph)?, &self.font, program)
     }
 
     /// The advance width one glyph's charstring states, in the program's own units.

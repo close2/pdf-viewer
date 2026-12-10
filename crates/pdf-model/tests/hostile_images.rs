@@ -9,6 +9,7 @@
     reason = "fixtures of a few megabytes, built by the test; one that does not build is a broken test"
 )]
 
+use std::fmt::Write as _;
 use std::time::Duration;
 
 use crate::{counting_allocator, hostile_shapes};
@@ -284,4 +285,100 @@ fn a_predicted_image_whose_rows_fit_its_grid_still_draws() {
         matches!(parts.picture, Picture::Complete(_)),
         "the predicted image is drawn whole"
     );
+}
+
+/// A one-page document drawing `count` distinct `side` × `side` eight-bit `DeviceGray` images,
+/// each scaled to the whole page, whose streams carry `data`.
+fn short_images(count: u32, side: u32, data: &[u8]) -> Document {
+    let mut objects: Vec<Vec<u8>> = (0..count)
+        .map(|_| {
+            hostile_shapes::stream(
+                &format!(
+                    "/Type /XObject /Subtype /Image /Width {side} /Height {side} \
+                     /BitsPerComponent 8 /ColorSpace /DeviceGray"
+                ),
+                data,
+            )
+        })
+        .collect();
+    let (mut content, mut names) = (String::new(), String::new());
+    for index in 0..count {
+        let _ = writeln!(content, "q 4 0 0 4 0 0 cm /Im{index} Do Q");
+        let _ = write!(names, "/Im{index} {} 0 R ", index + 1);
+    }
+    let (content_at, page_at) = (count + 1, count + 2);
+    objects.push(hostile_shapes::stream("", content.as_bytes()));
+    objects.push(
+        format!(
+            "<< /Type /Page /Parent {} 0 R /MediaBox [0 0 4 4] /Contents {content_at} 0 R \
+             /Resources << /XObject << {names}>> >> >>",
+            count + 3
+        )
+        .into_bytes(),
+    );
+    objects.push(format!("<< /Type /Pages /Kids [{page_at} 0 R] /Count 1 >>").into_bytes());
+    objects.push(format!("<< /Type /Catalog /Pages {} 0 R >>", count + 3).into_bytes());
+    Document::open(hostile_shapes::file(&objects, count + 4, "")).expect("the fixture opens")
+}
+
+/// 2493-Y05: twenty 16384 × 16384 images with empty streams, on one page, build no raster of
+/// their stated grids.
+///
+/// §7.3.8.2 infers each stream's extent from its dictionary, and an empty stream carries none of
+/// it; ADR 0343 leaves the missing samples unpainted. Built over the grid, each image is a 1 GiB
+/// raster of zeros from about sixty bytes of dictionary; built over the rows the data reaches
+/// into, each is one unpainted row placed at the top of the unit square (ADR 5877). Every image
+/// is still reported short of its grid. `16384²` is `MAX_SAMPLES`, so no image is refused for its
+/// size.
+#[test]
+fn images_whose_streams_carry_nothing_build_no_raster_of_their_grids() {
+    let bounds = hostile_shapes::Bounds::new(Duration::from_secs(60), 256 << 20).counted_by(
+        counting_allocator::count_from_here,
+        counting_allocator::peak,
+    );
+    let outcome = hostile_shapes::in_a_child(bounds, || {
+        let document = short_images(20, 16384, &[]);
+        let page = pdf_model::Pages::new(&document).get(0).expect("page one");
+        let interpretation = pdf_model::content::interpret(&document, &page);
+        let short = interpretation
+            .unsupported
+            .iter()
+            .filter(|note| format!("{note:?}").contains(pdf_model::image::DRAWN_SHORT_OF_ITS_GRID))
+            .count();
+        assert_eq!(short, 20, "each image is reported short of its grid");
+    });
+    println!(
+        "Y05, twenty empty 16384 x 16384 images: peak {:?} bytes, {:?}",
+        outcome.peak, outcome.processor
+    );
+    outcome.assert_within_bounds();
+}
+
+/// The picture such an image draws: a 4 × 4 image whose stream carries two black rows paints the
+/// top half of its unit square and leaves the bottom half unpainted, where §8.9.5.1 puts its
+/// first and its last rows (ADR 5877).
+#[test]
+fn an_image_short_of_its_rows_paints_the_top_of_its_square() {
+    use pdf_render::Rasterizer as _;
+    let document = short_images(1, 4, &[0; 8]);
+    let page = pdf_model::Pages::new(&document).get(0).expect("page one");
+    let list = pdf_model::content::interpret(&document, &page).display_list;
+    let target = pdf_render::TargetSpec::for_page(&list, 1.0, 1 << 30).expect("a 4 x 4 target");
+    let raster = render_cpu::CpuRasterizer::new()
+        .with_medium(pdf_render::Medium::NONE)
+        .rasterize(&list, target)
+        .expect("the page draws");
+    assert_eq!((raster.width, raster.height), (4, 4));
+    let alpha_of_row = |row: usize| raster.data[row * 16 + 3];
+    let grey_of_row = |row: usize| raster.data[row * 16];
+    for row in 0..2 {
+        assert_eq!(
+            (grey_of_row(row), alpha_of_row(row)),
+            (0, 255),
+            "row {row} is the black the stream carries"
+        );
+    }
+    for row in 2..4 {
+        assert_eq!(alpha_of_row(row), 0, "row {row} is unpainted");
+    }
 }

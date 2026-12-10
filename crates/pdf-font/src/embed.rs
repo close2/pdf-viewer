@@ -153,6 +153,13 @@ pub enum Refusal {
         "the face's licence does not permit a subset (its OS/2 fsType), and renumbering one is"
     )]
     SubsettingForbidden,
+    /// The face's charstrings, walked glyph by glyph through their subroutines to find what a
+    /// subset keeps, pass the bound one program is given (`cff::PROGRAM_OPERATIONS`, ADR 5878).
+    #[error(
+        "the face's charstrings, walked glyph by glyph through their subroutines, pass the bound \
+         of 32 000 000 operands and operators one program is given"
+    )]
+    PastItsBudget,
 }
 
 /// Which row of §9.9.1's Table 124 a written program belongs under.

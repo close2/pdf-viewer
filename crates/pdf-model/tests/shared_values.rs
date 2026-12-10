@@ -57,6 +57,35 @@ fn a_self_parented_pages_annotations_are_held_once_on_the_climb() {
     outcome.assert_within_bounds();
 }
 
+/// 2497-D04, its climb half: the self-parented page's climb stops at the first `/Parent` it has
+/// already passed through, which §7.7.3.2's tree cannot state, and logs it as the cycle it is —
+/// not as a climb cut short by this reader's depth bound (ADR 5881).
+#[test]
+fn a_self_parented_pages_climb_stops_at_the_cycle() {
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+        b"<< /Type /Page /Parent 3 0 R /MediaBox [0 0 1 1] >>".to_vec(),
+    ];
+    let document = Document::open(hostile_shapes::file(&objects, 1, ""))
+        .expect("the table is exact, so the file opens");
+    let page = Pages::new(&document).get(0);
+    assert!(page.is_some(), "the scanned page is found");
+    let logged: Vec<&str> = document
+        .repairs()
+        .iter()
+        .map(|repair| repair.class.name)
+        .collect();
+    assert!(
+        logged.contains(&"model/page-tree-cycle"),
+        "the cycle is logged: {logged:?}"
+    );
+    assert!(
+        !logged.contains(&"model/page-tree-past-a-bound"),
+        "the climb did not run to the depth bound: {logged:?}"
+    );
+}
+
 /// 2497-D08: §14.8.4.2's role map walked for every element, each of its 61 steps resolving an
 /// indirect `/RoleMap` of 2^16 entries, the most a dictionary may hold here. Every step copied the map, so 4096 elements cost about
 /// 2^18 copies of it; a shared map makes each step a lookup.

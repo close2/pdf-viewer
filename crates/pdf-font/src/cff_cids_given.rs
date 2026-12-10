@@ -33,9 +33,9 @@ use skrifa::raw::ps::string::Sid;
 
 use super::{
     CffError, ESCAPE, Layout, NOTDEF_NOT_RESTATED, OP_CHARSTRINGS, OP_FD_ARRAY, OP_FD_SELECT,
-    SharedPrivate, Subroutines, charstring_with_advance, dict_ints, global_subroutines, index_item,
-    index_items, int5, local_subroutines, nominal_widths, offsets_stated_once, open,
-    privates_shared,
+    ProgramBudget, SharedPrivate, Subroutines, charstring_with_advance, dict_ints,
+    global_subroutines, index_item, index_items, int5, local_subroutines, nominal_widths,
+    offsets_stated_once, open, privates_shared,
 };
 
 use std::collections::HashSet;
@@ -384,12 +384,19 @@ fn copies_appended(
     let outline = glyphs.charstrings.first().cloned().unwrap_or_default();
     let mut added = Vec::with_capacity(cids.len());
     let mut appended = 0usize;
+    // One budget for every copy's walk (ADR 5878).
+    let mut program = ProgramBudget::new();
     for asked in cids {
         let glyph = u16::try_from(glyphs.charstrings.len()).map_err(|_| {
             malformed("the program already holds as many glyphs as an INDEX counts")
         })?;
-        let charstring = charstring_with_advance(&outline, asked.advance, nominal, subroutines)
-            .map_err(|why| why.refusal(glyph, NOTDEF_NOT_RESTATED))?;
+        let charstring = charstring_with_advance(
+            &outline,
+            asked.advance,
+            nominal,
+            (subroutines, &mut program),
+        )
+        .map_err(|why| why.refusal(glyph, NOTDEF_NOT_RESTATED))?;
         appended = appended.saturating_add(charstring.len());
         if appended > MOST_CID_BYTES_GIVEN {
             return Err(malformed(

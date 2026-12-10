@@ -404,11 +404,18 @@ impl Interpreter<'_> {
             &mut self.image_masks,
             across,
         ) {
-            Ok(crate::image::Parts {
-                picture,
-                shortfall,
-                contradiction,
-            }) => {
+            Ok(parts) => {
+                // A picture of fewer rows than its dictionary states covers the top of the unit
+                // square, and the rest is unpainted: `image::Parts::stated_height` has the reading.
+                let transform = parts
+                    .placement()
+                    .map_or(state.transform, |placement| placement.then(state.transform));
+                let crate::image::Parts {
+                    picture,
+                    shortfall,
+                    contradiction,
+                    ..
+                } = parts;
                 // §7.4.8 puts a JPEG's dimensions in the codestream and this tree draws them from
                 // there, so an image whose dictionary says something else is *drawn* rather than
                 // refused — and said out loud all the same, because the picture on the page is
@@ -449,7 +456,7 @@ impl Interpreter<'_> {
                 self.draw_mark(
                     Command::Image {
                         image,
-                        transform: state.transform,
+                        transform,
                         alpha: state.fill_alpha,
                         clip: state.clip,
                         // §11.6.4.3: an image's own `/SMask`, `/SMaskInData` or `/Mask` "shall

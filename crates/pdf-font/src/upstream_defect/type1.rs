@@ -15,7 +15,7 @@ use skrifa::raw::ps::cs::CharstringContext;
 use skrifa::raw::ps::type1::Type1Font;
 
 use super::Defect;
-use crate::cff::{CHARSTRING_OPERATIONS, EVALUATOR_STACK, small_operand};
+use crate::cff::{EVALUATOR_STACK, ProgramBudget, small_operand};
 
 /// How deep `callsubr` nests before the walk stops following: the Type 1 Font Format's limit of
 /// ten levels for subroutine calls.
@@ -72,27 +72,38 @@ struct Walk<'f> {
     in_seac: bool,
     /// The first defect met.
     defect: Option<Defect>,
-    /// What is left of [`CHARSTRING_OPERATIONS`] for the glyph and every call it makes.
+    /// What is left for the glyph and every call it makes of what the walk was given: a glyph's
+    /// [`crate::cff::CHARSTRING_OPERATIONS`], or less where its program has less left.
     operations: u32,
 }
 
 /// The defect `charstring`, a plain Type 1 charstring of `font`, reaches, where it reaches one.
-pub(crate) fn defect(charstring: &[u8], font: &Type1Font) -> Option<Defect> {
+///
+/// The walk is given what `program` has left of its glyph's share and charged what it read; a
+/// reader's caller hands it a budget of its own, a writer the one it walks the program with
+/// (ADR 5878).
+pub(crate) fn defect(
+    charstring: &[u8],
+    font: &Type1Font,
+    program: &mut ProgramBudget,
+) -> Option<Defect> {
     // T01 needs `seac` and T08 `callothersubr`, both behind the escape byte 12, and T04 a
     // `callsubr`, 10; a charstring with neither byte anywhere reaches none of them.
     if !charstring.iter().any(|byte| matches!(byte, 10 | 12)) {
         return None;
     }
-    let mut walk = Walk::new(font);
+    let allowance = program.allowance();
+    let mut walk = Walk::new(font, allowance);
     // Whatever the walk ends in, the defect it met on the way is the answer.
     let _ = walk.run(charstring, 0);
     walk.settle(false);
+    program.charge(allowance, walk.operations);
     walk.defect
 }
 
 impl<'f> Walk<'f> {
-    /// A walk of `font`'s glyphs from an empty stack, with the whole operation budget.
-    fn new(font: &'f Type1Font) -> Self {
+    /// A walk of `font`'s glyphs from an empty stack, given `operations`.
+    fn new(font: &'f Type1Font, operations: u32) -> Self {
         Self {
             font,
             stack: Vec::new(),
@@ -103,7 +114,7 @@ impl<'f> Walk<'f> {
             point_set: false,
             in_seac: false,
             defect: None,
-            operations: CHARSTRING_OPERATIONS,
+            operations,
         }
     }
 
@@ -368,7 +379,7 @@ mod tests {
         // `.notdef` as `0 0 hsbw endchar`, which is all the program needs to parse.
         let data = crate::type1::tests::program_with(&[(".notdef", &[139, 139, 13, 14])], &[]);
         let font = Type1Font::new(&data).expect("the fixture parses");
-        let mut walk = Walk::new(&font);
+        let mut walk = Walk::new(&font, crate::cff::CHARSTRING_OPERATIONS);
         let mut charstring = vec![139_u8; 100_000];
         charstring.push(10);
         assert!(walk.run(&charstring, 0).is_err(), "the walk stops");
