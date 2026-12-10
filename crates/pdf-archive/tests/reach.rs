@@ -312,3 +312,23 @@ fn an_annex_clause_is_narrowed_like_any_other_requirement_of_the_document() {
     // And the carve-outs are still the only thing that keeps a clause, whatever it is written in.
     assert!(!exemption_narrows(Clauses::only_four("6.1.6.1"), four));
 }
+
+/// ISO 32000-2 §7.7.3.3's `/Contents` is "either a single stream or an array of streams"; an
+/// item that is an array naming itself is neither, and the exemption's reading of a page's names
+/// reads the stream beside it and ends there rather than following the array for ever.
+#[test]
+fn a_contents_array_that_names_itself_ends_the_exemptions_reading() {
+    let body = "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+                2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+                3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] \
+                /Contents [6 0 R 4 0 R] /Resources << /ExtGState << /GS0 5 0 R >> >> >>\nendobj\n\
+                4 0 obj\n[4 0 R]\nendobj\n\
+                5 0 obj\n<< /Type /ExtGState /TR /Identity >>\nendobj\n\
+                6 0 obj\n<< /Length 16 >>\nstream\n0 0 200 200 re f\nendstream\nendobj\n";
+    let document = Document::open(assemble(body, "")).expect("the fixture is a valid PDF");
+    let exam = Examination::new(&document, Target::Four(Flavour::Plain));
+    assert!(
+        exam.exempt().holds(ObjectId::new(5, 0)),
+        "the page's one stream states no /GS0, so the only route to object 5 is that entry"
+    );
+}

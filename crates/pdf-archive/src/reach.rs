@@ -981,13 +981,15 @@ fn names_any_content_stream_states(document: &Document, objects: &[(ObjectId, Ob
 ///
 /// §7.7.3.3 lets a page's `/Contents` be one stream or an array of them, "which, when
 /// concatenated, shall behave as a single stream"; an empty array and an absent entry are both a
-/// page with no content stream at all.
+/// page with no content stream at all. An array's items are streams, so an item that is an array
+/// is not one and is not followed — as `pdf_model`'s page reader reads it — which is also what
+/// ends an array that names itself.
 fn holds_a_stream(document: &Document, value: &Object) -> bool {
     match value {
         Object::Stream(_) => true,
         Object::Array(items) => items
             .iter()
-            .any(|item| holds_a_stream(document, &document.resolve(item))),
+            .any(|item| matches!(document.resolve(item), Object::Stream(_))),
         _ => false,
     }
 }
@@ -1001,42 +1003,49 @@ fn holds_a_stream(document: &Document, value: &Object) -> bool {
 /// steps over it, at the end [`pdf_model::inline_image::scan`] finds for the image whose `BI`
 /// preceded it; the names of the image's own dictionary, which can name a colour space resource,
 /// were read on the way to its `ID`.
+///
+/// An array's items are read as streams and an item that is not one states nothing, for
+/// [`holds_a_stream`]'s reason.
 fn read_names(document: &Document, object: &Object, into: &mut Names) {
-    match object {
-        Object::Array(items) => {
-            for item in items.iter() {
-                read_names(document, &document.resolve(item), into);
-            }
+    if let Object::Array(items) = object {
+        for item in items.iter() {
+            read_stream_names(document, &document.resolve(item), into);
         }
-        Object::Stream(stream) => {
-            let Some(data) = document.decoded_stream_data(stream) else {
-                return;
-            };
-            let mut lexer = Lexer::new(&data);
-            let mut image_at = None;
-            while let Some(token) = lexer.next_token() {
-                match token {
-                    Token::Name(name) => {
-                        into.insert(name);
-                    }
-                    Token::Keyword(b"BI") => image_at = Some(lexer.position()),
-                    Token::Keyword(b"ID") => {
-                        if let Some(at) = image_at.take() {
-                            let scanned = pdf_model::inline_image::scan(
-                                document,
-                                &data,
-                                at,
-                                &Dictionary::new(),
-                                true,
-                            );
-                            lexer.seek(scanned.resume);
-                        }
-                    }
-                    _ => {}
+    } else {
+        read_stream_names(document, object, into);
+    }
+}
+
+/// [`read_names`] for one stream; anything else states no name.
+fn read_stream_names(document: &Document, object: &Object, into: &mut Names) {
+    let Object::Stream(stream) = object else {
+        return;
+    };
+    let Some(data) = document.decoded_stream_data(stream) else {
+        return;
+    };
+    let mut lexer = Lexer::new(&data);
+    let mut image_at = None;
+    while let Some(token) = lexer.next_token() {
+        match token {
+            Token::Name(name) => {
+                into.insert(name);
+            }
+            Token::Keyword(b"BI") => image_at = Some(lexer.position()),
+            Token::Keyword(b"ID") => {
+                if let Some(at) = image_at.take() {
+                    let scanned = pdf_model::inline_image::scan(
+                        document,
+                        &data,
+                        at,
+                        &Dictionary::new(),
+                        true,
+                    );
+                    lexer.seek(scanned.resume);
                 }
             }
+            _ => {}
         }
-        _ => {}
     }
 }
 

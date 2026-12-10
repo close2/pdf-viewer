@@ -51,6 +51,8 @@ pub mod target;
 pub mod type1_sections;
 pub mod unjudged;
 pub mod version_survey;
+#[cfg(test)]
+mod whole_read;
 pub mod withdrawal;
 
 use pdf_syntax::Document;
