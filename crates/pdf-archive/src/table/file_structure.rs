@@ -470,6 +470,20 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
         check: Check::Implemented(page_tree_node_count_counts_its_leaves),
     },
     Requirement {
+        id: "file-structure/page-object-states-type-page",
+        asks: "Every page object a page tree node's Kids names shall state Type with the value \
+               Page.",
+        // ISO 32000-2 §7.7.3.3's Table 31 `/Type` row, "( Required ) The type of PDF object that
+        // this dictionary describes; shall be Page for a page object or Template for an invisible
+        // Template page", and §12.7.7 keeps the second value out of the tree: an invisible page
+        // "shall have an object type of Template rather than Page and shall have no Parent". A
+        // leaf is what `pdf_model::Pages` draws as a page, a `/Kids` dictionary stating no
+        // `/Kids` and not declaring `/Type /Pages` (ADR 5870).
+        clauses: Clauses::both("5.1", "5.1"),
+        applies: Applies::Always,
+        check: Check::Implemented(page_object_states_type_page),
+    },
+    Requirement {
         id: "file-structure/page-tree-holds-a-page-it-counts",
         asks: "A document whose page tree root states a Count of one or more shall hold at \
                least one page.",
@@ -2609,6 +2623,48 @@ fn page_tree_kids_name_dictionaries(exam: &Examination<'_>, findings: &mut Findi
     });
 }
 
+/// Section 5.1, at ISO 32000-2 §7.7.3.3's Table 31 `/Type` row: every leaf a node's `/Kids`
+/// names, read as [`each_page_tree_node`] reads a node, that states no `/Type /Page`.
+///
+/// A leaf named from two parents is named once. One written directly inside its parent's array
+/// names no object, as [`each_page_tree_node`]'s direct nodes do (ADR 5870).
+fn page_object_states_type_page(exam: &Examination<'_>, findings: &mut Findings) {
+    let document = exam.document;
+    let mut named = std::collections::BTreeSet::new();
+    each_page_tree_node(document, &mut |_, node| {
+        let Object::Array(kids) = document.get_key(node, "Kids") else {
+            return;
+        };
+        for kid in kids.iter() {
+            let resolved = document.resolve(kid);
+            let Some(leaf) = resolved.as_dict() else {
+                continue;
+            };
+            let declared = document.get_key(leaf, "Type");
+            let declared = declared.as_name().map(Name::as_bytes);
+            if declared == Some(b"Pages") || !matches!(document.get_key(leaf, "Kids"), Object::Null)
+            {
+                continue;
+            }
+            if declared == Some(b"Page") {
+                continue;
+            }
+            let place = match kid {
+                Object::Reference(id) if named.insert(*id) => Where::object(*id),
+                Object::Reference(_) => continue,
+                _ => Where::file().named("a page object written inside its parent's Kids"),
+            };
+            findings.record(
+                place,
+                match declared {
+                    None if leaf.get("Type").is_none() => "a page object states no Type",
+                    _ => "a page object's Type is not the name Page",
+                },
+            );
+        }
+    });
+}
+
 /// Section 5.1, at ISO 32000-2 §7.7.3.2's Table 30 `/Count` row.
 ///
 /// A `/Count` resolving to an integer meets it, an indirect one included: the table states the
@@ -3107,10 +3163,11 @@ mod tests {
         cross_reference_keyword_line_endings, crypt_filter_is_identity,
         document_information_dictionary_needs_piece_info, for_each_value,
         hexadecimal_string_digits, hexadecimal_string_holds_only_digits, indirect_object_syntax,
-        integer_values, name_lengths, nothing_after_the_end, page_tree_holds_a_page_it_counts,
-        page_tree_kids_name_dictionaries, page_tree_node_count_is_an_integer,
-        page_tree_node_kids_is_an_array, page_tree_root_states_no_parent, real_values, shortened,
-        stream_keyword_line_endings, stream_length_matches_the_data, string_lengths,
+        integer_values, name_lengths, nothing_after_the_end, page_object_states_type_page,
+        page_tree_holds_a_page_it_counts, page_tree_kids_name_dictionaries,
+        page_tree_node_count_is_an_integer, page_tree_node_kids_is_an_array,
+        page_tree_root_states_no_parent, real_values, shortened, stream_keyword_line_endings,
+        stream_length_matches_the_data, string_lengths,
     };
 
     /// Builds a dictionary from pairs, for the small hand-made objects the tests walk.
@@ -3818,6 +3875,45 @@ mod tests {
         assert!(judged(&some, page_tree_holds_a_page_it_counts).met());
         let empty = document_of(&[catalog, "<< /Type /Pages /Kids [] /Count 0 >>"]);
         assert!(judged(&empty, page_tree_holds_a_page_it_counts).met());
+    }
+
+    /// ISO 32000-2 §7.7.3.3's Table 31: a leaf of the tree states `/Type /Page`. The format
+    /// corpus's `T02-03_001_page-object-no-type` and `_002_page-object-wrong-type` are the two
+    /// shapes; a node declaring `/Type /Pages` is no leaf, and a leaf named twice is named once.
+    #[test]
+    fn a_page_object_states_type_page() {
+        let catalog = "<< /Type /Catalog /Pages 2 0 R >>";
+        for (page, what) in [
+            (
+                "<< /Parent 2 0 R /MediaBox [0 0 100 100] >>",
+                "a page object states no Type",
+            ),
+            (
+                "<< /Type /Font /Parent 2 0 R /MediaBox [0 0 100 100] >>",
+                "a page object's Type is not the name Page",
+            ),
+            (
+                "<< /Type 4 /Parent 2 0 R /MediaBox [0 0 100 100] >>",
+                "a page object's Type is not the name Page",
+            ),
+        ] {
+            let twice = document_of(&[
+                catalog,
+                "<< /Type /Pages /Kids [3 0 R 3 0 R] /Count 2 >>",
+                page,
+                "/Page",
+            ]);
+            let found = judged(&twice, page_object_states_type_page);
+            assert_eq!(found.kept().len(), 1, "{page}");
+            assert_eq!(found.kept()[0].what, what);
+        }
+        let typed = document_of(&[
+            catalog,
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>",
+            "<< /Type /Pages /Parent 2 0 R /Count 0 >>",
+        ]);
+        assert!(judged(&typed, page_object_states_type_page).met());
     }
 
     /// A node listing a hundred thousand nulls has one fault in it, and the row says so once: the

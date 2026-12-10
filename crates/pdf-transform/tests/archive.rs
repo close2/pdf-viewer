@@ -489,6 +489,57 @@ fn a_page_tree_nodes_integer_count_other_than_its_leaves_is_restated_from_them()
 }
 
 #[test]
+fn a_page_object_stating_no_type_page_is_given_it() {
+    // ISO 19005-2 and ISO 19005-4 section 5.1, at ISO 32000-2 §7.7.3.3's Table 31: `/Type` is
+    // required, and "shall be Page for a page object". The format corpus's
+    // `T02-03_001_page-object-no-type` and `_002_page-object-wrong-type` are the two shapes; this
+    // reader draws each leaf of the tree as a page, so the page written states what its place in
+    // the tree already says. The fixture's entry is blanked or renamed in the same number of bytes,
+    // so every offset holds (ADR 5870).
+    let sound = b"<< /Type /Page /Parent 2 0 R";
+    for broken in [
+        &b"<<             /Parent 2 0 R"[..],
+        &b"<< /Type /Font /Parent 2 0 R"[..],
+    ] {
+        for (fixture, target) in [
+            (Conforming::part_two(), Target::Two(Level::B)),
+            (Conforming::default(), Target::Four(Flavour::Plain)),
+        ] {
+            let mut source = fixture.build();
+            let at = source
+                .windows(sound.len())
+                .position(|window| window == sound)
+                .expect("the fixture's page");
+            source[at..at + sound.len()].copy_from_slice(broken);
+            assert_ne!(
+                holds(&source, target).verdict(),
+                Verdict::Conforms,
+                "the source fails the row"
+            );
+            let (report, output) = convert(&source, target, Authorisations::default());
+            assert_eq!(
+                decision(&report, "file-structure/page-object-states-type-page"),
+                Decision::Mechanical(Rewrite::PageTypeStated)
+            );
+            let output = output.expect("the document converts");
+            assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
+            let document = Document::open_with_limits(output, Limits::DEFAULT).expect("it opens");
+            let page = pdf_model::Pages::new(&document)
+                .every()
+                .into_iter()
+                .flatten()
+                .next()
+                .expect("one page");
+            let declared = document.get_key(&page.dict, "Type");
+            assert_eq!(
+                declared.as_name().map(pdf_syntax::Name::as_bytes),
+                Some(&b"Page"[..])
+            );
+        }
+    }
+}
+
+#[test]
 fn a_page_tree_nodes_count_that_is_no_integer_is_restated_from_its_leaves() {
     // ISO 19005-2 and ISO 19005-4 section 5.1, at ISO 32000-2 §7.7.3.2's Table 30: `/Count` is a
     // required integer, "[t]he number of leaf nodes (page objects) that are descendants of this

@@ -245,6 +245,15 @@ pub(super) const REMEDIES: &[Remedy] = &[
         requirement: "fonts/cidfonttype0-glyphs-selected-by-cid",
         answer: Answer::Mechanical(Rewrite::CidKeyedProgramWritten),
     },
+    // ISO 19005-2 section 6.2.11.2 through ISO 32000-1:2008's Table 117 and its 9.7.4.2: the map
+    // leaves a CIDFont that edition does not permit it in, where what each CID selects is the
+    // same without it — a `CIDFontType0`'s `Identity`, a map stream the row above's charset now
+    // states, and a Type 2 `CIDFont` naming no program, whose map ISO 32000-2 §9.7.4.2 has a
+    // reader ignore (ADR 5869).
+    Remedy {
+        requirement: "fonts/cid-to-gid-map-only-on-embedded-type2",
+        answer: Answer::Mechanical(Rewrite::CidToGidMapRemoved),
+    },
     Remedy {
         requirement: "fonts/compact-font-reals-state-a-number",
         answer: Answer::Mechanical(Rewrite::CompactFontRealsRestated),

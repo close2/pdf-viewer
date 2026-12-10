@@ -186,6 +186,14 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
         check: Check::Implemented(cidfonttype0_glyphs_selected_by_cid),
     },
     Requirement {
+        id: "fonts/cid-to-gid-map-only-on-embedded-type2",
+        asks: "A CIDFont shall state a CIDToGIDMap only where it is a Type 2 CIDFont whose \
+               TrueType program is embedded, as ISO 32000-1:2008's Table 117 restricts the entry.",
+        clauses: Clauses::only_two("6.2.11.2"),
+        applies: Applies::Always,
+        check: Check::Implemented(cid_to_gid_map_only_on_embedded_type2),
+    },
+    Requirement {
         id: "fonts/compact-font-reals-state-a-number",
         asks: "Every real operand of an embedded Compact Font Format program's Top, Font and \
                Private DICTs shall state a number, as the format's specification encodes one.",
@@ -921,6 +929,44 @@ fn cidfonttype0_glyphs_selected_by_cid(exam: &Examination<'_>, findings: &mut Fi
                     .to_owned(),
             );
         }
+    });
+}
+
+/// Every `CIDFont` that states a `/CIDToGIDMap` and is not a Type 2 `CIDFont` carrying a program.
+///
+/// ISO 19005-2 section 6.2.11.2 holds every font to ISO 32000-1:2008's 9.6 and 9.7, and that
+/// edition's Table 117 says the entry may appear only in a Type 2 `CIDFont` whose TrueType program
+/// is embedded; its 9.7.4.2 repeats the prohibition for a Type 2 `CIDFont` referenced by name.
+/// ISO 32000-2's Table 115 makes the entry required for an embedded Type 2 `CIDFont` and drops the
+/// "only", and its §9.7.4.2 has a processor ignore the entry where the program is not embedded:
+///
+/// > If the TrueType font program is not embedded but is referenced by name, and the Type 2
+/// > CIDFont dictionary contains a CIDToGIDMap entry, the CIDToGIDMap entry shall be ignored,
+/// > since it is not meaningful to refer to glyph indices in an external font program.
+///
+/// So ISO 19005-4, whose base is ISO 32000-2, states no such rule and the row binds part 2 only
+/// (ADR 5823). A `CIDFontType0` over a name-keyed CFF program that states a map stream is also
+/// [`cidfonttype0_glyphs_selected_by_cid`]'s, which both parts state through the glyph selection.
+fn cid_to_gid_map_only_on_embedded_type2(exam: &Examination<'_>, findings: &mut Findings) {
+    let document = exam.document;
+    for_each_font(exam, |site, font| {
+        let kind = match subtype(document, font).as_deref() {
+            Some("CIDFontType0") => "a Type 0 CIDFont",
+            Some("CIDFontType2") if !owes_a_cid_to_gid_map(document, font) => {
+                "a Type 2 CIDFont whose TrueType program is not embedded"
+            }
+            _ => return,
+        };
+        if matches!(document.get_key(font, "CIDToGIDMap"), Object::Null) {
+            return;
+        }
+        findings.record(
+            site.place_named("CIDToGIDMap"),
+            format!(
+                "{kind} states a CIDToGIDMap, which ISO 32000-1:2008's Table 117 permits only in \
+                 a Type 2 CIDFont whose TrueType program is embedded"
+            ),
+        );
     });
 }
 
@@ -3797,7 +3843,8 @@ mod tests {
     use super::{
         Findings, REQUIREMENTS, actual_text_covers_private_use_characters,
         actual_text_states_no_private_use, cid_system_info_agrees_with_the_cmap,
-        cid_to_gid_map_present, cidfonttype0_glyphs_selected_by_cid, cmap_embedded_or_predefined,
+        cid_to_gid_map_only_on_embedded_type2, cid_to_gid_map_present,
+        cidfonttype0_glyphs_selected_by_cid, cmap_embedded_or_predefined,
         compact_font_reals_state_a_number, consistent, descendant_fonts_holds_one_cidfont,
         embedded_cmap_states_its_own_write_mode, encoding_cmap_maps_codes_to_cids,
         font_dictionary_states_type_font, font_programs_embedded,
@@ -4567,6 +4614,59 @@ mod tests {
         assert_eq!(
             findings(&identity, cid_to_gid_map_present),
             [] as [String; 0]
+        );
+    }
+
+    /// ISO 32000-1:2008's Table 117: the entry may appear only in a Type 2 `CIDFont` whose
+    /// TrueType program is embedded, so a Type 0 `CIDFont` and a Type 2 one referenced by name
+    /// each fail for stating it, whatever its value, and the embedded Type 2 one does not.
+    #[test]
+    fn a_cid_to_gid_map_fails_outside_an_embedded_type2_cid_font() {
+        let type0 = document(
+            "1 0 obj\n<< /Type /Catalog >>\nendobj\n\
+             2 0 obj\n<< /Type /Font /Subtype /CIDFontType0 /FontDescriptor 3 0 R \
+             /CIDToGIDMap /Identity >>\nendobj\n\
+             3 0 obj\n<< /Type /FontDescriptor /FontFile3 4 0 R >>\nendobj\n\
+             4 0 obj\n<< /Subtype /CIDFontType0C /Length 0 >>\nstream\n\nendstream\nendobj\n",
+        );
+        assert_eq!(
+            findings(&type0, cid_to_gid_map_only_on_embedded_type2).len(),
+            1,
+            "a Type 0 CIDFont states the entry, which only a Type 2 one may"
+        );
+
+        let by_name = document(
+            "1 0 obj\n<< /Type /Catalog >>\nendobj\n\
+             2 0 obj\n<< /Type /Font /Subtype /CIDFontType2 /FontDescriptor 3 0 R \
+             /CIDToGIDMap /Identity >>\nendobj\n\
+             3 0 obj\n<< /Type /FontDescriptor >>\nendobj\n",
+        );
+        assert_eq!(
+            findings(&by_name, cid_to_gid_map_only_on_embedded_type2).len(),
+            1,
+            "a Type 2 CIDFont referenced by name shall not state the entry"
+        );
+
+        let embedded = document(
+            "1 0 obj\n<< /Type /Catalog >>\nendobj\n\
+             2 0 obj\n<< /Type /Font /Subtype /CIDFontType2 /FontDescriptor 3 0 R \
+             /CIDToGIDMap /Identity >>\nendobj\n\
+             3 0 obj\n<< /Type /FontDescriptor /FontFile2 4 0 R >>\nendobj\n\
+             4 0 obj\n<< /Length 0 >>\nstream\n\nendstream\nendobj\n",
+        );
+        assert_eq!(
+            findings(&embedded, cid_to_gid_map_only_on_embedded_type2),
+            Vec::<String>::new()
+        );
+
+        let absent = document(
+            "1 0 obj\n<< /Type /Catalog >>\nendobj\n\
+             2 0 obj\n<< /Type /Font /Subtype /CIDFontType0 /FontDescriptor 3 0 R >>\nendobj\n\
+             3 0 obj\n<< /Type /FontDescriptor >>\nendobj\n",
+        );
+        assert_eq!(
+            findings(&absent, cid_to_gid_map_only_on_embedded_type2),
+            Vec::<String>::new()
         );
     }
 

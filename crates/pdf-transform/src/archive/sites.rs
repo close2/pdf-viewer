@@ -1282,6 +1282,73 @@ pub(super) fn font_types(
     Ok(sites)
 }
 
+/// Every `CIDFont` that is to lose its `/CIDToGIDMap`: the objects `pdf_archive`'s
+/// `fonts/cid-to-gid-map-only-on-embedded-type2` named (ADR 5869).
+///
+/// ISO 32000-1:2008's Table 117 permits the entry only in a Type 2 `CIDFont` whose program is
+/// embedded. The removal is the answer only where every CID selects the glyph it selected:
+///
+/// - a `CIDFontType0` whose map is the name `Identity`, which `pdf_font`'s glyph selection reads
+///   as it reads an absent entry (ISO 32000-2 §9.7.4.2, the CIDs "used directly as GID values");
+/// - a `CIDFontType0` whose map is a stream and which `fonts/cidfonttype0-glyphs-selected-by-cid`
+///   also named, so [`super::cid_keyed_programs`] writes the program CID-keyed, its charset
+///   stating what the map stated, or the conversion is refused by that row;
+/// - a Type 2 `CIDFont` naming no program, whose map ISO 32000-2 §9.7.4.2 has a reader ignore.
+///
+/// Any other is refused by [`CID_TO_GID_MAP_KEPT`], as is one written directly inside another
+/// object.
+pub(super) fn cid_to_gid_maps_removed(
+    document: &Document,
+    input: &pdf_archive::Report,
+) -> Result<BTreeSet<ObjectId>, Because> {
+    let kept = Because::NotBuiltYet(CID_TO_GID_MAP_KEPT);
+    let (named, elsewhere) = objects_named(input, &[CID_TO_GID_MAP_ONLY_ON_EMBEDDED_TYPE2])?;
+    let (rekeyed, _) = objects_named(input, &[super::cid_keyed_programs::ROW])?;
+    if elsewhere {
+        return Err(kept);
+    }
+    for id in &named {
+        let resolved = document.get(*id);
+        let font = dictionary_of(&resolved).ok_or(kept)?;
+        let subtype = document.get_key(font, "Subtype");
+        let map = document.get_key(font, "CIDToGIDMap");
+        let removable = match subtype.as_name().map(Name::as_bytes) {
+            Some(b"CIDFontType0") => match &map {
+                Object::Name(name) => name.as_bytes() == b"Identity",
+                Object::Stream(_) => rekeyed.contains(id),
+                _ => false,
+            },
+            Some(b"CIDFontType2") => !pdf_archive::owes_a_cid_to_gid_map(document, font),
+            _ => false,
+        };
+        if !removable {
+            return Err(kept);
+        }
+    }
+    Ok(named)
+}
+
+/// Every page object that is to be given `/Type /Page`: the objects `pdf_archive`'s
+/// `file-structure/page-object-states-type-page` named (`doc/adr/5870`).
+///
+/// ISO 32000-2 §7.7.3.3's Table 31. A page written directly inside its parent's `/Kids` is named
+/// at no object and refused by [`PAGE_TYPE_IN_ANOTHER_OBJECT`], as is a named object that is no
+/// dictionary.
+pub(super) fn page_types(
+    document: &Document,
+    input: &pdf_archive::Report,
+) -> Result<BTreeSet<ObjectId>, Because> {
+    let (named, elsewhere) = objects_named(input, &[PAGE_TYPE_STATED])?;
+    if elsewhere
+        || named
+            .iter()
+            .any(|id| dictionary_of(&document.get(*id)).is_none())
+    {
+        return Err(Because::NotBuiltYet(PAGE_TYPE_IN_ANOTHER_OBJECT));
+    }
+    Ok(named)
+}
+
 /// `dict` with `/Type /Font` written into every font dictionary written directly inside it that
 /// states another `/Type` or none, and how many that was; `None` where there were none.
 ///
@@ -1471,6 +1538,26 @@ fn edited_inside(
 /// The deepest [`direct_fonts_edited`] walks: one more than `pdf_syntax::Limits::DEFAULT`'s `max_depth`,
 /// so that every direct object the parser admitted is reached, as `super::rewrite` walks.
 const MAX_FONT_WALK_DEPTH: usize = 257;
+
+/// The requirement [`cid_to_gid_maps_removed`] answers.
+const CID_TO_GID_MAP_ONLY_ON_EMBEDDED_TYPE2: &str = "fonts/cid-to-gid-map-only-on-embedded-type2";
+
+/// Why a `/CIDToGIDMap` Table 117 does not permit is not removed.
+const CID_TO_GID_MAP_KEPT: &str = "a CIDFont that is no Type 2 CIDFont with an embedded program \
+     states a CIDToGIDMap, which ISO 32000-1:2008's Table 117 permits only in one, and this \
+     conversion removes it only from a CIDFont that is an object of its own and where each CID \
+     selects the same glyph without it: a CIDFontType0 whose map is the name Identity or a stream \
+     its program, written CID-keyed, states in its charset, and a Type 2 CIDFont naming no \
+     program; this map is not that";
+
+/// The requirement [`page_types`] answers.
+const PAGE_TYPE_STATED: &str = "file-structure/page-object-states-type-page";
+
+/// Why a page object stating no `/Type /Page` is not given one.
+const PAGE_TYPE_IN_ANOTHER_OBJECT: &str = "a page object a page tree node's Kids names, and which \
+     does not state the Type Page ISO 32000-2 \u{a7}7.7.3.3's Table 31 requires, is written \
+     directly inside its parent's Kids rather than as an object of its own, where Table 30 asks an \
+     indirect reference; this converter types only a page that is an object";
 
 /// The requirement [`font_types`] answers.
 const FONT_TYPE_STATED: &str = "fonts/font-dictionary-states-type-font";

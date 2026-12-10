@@ -643,6 +643,14 @@ pub enum Rewrite {
     /// §7.3.10's null, none of the children the table allows, with the pages beneath every node the
     /// same without it (`crate::page_tree::restated_nodes`, `doc/adr/3905`).
     PageTreeRestated,
+    /// Every page object a page tree node's `/Kids` names, and which states no `/Type` or another
+    /// name there, states `/Type /Page`.
+    ///
+    /// ISO 32000-2 §7.7.3.3's Table 31 makes the entry required and gives a page in the tree the
+    /// one value, §12.7.7 keeping its other value, `Template`, for pages outside it; so the name
+    /// written is decided by the table and the object's place in the tree, which is where this
+    /// reader found the page it drew (`doc/adr/5870`).
+    PageTypeStated,
     /// Every font descriptor whose `/CharSet` or `/CIDSet` does not describe the whole of its own
     /// embedded program loses that entry.
     ///
@@ -694,6 +702,13 @@ pub enum Rewrite {
     /// decided by the tables and the dictionary's position, never by this converter
     /// (`doc/adr/2608`).
     FontTypeStated,
+    /// Every `CIDFont` that states a `/CIDToGIDMap` ISO 32000-1:2008's Table 117 does not permit in
+    /// it loses the entry: a `CIDFontType0` whose map is the name `Identity`, which selects what its
+    /// absence selects, and a Type 2 `CIDFont` naming no program, where ISO 32000-2 §9.7.4.2 has
+    /// the entry ignored, unless the substitution embeds a TrueType program in it. A
+    /// `CIDFontType0`'s map stream goes with [`Self::CidKeyedProgramWritten`], whose charset states
+    /// what the map stated (`doc/adr/5869`).
+    CidToGidMapRemoved,
     /// Every font dictionary that states no `/Subtype` the font tables name, and embeds a program,
     /// states the kind §9.9's Table 124 files that program under.
     ///
@@ -1699,6 +1714,11 @@ impl Rewrite {
                  Kids states the number of page objects beneath it, which ISO 32000-2 \u{a7}7.7.3.2's Table 30 defines the \
                  entry as and which this reader counted"
             }
+            Self::PageTypeStated => {
+                "a page object a page tree node's Kids names, and which stated no Type or another \
+                 name there, states Type Page, the one value ISO 32000-2 \u{a7}7.7.3.3's Table 31 \
+                 admits for a page in the tree; this reader drew it as a page by its place there"
+            }
             Self::PageTreeRestated => {
                 "the page tree's root loses the Parent entry ISO 32000-2 \u{a7}7.7.3.2's Table 30 \
                  does not permit in it, and each Kids entry naming no object, which \u{a7}7.3.10 \
@@ -1710,6 +1730,13 @@ impl Rewrite {
                  incompletely, is removed — both editions of the base standard make the entry \
                  optional and give its absence the same meaning, the subset tag in FontName, and \
                  ISO 32000-2 deprecates it besides"
+            }
+            Self::CidToGidMapRemoved => {
+                "a CIDFont that is no Type 2 CIDFont with an embedded program loses the CIDToGIDMap \
+                 ISO 32000-1:2008's Table 117 permits only in one: a CIDFontType0's Identity, \
+                 which selects the glyph its absence selects, or a map stream its CID-keyed \
+                 program's charset now states, and a Type 2 CIDFont's map where ISO 32000-2 \
+                 \u{a7}9.7.4.2 has a reader ignore it; every CID draws the glyph it drew"
             }
             Self::FontTypeStated => {
                 "a font dictionary a Font resource or a Type 0 font's DescendantFonts names, and \
@@ -2156,9 +2183,11 @@ impl Rewrite {
             Self::EmptyResourceDefined => "empty-resource-defined",
             Self::PageCountRestated => "page-count-restated",
             Self::PageTreeRestated => "page-tree-restated",
+            Self::PageTypeStated => "page-type-stated",
             Self::DescriptorSetRemoved => "descriptor-set-removed",
             Self::CidToGidIdentity => "cid-to-gid-identity",
             Self::FontTypeStated => "font-type-stated",
+            Self::CidToGidMapRemoved => "cid-to-gid-map-removed",
             Self::FontSubtypeStated => "font-subtype-stated",
             Self::CompactFontRealsRestated => "compact-font-reals-restated",
             Self::EncodingCmapRestated => "encoding-cmap-restated",
@@ -2471,9 +2500,11 @@ impl<'a> Rewriter<'a> {
                 .ok()
                 .map(|counts| &counts.at),
             page_nodes: prepared.owed.page_nodes.as_ref().ok(),
+            page_types: prepared.owed.page_types.as_ref().ok(),
             descriptor_sets: prepared.owed.descriptor_sets.as_ref().ok(),
             cid_to_gid: prepared.owed.cid_to_gid.as_ref().ok(),
             font_types: prepared.owed.font_types.as_ref().ok(),
+            cid_to_gid_removed: prepared.owed.cid_to_gid_removed.as_ref().ok(),
             base_font_names: prepared.owed.base_font_names.as_ref().ok(),
             font_subtypes: prepared.owed.font_subtypes.as_ref().ok(),
             font_maps: prepared.owed.font_maps.as_ref().ok(),
@@ -3527,12 +3558,16 @@ struct Rewriter<'a> {
     page_counts: Option<&'a BTreeMap<ObjectId, i64>>,
     /// The page tree nodes restated where Table 30 rules out what they state (`doc/adr/3905`).
     page_nodes: Option<&'a crate::page_tree::RestatedNodes>,
+    /// The page objects given `/Type /Page` (`doc/adr/5870`).
+    page_types: Option<&'a BTreeSet<ObjectId>>,
     /// The subset descriptions removed from each font descriptor.
     descriptor_sets: Option<&'a DescriptorSets>,
     /// The `CIDFont`s given `/CIDToGIDMap` `/Identity`.
     cid_to_gid: Option<&'a sites::CidToGidSites>,
     /// The font dictionaries given `/Type /Font` (`doc/adr/2608`).
     font_types: Option<&'a sites::FontTypeSites>,
+    /// The `CIDFont`s that lose a `/CIDToGIDMap` Table 117 does not permit in them (ADR 5869).
+    cid_to_gid_removed: Option<&'a BTreeSet<ObjectId>>,
     /// The fonts and descriptors given their program's PostScript name (ADR 3395).
     base_font_names: Option<&'a super::base_font_names::Restated>,
     /// The kinds `font_subtypes::stated` read from each font's program (ADR 3409).
@@ -4273,6 +4308,7 @@ impl Rewriter<'_> {
         changed |= self.define_empty_resources(id, out, applied);
         changed |= self.restate_page_count(id, out, applied);
         changed |= self.restate_page_tree_node(id, out, applied);
+        changed |= self.state_page_type(id, out, applied);
         changed |= self.remove_descriptor_sets(id, out, applied);
         changed |= self.remove_page_boundaries(id, out, applied);
         changed |= self.write_boxes_as_drawn(id, out, applied);
@@ -4284,6 +4320,7 @@ impl Rewriter<'_> {
         changed |= self.state_font_subtype(id, out, applied);
         changed |= self.restate_font_maps(id, out, applied);
         changed |= self.remove_rekeyed_map(id, out, applied);
+        changed |= self.remove_cid_to_gid_map(id, out, applied);
         changed |= self.restate_truetype_encoding(id, out, applied);
         changed |= self.share_destination_profile(id, out, applied);
         changed |= self.share_page_destination_profiles(id, out, applied);

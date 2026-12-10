@@ -170,6 +170,12 @@ pub static SHIFTS: &[Shift] = &[
         subject: "check boxes; ISO 32000-1 has no 12.7.5.2.3",
     },
     Shift {
+        clause: "12.7.7",
+        earlier: Earlier::Numbered("12.7.6"),
+        subject: "named pages, which ISO 32000-1 states one number earlier; its own 12.7.7 is \
+                  *Forms Data Format*, so the citation resolves there and names something else",
+    },
+    Shift {
         clause: "12.10",
         earlier: Earlier::Absent,
         subject: "geospatial features, which ISO 32000-1 does not describe; its own 12.10 is \
@@ -362,6 +368,10 @@ pub static READ_IN_BOTH: &[Reading] = &[
     Reading {
         row: "file-structure/page-tree-node-count-counts-its-leaves",
         finding: "ISO 32000-1:2008's Table 29 states the row this judges in the same terms; what ISO 32000-2 adds to 7.7.3.2 — the writer's Count sentence, and that no node is referenced twice — is judged by no part 2 row",
+    },
+    Reading {
+        row: "file-structure/page-object-states-type-page",
+        finding: "ISO 32000-1:2008's Table 30 states the Type row in the same terms, Page for a page object; the Template value and the named pages sentence keeping such a page out of the tree, 12.7.6 there, are in both editions",
     },
     Reading {
         row: "file-structure/page-tree-holds-a-page-it-counts",

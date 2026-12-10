@@ -916,7 +916,18 @@ impl Rewriter<'_> {
                 .substitutes
                 .and_then(|substitutes| substitutes.described.get(&id))
                 .is_some_and(|gains| gains.get("CIDToGIDMap").is_some());
-            if mapped_by_the_substitution || !self.document.get_key(out, "CIDToGIDMap").is_null() {
+            // A `CIDFont` the substitution wrote as a `CIDFontType0`, over a face that is no
+            // TrueType program, is no Type 2 `CIDFont` any more, and ISO 32000-1:2008's Table 117
+            // permits the entry only in one (ADR 5869).
+            let still_type2 = self
+                .document
+                .get_key(out, "Subtype")
+                .as_name()
+                .is_some_and(|name| name.as_bytes() == b"CIDFontType2");
+            if mapped_by_the_substitution
+                || !still_type2
+                || !self.document.get_key(out, "CIDToGIDMap").is_null()
+            {
                 return false;
             }
             out.insert(Name::new(&b"CIDToGIDMap"[..]), identity());
@@ -1051,6 +1062,43 @@ impl Rewriter<'_> {
             return false;
         }
         out.remove("CIDToGIDMap").is_some()
+    }
+
+    /// The `/CIDToGIDMap` ISO 32000-1:2008's Table 117 does not permit, removed from each `CIDFont`
+    /// `sites::cid_to_gid_maps_removed` found (ADR 5869).
+    ///
+    /// Read on `out`, the dictionary as the rewrites before this one left it: a Type 2 `CIDFont`
+    /// the substitution has embedded a TrueType program in keeps the map that substitution wrote,
+    /// since the table permits it there, and one it wrote as a `CIDFontType0` loses it.
+    pub(super) fn remove_cid_to_gid_map(
+        &self,
+        id: ObjectId,
+        out: &mut Dictionary,
+        applied: &mut BTreeMap<Rewrite, usize>,
+    ) -> bool {
+        if !self.wants(Rewrite::CidToGidMapRemoved)
+            || !self
+                .cid_to_gid_removed
+                .is_some_and(|fonts| fonts.contains(&id))
+        {
+            return false;
+        }
+        let substituted = self
+            .substitutes
+            .filter(|_| self.wants(Rewrite::SubstituteFontProgram))
+            .is_some_and(|substitutes| substitutes.at.contains_key(&id));
+        let written_type2 = out
+            .get("Subtype")
+            .and_then(Object::as_name)
+            .is_some_and(|name| name.as_bytes() == b"CIDFontType2");
+        if substituted && written_type2 {
+            return false;
+        }
+        if out.remove("CIDToGIDMap").is_none() {
+            return false;
+        }
+        count(applied, Rewrite::CidToGidMapRemoved);
+        true
     }
 
     /// A font or encoding dictionary whose maps this reader read past, written as it read them

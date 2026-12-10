@@ -204,6 +204,13 @@ pub(super) const REMEDIES: &[Remedy] = &[
     // every node the same (`crate::page_tree::restated_nodes`, `doc/adr/3905`). An entry
     // naming an object the file places and does not hold declines the source before stage 1
     // instead, and the loss `page-not-held` answers it (`doc/adr/2596`).
+    // The same section through §7.7.3.3's Table 31 `/Type`: a page object the tree names states
+    // `/Type /Page`, the one value the table admits for a page in the tree, and the page this
+    // reader drew by its place there is the page written (`doc/adr/5870`).
+    Remedy {
+        requirement: "file-structure/page-object-states-type-page",
+        answer: Answer::Mechanical(Rewrite::PageTypeStated),
+    },
     Remedy {
         requirement: "file-structure/page-tree-root-states-no-parent",
         answer: Answer::Mechanical(Rewrite::PageTreeRestated),

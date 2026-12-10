@@ -110,6 +110,30 @@ impl Rewriter<'_> {
         true
     }
 
+    /// §7.7.3.3's Table 31 `/Type`, written as `Page` into each page object `sites::page_types`
+    /// found stating no `/Type` or another name (`doc/adr/5870`). A name the producer wrote there
+    /// is replaced rather than kept: the entry holds one value for a page in the tree.
+    pub(super) fn state_page_type(
+        &self,
+        id: ObjectId,
+        out: &mut Dictionary,
+        applied: &mut BTreeMap<Rewrite, usize>,
+    ) -> bool {
+        if !self
+            .page_types
+            .filter(|_| self.wants(Rewrite::PageTypeStated))
+            .is_some_and(|pages| pages.contains(&id))
+        {
+            return false;
+        }
+        out.insert(
+            Name::new(&b"Type"[..]),
+            Object::Name(Name::new(&b"Page"[..])),
+        );
+        count(applied, Rewrite::PageTypeStated);
+        true
+    }
+
     /// §7.7.3.2's Table 30 at one node: the root's `/Parent` removed, and the `/Kids` entries
     /// naming no object left out of the array; `crate::page_tree::restated_nodes` found
     /// both (`doc/adr/3905`).

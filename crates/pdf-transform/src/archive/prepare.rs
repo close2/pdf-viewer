@@ -2199,9 +2199,11 @@ impl Prepared {
             Rewrite::EmptyResourceDefined => self.owed.defined_resources.as_ref().err().copied(),
             Rewrite::PageCountRestated => self.owed.page_counts.as_ref().err().copied(),
             Rewrite::PageTreeRestated => self.owed.page_nodes.as_ref().err().copied(),
+            Rewrite::PageTypeStated => self.owed.page_types.as_ref().err().copied(),
             Rewrite::DescriptorSetRemoved => self.owed.descriptor_sets.as_ref().err().copied(),
             Rewrite::CidToGidIdentity => self.owed.cid_to_gid.as_ref().err().copied(),
             Rewrite::FontTypeStated => self.owed.font_types.as_ref().err().copied(),
+            Rewrite::CidToGidMapRemoved => self.owed.cid_to_gid_removed.as_ref().err().copied(),
             Rewrite::BaseFontNamed => self.owed.base_font_names.as_ref().err().copied(),
             Rewrite::FontSubtypeStated => self.owed.font_subtypes.as_ref().err().copied(),
             Rewrite::FontMapsAsRead => self.owed.font_maps.as_ref().err().copied(),
@@ -2556,12 +2558,17 @@ pub(super) struct Owed {
     /// The page tree nodes restated where Table 30 rules out what they state, or why none are
     /// (`doc/adr/3905`).
     pub(super) page_nodes: Result<crate::page_tree::RestatedNodes, Because>,
+    /// The page objects given `/Type /Page`, or why none are (`doc/adr/5870`).
+    pub(super) page_types: Result<BTreeSet<ObjectId>, Because>,
     /// The font descriptors whose incomplete subset description goes, or why none do.
     pub(super) descriptor_sets: Result<DescriptorSets, Because>,
     /// The `CIDFont`s given `/CIDToGIDMap` `/Identity`, or why none are.
     pub(super) cid_to_gid: Result<sites::CidToGidSites, Because>,
     /// The font dictionaries given `/Type /Font`, or why none are (`doc/adr/2608`).
     pub(super) font_types: Result<sites::FontTypeSites, Because>,
+    /// The `CIDFont`s that lose a `/CIDToGIDMap` Table 117 does not permit, or why none do (ADR
+    /// 5869).
+    pub(super) cid_to_gid_removed: Result<BTreeSet<ObjectId>, Because>,
     /// The fonts given their program's PostScript name, or why none are (ADR 3395).
     pub(super) base_font_names: Result<super::base_font_names::Restated, Because>,
     /// The kind each font stating none is given from its program (ADR 3409).
@@ -2729,6 +2736,9 @@ impl Owed {
             page_nodes: asked(wanted(Rewrite::PageTreeRestated), || {
                 crate::page_tree::restated_nodes(document).map_err(Because::from)
             }),
+            page_types: asked(wanted(Rewrite::PageTypeStated), || {
+                sites::page_types(document, input)
+            }),
             descriptor_sets: asked(wanted(Rewrite::DescriptorSetRemoved), || {
                 sites::descriptor_sets(document, input)
             }),
@@ -2737,6 +2747,9 @@ impl Owed {
             }),
             font_types: asked(wanted(Rewrite::FontTypeStated), || {
                 sites::font_types(document, input, plan.target)
+            }),
+            cid_to_gid_removed: asked(wanted(Rewrite::CidToGidMapRemoved), || {
+                sites::cid_to_gid_maps_removed(document, input)
             }),
             base_font_names: asked(wanted(Rewrite::BaseFontNamed), || {
                 super::base_font_names::restated(document, input)

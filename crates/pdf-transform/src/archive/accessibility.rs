@@ -103,6 +103,7 @@ pub(super) fn bearing(rewrite: Rewrite, photographed: bool) -> Option<Unshown> {
         | Rewrite::RunWrittenAsDrawn
         | Rewrite::PageCountRestated
         | Rewrite::PageTreeRestated
+        | Rewrite::PageTypeStated
         | Rewrite::PageResources
         | Rewrite::UnreferencedResourceRemoved
         | Rewrite::Jpeg2000ColourSpecifications
@@ -210,6 +211,7 @@ pub(super) fn bearing(rewrite: Rewrite, photographed: bool) -> Option<Unshown> {
         | Rewrite::FontSubtypeStated
         | Rewrite::BaseFontNamed
         | Rewrite::CidToGidIdentity
+        | Rewrite::CidToGidMapRemoved
         | Rewrite::CompactFontRealsRestated
         | Rewrite::CidKeyedProgramWritten
         | Rewrite::EncodingCmapRestated
