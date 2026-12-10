@@ -113,7 +113,8 @@ field may have `/Kids` — more fields, or widget annotations — and the tree i
    > appending the child field's partial name to the parent's fully qualified name, separated by a
    > PERIOD (2Eh)
 
-   so `field_tree.rs::qualified_name` joins `/T` up the tree. Object 6 has no parent, so its fully
+   so `field_tree.rs::qualified_name` extends the parent's name by the child's `/T` as the walk
+   goes down. Object 6 has no parent, so its fully
    qualified name is its partial name, `Silly prose`. That name, and never an object number, is what
    every later stage addresses the field by, because §12.7.4.1 makes the value the *field's*: one
    field may own several widgets and they all show the same value.
@@ -126,10 +127,14 @@ field may have `/Kids` — more fields, or widget annotations — and the tree i
    cycle with two positions on the chain, and neither stops at a depth; each field's inherited entries
    are resolved once per document, in `crates/pdf-model/src/inheritance.rs` (ADR 2448); a widget a
    page lists whose root `/Fields` omits is recovered from the page (ADR 1653).
-4. **The table is asked for at most the page in view.** `field_tree.rs::widgets_by_field_name` walks
-   every page and is for what a person asked of the whole document — a typed value, a save;
+4. **The table is asked for at most the page in view, and walked once.** `field_tree.rs::widgets_by_field_name`
+   reaches every page and is for what a person asked of the whole document — a typed value, a save;
    `field_tree.rs::widgets_on_page_by_field_name` is what a page being shown asks
-   (`CLAUDE.md` principle 2, nothing eager).
+   (`CLAUDE.md` principle 2, nothing eager). Neither is walked again per question: `/Fields`' own
+   walk and the every-page table are each made once and kept beside the document, in
+   `crates/pdf-syntax/src/document.rs::derived`, and a page's recovery starts from a copy of the first (ADR 4458). Each
+   qualified name in the table is a link to its parent's, so a deep tree costs one link per field
+   (ADR 4657).
 5. **A host is handed a description, not a picture.** `crates/pdf-model/src/form.rs::fields` turns
    one page's widgets into `FormField`s — the control a field is (`Control`), its flags, its value
    and each widget's rectangle — so that a toolkit can place a real text entry there.
@@ -141,7 +146,7 @@ flowchart LR
     CAT["catalog /AcroForm<br/>pdf-syntax/src/document/objects.rs<br/>clause 12.7.3"]
     FIELDS["/Fields, /Kids, /Parent<br/>pdf-model/src/view/field_tree.rs<br/>clause 12.7.4.1, ADR 2448, ADR 1653"]
     NAME["fully qualified name: Silly prose<br/>field_tree.rs::qualified_name<br/>clause 12.7.4.2"]
-    TABLE["name to widgets<br/>widgets_by_field_name, widgets_on_page_by_field_name"]
+    TABLE["name to widgets, walked once per document<br/>widgets_by_field_name, widgets_on_page_by_field_name<br/>ADR 4458"]
     DESC["FormField, Control, Widget<br/>pdf-model/src/form.rs<br/>clause 12.7.5"]
     ASK["Query::Fields, Query::FieldAt<br/>viewer-core/src/query.rs, viewer-core/src/viewer/geometry.rs"]
 
@@ -155,8 +160,10 @@ flowchart LR
 **Maintenance note.** Depends on: `crates/pdf-model/src/view/field_tree.rs`,
 `crates/pdf-model/src/inheritance.rs`, `crates/pdf-model/src/form.rs`,
 `crates/pdf-model/src/view/fields.rs`, `crates/viewer-core/src/query.rs`,
-`crates/viewer-core/src/viewer/geometry.rs`, ADR 2448 and ADR 1653. Redraw it when the field table
-is cached rather than walked, when a host is handed something other than `FormField`, or when a field
+`crates/viewer-core/src/viewer/geometry.rs`, `crates/pdf-syntax/src/document.rs`,
+`crates/pdf-syntax/src/document/objects.rs`, `crates/pdf-model/src/view/field_name.rs`, ADR 1653,
+ADR 2448, ADR 4458 and ADR 4657. Redraw it
+when the field table stops being kept once per document, when a host is handed something other than `FormField`, or when a field
 comes to be addressed by anything but its fully qualified name.
 
 ## Stage 2 — a key press in a window
@@ -181,13 +188,14 @@ There are two shapes of window, and the difference is who draws the field.
   or a `QPlainTextEdit` (`crates/viewer-qt/cpp/window.cpp`). Which control a field is, is decided
   once for every host by `crates/viewer-host/src/form.rs::control_kind`. The page is then drawn
   **without** the widget's appearance underneath, or the person would see the field twice:
-  `Command::Delegate` asks for that page (`crates/viewer-host/src/native_window.rs`, ADR 0244 and
+  `Command::Delegate`, sent at open, asks for that page (`crates/viewer-host/src/native_window.rs`, ADR 0244 and
   ADR 0245). The toolkit owns the caret and the selection.
 - **`quorra` draws the field itself.** It places no toolkit control: a click aims the keyboard at
   the field (`crates/viewer-ui/src/bin/quorra/typing/aiming.rs::aim_at_field`, through `Query::FieldAt`),
   and the caret and the selection are asked of the core (`Query::Caret`, `Query::FieldSelection`)
   so that they sit on the glyphs stage 5 lays out. `crates/viewer-ui/src/bin/quorra/window.rs`'s
-  `pressed` offers every key to the field first, then to
+  `pressed` offers every key to a script's question while one is up, then to the field being typed
+  into, and, past the window's own surfaces, to
   `crates/viewer-host/src/keys.rs::decide`, which asks the page's push-button and then the key table
   for all four hosts (ADR 2092). The confined window does the same over its boundary
   (`crates/viewer-ui/src/bin/quorra-confined/typing.rs`, ADR 0713).
@@ -200,10 +208,14 @@ A file-select field's pathname is ordinary text while it is typed, and
 `crates/viewer-host/src/form.rs::commit_of` reads the file it names once, at the commit (ADRs 1216,
 3041). **The end of the typing is its own message**,
 `Command::CommitField`: Enter in a single-line field, a toolkit control losing the keyboard, and —
-for object 6, whose Enter is a line break — the Tab that moves §12.5.1's focus on (ADR 1592). Tab
+for object 6, whose Enter is a line break — the Tab that moves §12.5.1's focus on (ADR 1592).
+Escape ends it the other way, with `Command::CancelField`, which puts back what the field showed
+and commits nothing (ADR 2756). Tab
 is not a field's key in any window: `quorra`'s field declines it
 (`crates/viewer-ui/src/bin/quorra/typing/keys.rs` has no arm for it), so it reaches
-`crates/viewer-host/src/keys.rs::meaning`, whose answer is `Command::Focused`, and
+`crates/viewer-host/src/keys.rs::meaning`, whose answer is `Command::Focused`; the confined window
+sends `Command::Focused` for Tab itself, whatever has the keyboard
+(`crates/viewer-ui/src/bin/quorra-confined/typing.rs::field_key`); and
 `crates/viewer-core/src/viewer/editing.rs`'s `move_focus` commits the field it leaves as the focus
 moves on.
 
@@ -217,6 +229,9 @@ flowchart TD
     SET["Command::Edit, Edit::SetField"]
     TAB["Tab: Command::Focused<br/>viewer-core/src/viewer/editing.rs::move_focus<br/>clause 12.5.1"]
     COMMIT["Enter in one line, or the control left: Command::CommitField<br/>Table 231 bit 13, ADR 1592"]
+    CANCEL["Escape: Command::CancelField, nothing committed<br/>ADR 2756"]
+    QUO --> CANCEL
+    TK --> CANCEL
     PAGEKEY["any other key reaches the page<br/>viewer-host/src/keys.rs::decide, then ::meaning<br/>ADR 2092"]
 
     PRESS --> QUO
@@ -235,9 +250,9 @@ flowchart TD
 **Maintenance note.** Depends on: `crates/viewer-host/src/keys.rs`, `crates/viewer-host/src/form.rs`,
 `crates/viewer-host/src/native_window.rs`, `crates/viewer-ui/src/bin/quorra/typing.rs`, `crates/viewer-ui/src/bin/quorra/typing/aiming.rs`,
 `crates/viewer-ui/src/bin/quorra/window.rs`, `crates/viewer-ui/src/bin/quorra-confined/typing.rs`,
-`crates/viewer-gtk/src/controls.rs`, `crates/viewer-gtk/src/host/forms.rs`,
-`crates/viewer-qt/src/host/forms.rs`, `crates/viewer-qt/cpp/window.cpp`, ADR 0244, ADR 0245,
-ADR 0526, ADR 1216 and ADR 1592, and `crates/viewer-ui/src/bin/quorra/typing/keys.rs` and
+`crates/viewer-gtk/src/controls.rs`, `crates/viewer-qt/src/host/forms.rs`,
+`crates/viewer-qt/cpp/window.cpp`, `crates/viewer-core/src/command.rs`, ADR 0244, ADR 0245,
+ADR 0526, ADR 0713, ADR 1216, ADR 1592, ADR 2092, ADR 2756 and ADR 3041, and `crates/viewer-ui/src/bin/quorra/typing/keys.rs` and
 `crates/viewer-core/src/viewer/editing.rs`. Redraw it when a host stops sending whole values, when
 `quorra` places a toolkit control, when a field starts taking Tab, when a new host joins — the .NET host of
 `doc/rfc/0010-a-windows-native-host-in-dotnet-on-the-c-abi.md` will — or when the commit stops
@@ -267,7 +282,7 @@ and where is it kept?
    two verdicts is the one carried out (`editing.rs::stricter`, ADR 4007): proceed, refuse with a
    sentence, warn, or ask (ADR 0212). Neither is a refusal hard-coded at the field.
 2. **It resolves the edit and logs it.** `crates/viewer-core/src/open.rs::Done` is what was *done*,
-   as opposed to what was asked; `Open::commit` applies the entry to the view state and pushes it, so
+   as opposed to what was asked; `Open::commit` (`crates/viewer-core/src/open/edits.rs`) applies the entry to the view state and pushes it, so
    that an undo and a redo replay the log (ADR 1787), and marks the page stale.
 3. **The view state takes the value.** `crates/pdf-model/src/view/fields.rs::set_field` finds every
    widget of the field by name (stage 1), drops the ones Table 227's bit 1 (or a script's
@@ -290,14 +305,18 @@ file's `/V`, a reset's `/DV`, an import's value and a person's edit — and the 
 (`FieldValue`). That is what lets the document stay immutable: drawing asks the view state which of
 the four holds for a widget.
 
-**The commit is a second command.** `Command::CommitField { field }` reaches
-`editing.rs::commit_typed`, then `Open::commit_field`, then
+**The commit is a second command.** `Command::CommitField { field, by }` reaches
+`editing.rs::form_selection`, which calls `editing.rs::commit_typed` (and raises an XFA form's
+selection events around it), then `Open::commit_field`, then
 `crates/pdf-model/src/view/scripts/commit.rs::commit_field`, which runs the commit's scripts (stage 4) and
 answers `Committed::Accepted`, `Committed::Refused` with a sentence the host shows, or
 `Committed::Nothing` where nobody was typing. A Tab reaches the same commit without the message: it
 is `Command::Focused`, which raises Table 197's `/Bl` on the widget it leaves, and the field is
 committed first (`crates/viewer-core/src/viewer/pointer.rs::raise`, ADR 1592). The host hears
-`Event::Dirty` and, where a script refused, `Event::Reported`.
+`Event::Dirty` and, where a script refused, `Event::Reported`. **Escape is a third command**:
+`Command::CancelField` reaches `editing.rs::cancel_field`, and `Open::abandon_field` logs
+`Done::AbandonField`, which puts back what the field showed before the typing began; no commit
+script runs (ADR 2756).
 
 ```mermaid
 sequenceDiagram
@@ -327,8 +346,11 @@ sequenceDiagram
 `crates/viewer-core/src/viewer/editing.rs`, `crates/viewer-core/src/viewer/pointer.rs`,
 `crates/viewer-core/src/viewer/signed_revision.rs`,
 `crates/viewer-core/src/open.rs`, `crates/pdf-model/src/restriction.rs`,
-`crates/pdf-model/src/view.rs`, `crates/pdf-model/src/view/fields.rs`, ADR 0065, ADR 0197, ADR 0212,
-ADR 1592, ADR 1787, ADR 3992 and ADR 4007. Redraw it when `Edit::SetField` gains or loses a field, when the restriction
+`crates/pdf-model/src/view.rs`, `crates/pdf-model/src/view/fields.rs`,
+`crates/viewer-core/src/open/edits.rs`, `crates/pdf-model/src/view/annotations.rs`,
+`crates/pdf-model/src/view/scripts.rs`, `crates/pdf-model/src/view/scripts/commit.rs`,
+`crates/pdf-model/src/view/scripts/calculation.rs`, ADR 0065, ADR 0197, ADR 0212, ADR 1579,
+ADR 1592, ADR 1787, ADR 2756, ADR 2816, ADR 2980, ADR 3992 and ADR 4007. Redraw it when `Edit::SetField` gains or loses a field, when the restriction
 question moves, when the log stops being replayed by an undo, or when the commit stops being an entry
 of its own.
 
@@ -369,7 +391,8 @@ field as it was before the typing began, and the sentence reaches the person.
 
 **And the level is the reader's.** No runner is supplied at the level `off`, which is the default:
 then Tier 0 still runs and every other script is reported as not run, never silently skipped.
-`crates/viewer-host/src/policy.rs` makes the runner at the levels that run scripts, and the confined
+`crates/viewer-host/src/policy.rs` makes the runner at the levels that run scripts — at `ask`
+one question per document comes before the first run, at `warn` each run is said, at `on` it runs — and the confined
 window is pinned `off` because its viewer runs where no runner can be handed (ADR 1616). What a
 script may reach is this document and this viewer and nothing beyond (ADR 1904).
 
@@ -395,8 +418,8 @@ flowchart TD
 ```
 
 **Maintenance note.** Depends on: `crates/pdf-model/src/view/scripts.rs`,
-`crates/pdf-model/src/view/scripts/commit.rs`, `crates/pdf-model/src/view/scripts/events.rs`,
-`crates/pdf-model/src/view/scripts/calculation.rs`, `crates/pdf-model/src/view/scripts/keystroke.rs`,
+`crates/pdf-model/src/view/scripts/commit.rs`, `crates/pdf-model/src/view/scripts/calculation.rs`,
+`crates/pdf-model/src/view/scripts/keystroke.rs`, `crates/pdf-model/src/view/fields.rs`,
 `crates/pdf-model/src/aform/site.rs`, `crates/pdf-model/src/aform/mod.rs`,
 `crates/pdf-script/src/lib.rs`, `crates/pdf-script/src/engine/mod.rs`,
 `crates/pdf-script-worker/src/client.rs`, `crates/pdf-script-worker/src/worker.rs`,
@@ -424,7 +447,8 @@ So `crates/pdf-model/src/appearance.rs::regenerates` answers yes — a value thi
 makes the stored stream stale whatever `/NeedAppearances` says — and `appearance.rs::regenerate`
 does what §12.7.4.3 states for an existing stream: it copies the needed resources from `/DR` in,
 and replaces what lies between `/Tx BMC` and its `EMC`, so the producer's own background and border
-survive. A widget with no `/AP` at all is built whole by `appearance.rs::construct`.
+survive. A stream with no such pair has the text appended after its marks, a rich-text value is
+built whole, and a value that cannot be laid out leaves the stored marks as they were. A widget with no `/AP` at all is built whole by `appearance.rs::construct`.
 
 The text inside the pair is `crates/pdf-model/src/variable_text.rs::lay_out`, reached through
 `appearance.rs`'s `field_text`:
@@ -433,9 +457,10 @@ The text inside the pair is `crates/pdf-model/src/variable_text.rs::lay_out`, re
    and `/Ti 12 Tf` the font and size, where the name "shall match a resource name in the Font
    entry of the default resource dictionary". A size of zero would be auto-sized.
 2. **The font is loaded once**, not once per field. `variable_text.rs::LayoutFonts` holds what one
-   interpretation loaded (ADR 1956), and `LayoutFonts::sharing` asks the open document's
-   `crates/pdf-model/src/content/font.rs::FontCache` first, so the appearance's own `Tf` later finds
-   the same font (ADR 1974). A `/DA` font `/DR` does not define gets a stand-in and a report
+   interpretation loaded (ADR 1956), at most `LayoutFonts::KEPT` of them, a font past those loaded
+   and not kept. A font an earlier layout loaded is found first; one `/DR` names by reference is
+   then asked of the open document's `crates/pdf-model/src/content/font.rs::FontCache`
+   (`LayoutFonts::sharing`), so the appearance's own `Tf` later finds the same font (ADR 1974). A `/DA` font `/DR` does not define gets a stand-in and a report
    (ADR 0112).
 3. **The value is formatted**, where the field has a `/F` script: `appearance.rs`'s `Formatting`
    runs a Tier 0 call, or shows what a runner displayed — except for the value a person is still
@@ -475,7 +500,8 @@ flowchart TD
 **Maintenance note.** Depends on: `crates/pdf-model/src/content/annotations.rs`,
 `crates/pdf-model/src/annotation.rs`, `crates/pdf-model/src/view/annotations.rs`,
 `crates/pdf-model/src/appearance.rs`, `crates/pdf-model/src/variable_text.rs`,
-`crates/pdf-model/src/content/font.rs`, `crates/viewer-core/src/open.rs`, ADR 0112, ADR 1579,
+`crates/pdf-model/src/content/font.rs`, `crates/viewer-core/src/open/interpretation.rs`,
+`crates/pdf-model/src/view.rs`, `crates/pdf-model/src/content.rs`, ADR 0112, ADR 1579,
 ADR 1604, ADR 1956 and ADR 1974. Redraw it when an edited value stops making the stored stream stale,
 when the splice gives way to a whole reconstruction, when the layout's font cache moves, or when a
 toolkit host starts drawing the widget's appearance under its control.
@@ -490,10 +516,12 @@ signature's signed revision refuses the save first, as it refused the edit in st
 the level (ADR 3992). Then `before_save` runs Table 200's `/WS` document script and an XFA form's
 `preSave`, so that whatever they write into a field is in the update; a `preSave` that declines the
 save is the document's restriction on its reader, asked at the reader's level for
-`Operation::Save` (ADR 2763). Then `crates/pdf-model/src/view/writing.rs::save`, then `/DS` after
-a save that was written.
+`Operation::Save` (ADR 2763). Then the reader's level for `Operation::Save` gives its verdict on
+every save: proceed or warn writes, ask holds the save for an answer, refuse writes nothing. Then
+`crates/pdf-model/src/view/writing.rs::save`, then `/DS` after a save that was written.
 
-1. **One replacement object per field typed into.** `ViewState::save` walks the log's edits and, for
+1. **One replacement object per field typed into.** `ViewState::save` walks the view state's
+   edited values — the log replayed into them — and, for
    object 6, writes a copy of the field dictionary with the new `/V`. §12.7.4.1's `/V` is
    inheritable, so the value goes on the dictionary that already holds one — here the widget itself,
    since field and widget are merged.
@@ -509,7 +537,8 @@ a save that was written.
    an object for every reader of the file, and a generated form often gives every blank field the
    same `/Tx BMC EMC` stream, so writing under stream 5's number would draw this value in every
    widget that names it. The cost is one object nothing points at, which a reader ignores.
-3. **What could not be written is said.** A widget whose appearance could not be laid out is named
+3. **What could not be written is said.** A widget whose appearance could not be laid out, or only
+   in part, is named
    and Table 224's `/NeedAppearances` is set for exactly that case (ADR 1159); a Table 231 bit 14
    password field's value is not written at all, and the person is told (`Written::withheld`).
    The walk follows the one field typed into; the same update also carries, through their own
@@ -523,9 +552,11 @@ a save that was written.
    follow. A save with nothing to write appends nothing (`Written::unchanged`, ADR 4021).
 4. **The bytes are §7.5.6's.** `crates/pdf-syntax/src/write.rs::incremental_update_freeing` returns
    the whole file: the original bytes untouched, then the new objects, a cross-reference section for
-   them, and a trailer whose `/Prev` points at the old one. The host writes them somewhere —
-   `quorra` beside the original (`crates/viewer-ui/src/bin/quorra/files.rs::write_saved`), the
-   toolkits where a person chose (`crates/viewer-host/src/native_window.rs`) — on `Event::Saved`.
+   them, and a trailer whose `/Prev` points at the old one. On `Event::Saved` every window writes
+   them beside the original, never over it, through one writer,
+   `crates/viewer-host/src/saving.rs::saved` — `quorra` from
+   `crates/viewer-ui/src/bin/quorra/files.rs::write_saved`, the toolkits from
+   `crates/viewer-host/src/native_window.rs` (ADR 4031).
 
 **And the loop closes when the file is opened again.** §7.5.6 binds the reader too: "it shall build
 its cross-reference information in such a way that the most recent copy of each object shall be the
@@ -542,7 +573,7 @@ flowchart TD
     AP["the appearance as a new object, /AP /N on the widget<br/>Update::write_appearance, appearance.rs::for_saving<br/>ADRs 3953, 3954"]
     OWED["what could not be written, named<br/>/NeedAppearances, ADR 1159; Table 231 bit 14"]
     INC["original bytes, new objects, xref, trailer /Prev<br/>pdf-syntax/src/write.rs<br/>clause 7.5.6"]
-    HOST["Event::Saved: the host writes the bytes<br/>viewer-ui/src/bin/quorra/files.rs, viewer-host/src/native_window.rs"]
+    HOST["Event::Saved: one writer, beside the original<br/>viewer-host/src/saving.rs, ADR 4031"]
     REOPEN["the next open: newest section first<br/>pdf-syntax/src/xref.rs<br/>clause 7.5.6, ADR 0100"]
 
     CMD --> LOGW
@@ -558,8 +589,10 @@ flowchart TD
 **Maintenance note.** Depends on: `crates/viewer-core/src/viewer/editing.rs`,
 `crates/pdf-model/src/view/writing.rs`, `crates/pdf-model/src/appearance.rs`,
 `crates/pdf-syntax/src/write.rs`, `crates/pdf-syntax/src/xref.rs`,
-`crates/viewer-ui/src/bin/quorra/files.rs`, `crates/viewer-host/src/native_window.rs`, ADR 0100,
-ADR 1159, ADR 3953 and ADR 3954. Redraw it when a save stops being an incremental update, when the appearance stops being
+`crates/viewer-ui/src/bin/quorra/files.rs`, `crates/viewer-host/src/native_window.rs`,
+`crates/viewer-host/src/saving.rs`, `crates/viewer-core/src/viewer/signed_revision.rs`,
+`crates/pdf-model/src/view/script_model.rs`, ADR 0100, ADR 1159, ADR 2396, ADR 2763, ADR 3953,
+ADR 3954, ADR 3992, ADR 4021 and ADR 4031. Redraw it when a save stops being an incremental update, when the appearance stops being
 written as a new object beside the value, when the document scripts around a save move, or when a host's writing of
 `Event::Saved` changes.
 
@@ -579,19 +612,20 @@ the next document to open.
 
 Written for the round that changes the code, not for the one that reads this.
 
-1. **The test is the floor.** `tools/conformance/tests/teaching.rs` reads this file and holds every
-   `crates/…`, `raster/…`, `doc/…` and `tools/…` path to a file or directory that exists, every
-   `path::name` pair to a file that contains `name`, every `ADR NNNN` to a record in `doc/adr/`,
-   every diagram to its **Maintenance note**, and `doc/HANDOVER.md` and `doc/crate-map.md` to a
-   pointer to this file. Run it with `cargo test -p conformance --test teaching`.
+1. **The test is the floor.** `tools/conformance/tests/teaching.rs` reads this file and holds
+   every `crates/…`, `raster/…`, `doc/…` and `tools/…` path to a file or directory that exists, every
+   `path::name` pair to a file that contains `name`, every pair of a type and a member to a
+   member the type states, every `ADR NNNN` to a record in `doc/adr/`, every `§` to a clause of the standard
+   and every blockquote to the words of the clause cited before it, every diagram to its
+   **Maintenance note**, every stamped stage to its files (item 2), and `doc/HANDOVER.md` and
+   `doc/crate-map.md` to a pointer to this file. Run it with `cargo test -p conformance --test teaching`.
 2. **The test cannot read a sentence.** A round that moves a function between modules, splits a
    file, changes which tier runs a script or which host draws a field reads the Maintenance notes
    above for the files it touched, redraws the diagram and rewrites the sentence beside it **in the
    present tense, as what is** (ADR 1023), not as what changed.
 
-   **The stamp holds the re-read** (A2193, ADR 5966). Once this walk leaves `UNSTAMPED` in
-   `tools/conformance/tests/teaching/stamps.rs`, a change to any file a stage's Maintenance note
-   names fails `cargo test -p conformance --test teaching` until that whole stage, not the
+   **The stamp holds the re-read** (A2193, ADR 5966). Every stage of this walk is stamped in
+   `doc/teaching/stamps.tsv`, and a change to any file a stage's Maintenance note names fails `cargo test -p conformance --test teaching` until that whole stage, not the
    sentences near the diff, is read again, corrected and stamped with
    `TEACHING_STAMP='how-a-form-field-is-filled.md#Stage n'`.
 3. **A new stage or a new host shape is a new section** with a diagram and a Maintenance note, in

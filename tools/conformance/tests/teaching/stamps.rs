@@ -51,22 +51,10 @@ const STAMP_VARIABLE: &str = "TEACHING_STAMP";
 /// The walks whose re-read has not landed, each with the fix group of review 2321 that owes it
 /// (review 2398's H-groups restate them). They hold no stamp: a stamp taken before the re-read
 /// would certify the drift those reviews measured as read (A2193).
-pub(crate) const UNSTAMPED: [(&str, &str); 5] = [
+pub(crate) const UNSTAMPED: [(&str, &str); 2] = [
     (
         "doc/teaching/how-a-document-becomes-pdfa.md",
         "review 2321's G4-pdfa",
-    ),
-    (
-        "doc/teaching/how-text-is-selected-and-copied.md",
-        "review 2321's G5-text",
-    ),
-    (
-        "doc/teaching/how-a-glyph-reaches-the-screen.md",
-        "review 2321's G6-glyph",
-    ),
-    (
-        "doc/teaching/how-a-form-field-is-filled.md",
-        "review 2321's G7-form",
     ),
     (
         "doc/teaching/how-a-signature-is-verified.md",

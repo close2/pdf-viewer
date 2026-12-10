@@ -5,7 +5,6 @@ followed [how a page lands on the screen](how-a-page-lands-on-the-screen.md), se
 `Tj` to `pdf-font` in one sentence, and wants to follow what happens inside that sentence. This
 walk starts at one byte of a string operand and ends at the pixels three rasterisers colour for
 it. `doc/crate-map.md` says what each crate is responsible for; this says what happens **in order**.
-It describes the tree at commit `c53ad5e0`.
 
 **This document is checked and it is also allowed to be wrong, and those two facts are the reason
 for its last section.** `tools/conformance/tests/teaching.rs` holds every path and every
@@ -22,7 +21,7 @@ One page, one font, two lines:
 ```text
 3 0 obj  << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 760]
             /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>
-4 0 obj  << /Length 79 >>
+4 0 obj  << /Length 78 >>
 stream
 BT /F1 24 Tf 72 700 Td (AV) Tj ET
 BT /F1 24 Tf 1 Tr 0.5 w 72 660 Td (AV) Tj ET
@@ -97,9 +96,12 @@ flowchart TD
 **Maintenance note.** Depends on: `crates/pdf-model/src/content/text/show.rs`,
 `crates/pdf-font/src/loading/codes.rs`, `crates/pdf-font/src/loading/glyphs.rs`,
 `crates/pdf-font/src/loading/drawing.rs`, `crates/pdf-font/src/loading/advances.rs`,
+`crates/pdf-font/src/standard.rs`, `crates/pdf-font/src/cff.rs`, `crates/pdf-font/src/type1.rs`,
+`crates/pdf-font/src/metrics.rs`, `crates/pdf-font/src/standard_metrics.rs`,
 `crates/pdf-model/src/content/text/placement.rs`, `crates/pdf-model/src/content/text/paint.rs`,
-`crates/pdf-model/src/content.rs`, `crates/pdf-render/src/display_list.rs` and the three backend
-crates. Redraw it when a glyph stops being drawn from an outline the font hands out per code, when
+`crates/pdf-model/src/content.rs`, `crates/pdf-render/src/display_list.rs`, and the three backend
+crates', `crates/render-cpu/src/lib.rs`, `crates/render-raster/src/lib.rs` and
+`crates/render-gpu/src/lib.rs`. Redraw it when a glyph stops being drawn from an outline the font hands out per code, when
 the width stops being a per-code table lookup, or when the display list grows a glyph item of its
 own. The rule it draws — **the font answers three questions per code, `decode`, `outline` and
 `advance`, and nothing downstream of `pdf-font` knows what kind of program the font is** — is the
@@ -126,7 +128,12 @@ for, held by construction rather than by a counter. The running example yields t
 is a `Placed` — a face and a glyph index in it, the key of everything that follows. It matches on
 `CodeMapping` (`crates/pdf-font/src/loading.rs`), decided once when the font loads
 (`crates/pdf-font/src/loading/opening.rs::load_simple`, `load_composite`), so nothing per code
-re-reads a dictionary:
+re-reads a dictionary. It has four variants: `Named` and `Composite` are the two below;
+`Substituted` is a composite font drawn from a substitute face, each code reaching the glyph of
+the character §9.10.2 gives it, in that face or in one it borrows for a character it does not draw
+(`crates/pdf-font/src/loading/substitution.rs::substituted_glyph`, ADR 3067); and `MetricsOnly` is a font
+whose program was refused, which reaches no glyph and keeps only the widths the document states
+(ADR 1094).
 
 - **A simple font's codes are a table**, `CodeTable` in `crates/pdf-font/src/loading.rs`: 256
   entries of an optional glyph index. For an embedded Type 1 or bare CFF program it is built by
@@ -139,8 +146,13 @@ re-reads a dictionary:
   `/WinAnsiEncoding` (`crates/pdf-font/src/glyph_names.rs::encoding_names`) into the glyph of the
   same name in the substitute. Which substitute is decided in
   `crates/pdf-font/src/substitute.rs::find_styled`: a standard 14 name is answered by
-  `crates/pdf-font/src/standard.rs::face` and never by the machine's installed fonts (ADR 0133),
-  so the page is a property of the document. `Times-Roman` is `data/standard-fonts/FoxitSerif.pfb`,
+  `crates/pdf-font/src/standard.rs::face`, compiled in, and not by the machine's installed fonts
+  (ADR 0133), so the page is a property of the document. One case reaches the machine:
+  `crates/pdf-font/src/substituted.rs::substitute_face` takes a face of the same family installed
+  there (`crates/pdf-font/src/substitute.rs::installed_wider`) where the font's dictionary states its
+  `/FirstChar` and `/LastChar` and that face answers a code of the range the compiled-in one does
+  not, losing none it answers. The running example states no range, so its page is the compiled-in
+  face's. `Times-Roman` is `data/standard-fonts/FoxitSerif.pfb`,
   compiled into the binary — and, despite its extension, a bare CFF program; its first four bytes
   are a CFF header (`01 00 04 02`).
 - **A composite font's codes go through a CID.** `crates/pdf-font/src/loading/glyphs.rs::composite_selection`
@@ -154,7 +166,8 @@ One sentence of the standard is deliberately *not* applied here. §9.6.5.2:
 
 > If an encoding maps to a character name that does not exist in the Type 1 font program, the .notdef glyph shall be substituted.
 
-The substitution happens at the drawing step (stage 2's `drawn_glyph`), not in the table, because
+The substitution happens at the drawing step (`crates/pdf-font/src/loading/drawing.rs::drawn_glyph`,
+which `outline` asks before the cache of stage 3), not in the table, because
 three instruments read the table to count codes that reached nothing (ADR 0152); writing `.notdef`
 into it would obey the `shall` by blinding them. The doc comment on
 `crates/pdf-font/src/loading/drawing.rs::outline` argues it at length.
@@ -179,6 +192,9 @@ flowchart TD
     PLACED -->|"Named"| TABLE
     TABLE -.->|"built at load against"| FACE
     PLACED -->|"Composite"| CID
+    PLACED -->|"Substituted: the code's character in a substitute, ADR 3067"| SUB["substituted_glyph<br/>pdf-font/src/loading/substitution.rs"]
+    SUB --> OUT
+    PLACED -->|"MetricsOnly: no glyph, ADR 1094"| NONE["no Placed"]
     TABLE --> OUT
     CID --> OUT
 ```
@@ -188,9 +204,13 @@ flowchart TD
 `crates/pdf-font/src/loading.rs`, `crates/pdf-font/src/loading/opening.rs`,
 `crates/pdf-font/src/name_keyed.rs`, `crates/pdf-font/src/truetype.rs`,
 `crates/pdf-font/src/substituted.rs`, `crates/pdf-font/src/substitute.rs`,
-`crates/pdf-font/src/standard.rs`, `crates/pdf-font/src/composite.rs` and ADRs 0133, 0152 and 1943.
+`crates/pdf-font/src/standard.rs`, `crates/pdf-font/src/composite.rs`,
+`crates/pdf-font/src/glyph_names.rs`, `crates/pdf-font/src/loading/drawing.rs`,
+`crates/pdf-font/src/loading/substitution.rs`,
+`crates/pdf-model/src/content/text/show.rs`, `crates/pdf-model/src/content/font.rs`,
+`crates/pdf-model/src/content/run/text_ops.rs` and ADRs 0133, 0152, 1094, 1943 and 3067.
 Redraw it when the code-to-glyph decision stops being taken once at load, or when a standard 14
-name starts being answered from the machine.
+name starts being answered from the machine in more than the one case above.
 
 ## Stage 2 — the face's program becomes an outline, under the operation budget (`pdf-font`)
 
@@ -212,14 +232,17 @@ name starts being answered from the machine.
 by one over the program's units per em — a bare CFF's taken from its `FontMatrix` — so the outline
 leaves in ems, the unit stage 4's matrix expects. A substitute drawn for a document whose
 `/Widths` say the original was narrower is also compressed horizontally,
-`crates/pdf-font/src/metrics.rs::substitute_stretch`, never below half.
+`crates/pdf-font/src/metrics.rs::substitute_stretch`, by the median ratio of the stated widths to
+the face's where that lies between `MIN_STRETCH`, a half, and `NO_STRETCH`, one; a median below half
+reads as codes reaching the wrong glyphs rather than a narrower cut, and is not compressed at all.
 
-**The substitute is wound one way.** A substitute's path goes through
+**The outline is tidied, and the substitute is wound one way.** `without_point_contours` first
+drops contours of a single point (ADR 2330), and an outline left empty is `Ok(None)`: nothing to
+draw, which is not an error. Then a substitute's path goes through
 `crates/pdf-font/src/substituted.rs::wound_counter_clockwise`, which measures each contour's signed
 area rather than trusting the format's convention, because a face this tree chose must not draw
 differently from the same face under another fill rule (ADR 0396); an embedded program's winding is
-the producer's and is left as drawn. Then `without_point_contours` drops contours of a single point
-(ADR 2330), and an outline left empty is `Ok(None)`: nothing to draw, which is not an error.
+the producer's and is left as drawn.
 
 **The budget is the evaluator's own.** A charstring can call subroutines that call subroutines, ten
 deep by Adobe's limit, so a few hundred bytes can ask for billions of operations. `read-fonts`
@@ -242,7 +265,7 @@ flowchart TD
     T1["Type 1: type1::Program::draw"]
     SFNT["sfnt: skrifa outline, unhinted<br/>hinting only for ADR 0727's family"]
     BUDGET["a million operations per glyph<br/>read-fonts' count, CHARSTRING_OPERATIONS restates it, ADR 2572"]
-    PEN["PathPen: one over units per em, substitute_stretch"]
+    PEN["PathPen: one over units per em, substitute_stretch between a half and one"]
     WIND["a substitute: wound_counter_clockwise, ADR 0396"]
     TIDY["without_point_contours, ADR 2330"]
     ANSWER["Ok(Some(outline)), Ok(None) for nothing to draw, Err(OutlineRefused)"]
@@ -257,33 +280,39 @@ flowchart TD
     CFF --> PEN
     T1 --> PEN
     SFNT --> PEN
-    PEN --> WIND
-    WIND --> TIDY
-    TIDY --> ANSWER
+    PEN --> TIDY
+    TIDY --> WIND
+    WIND --> ANSWER
 ```
 
 **Maintenance note.** Depends on: `crates/pdf-font/src/loading/drawing.rs`,
 `crates/pdf-font/src/cff.rs`, `crates/pdf-font/src/type1.rs`, `crates/pdf-font/src/embed/reach.rs`,
 `crates/pdf-font/src/loading.rs`, `crates/pdf-font/src/metrics.rs`,
-`crates/pdf-font/src/substituted.rs`, the `read-fonts` and `skrifa` versions in `Cargo.toml`, and
-ADRs 0396, 0727, 2330 and 2572. Redraw it when a program kind gains an evaluator of this tree's
+`crates/pdf-font/src/substituted.rs`, `crates/pdf-font/src/cff_budget_tests.rs`, the `read-fonts`
+and `skrifa` versions in `Cargo.toml`, and ADRs 0396, 0727, 2330, 2572 and 3894. Redraw it when a program kind gains an evaluator of this tree's
 own, when the budget stops being the evaluator's, or when a substitute stops being re-wound.
 
 ## Stage 3 — the outline is kept, and a refused glyph is said out loud (`pdf-font`, `pdf-model`)
 
 **One cache per loaded font.** `OutlineCache` (`crates/pdf-font/src/loading.rs`) maps a `Placed`
 to `Result<Option<Arc<Path>>, OutlineRefused>`, behind a mutex in the font. `drawing` in
-`crates/pdf-font/src/loading/drawing.rs` reads it first and runs `build_outline` only on a miss, so
-a program is evaluated once per distinct glyph of a loaded font, whatever it answered. The bound is
-the glyph count of each face the font holds — its own program and, for a CIDFont whose `/FD` names
-class faces (§9.8.3.3), each of those — a `u16` apiece: the cache is never evicted because it
-cannot grow past that.
+`crates/pdf-font/src/loading/drawing.rs` reads it first and runs `build_outline` only on a miss.
+The faces whose glyphs it keeps are the font's own program, for a CIDFont whose `/FD` names class
+faces (§9.8.3.3) each of those, and for a substituted composite font each face it borrows for a
+character the chosen face does not draw (ADR 3067). What it holds is bounded in bytes, not in
+glyphs, because one glyph's outline is bounded only by the evaluator's budget:
+`drawing.rs::keep_outline` keeps an answer until the font holds `MAX_OUTLINE_BYTES`, sixty-four
+mebibytes, and past that a glyph is built, drawn and dropped, and built again at its next use (ADR
+4487). So a program is evaluated once per distinct glyph of a loaded font, whatever it answered,
+until that bound; nothing kept is ever evicted.
 The `Arc` is the point of the shape — the second `A` on a page, and the thousandth, is a reference
 count, and stage 5's `render-raster` uploads one outline once however many fills name it.
 
 **The cache keeps the refusal, not only the outline.** `outline` answers `None` both for a glyph
 with nothing to draw and for one whose program the evaluator stopped on, because nothing is drawn
-for either; `outline_refusal` reads the *same* entry and tells them apart (ADR 2586). Principle 1
+for either; `outline_refusal` reads the *same* entry and tells them apart (ADR 2586). The one
+refusal that draws is a glyph the charstring interpreter would draw wrong: `outline` answers the
+font's `.notdef` in its place (ADR 4027), and `notdef_stand_in` is how the page learns it did. Principle 1
 is why the refusal is kept: before it was, a glyph stopped by stage 2's budget was counted with
 the glyphs a program describes as empty, and the page said something untrue about the file.
 
@@ -293,11 +322,14 @@ nothing and does not read back as a space. Its questions run narrowest first: wa
 to a repair of the program (`glyph_lost_to_repair`, ADR 0808); did the evaluator refuse it
 (`outline_refusal`); is it a glyph the program holds and describes as blank; else the code reached
 no glyph at all. The answers are tallied per font into `Coverage`
-(`crates/pdf-model/src/content/text.rs`), once per string by `tally_glyph`, and when the page is
-complete `crates/pdf-model/src/content.rs::complete` turns each font's tally into one
-`Unsupported::Font` sentence — for a refusal, "the evaluator refuses the outline of glyph …", with
-the evaluator's own reason and the number of codes that reached it. A font every one of whose
-empty codes was lost or refused does not also get the sentence that the program has no outline.
+(`crates/pdf-model/src/content/text.rs`), once per string by `tally_glyph`, beside a count of the
+codes drawn as a `.notdef` stand-in. When the page is complete,
+`crates/pdf-model/src/content.rs::complete` calls `report_glyph_coverage`, which writes each
+font's tally as one `Unsupported::Font` sentence per kind of loss: glyphs lost to a repair, glyphs
+refused — "the evaluator refuses the outline of glyph …", with the evaluator's own reason and the
+number of codes that reached it — glyphs drawn as `.notdef`, codes a substitute reaches no glyph
+for (ADR 2880), and a program that drew nothing at all. A font every one of whose empty codes was
+lost, refused or unreached does not also get that last sentence.
 
 **Two more sentences reach the same report, and neither is about a code that drew nothing.** A
 hint-reliant TrueType glyph whose instructions did not run was drawn, from its outline unhinted, so
@@ -314,13 +346,13 @@ flowchart TD
     DRAWN["drawn_glyph: the Placed, or .notdef where clause 9.6.5.2 applies"]
     LOOK["drawing: the font's OutlineCache"]
     HIT["hit: the cached answer"]
-    MISS["miss: build_outline, then insert"]
+    MISS["miss: build_outline, then kept below MAX_OUTLINE_BYTES<br/>keep_outline, ADR 4487"]
     SOME["Some(Arc of Path): to stage 5"]
     NONE["None: nothing drawn"]
     MISSING["account_for_a_missing_mark<br/>pdf-model/src/content/text/show.rs"]
     Q["repair loss, then outline_refusal, then blank, then no glyph"]
     COV["Coverage per font, tally_glyph"]
-    DONE["complete: one Unsupported::Font per font<br/>pdf-model/src/content.rs, ADR 2586"]
+    DONE["complete, report_glyph_coverage: one Unsupported::Font per font and kind of loss<br/>pdf-model/src/content.rs, ADR 2586, ADR 2880"]
 
     ASK --> DRAWN --> LOOK
     LOOK --> HIT
@@ -338,8 +370,10 @@ flowchart TD
 
 **Maintenance note.** Depends on: `crates/pdf-font/src/loading.rs`,
 `crates/pdf-font/src/loading/drawing.rs`, `crates/pdf-model/src/content/text/show.rs`,
-`crates/pdf-model/src/content/text.rs`, `crates/pdf-model/src/content.rs` and ADRs 0808, 2550,
-2586, 2612 and 3894.
+`crates/pdf-model/src/content/text.rs`, `crates/pdf-model/src/content.rs`,
+`crates/pdf-model/src/content/font.rs`, `crates/pdf-model/src/content/run/text_ops.rs`,
+`crates/pdf-font/src/loading/findings.rs` and ADRs 0808, 2550, 2586, 2612, 2880, 3067, 3894, 4027
+and 4487.
 Redraw it when the cache gains an eviction or a second home, when a refusal stops being cached,
 or when the report's order of questions changes.
 
@@ -367,9 +401,10 @@ the dictionary states:
    face it names** first — `crates/pdf-font/src/standard_metrics.rs::for_request` and its `width` by
    glyph name, so the running example's line is laid out by Times-Roman's metrics and not by the
    Foxit face's, and the layout is a property of the document rather than of the face this tree
-   happened to carry (ADRs 0007, 2687). The same widths are what `pdf-transform` writes into the
-   dictionary when it embeds that face for an archive (ADR 2146), so the converted file lays out
-   exactly as the viewer showed it. A code the metrics do not name falls to the advances of the
+   happened to carry (ADRs 0007, 2687). ADR 2146 has the PDF/A converter, `pdf-archive-convert`,
+   write the same widths into the dictionary when it embeds that face, so the converted file lays
+   out exactly as the viewer showed it; [how a document becomes PDF/A](how-a-document-becomes-pdfa.md)
+   is the walk that follows the file there. A code the metrics do not name falls to the advances of the
    program this reader draws (`program_widths`; an embedded Type 1 program under one of the
    fourteen names is not asked), and a code naming a glyph neither holds is advanced by that
    program's `.notdef` (`notdef_advanced`, ADR 2942).
@@ -383,11 +418,12 @@ the dictionary states:
    (`SuppliedWidths`) for the report the caller owes and for the archive's
    `layout-from-this-viewer`.
 
-A composite font's table is `/W`, `composite_widths`, with `/DW` behind it and 1000 behind that
-(§9.7.4.3). The public `LoadedFont::program_advance`
+A composite font's table is `/W`, `crates/pdf-font/src/metrics.rs::composite_widths`, with `/DW`
+behind it (`crates/pdf-font/src/loading/opening.rs::composite_default_width`) and 1000,
+`DEFAULT_CID_WIDTH`, behind that (§9.7.4.3). The public `LoadedFont::program_advance`
 (`crates/pdf-font/src/loading/advances.rs`) is not read by layout at all — a program's advances
-reach the table only through the steps above — and exists for the archive's check that the
-dictionary and the program agree (§9.2.4's "These widths shall be consistent with the actual
+reach the table only through the steps above — and is there for the PDF/A crates, which compare
+the dictionary with the program (§9.2.4's "These widths shall be consistent with the actual
 widths given in the font program.").
 
 **The pen moves, and the glyph is placed, in `pdf-model`.** §9.4.4 gives the displacement; for
@@ -429,7 +465,9 @@ flowchart TD
 **Maintenance note.** Depends on: `crates/pdf-font/src/loading/advances.rs`,
 `crates/pdf-font/src/metrics.rs`, `crates/pdf-font/src/standard_metrics.rs`,
 `crates/pdf-model/src/content/text/placement.rs`, `crates/pdf-model/src/content/text/show.rs`,
-ADR 2146, ADR 2687, ADR 2898, ADR 2942 and ADR 3046. Redraw it when the advance stops being a table built at load, when the order of the width
+`crates/pdf-font/src/loading/glyphs.rs`, `crates/pdf-font/src/loading/opening.rs`,
+`crates/pdf-font/src/loading.rs`, ADR 0007, ADR 2146, ADR 2687, ADR 2898, ADR 2942, ADR 3046 and
+ADR 6021, which says why no file of the PDF/A crates is named here. Redraw it when the advance stops being a table built at load, when the order of the width
 sources changes, or when `LoadedFont::program_advance` starts being read by layout.
 
 ## Stage 5 — a fill or a stroke in the display list, and three rasterisers (`pdf-model`, `pdf-render`, the backends)
@@ -437,15 +475,24 @@ sources changes, or when `LoadedFont::program_advance` starts being read by layo
 **The rendering mode is read once per string.** `GlyphPainting`
 (`crates/pdf-model/src/content/text/glyph_painting.rs`) turns §9.3.6's `Tr` into three independent
 answers — fill (modes 0, 2, 4, 6), stroke (1, 2, 5, 6), clip (4 to 7) — and
-`crates/pdf-model/src/content/text/paint.rs::show_program_glyph` does them in that order. There is
+`crates/pdf-model/src/content/text/paint.rs::show_program_glyph` does them in that order. On an
+optional-content layer that is off, the fill and the stroke are false and the clip stands, because
+§8.11.3.1 keeps the graphics state a hidden section leaves behind. `GlyphPainting` carries more
+answers than these three — the knockout and overprint questions of clause 11 — which this walk does
+not follow. There is
 no glyph item in the display list; a glyph is a path like any other:
 
 - **Fill**: `fill_glyph` emits `Command::Fill` (`crates/pdf-render/src/display_list.rs`) with the
   outline's `Arc` itself, the glyph's transform from stage 4, and the non-zero winding rule. The
-  outline is shared with stage 3's cache, not copied.
+  outline is shared with stage 3's cache, not copied. A fill in a tiling pattern is the exception:
+  it goes to the interpreter's `tile` (`crates/pdf-model/src/content/pattern.rs`), which repeats the pattern's cell through the outline.
 - **Stroke**: `stroke_glyph` copies the outline into user space first and emits `Command::Stroke`
-  with the current transformation matrix alone, because a line width and a dash are user-space
-  lengths (ADR 0735) — the running example's second line pays that copy, the first does not.
+  with the current transformation matrix alone, because §9.3.6 says of the stroke
+
+  > The graphics state parameters affecting those operations, such as line width, shall be interpreted in user space rather than in text space.
+
+  — the running example's second line pays that copy, the first does not. A glyph stroked in a
+  tiling pattern is tiled the same way, over the outline already in user space (ADR 0735).
 - **Clip**: the outline joins the text object's clip, which
   `crates/pdf-model/src/content/text/end_object.rs` makes the clipping path at `ET`.
 
@@ -453,12 +500,13 @@ no glyph item in the display list; a glyph is a path like any other:
 what each does with a glyph:
 
 - **`render-cpu`, the oracle**, fills through `crates/render-cpu/src/fill.rs::draw_fill`: its own
-  area-coverage scan converter over `tiny-skia`, the fill rule as given, no glyph cache — each fill
+  area-coverage scan converter (`crates/render-cpu/src/scan.rs`) over `tiny-skia`, the fill rule as given, no glyph cache — each fill
   is converted again. It strokes in `crates/render-cpu/src/stroke.rs::draw_stroke`, with
   `tiny-skia`'s stroker and dasher.
 - **`render-raster`, quorra's rasteriser on `wgpu`**, the default lane, encodes a fill in
   `crates/render-raster/src/scene/fills.rs::fill`, which uploads the path through
-  `crates/render-raster/src/scene/outlines.rs::outline`, a cache keyed by the `Arc`'s identity: one
+  `crates/render-raster/src/scene/outlines.rs::outline`, asking first
+  `crates/render-raster/src/cache.rs`'s cache, keyed by the `Arc`'s identity: one
   glyph outline, any number of fills, one upload. Its stroke is
   `crates/render-raster/src/stroke.rs::encode`: it cuts a dash pattern with `kurbo`'s dasher in
   `dash`, then hands the path to quorra's rasteriser, which widens it and draws its caps and joins
@@ -482,8 +530,8 @@ stroker untouched.
 flowchart TD
     OUT["the outline: Arc of Path, in ems"]
     GP["GlyphPainting::read: Tr to fill, stroke, clip<br/>glyph_painting.rs, clause 9.3.6"]
-    FILL["fill_glyph: Command::Fill, the Arc shared, NonZero<br/>paint.rs"]
-    STROKE["stroke_glyph: the outline in user space, Command::Stroke<br/>paint.rs, ADR 0735"]
+    FILL["fill_glyph: Command::Fill, the Arc shared, NonZero<br/>a tiling pattern: tile<br/>paint.rs"]
+    STROKE["stroke_glyph: the outline in user space, Command::Stroke<br/>a tiling pattern: tile, ADR 0735<br/>paint.rs, clause 9.3.6"]
     CLIP["the text clip, applied at ET"]
     LIST["pdf-render's display list<br/>pdf-render/src/display_list.rs"]
     DASH["dash_end.rs: a zero-length dash at an open end<br/>clause 8.4.3.6, ADR 2570"]
@@ -508,7 +556,9 @@ flowchart TD
 `crates/pdf-render/src/dash_end.rs`, `crates/render-cpu/src/fill.rs`,
 `crates/render-cpu/src/stroke.rs`, `crates/render-raster/src/scene/fills.rs`,
 `crates/render-raster/src/scene/outlines.rs`, `crates/render-raster/src/stroke.rs`,
-`crates/render-gpu/src/scene.rs` and ADRs 0735 and 2570. Redraw it when the display list grows a
+`crates/render-gpu/src/scene.rs`, `crates/render-raster/src/cache.rs`,
+`crates/render-cpu/src/scan.rs`, `crates/pdf-model/src/content/text/end_object.rs`,
+`crates/pdf-model/src/content/pattern.rs` and ADRs 0735 and 2570. Redraw it when the display list grows a
 glyph item or a glyph atlas, when a backend gains or loses an outline cache, or when the
 zero-length-dash rule moves out of `pdf-render`.
 
@@ -531,20 +581,21 @@ Each has a row in `doc/crate-map.md`, which is the next document to open.
 
 Written for the round that changes the code, not for the one that reads this.
 
-1. **The test is the floor.** `tools/conformance/tests/teaching.rs` reads this file and holds every
-   `crates/…`, `raster/…`, `doc/…` and `tools/…` path to a file or directory that exists, every
-   `path::name` pair to a file that contains `name`, every `ADR NNNN` to a record in `doc/adr/`,
-   every diagram to its **Maintenance note**, and `doc/HANDOVER.md` and `doc/crate-map.md` to a
-   pointer to this file. Run it with `cargo test -p conformance --test teaching`.
+1. **The test is the floor.** `tools/conformance/tests/teaching.rs` reads this file and holds
+   every `crates/…`, `raster/…`, `doc/…` and `tools/…` path to a file or directory that exists, every
+   `path::name` pair to a file that contains `name`, every pair of a type and a member to a
+   member the type states, every `ADR NNNN` to a record in `doc/adr/`, every `§` to a clause of the standard
+   and every blockquote to the words of the clause cited before it, every diagram to its
+   **Maintenance note**, every stamped stage to its files (item 2), and `doc/HANDOVER.md` and
+   `doc/crate-map.md` to a pointer to this file. Run it with `cargo test -p conformance --test teaching`.
 2. **The test cannot read a sentence.** A round that moves a function between modules, splits a
    file, adds a program kind, changes the budget, the cache's shape or the order of the width
    sources reads the Maintenance notes above for the files it touched, redraws the diagram and
    rewrites the sentence beside it **in the present tense, as what is** (ADR 1023), not as what
    changed.
 
-   **The stamp holds the re-read** (A2193, ADR 5966). Once this walk leaves `UNSTAMPED` in
-   `tools/conformance/tests/teaching/stamps.rs`, a change to any file a stage's Maintenance note
-   names fails `cargo test -p conformance --test teaching` until that whole stage, not the
+   **The stamp holds the re-read** (A2193, ADR 5966). Every stage of this walk is stamped in
+   `doc/teaching/stamps.tsv`, and a change to any file a stage's Maintenance note names fails `cargo test -p conformance --test teaching` until that whole stage, not the
    sentences near the diff, is read again, corrected and stamped with
    `TEACHING_STAMP='how-a-glyph-reaches-the-screen.md#Stage n'`.
 3. **The running example's results were read off a build.** A round that changes stage 1, 2 or 4

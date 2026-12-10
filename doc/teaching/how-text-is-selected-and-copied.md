@@ -17,11 +17,12 @@ made stale. The rules for that are in [Keeping this document true](#keeping-this
 
 ## The running example
 
-ISO 32000-2 §14.9.4 ends with an EXAMPLE that "shows the use of replacement text to indicate the
+ISO 32000-2 §14.9.4 gives an EXAMPLE that "shows the use of replacement text to indicate the
 correct character content in a case where hyphenation changes the spelling of a word": the German
 word *Drucker* (printer), which before the spelling reform was divided at a line's end as *Druk-*
 and *ker*. The walk follows that word. Around the clause's own line,
-`(Dru) Tj /Span <</ActualText (c)>> BDC (k-) Tj EMC (ker) '`, is the least a tagged page needs for
+`(Dru) Tj /Span <</ActualText (c)>> BDC (k-) Tj EMC (ker) '` (which `doc/md/` prints with the
+conversion's `Actual Text`), is the least a tagged page needs for
 the word to have a place in a structure: a paragraph that goes on to a second word divided by a soft
 hyphen, a heading the stream draws *after* the paragraph, a page number tagged as an artifact, and a
 structure tree that puts the heading first.
@@ -110,9 +111,10 @@ flowchart TD
 `crates/pdf-model/src/content/text/`, `crates/pdf-model/src/content/run.rs`,
 `crates/pdf-model/src/content/marked.rs`, `crates/pdf-model/src/content/report.rs`,
 `crates/viewer-core/src/viewer/pointer.rs`, `crates/viewer-core/src/select.rs`,
-`crates/viewer-core/src/open.rs`, `crates/pdf-model/src/structure.rs`,
-`crates/viewer-core/src/viewer/editing.rs`, `crates/viewer-host/src/copying.rs` and
-`doc/crate-map.md`. Redraw it when the text stops being written by the pass that draws the page,
+`crates/viewer-core/src/open.rs`, `crates/viewer-core/src/open/interpretation.rs`,
+`crates/viewer-core/src/query.rs`, `crates/viewer-core/src/command.rs`,
+`crates/pdf-model/src/structure.rs`, `crates/viewer-core/src/viewer/editing.rs`,
+`crates/viewer-host/src/copying.rs` and `doc/crate-map.md`. Redraw it when the text stops being written by the pass that draws the page,
 when the selection stops being a range of that text, or when a copy stops being a command. The rule
 it draws — the text a person copies is the text the page was *drawn* from, reordered only by what
 the structure states — is the one to keep true above all.
@@ -136,8 +138,10 @@ reads the code back, `place_in_text_layer` builds the text rendering matrix and 
 `advance_past` moves the text matrix. The string's constants and tallies travel between them as one
 `ShowString`.
 
-1. **The string becomes codes.** `crates/pdf-font/src/loading/codes.rs::decode` splits it — one byte
-   per code for a simple font like `/F1`, whatever the `CMap`'s codespace says for a composite one.
+1. **The string becomes codes.** `crates/pdf-model/src/content/font.rs::decode` hands a program
+   font's string to `crates/pdf-font/src/loading/codes.rs::decode`, which splits it — one byte per
+   code for a simple font like `/F1`, whatever the `CMap`'s codespace says for a composite one — and
+   splits a Type 3 font's itself, one byte per code.
 2. **The gap before the string becomes a space or a line break.** A content stream has
    positions, not words, so `crates/pdf-model/src/content/text/readback.rs::separate_text` reads the step
    from where the last glyph left the pen to where this string starts, once per show operation and
@@ -176,11 +180,18 @@ reads the code back, `place_in_text_layer` builds the text rendering matrix and 
    marks and not its codes, and the redaction (`crates/pdf-transform/src/redact.rs`) holds its own
    walk of the content to one entry here per code shown, so a hidden code left out would be one it
    could not remove (ADR 5557; `crates/pdf-model/tests/text_layer.rs` and
-   `text_on_a_layer_that_is_off_is_removed_as_drawn_text_is` pin both halves).
+   `crates/pdf-transform/tests/redact.rs`'s `text_on_a_layer_that_is_off_is_removed_as_drawn_text_is`
+   pin the two halves).
+
+   Two kinds of code are read back as nothing. A font refused to metrics only is
+   `show.rs::advance_through_a_refused_font`'s: it moves the text matrix by each code's advance and
+   makes neither characters nor a box. And a code shown inside a Type 3 glyph's own description is
+   that glyph's implementation, not the page's text, so `readback.rs::read_back` answers nothing for
+   it and its `Placed` spans no characters; the code that invoked the glyph is what the page showed.
 5. **Which provisional spaces stay is decided when the page is finished.**
    `crates/pdf-model/src/content/text/readback.rs::settle_word_gaps` reads each font's own threshold off
-   every step it showed on the page (`own_threshold`, once a font shows `STEPS_TO_DECIDE` steps;
-   half a space, `WORD_GAP_SHARE`, below that), takes back the spaces under it and moves every range
+   every step it showed on the page (`crates/pdf-model/src/content/text/word_gaps.rs::own_threshold`,
+   once a font shows `STEPS_TO_DECIDE` steps; half a space, `WORD_GAP_SHARE`, below that), takes back the spaces under it and moves every range
    over the text to match (ADRs 1502 and 1515 have the measurements). It is a heuristic and the
    standard names it as one — §14.8.2.6.2 requires a *tagged* producer to state its breaks:
 
@@ -211,8 +222,10 @@ flowchart LR
 
 **Maintenance note.** Depends on: `crates/pdf-model/src/content/run.rs`, `crates/pdf-model/src/content/run/`,
 `crates/pdf-model/src/content/text/`, `crates/pdf-model/src/content/font.rs`,
-`crates/pdf-model/src/content/report.rs`, `crates/pdf-font/src/loading/codes.rs`, ADR 0118,
-ADR 1490, ADR 1502, ADR 1515, ADR 2304 and ADR 2320. Redraw it when the readback stops being written by the drawing
+`crates/pdf-model/src/content/report.rs`, `crates/pdf-font/src/loading/codes.rs`,
+`crates/pdf-font/src/loading/opening.rs`, `crates/pdf-transform/src/redact.rs`,
+`crates/pdf-transform/tests/redact.rs`, `crates/pdf-model/tests/text_layer.rs`, ADR 0118,
+ADR 1490, ADR 1502, ADR 1515, ADR 2304, ADR 2320 and ADR 5557. Redraw it when the readback stops being written by the drawing
 pass, when §9.10.2's methods change order, when the word gap stops being decided per font at the
 page's end, or when the text layer stops carrying one entry per code.
 
@@ -283,9 +296,12 @@ Drucken
 1
 ```
 
-and `crates/viewer-core/src/open.rs::Interpreted` keeps the text, the text layer and those spans
-beside the page's display list, because all three are only knowable while the page is being
-interpreted and a drag asks about them sixty times a second.
+and `crates/viewer-core/src/open.rs::Interpreted` keeps them beside the page's display list as one
+`Readback` — the text, the text layer and those spans — because all three are only knowable while
+the page is being interpreted and a drag asks about them sixty times a second. A page's first
+reading draws first and leaves the structure's statements unread, so that `Readback` is
+provisional; `OnScreen::readback` reads the page once more with the structure asked the first time
+anything wants its text, and keeps that one (`settled`, ADR 3285).
 
 ```mermaid
 flowchart TD
@@ -295,8 +311,8 @@ flowchart TD
     CUT["the content's readback cut<br/>pdf-model/src/content/text/readback.rs::cut_replaced<br/>clause 14.9.4, ADR 1948"]
     REPL["the replacement written, every code spanning all of it<br/>pdf-model/src/content/text/readback.rs::push_replacement<br/>ADR 1515"]
     SHY["U+00AD stays in the readback<br/>clause 14.8.2.3"]
-    SPANS["MarkedSpan, ArtifactSpan, Described, ObjectSpan<br/>pdf-model/src/content/report.rs<br/>clause 14.7.5.2, 14.8.2.2, ADR 1970"]
-    KEPT["Interpreted: text, placed, marked, artifacts<br/>viewer-core/src/open.rs"]
+    SPANS["MarkedSpan, ArtifactSpan, ObjectSpan, Described<br/>pdf-model/src/content/report.rs, pdf-model/src/accessibility.rs<br/>clause 14.7.5.2, 14.8.2.2, ADR 1970"]
+    KEPT["Interpreted's Readback: text, placed, marked, artifacts, objects, described<br/>settled once the structure is asked<br/>viewer-core/src/open.rs, ADR 3285"]
 
     BDC --> OPEN
     OPEN --> EMC
@@ -310,9 +326,9 @@ flowchart TD
 
 **Maintenance note.** Depends on: `crates/pdf-model/src/content/run.rs`, `crates/pdf-model/src/content/run/`,
 `crates/pdf-model/src/content/marked.rs`, `crates/pdf-model/src/content/text/readback.rs`,
-`crates/pdf-model/src/content/report.rs`, `crates/pdf-model/src/structure.rs`,
-`crates/viewer-core/src/open.rs`, ADR 0060, ADR 1515, ADR 1948, ADR 1970, ADR 2304, ADR 2976,
-ADR 3285 and ADR 3625. Redraw it when a replacement stops being applied to the readback during
+`crates/pdf-model/src/content/report.rs`, `crates/pdf-model/src/accessibility.rs`,
+`crates/pdf-model/src/structure.rs`, `crates/viewer-core/src/open.rs`, ADR 0060, ADR 1100,
+ADR 1515, ADR 1948, ADR 1970, ADR 1971, ADR 2304, ADR 2976, ADR 3285 and ADR 3625. Redraw it when a replacement stops being applied to the readback during
 interpretation, when the line-end rule changes, when the soft hyphen starts being removed before a
 copy asks, when §14.9's entries stop being read from the element an `/MCID` names, or when a span
 is recorded before the replacements rather than after them.
@@ -332,8 +348,11 @@ layer holds.
 button is down, `PointerAction::Dragged` from
 `crates/viewer-ui/src/bin/quorra/sidebar.rs::pointer_moved`. GTK's drag gesture sends it from
 `crates/viewer-gtk/src/host/input.rs`, Qt's C++ half by number through
-`crates/viewer-qt/src/host/input.rs::pointer`, and a C host with `quorra_pointer`. The confined
-window sends a press and a release and no drag. No host computes a character.
+`crates/viewer-qt/src/host/input.rs::pointer` (from `crates/viewer-qt/cpp/window.cpp`), and a C host
+with `quorra_pointer`. GTK's confined window (`crates/viewer-gtk/src/confined.rs`) sends the drag as
+its other window does; `quorra-confined`'s
+(`crates/viewer-ui/src/bin/quorra-confined/input.rs::click`) sends a press and a release and no
+drag. No host computes a character.
 
 1. **The press anchors an empty selection.** `crates/viewer-core/src/viewer/pointer.rs::pointer`
    asks where in the text the point lands *before* anything the press changes — §12.5.5's down
@@ -355,8 +374,9 @@ window sends a press and a release and no drag. No host computes a character.
    answers `Query::Selection` with `Selected`: the text, borrowed from the page's readback where it
    is one page's — here `Drucker` — and the shapes from
    `crates/viewer-core/src/select.rs::quads_for`, merged by `joins` into one quadrilateral per run
-   of a line: two glyphs join where both baseline corners agree and the second begins no further
-   along than the first ends plus a line's height. The word is two runs, `Dru` with the `k` and the
+   of a line: two glyphs join where their left edges stand at the same height — the descent corner
+   and the ascent corner each agree — and the second begins no further along than the first ends
+   plus a line's height. The word is two runs, `Dru` with the `k` and the
    `-` that read back as `c`, and `ker` on the next line.
 5. **Each host draws the shapes in its own colour**, in device pixels the core already computed —
    `crates/viewer-ui/src/bin/quorra/overlays.rs::selection_list` as a display list over the page,
@@ -399,7 +419,9 @@ flowchart TD
 `crates/viewer-core/src/viewer/geometry.rs`, `crates/viewer-ui/src/bin/quorra/window.rs`,
 `crates/viewer-ui/src/bin/quorra/sidebar.rs`, `crates/viewer-ui/src/bin/quorra/overlays.rs`,
 `crates/viewer-gtk/src/host/input.rs`, `crates/viewer-gtk/src/host/window.rs`,
-`crates/viewer-qt/src/host/input.rs`, `crates/viewer-ffi/include/quorra.h`, ADR 0118, ADR 0225,
+`crates/viewer-gtk/src/confined.rs`, `crates/viewer-ui/src/bin/quorra-confined/input.rs`,
+`crates/viewer-qt/src/host/input.rs`, `crates/viewer-qt/cpp/window.cpp`,
+`crates/viewer-core/src/open/interpretation.rs`, `crates/viewer-ffi/include/quorra.h`, ADR 0118, ADR 0225,
 ADR 1370 and ADR 2086. Redraw it when a host starts computing positions itself, when a selection stops being two
 spots, when the merge or the line rule changes, or when a new host joins — the .NET host of
 `doc/rfc/0010-a-windows-native-host-in-dotnet-on-the-c-abi.md` will, through `quorra_pointer`.
@@ -415,7 +437,9 @@ it is the order the shapes are in — and a person pasting the page wants the se
 
 1. **The tree is found and walked.** `crates/pdf-model/src/structure.rs::Tree` is built from the
    catalog's `/StructTreeRoot` by `Tree::of`, and `walk` goes depth first through every `/K`,
-   bounded by `MAX_DEPTH` and `MAX_ELEMENTS` and marked `truncated` where a bound stopped it. A
+   bounded by `MAX_DEPTH`, by `MAX_ELEMENTS` and, one `/K` array at a time, by `MAX_CHILDREN`
+   (`bounded_children`), and marked `truncated` where a bound stopped it. A truncated walk answers
+   no logical range at all, so its copy is the page order's. A
    marked-content item is matched to the readback by its page and `/MCID` — the identifier
    `MarkedSpan` recorded in stage 2. `crates/pdf-model/src/structure/logical.rs::logical_text` is
    the same order for a whole page; the structure's module comment says which concern is in which
@@ -450,7 +474,9 @@ it is the order the shapes are in — and a person pasting the page wants the se
    asks `logical_range` for each page of `Open::spans`, and
    `crates/viewer-core/src/select.rs::logical_copy` joins the pieces: a line break for a block's
    end, a tab for a cell's, nothing inside a block, with the readback's own whitespace at either
-   side of a boundary giving way to the boundary's. No clause states what a clipboard holds, so the
+   side of a boundary giving way to the boundary's. The pages' copies are joined by a line break,
+   and one page with no logical range makes the whole selection have none: a copy is in the
+   structure's order everywhere or nowhere. No clause states what a clipboard holds, so the
    three characters are a choice, written down there. `Query::LogicalSelection` is the same answer
    asked as a question (`crates/viewer-core/src/viewer/answers.rs`).
 
@@ -487,7 +513,8 @@ flowchart TD
 
 **Maintenance note.** Depends on: `crates/pdf-model/src/structure.rs`,
 `crates/pdf-model/src/structure/logical.rs`, `crates/viewer-core/src/viewer/editing.rs`,
-`crates/viewer-core/src/viewer/answers.rs`, `crates/viewer-core/src/select.rs`, ADR 1948,
+`crates/viewer-core/src/viewer/answers.rs`, `crates/viewer-core/src/select.rs`,
+`crates/viewer-core/src/open/interpretation.rs`, `crates/pdf-model/src/content/report.rs`, ADR 1948,
 ADR 1970, ADR 2042, ADR 2046 and ADR 3625. Redraw it when `logical_range` moves out of the structure's root,
 when it starts answering for a range it only partly reaches, when an element's boundary changes, or
 when an inferred artifact starts counting as accounted for.
@@ -537,8 +564,8 @@ become an ask and the page's text on the boundary is a reading, not a copy
    `Der Drucker druckt eine Seiten\u{ad}zahl.`, a line break, `Drucken`, a line break and `1`.
 5. **Each host owns only the platform call.** `quorra` has no toolkit to ask, so
    `crates/viewer-ui/src/clipboard.rs::Clipboard` names `arboard`, connected on the first copy and
-   never at launch (`CLAUDE.md` principle 2), and keeps the string beside it for a paste into a
-   field. GTK sets the widget's `gdk::Clipboard` (`crates/viewer-gtk/src/host.rs::to_clipboard`); Qt
+   never at launch (`CLAUDE.md` principle 2), and the window keeps the string beside it for a paste
+   into a field (`crates/viewer-ui/src/bin/quorra/typing/clipboard.rs::copied`). GTK sets the widget's `gdk::Clipboard` (`crates/viewer-gtk/src/host.rs::to_clipboard`); Qt
    raises a flag that the C++ half answers with `QGuiApplication::clipboard()`
    (`crates/viewer-qt/src/host.rs::to_clipboard`, `crates/viewer-qt/cpp/window.cpp`). A C host
    reads `QUORRA_EVENT_COPIED` with `quorra_event_copied`
@@ -547,7 +574,10 @@ become an ask and the page's text on the boundary is a reading, not a copy
    `quorra_selection_copy_text` (`crates/viewer-ffi/src/session/editing.rs::copy_text`) reads the same
    string back in C's two-call idiom: the session keeps what the last granted `Command::Copy`
    released and answers nothing before one, after a refusal or while a question is unanswered
-   (ADR 2087). The confined window has no copy gesture.
+   (ADR 2087). GTK's confined window copies as its other window does, with the same
+   `crates/viewer-host/src/copying.rs::copy_command` and the same `copied`
+   (`crates/viewer-gtk/src/confined.rs`, ADR 5069); `quorra-confined`'s has no copy gesture
+   (`crates/viewer-ui/src/bin/quorra-confined/events.rs`).
 
 ```mermaid
 flowchart TD
@@ -580,10 +610,13 @@ flowchart TD
 `crates/viewer-ui/src/bin/quorra/typing/clipboard.rs`, `crates/viewer-ui/src/clipboard.rs`,
 `crates/viewer-gtk/src/host.rs`, `crates/viewer-qt/src/host.rs`, `crates/viewer-qt/cpp/window.cpp`,
 `crates/viewer-ffi/src/events.rs`, `crates/viewer-ffi/src/session/editing.rs`,
-`crates/viewer-core/src/viewer/answers.rs`, ADR 0519, ADR 1144, ADR 1971, ADR 2087 and ADR 2844.
+`crates/viewer-core/src/viewer/answers.rs`, `crates/viewer-core/src/open.rs`,
+`crates/viewer-gtk/src/confined.rs`, `crates/viewer-ui/src/bin/quorra-confined/events.rs`,
+`crates/viewer-ffi/include/quorra.h`, `hosts/windows/Quorra.Interop/Native.Commands.cs`, `CLAUDE.md`,
+ADR 0519, ADR 1144, ADR 1971, ADR 2087, ADR 2844 and ADR 5069.
 Redraw it when the copy stops being a command, when `Query::Text` starts asking a level, when the order is chosen anywhere but
-`copying.rs`, when a host gains or loses a clipboard — the confined window, or the .NET host of RFC
-0010 — or when the soft hyphen's division stops being undone at the copy.
+`copying.rs`, when a host gains or loses a clipboard — `quorra-confined`'s window, or the .NET host
+of RFC 0010 — or when the soft hyphen's division stops being undone at the copy.
 
 ## What the walk leaves out
 
@@ -603,19 +636,20 @@ which is the next document to open.
 
 Written for the round that changes the code, not for the one that reads this.
 
-1. **The test is the floor.** `tools/conformance/tests/teaching.rs` reads this file and holds every
-   `crates/…`, `raster/…`, `doc/…` and `tools/…` path to a file or directory that exists, every
-   `path::name` pair to a file that contains `name`, every `ADR NNNN` to a record in `doc/adr/`,
-   every diagram to its **Maintenance note**, and `doc/HANDOVER.md` and `doc/crate-map.md` to a
-   pointer to this file. Run it with `cargo test -p conformance --test teaching`.
+1. **The test is the floor.** `tools/conformance/tests/teaching.rs` reads this file and holds
+   every `crates/…`, `raster/…`, `doc/…` and `tools/…` path to a file or directory that exists, every
+   `path::name` pair to a file that contains `name`, every pair of a type and a member to a
+   member the type states, every `ADR NNNN` to a record in `doc/adr/`, every `§` to a clause of the standard
+   and every blockquote to the words of the clause cited before it, every diagram to its
+   **Maintenance note**, every stamped stage to its files (item 2), and `doc/HANDOVER.md` and
+   `doc/crate-map.md` to a pointer to this file. Run it with `cargo test -p conformance --test teaching`.
 2. **The test cannot read a sentence.** A round that moves a function between modules, splits a
    file, changes where a word gap is decided or which order a copy takes reads the Maintenance notes
    above for the files it touched, redraws the diagram and rewrites the sentence beside it **in the
    present tense, as what is** (ADR 1023), not as what changed.
 
-   **The stamp holds the re-read** (A2193, ADR 5966). Once this walk leaves `UNSTAMPED` in
-   `tools/conformance/tests/teaching/stamps.rs`, a change to any file a stage's Maintenance note
-   names fails `cargo test -p conformance --test teaching` until that whole stage, not the
+   **The stamp holds the re-read** (A2193, ADR 5966). Every stage of this walk is stamped in
+   `doc/teaching/stamps.tsv`, and a change to any file a stage's Maintenance note names fails `cargo test -p conformance --test teaching` until that whole stage, not the
    sentences near the diff, is read again, corrected and stamped with
    `TEACHING_STAMP='how-text-is-selected-and-copied.md#Stage n'`.
 3. **The running example's strings were read off the tree.** A round that changes stage 1, 2 or 4
