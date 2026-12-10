@@ -19,13 +19,11 @@ pub(super) fn channel(value: f32) -> f32 {
 ///
 /// # The standard states two answers and ranks them, and this is the higher one
 ///
-/// This comment used to open "ISO 32000-2 gives **no** conversion from `DeviceCMYK` to any
-/// other space", on the evidence of §8.6.4.4, which says of the components only that they
-/// "shall represent the concentrations of these process colourants". That was true of the
-/// clause it cited and false of the standard. **§10.4.2.5 states a conversion outright** —
-/// each additive component is one minus the sum of its complementary ink and the black,
-/// clamped at one — and §10.4.2.1 says what it is for: "a less-capable PDF processor **may** choose to use
-/// the algorithms specified in the following subclauses 10.4.2.2 through 10.4.2.5. These
+/// §8.6.4.4 says of the components only that they "shall represent the concentrations of
+/// these process colourants", and the standard does not stop there: **§10.4.2.5 states a
+/// conversion outright** — each additive component is one minus the sum of its complementary
+/// ink and the black, clamped at one — and §10.4.2.1 says what it is for: "a less-capable PDF
+/// processor may choose to use the algorithms specified in the following subclauses 10.4.2.2 through 10.4.2.5. These
 /// algorithms are, however, very simple and as perceived by a human viewer they produce only
 /// crude approximations of the original colours." An ICC-enabled processor "should always
 /// follow the provisions and recommendations provided in 10.3".

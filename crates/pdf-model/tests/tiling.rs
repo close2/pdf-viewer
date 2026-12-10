@@ -1734,3 +1734,51 @@ fn type_one_keeps_constant_pixel_spacing_when_matrix_distortion_would_exceed_one
         );
     }
 }
+
+/// A mesh shading painted by `sh` inside a cell marks every site, not only the first.
+///
+/// ISO 32000-2 §8.7.4.2 gives `sh` no path — "This operator does not require the creation of a
+/// pattern dictionary or a path" — so the fill that stands in for it is this reader's choice, and
+/// §11.6.4.2 bounds what it marks by "the bounds of the shading's painting geometry". A stand-in
+/// the size of the page is displaced with the rest of the cell and leaves the page while the
+/// shading arrives on it; a stand-in taken from the mesh's own coordinates travels with it. The cell paints one red triangle, stepped every 20 units, and the
+/// probes sit inside the triangle at the first site and at a site three steps along each axis.
+#[test]
+fn a_mesh_shaded_by_sh_inside_a_cell_marks_every_site() {
+    // `flag x y r g b`, eight bits each; `/Decode` maps 0..255 onto 0..255 for the coordinates,
+    // so the triangle is (0,0), (16,0), (0,16) in the cell's space, all three corners red.
+    let data = "00 00 00 FF 00 00  00 10 00 FF 00 00  00 00 10 FF 00 00 >";
+    let extra = format!(
+        "6 0 obj\n/DeviceRGB\nendobj\n\
+         7 0 obj\n<< /ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 \
+         /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 255 0 255 0 1 0 1 0 1] \
+         /Filter /ASCIIHexDecode /Length {} >>\nstream\n{data}\nendstream\nendobj\n",
+        data.len()
+    );
+    let cell = "/Sh0 sh";
+    let pattern = format!(
+        "<< /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 0 20 20] \
+         /XStep 20 /YStep 20 /Resources << /Shading << /Sh0 7 0 R >> >> /Length {} >>\n\
+         stream\n{cell}\nendstream",
+        cell.len().saturating_add(1)
+    );
+    let raster = render(with_extra_object(
+        &pattern,
+        "/Pattern cs /P0 scn 0 0 100 100 re f",
+        &extra,
+    ));
+
+    for (x, y) in [(4, 4), (64, 64), (64, 4), (4, 64)] {
+        let (red, green, blue, alpha) = pixel(&raster, x, 99 - y);
+        assert!(
+            alpha == 255 && red > 240 && green < 16 && blue < 16,
+            "the site holding ({x}, {y}) shows its triangle: {red},{green},{blue},{alpha}"
+        );
+    }
+    // Outside the triangle and inside the cell: the hypotenuse runs from (16,0) to (0,16).
+    assert_eq!(
+        pixel(&raster, 70, 99 - 70).3,
+        0,
+        "nothing past a site's triangle"
+    );
+}

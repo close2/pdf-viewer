@@ -52,8 +52,8 @@ impl BlackPoint {
 /// carries it — and the fourth, `AbsoluteColorimetric`, is also the one §8.6.5.9 makes turn
 /// black point compensation off. They are kept apart rather than collapsed into "absolute or not"
 /// because §8.6.5.9's override is stated over *the current render intent of an object* and an
-/// object's intent is a parameter in its own right. Collapsing the two is what let a `ri` of any
-/// other name silently switch black point compensation back on.
+/// object's intent is a parameter in its own right. Collapsed, a `ri` of any other name
+/// would silently switch black point compensation back on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Intent {
     /// Table 69's `AbsoluteColorimetric`: the one name whose transform is a derivation rather
@@ -64,8 +64,7 @@ pub(super) enum Intent {
     ///
     /// **Table 51 and not 52**: the rendering intent is one of §8.4.1's device-*independent*
     /// parameters, and Table 52 is the device-dependent list — flatness, smoothness,
-    /// overprint and the rest. §8.6.5.8's ledger row had the number right while this comment,
-    /// which depends on it, did not.
+    /// overprint and the rest.
     Relative,
     /// Table 69's `Saturation`.
     Saturation,

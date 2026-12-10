@@ -238,10 +238,9 @@ impl Interpreter<'_> {
     ///
     /// The 2020 step c) said in one place that "the first entry not containing an OC key … shall
     /// be selected" and in another that where "none of the alternate image dictionaries have an
-    /// OC key … nothing shall be shown", and this function used to implement the first of those
-    /// with the second reported beside it. The erratum settles it the other way — an alternate
-    /// with no `/OC` is not shown — and the settlement costs nothing, because e) draws the base
-    /// image where d) selects nothing at all.
+    /// OC key … nothing shall be shown". The erratum settles it for the second — an alternate with
+    /// no `/OC` is not shown — and the settlement costs nothing, because e) draws the base image
+    /// where d) selects nothing at all.
     ///
     /// The amended a) reads as terminal and would seem to leave the amended d) unreachable (ADR
     /// 0253). It is terminal, and d) is unreachable **for a hidden base image** — which is the
