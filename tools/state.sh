@@ -612,6 +612,10 @@ section_toolkit_launch() {
         '^toolkit launch' \
         walk clock -- \
         cargo test --release -p viewer-gtk --test launch_path -- --ignored --nocapture
+    run "quorra's own window stages (doc/checks/window-stages.toml, ADR 6238)" \
+        '^window stages' \
+        walk clock -- \
+        cargo test --release -p viewer-ui --test window_stages -- --ignored --nocapture
 }
 
 # Principle 2's fifth number, which is the one a person feels after the launch: what a *frame*

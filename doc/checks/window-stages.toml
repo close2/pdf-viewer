@@ -1,0 +1,26 @@
+# `quorra`'s own window stages, and the bands they are held to (review 2309's P04, ADR 6238).
+#
+# `CLAUDE.md` principle 2 makes time to first page a gate, and `launch-path.toml` holds it for a
+# headless child: the open, page one interpreted, the device, the frame. What the window does
+# around that is outside it — the arguments and the sound helper's lookup, `Chrome::new`,
+# `EventLoop::new`, the window, the surface — and so is the panel's lists, taken at
+# `Event::Opened` on the thread that draws, before page one's render is asked for. Each of them is
+# a step of `quorra --trace=launch`'s table, and the harness is
+# `crates/viewer-ui/tests/window_stages.rs`, whose module comment says which steps each figure is
+# the sum of. A clock, so it takes both lanes of the lock:
+#
+#   ulimit -u 8192; tools/bounded.sh --lock --clock --round <session> --tree 6 \
+#       --build '--release -p pdf-sandbox --bins' -- \
+#       cargo test --release -p viewer-ui --test window_stages -- --ignored --nocapture
+#
+# **Each figure is the minimum of nine fresh windows**, pinned to the fastest cores on a display of
+# the harness's own, on `doc/PDF20_AN001-BPC.pdf` with a warm page cache — the toolkit windows'
+# method (`toolkit-launch.toml`), on their machinery. A run above one runnable task per physical
+# core prints its figures and judges none.
+#
+# **Every band is `launch-path.toml`'s clock rule** (ADR 1969): the smallest of the runs × 0.85 to
+# the largest × 1.20, rounded outward. A band is a claim about one machine, so the bands are in
+# `doc/checks/machines/<machine>/window-stages.toml`, with the runs each rests on written above it;
+# a machine not yet measured states `none`, which prints the figure and judges nothing until a
+# round takes it by the rule (ADR 5223's way with a machine not yet read).
+clock_bands = machine

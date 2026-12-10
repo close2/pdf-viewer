@@ -1,0 +1,4 @@
+# This machine's clock bands for quorra's window stages (ADR 6238); `none` until a round measures them here.
+machine = "AMD EPYC 7301 (Zen 1; this account's CPUs 0-31 of 48, NUMA node 0, one class of core), 92 GiB, ext4 on a rotating disk, Radeon RX 580 (Polaris) through RADV (Mesa 25.0.7, `VK_ICD_FILENAMES` naming the radeon driver alone), Linux 6.12.115 (Debian 13)"
+window_stages_ms = none
+panel_lists_ms = none

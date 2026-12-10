@@ -452,6 +452,9 @@ fn main() {
         hearing,
     });
 
+    // Its own step, so that the event loop's below is `EventLoop::new` and nothing of this
+    // program's (ADR 6238).
+    app.launch.mark("window state");
     let event_loop = EventLoop::new().expect("an event loop requires a display server");
     // The proxy is the only way into this loop from another thread: the accessibility bridge, the
     // `submit-form` thread and the chrome's machine-face search each wake it with a clone. Taken here rather than where the bridge comes up, because

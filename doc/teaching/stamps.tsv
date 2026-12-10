@@ -309,8 +309,8 @@ how-a-page-lands-on-the-screen.md	Stage 7	crates/viewer-device/src/stale.rs	e0a0
 how-a-page-lands-on-the-screen.md	Stage 7	crates/viewer-gtk/src/host/drawing.rs	919c5bf0d817d8e2
 how-a-page-lands-on-the-screen.md	Stage 7	crates/viewer-host/src/drawing.rs	a4a68401b0d9d5b0
 how-a-page-lands-on-the-screen.md	Stage 7	crates/viewer-qt/src/host/drawing.rs	2761757e902cb465
-how-a-page-lands-on-the-screen.md	Stage 7	crates/viewer-ui/src/bin/quorra.rs	79c46f74a88e9f9a
-how-a-page-lands-on-the-screen.md	Stage 7	crates/viewer-ui/src/bin/quorra/dispatch.rs	d7f1f2d15bcb2eb2
+how-a-page-lands-on-the-screen.md	Stage 7	crates/viewer-ui/src/bin/quorra.rs	ffe362165c820bf3
+how-a-page-lands-on-the-screen.md	Stage 7	crates/viewer-ui/src/bin/quorra/dispatch.rs	2acae8e0bb413245
 how-a-page-lands-on-the-screen.md	Stage 7	doc/ui-boundary.md	8c8ba12e4ca013b5
 how-a-page-lands-on-the-screen.md	The whole walk	crates/pdf-model/src/content.rs	bcc39c30093c25fc
 how-a-page-lands-on-the-screen.md	The whole walk	crates/pdf-model/src/page.rs	1f753ec76c948902
@@ -378,7 +378,7 @@ how-a-signature-is-verified.md	Stage 5	crates/viewer-core/src/viewer.rs	6f6c4e07
 how-a-signature-is-verified.md	Stage 5	crates/viewer-core/src/viewer/navigation.rs	1701ea011a0dbff8
 how-a-signature-is-verified.md	Stage 5	crates/viewer-host/src/native_window.rs	9af06bec19ac36a3
 how-a-signature-is-verified.md	Stage 5	crates/viewer-host/src/report.rs	8c82c1ced662070b
-how-a-signature-is-verified.md	Stage 5	crates/viewer-ui/src/bin/quorra/dispatch.rs	d7f1f2d15bcb2eb2
+how-a-signature-is-verified.md	Stage 5	crates/viewer-ui/src/bin/quorra/dispatch.rs	2acae8e0bb413245
 how-a-signature-is-verified.md	Stage 5	crates/viewer-ui/src/bin/quorra/surface.rs	380ca091504c799a
 how-a-signature-is-verified.md	The whole walk	crates/pdf-signature/src/signature.rs	ad96a9ee2ea6274f
 how-a-signature-is-verified.md	The whole walk	crates/pdf-signature/src/verdict.rs	86ac6019f4ecc89e

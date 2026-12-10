@@ -3,7 +3,7 @@
 
     tools/bands.py --logs <dir> --template <machine dir> --out <machine dir>
 
-`<dir>` holds `launch-<n>.log`, `turn-<n>.log` and `toolkit-<n>.log`, each one run of the gate under
+`<dir>` holds `launch-<n>.log`, `turn-<n>.log`, `toolkit-<n>.log` and `window-<n>.log`, each one run of the gate under
 `PDFVIEWER_BANDS_RETAKE=1`, which prints every clock figure and judges none. The template is the
 measuring machine's own directory where it has one (`tools/bands.sh template`, ADR 4255): it says
 which rows and which keys a machine file states, in the order the band files ask for them
@@ -89,6 +89,20 @@ def toolkit(logs):
             m = re.match(r"toolkit launch: (\w+_ms) ([\d.]+), of ", line)
             if m and kept:
                 values[(window, m.group(1))].append(float(m.group(2)))
+    return values
+
+
+def window_stages(logs):
+    """quorra's own window stages (ADR 6238): top-level figures, one reading per kept run."""
+    values = defaultdict(list)
+    for log in runs_of(logs, "window"):
+        kept = True
+        for line in open(log, errors="replace"):
+            if re.match(r"window stages: load [\d.]+ before", line):
+                kept = "NOT JUDGED" not in line
+            m = re.match(r"window stages: (\w+_ms) ([\d.]+), of ", line)
+            if m and kept:
+                values[("", m.group(1))].append(float(m.group(2)))
     return values
 
 
@@ -181,6 +195,7 @@ def main():
         "launch-path": (values, special),
         "turn-path": (turn(args.logs), {}),
         "toolkit-launch": (toolkit(args.logs), {}),
+        "window-stages": (window_stages(args.logs), {}),
     }.items():
         if not vals:
             missing.append(f"{gate}: no run")

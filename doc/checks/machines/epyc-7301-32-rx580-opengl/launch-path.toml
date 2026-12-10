@@ -1,6 +1,9 @@
 machine = "AMD EPYC 7301 (Zen 1; this account's CPUs 0-31 of 48, NUMA node 0, one class of core), 92 GiB, ext4 on a rotating disk, Radeon RX 580 (Polaris) through RADV (Mesa 25.0.7, `VK_ICD_FILENAMES` naming the radeon driver alone), Linux 6.12.115 (Debian 13)"
 calibration_ms = 1.68 .. 2.42
 bring_up_ms = 55.8 .. 85.9
+# The launch after an install or a driver update: every driver's shader cache empty (ADR 6237).
+cold_shaders_bring_up_ms = none
+cold_shaders_first_page_ms = none
 io_latency_ms = 0.46 .. 1.85
 io_ms = 10.2 .. 43.7
 

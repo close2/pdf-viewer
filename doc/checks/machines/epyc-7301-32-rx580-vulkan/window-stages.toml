@@ -1,0 +1,8 @@
+# This machine's clock bands for quorra's window stages (ADR 6238); `none` until a round measures them here.
+machine = "processor=AMD EPYC 7301 16-Core Processor; processors=32; device=AMD Radeon RX 580 Series (RADV POLARIS10) (DiscreteGpu, Vulkan)"
+# ADR 1969's rule over 1 kept reading (round 2754, 2026-12-10, load 46.2 against a ceiling of 48):
+# 218.90. Five more runs read 134.08 to 316.79 above the ceiling, kept nothing (ADR 2741), and
+# say the band is narrow for this machine's afternoons; a quiet `tools/bands.sh retake` re-takes it.
+window_stages_ms = 186.0 .. 262.7
+# ADR 1969's rule over 1 kept reading: 0.55; the five unjudged runs read 0.47 to 0.79
+panel_lists_ms = 0.46 .. 0.66

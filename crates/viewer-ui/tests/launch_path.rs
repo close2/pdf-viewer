@@ -24,6 +24,7 @@
 //! | **time to first page** | the document opening on one thread, and page one interpreted there (`Viewer::anticipate`, ADR 1531), while the graphics device comes up on this one, joined, given a viewport, and page one's pixels drawn on the device; the run prints a timeline from the process's spawn — each thread's milestones, one line each (ADR 1544) — and a hash of the frame | the outline and the page tree, read on a thread of their own after the join (ADR 1543) and joined after the clock stops;  winit's `EventLoop::new`, the window, the surface and the present |
 //! | **time to first page from a cold page cache** | the same child, each sample begun by dropping the document's pages and reading back that none are left (`fincore`), so the open on the document thread waits for the disk — principle 2's "measured with a cold page cache" (ADR 2158) | the binary, the driver, the loader's libraries and the machine's fonts, whose pages are shared with every neighbour and are not dropped; a drop the filesystem ignored (`tmpfs`), which declines the figure rather than judging a warm one |
 //! | **cold bring-up** | `QuorraRasterizer::new_headless` in a process that has done nothing else | everything else |
+//! | **cold bring-up and time to first page, the shader cache cold** | the same two children, each pointed by [`COLD_SHADERS`] at a driver cache directory of its own that is empty when it starts — the launch after an install or a driver update | the driver's warm on-disk cache, which every other figure here has |
 //! | **the script stage** | after page one's frame, `Command::Presented` to a viewer that was handed a runner before it opened the document (`Command::Scripts`, a window at `on`): RFC 0008 section 6.5's open sequence, which starts `pdf-script-worker` at its first trigger — `OpenCost::line()`'s `script_open spawn_ms=<f> first_run_ms=<f>`, the worker's start through its greeting and the first run's exchange with the realm constructed inside it (ADR 1620) | time to first page, which every row's child measures with the same runner supplied and whose clock has stopped before the stage begins; a worker started before the frame is a failure of its own |
 //! | **page turn** | `Command::GoTo(Next)`, the interpretation it causes, and the frame drawn on the device | — |
 //! | **memory high-water** | `VmHWM` of a process that drew page one with its transparent huge pages off, less the resident pages of the files it has mapped — what the program touched of what the allocator asked the kernel for ([`SMALL_PAGES`], ADR 1902) — less what the same process had allocated once its device was up, which is the driver's, as the median of nine such processes ([`Row::peak_anon_mib`], ADRs 2667, 3957) | every shared object the Vulkan loader brought in, which is nine tenths of the process's own `VmHWM` and is the kernel's decision rather than this program's (ADR 0910); the device's own allocation at bring-up, printed and unbanded (ADR 2667) |
@@ -289,6 +290,40 @@ const WARM_SPIN: Duration = Duration::from_millis(30);
 /// The first-page children keep the machine's huge pages, because every clock figure is what a
 /// person's launch meets, and they print their own allocation beside this one, unbanded.
 const SMALL_PAGES: &str = "+small-pages";
+
+/// What a phase's name ends with when its child is to find every driver's on-disk shader cache
+/// empty (review 2309's P10, ADR 6237).
+///
+/// **Every other figure here is taken with the driver's cache warm**, because the gate's own
+/// earlier children filled it: Mesa keeps each pipeline it compiled under the user's cache
+/// directory, and a second launch reads it back instead of compiling. The launch after an
+/// install, or after a driver update changes the cache's key, compiles every pipeline page one
+/// asks for, and until this suffix no figure was that launch. The child is given a directory of
+/// its own that is empty when it starts, under each variable a driver reads its cache's place
+/// from ([`SHADER_CACHE_VARIABLES`]), and the directory is removed when the child has ended.
+///
+/// **And it is judged only where the driver wrote into it**: a driver that ignored all three
+/// variables read its warm cache, and its figure is a warm one wearing the cold one's name, so
+/// [`run_child`] reports what was written as `shader_cache_written_kib` and the gate prints such a
+/// figure without judging it.
+const COLD_SHADERS: &str = "+cold-shaders";
+
+/// The variables a driver reads its on-disk shader cache's directory from, every one pointed at
+/// the [`COLD_SHADERS`] child's empty directory.
+///
+/// - `MESA_SHADER_CACHE_DIR`: Mesa's disk cache, which RADV, `lavapipe`, `llvmpipe` and
+///   `radeonsi` share — on the server VM the `mesa_shader_cache_db` under the user's cache.
+/// - `XDG_CACHE_HOME`: where that cache goes when the first is unset, and where RADV keeps
+///   `radv_builtin_shaders`, its meta shaders, which it does not put under the first.
+/// - `__GL_SHADER_DISK_CACHE_PATH`: the NVIDIA driver's, which reads neither.
+///
+/// No variable is unset in the other children, so a person's own setting of any of them is what
+/// the warm figures meet, as it is what their launch meets.
+const SHADER_CACHE_VARIABLES: [&str; 3] = [
+    "MESA_SHADER_CACHE_DIR",
+    "XDG_CACHE_HOME",
+    "__GL_SHADER_DISK_CACHE_PATH",
+];
 
 /// The viewport every figure here is measured at, in device pixels at scale 1.0.
 ///
@@ -1754,6 +1789,11 @@ fn launch_probe() {
     let Ok(phase) = std::env::var(PHASE) else {
         return;
     };
+    // The empty shader cache is the parent's to make ([`run_child`]); the child's phase is the
+    // same work either way.
+    let phase = phase
+        .strip_suffix(COLD_SHADERS)
+        .map_or_else(|| phase.clone(), str::to_owned);
     let phase = match phase.strip_suffix(SMALL_PAGES) {
         Some(base) => {
             // A platform with no transparent huge pages is already in the state
@@ -2018,6 +2058,13 @@ struct Check {
     /// much as anything: 5.4 of the 8.9 MiB it reads on the server VM are the loader's relocation
     /// of `libLLVM.so`, and a Mesa upgrade moved it by a fifth on the notebook with the tree still.
     bring_up_anon_mib: Option<Band>,
+    /// The band on a cold bring-up whose driver finds its on-disk shader cache empty
+    /// ([`COLD_SHADERS`], ADR 6237).
+    cold_shaders_bring_up_ms: Option<Band>,
+    /// The band on [`Check::calibration_document`]'s time to first page with the same empty cache:
+    /// every pipeline page one's frame asks for compiled, as the launch after an install or a
+    /// driver update compiles them (ADR 6237).
+    cold_shaders_first_page_ms: Option<Band>,
     /// The band a cold read of [`IO_PROBE_BYTES`] must land in for a *cold* figure to be judged.
     io_ms: Option<Band>,
     /// The band a cold read of [`IO_LATENCY_BYTES`] must land in for a *cold* figure to be judged.
@@ -2239,6 +2286,10 @@ fn parse(text: &str) -> Result<Check, String> {
             "calibration_first_ms" => check.calibration_first_ms = band(value, at)?.band(),
             "bring_up_ms" => check.bring_up_ms = band(value, at)?.band(),
             "bring_up_anon_mib" => check.bring_up_anon_mib = band(value, at)?.band(),
+            "cold_shaders_bring_up_ms" => check.cold_shaders_bring_up_ms = band(value, at)?.band(),
+            "cold_shaders_first_page_ms" => {
+                check.cold_shaders_first_page_ms = band(value, at)?.band();
+            }
             "io_ms" => check.io_ms = band(value, at)?.band(),
             "io_latency_ms" => check.io_latency_ms = band(value, at)?.band(),
             other => return Err(format!("line {at} states an unknown key `{other}`")),
@@ -2256,7 +2307,13 @@ type Fields = Vec<(String, String)>;
 /// The figures a device's placement in the carve-out is the guard of (ADR 1891): cold bring-up,
 /// and time to first page from either page cache, of which the device is the longer thread. The
 /// script stage's two are read from first-page children too, and neither has the device in it.
-const CARVE_OUT_FIGURES: [&str; 3] = ["bring_up_ms", "first_page_ms", "cold_first_page_ms"];
+const CARVE_OUT_FIGURES: [&str; 5] = [
+    "bring_up_ms",
+    "first_page_ms",
+    "cold_first_page_ms",
+    "cold_shaders_bring_up_ms",
+    "cold_shaders_first_page_ms",
+];
 
 /// The carve-out line beneath a figure a device is on the path of, judged or not (ADR 1891).
 ///
@@ -2923,12 +2980,22 @@ fn run_child(
     if let Some(path) = document {
         child.env(DOCUMENT_PATH, path);
     }
+    let shaders = if phase.ends_with(COLD_SHADERS) {
+        let empty = EmptyShaderCache::new()?;
+        for variable in SHADER_CACHE_VARIABLES {
+            child.env(variable, empty.path());
+        }
+        Some(empty)
+    } else {
+        None
+    };
     if let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
         child.env(SPAWNED, now.as_nanos().to_string());
     }
     let output = child
         .output()
         .map_err(|error| format!("the {phase} child did not run: {error}"))?;
+    let written = shaders.as_ref().map(EmptyShaderCache::written_kib);
     let said = String::from_utf8_lossy(&output.stdout);
     let line = said
         .lines()
@@ -2954,12 +3021,69 @@ fn run_child(
                 );
             format!("the {phase} child measured nothing: {failure}")
         })?;
-    Ok(line
+    let mut fields: Fields = line
         .split_whitespace()
         .skip(1)
         .filter_map(|piece| piece.split_once('='))
         .map(|(key, value)| (key.to_owned(), value.to_owned()))
-        .collect())
+        .collect();
+    if let Some(written) = written {
+        fields.push(("shader_cache_written_kib".to_owned(), written.to_string()));
+    }
+    Ok(fields)
+}
+
+/// A [`COLD_SHADERS`] child's driver cache: a directory of its own, empty when the child starts,
+/// removed when this is dropped.
+struct EmptyShaderCache {
+    directory: PathBuf,
+}
+
+impl EmptyShaderCache {
+    /// A fresh directory beside the gate's other files, named for this process and a count, so
+    /// that no two children and no two gates share one.
+    fn new() -> Result<Self, String> {
+        static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let parent = cache_directory().unwrap_or_else(std::env::temp_dir);
+        let directory = parent.join(format!("shaders-{}-{made}", std::process::id()));
+        // A directory a killed gate left behind under the same name is not empty.
+        drop(std::fs::remove_dir_all(&directory));
+        std::fs::create_dir_all(&directory).map_err(|error| {
+            format!("no empty shader cache at {}: {error}", directory.display())
+        })?;
+        Ok(Self { directory })
+    }
+
+    fn path(&self) -> &Path {
+        &self.directory
+    }
+
+    /// How many kibibytes the child's driver wrote under the directory, every file at any depth.
+    fn written_kib(&self) -> u64 {
+        fn bytes_under(directory: &Path) -> u64 {
+            let Ok(entries) = std::fs::read_dir(directory) else {
+                return 0;
+            };
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| match entry.file_type() {
+                    Ok(kind) if kind.is_dir() => bytes_under(&entry.path()),
+                    Ok(_) => entry.metadata().map_or(0, |data| data.len()),
+                    Err(_) => 0,
+                })
+                .sum()
+        }
+        bytes_under(&self.directory).div_ceil(1024)
+    }
+}
+
+impl Drop for EmptyShaderCache {
+    fn drop(&mut self) {
+        // What is left behind is a directory under the build's own, and the next gate's name for
+        // it is removed before use; nothing else could be done with the failure.
+        drop(std::fs::remove_dir_all(&self.directory));
+    }
 }
 
 /// How many thousands of instructions a child running `phase` on `document` executes in this
@@ -4038,6 +4162,68 @@ fn the_launch_path_stays_inside_its_bands() {
             );
         }
         Err(complaint) => complaints.push(format!("cold bring-up: {complaint}")),
+    }
+
+    // The same bring-up, and the five-page document's first page, with every driver's on-disk
+    // shader cache empty: the launch after an install or a driver update (review 2309's P10).
+    let calibration_document = root.join(&check.calibration_document);
+    for (phase, key, document, band, what) in [
+        (
+            "bring-up",
+            "bring_up_ms",
+            None,
+            check.cold_shaders_bring_up_ms,
+            "the graphics device, its shader cache empty",
+        ),
+        (
+            "first-page",
+            "first_page_ms",
+            Some(calibration_document.as_path()),
+            check.cold_shaders_first_page_ms,
+            "page one of the calibration document, its shader cache empty",
+        ),
+    ] {
+        let phase = format!("{phase}{COLD_SHADERS}");
+        match quickest(&phase, key, document, samples, &mut || Ok(Vec::new())) {
+            Ok((value, fields)) => {
+                let written = field(&fields, "shader_cache_written_kib").unwrap_or(0.0);
+                println!(
+                    "launch-path: {what}: {value:.1} ms, {written:.0} KiB of shaders written into \
+                     the empty cache{}",
+                    waiting(&fields, &format!("{}_runq_ms", key.trim_end_matches("_ms")))
+                );
+                if written <= 0.0 {
+                    // A driver that wrote nothing into the directory it was pointed at read a
+                    // cache elsewhere, and this figure is not the cold one (see [`COLD_SHADERS`]).
+                    println!(
+                        "launch-path: NOT JUDGED — {what}: the driver wrote nothing where it was \
+                         pointed, so this figure is not a cold cache's"
+                    );
+                    continue;
+                }
+                band_it(
+                    &mut judged,
+                    what.to_owned(),
+                    if key == "bring_up_ms" {
+                        "cold_shaders_bring_up_ms"
+                    } else {
+                        "cold_shaders_first_page_ms"
+                    },
+                    value,
+                    band.map_or(Pin::Nothing, Pin::Within),
+                    false,
+                    Sample {
+                        fields: &fields,
+                        waited: Some(if key == "bring_up_ms" {
+                            ("bring_up_wall_ms", "bring_up_runq_ms")
+                        } else {
+                            ("first_page_wall_ms", "first_page_runq_ms")
+                        }),
+                    },
+                );
+            }
+            Err(complaint) => complaints.push(format!("{what}: {complaint}")),
+        }
     }
 
     let cache = cache_directory();

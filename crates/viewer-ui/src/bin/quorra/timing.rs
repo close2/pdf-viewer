@@ -39,7 +39,13 @@ impl Launch {
     }
 
     /// Records that `step` has just finished.
+    ///
+    /// A step after the first present is not the launch's, and the table has been printed: it is
+    /// not kept, so a window that opens a hundred documents holds no hundred marks.
     pub(crate) fn mark(&mut self, step: &'static str) {
+        if self.reported {
+            return;
+        }
         self.marks.push((step.to_owned(), self.began.elapsed()));
     }
 

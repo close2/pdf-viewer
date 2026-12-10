@@ -322,7 +322,7 @@ arms_at_open() {
 # (`doc/todo/02` section 2, "Run the sequence on a quiet machine") — so it takes both of the lock's
 # lanes and runs alone. Every other gate is a large walk, under the 12 GiB ceiling the gates were
 # always run under, on the first lane (ADR 1684).
-clock_gates="t2-transform-gate t2-turn_path t2-launch_path t2-toolkit_launch t3-oracle t3-text_extract t3-render_raster t3-foreign_corpus"
+clock_gates="t2-transform-gate t2-turn_path t2-launch_path t2-toolkit_launch t2-window_stages t3-oracle t3-text_extract t3-render_raster t3-foreign_corpus"
 run() {
     local name=$1; shift; local out rc asked ended wall clock=
     [[ " $clock_gates " == *" $name "* ]] && clock=1
@@ -419,6 +419,9 @@ gates() {
     # `doc/checks/machines` whose fingerprint is this machine's; a machine with none fails them by
     # name, and `tools/bands.sh retake` takes its bands (ADR 2662).
     run t2-toolkit_launch cargo test --release --no-fail-fast -p viewer-qt -p viewer-gtk --test launch_path -- --ignored --nocapture
+    # `quorra`'s own window stages and the panel's lists, read off its launch table on a display of
+    # the harness's own; its band file `doc/checks/window-stages.toml` spells this line (ADR 6238).
+    run t2-window_stages cargo test --release -p viewer-ui --test window_stages -- --ignored --nocapture
     # `release`, as CI's job builds them. The tree ceiling is a walk's 12 GiB, not a build's 8: the
     # release build of `raster-gpu`'s examples peaked at 7.85 GiB over the tree when it was measured,
     # inside a build's ceiling by too little to survive a heavier dependency (ADR 1575).

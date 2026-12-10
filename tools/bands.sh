@@ -2,7 +2,7 @@
 #
 # Which machine this is, and its clock bands: found, or taken.
 #
-# The three clock gates (`t2-launch_path`, `t2-turn_path`, `t2-toolkit_launch`) judge a clock
+# The four clock gates (`t2-launch_path`, `t2-turn_path`, `t2-toolkit_launch`, `t2-window_stages`) judge a clock
 # figure against a band that is a claim about one machine. Round 1914 measured whether those bands
 # could instead be factors of a few baseline probes the gate takes itself, and they cannot: within
 # every class (processor, disk, graphics device) the figures moved between machines by ratios
@@ -13,7 +13,7 @@
 #
 #   tools/bands.sh fingerprint      print this machine's fingerprint, one line
 #   tools/bands.sh which            print this machine's band directory, or say there is none (exit 1)
-#   tools/bands.sh retake [--runs N] [--gates "launch turn toolkit"] [--again] [--round R]
+#   tools/bands.sh retake [--runs N] [--gates "launch turn toolkit window"] [--again] [--round R]
 #                                   take this machine's bands, unless it has them (`--again` takes
 #                                   them over); every run of every gate is its own `--clock` hold,
 #                                   and the GPU lock is the harness's own, taken around each device
@@ -111,6 +111,8 @@ gate_args() {
                 clocks+=(PDFVIEWER_LAUNCH_CLOCKS=1) ;;
         turn) args=(-p render-raster --test turn_path) ;;
         toolkit) args=(--no-fail-fast -p viewer-qt -p viewer-gtk --test launch_path) ;;
+        window) args=(-p viewer-ui --test window_stages)
+                build=(--build '--release -p pdf-sandbox --bins') ;;
         *) echo "bands: no gate called $1" >&2; return 2 ;;
     esac
 }
@@ -144,7 +146,7 @@ unpinned_takes_it() {
 }
 
 retake() {
-    local runs=3 gates="launch turn toolkit" again=0 round=bands
+    local runs=3 gates="launch turn toolkit window" again=0 round=bands
     while [ $# -gt 0 ]; do
         case $1 in
             --runs) runs=$2; shift 2 ;;

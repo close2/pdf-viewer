@@ -883,6 +883,10 @@ answers in two places"
                 self.restrictions.opened();
                 self.report_due.opened();
                 self.gather(behind.is_none());
+                // The panel's lists, taken on this thread before page one's render is asked for:
+                // their own step, so that what they cost the launch is read rather than guessed
+                // (review 2309's P06, ADR 6239).
+                self.launch.mark("panel lists");
                 // A document named behind the first gives the front back once it has its tab, and
                 // the next one waiting starts. The first document's own start is its first frame.
                 if let Some(front) = behind {

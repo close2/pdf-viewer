@@ -7,6 +7,15 @@ machine = "processor=AMD EPYC 7301 16-Core Processor; processors=32; device=AMD 
 calibration_ms = 1.68 .. 2.40
 # ADR 1969's rule over 6 kept reading(s): 53.928, 53.45, 54.34, 52.273, 53.029, 51.729
 bring_up_ms = 43.9 .. 65.3
+# The launch after an install or a driver update: every driver's shader cache empty (ADR 6237).
+# ADR 1969's rule over the quickest of nine children in each of 3 populations, 2026-12-10, at
+# one-minute loads of 40 to 54 — above the ceiling, the only machine the round had; the warm arm
+# beside them read 57.1 to 71.9 (bring-up) and 94.3 to 110.8 (page one), so a quiet retake narrows
+# both (round 2754):
+# 67.958, 69.568, 76.661
+cold_shaders_bring_up_ms = 57.7 .. 92.0
+# 242.857, 256.249, 282.988; 3.7 MiB of shaders written into the empty cache by every child
+cold_shaders_first_page_ms = 206.4 .. 339.6
 # ADR 2660's disk shape over 66 kept reading(s): 0.508, 0.67, 0.657, 0.568, 0.69, 0.702, 0.67, 0.665, 0.623, 0.639, 0.635, 0.666, 0.591, 0.59, 0.689, 0.726, 0.653, 0.667, 0.663, 0.603, 0.634, 0.629, 0.544, 0.589, 0.616, 0.892, 0.672, 0.751, 0.63, 0.737, 0.627, 0.651, 0.662, 0.645, 0.729, 0.655, 0.674, 0.724, 0.661, 0.749, 0.739, 0.726, 0.601, 0.817, 0.615, 0.596, 0.685, 0.729, 0.615, 0.891, 0.673, 0.687, 0.606, 0.72, 0.607, 0.863, 0.751, 0.606, 0.614, 0.563, 0.574, 0.59, 0.65, 0.706, 0.634, 0.829
 io_latency_ms = 0.42 .. 1.65
 # ADR 2660's disk shape over 66 kept reading(s): 15.613, 17.392, 15.68, 14.916, 15.59, 16.753, 18.416, 21.482, 16.57, 15.206, 15.845, 16.042, 15.013, 14.6, 17.024, 20.552, 15.925, 19.252, 16.122, 15.96, 15.53, 15.388, 16.715, 14.746, 15.308, 17.352, 16.706, 13.81, 14.744, 17.302, 17.113, 16.281, 15.495, 16.863, 18.759, 18.356, 17.508, 17.309, 16.942, 19.181, 16.626, 15.767, 15.007, 19.351, 16.735, 16.715, 15.312, 17.177, 14.488, 15.754, 15.993, 15.896, 16.218, 17.733, 17.279, 17.279, 17.266, 15.401, 15.587, 15.812, 15.892, 17.767, 15.714, 17.218, 17.086, 18.826

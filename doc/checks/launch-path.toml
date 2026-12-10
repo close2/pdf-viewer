@@ -400,6 +400,20 @@ calibration_document = "doc/PDF20_AN001-BPC.pdf"
 # the fingerprint cannot tell apart, so a machine's bands are taken in the gate's own environment
 # and `tools/bands.sh retake` refuses a pinning that selects the device an unpinned launch takes.
 
+# The launch after an install or a driver update: `cold_shaders_bring_up_ms` and
+# `cold_shaders_first_page_ms` (review 2309's P10, ADR 6237).
+#
+# **Every other clock here is taken with the driver's on-disk shader cache warm**, because the
+# gate's own earlier children filled it. A person meets the cold cache once per install and once per
+# driver update, which changes the cache's key, and that launch compiles every pipeline page one's
+# frame asks for. These two are the bring-up child and the calibration document's first-page child
+# again, each given a directory of its own that is empty when it starts, under
+# `MESA_SHADER_CACHE_DIR`, `XDG_CACHE_HOME` and `__GL_SHADER_DISK_CACHE_PATH`
+# (`launch_path.rs`'s `COLD_SHADERS`), and judged only where the driver wrote into it — a driver
+# that wrote nothing read its warm cache elsewhere, and its figure is printed as not judged. The
+# bands are the clock bands' rule over the machine's runs, in the machine's file; a machine not yet
+# measured states `none`.
+
 # What the device costs in *allocated* memory, in the same process that has done nothing else.
 #
 # **The driver's, so it is printed and not banded as this program's** (ADR 2667). It is the share
