@@ -49,6 +49,7 @@ pub mod survey;
 pub mod table;
 pub mod target;
 pub mod type1_sections;
+pub mod unjudged;
 pub mod version_survey;
 pub mod withdrawal;
 
@@ -98,6 +99,7 @@ pub use crate::table::metadata::{
     undescribed_fields, undescribed_schemas,
 };
 pub use crate::target::{Flavour, Level, Part, Target};
+pub use crate::unjudged::{Unjudged, unjudged};
 pub use crate::withdrawal::{Reaches, Subject, subjects};
 
 /// Holds one document to one target, and reports what it found.

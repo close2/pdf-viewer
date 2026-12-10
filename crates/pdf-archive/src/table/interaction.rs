@@ -341,21 +341,7 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
                signer's X.509 certificate and exactly one signer.",
         clauses: Clauses::only_two("B.1"),
         applies: Applies::Always,
-        check: Check::Unchecked(
-            "unimplemented, and closable in part from what this tree already reads: \
-             `pdf_signature::cms::SignedData` states `signers` and the entries of `certificates`, \
-             `pdf_signature::x509::Certificate::is_named_by` matches the signer's `sid` to one of \
-             them, and failing to parse at all is its `CmsError`. **What keeps it here is the \
-             first word of the sentence, not the count**: *DER-encoded* is a claim about the \
-             encoding, and `pdf_signature::der` accepts X.690's indefinite lengths on purpose — it \
-             records `Value::had_indefinite_length` and refuses nothing — so a predicate written \
-             from that reader could say *parses as CMS* and could not say *is DER*. Judging DER \
-             needs the reader to refuse, or to report, every departure X.690 clause 10 names, \
-             which is a change in `pdf-model` rather than here. The annex's reference to RFC \
-             2315 is the row below, split out so that this half is not hostage to it; and the \
-             converter's census row (`crates/pdf-transform/tests/archive_unconsidered.txt`) is \
-             owed in the same commit as the predicate, as it was for the digest row above",
-        ),
+        check: Check::Implemented(signature_is_a_single_signer_cms_object),
     },
     Requirement {
         id: "signatures/signature-object-conforms-to-pkcs7",
@@ -1995,6 +1981,112 @@ fn digest_covers_the_whole_file(exam: &Examination<'_>, findings: &mut Findings)
     });
 }
 
+/// ISO 19005-2 Annex B.1: a signature value is a DER-encoded PKCS#7 object that carries the
+/// signer's X.509 certificate and exactly one signer.
+///
+/// Three questions, each answered by a reader that already exists rather than by one written
+/// here (ADR 5638):
+///
+/// - **DER** is [`pdf_signature::der::is_canonical`], which walks every value at every depth and
+///   names the first of X.690's restrictions the encoding departs from. The tolerant reader the
+///   CMS parse uses accepts the indefinite lengths RFC 5652 section 2 allows a CMS object, and that
+///   tolerance is why the parse alone could never answer this half: *parses as CMS* and *is DER*
+///   are two sentences, and the annex says the second.
+/// - **PKCS#7** is the parse, [`pdf_signature::cms::signed_data`], as far as it goes: a value that
+///   is not a `ContentInfo` wrapping a `SignedData` is not the object the annex names. What the
+///   parse cannot settle — the annex's reference to RFC 2315 rather than RFC 5652 — is the row
+///   beside this one, and stays unchecked for its own reason.
+/// - **The signer's certificate and one signer** are the parse's `signers` count and
+///   [`pdf_signature::signature::signer_certificate`], which finds the certificate the
+///   `SignerInfo` names among the ones the object carries and does not fall back to "the only
+///   certificate present".
+///
+/// **What is judged is the object, not the room reserved for it.** `/Contents` is written before
+/// the value exists, because `/ByteRange` leaves the whole string out of the digest and has to be
+/// fixed first, so producers reserve more room than the object needs and fill the rest with zero
+/// bytes. A run of zeros after the object is that reservation and is not a value — X.690 clause
+/// 8.1.5 would read its first two octets as an end-of-contents marker, which closes nothing at the
+/// outermost level — so the object is the first value and only a non-zero byte after it is a
+/// departure: something else was written into the value beside the one object it is.
+///
+/// The population is the digest row's: the `/V` of every signature field, read by
+/// [`pdf_signature::signature::read`].
+fn signature_is_a_single_signer_cms_object(exam: &Examination<'_>, findings: &mut Findings) {
+    let document = exam.document;
+    for_each_field(document, |place, field| {
+        if inherited(document, field, "FT").as_deref() != Some("Sig") {
+            return;
+        }
+        let value = document.get_key(field, "V");
+        let Some(dict) = value.as_dict() else {
+            return;
+        };
+        let Some(signature) = pdf_signature::signature::read(document, dict) else {
+            return;
+        };
+        let place = place.clone().named("Contents");
+        if let Some(departure) = single_signer_departure(&signature.contents) {
+            findings.record(place, departure);
+        }
+    });
+}
+
+/// The first way `contents` fails Annex B.1's sentence, as the sentence a report shows, or `None`
+/// where it is a DER-encoded `SignedData` with one signer whose certificate it carries.
+fn single_signer_departure(contents: &[u8]) -> Option<String> {
+    use pdf_signature::der::{Reader, is_canonical};
+    let object = match Reader::new(contents).map(|mut reader| reader.next_value()) {
+        Ok(Ok(Some(object))) => object.encoding(),
+        Ok(Ok(None)) => return Some("the signature value holds no ASN.1 object".to_owned()),
+        Ok(Err(error)) | Err(error) => {
+            return Some(format!(
+                "the signature value is not readable as ASN.1: {error}"
+            ));
+        }
+    };
+    let after = contents.get(object.len()..).unwrap_or_default();
+    if after.iter().any(|&byte| byte != 0) {
+        return Some(
+            "the signature value holds bytes after its ASN.1 object that are not the zero \
+             bytes of the room reserved for it"
+                .to_owned(),
+        );
+    }
+    match is_canonical(object) {
+        Ok(None) => {}
+        Ok(Some(departure)) => {
+            return Some(format!(
+                "the signature value is not DER-encoded: {departure}"
+            ));
+        }
+        Err(error) => {
+            return Some(format!(
+                "the signature value is not readable as ASN.1: {error}"
+            ));
+        }
+    }
+    let cms = match pdf_signature::cms::signed_data(object) {
+        Ok(cms) => cms,
+        Err(error) => {
+            return Some(format!(
+                "the signature value is not a PKCS#7 signed-data object: {error}"
+            ));
+        }
+    };
+    if cms.signers != 1 {
+        return Some(format!(
+            "the signature value states {} signers where Annex B.1 requires exactly one",
+            cms.signers
+        ));
+    }
+    if pdf_signature::signature::signer_certificate(&cms).is_none() {
+        return Some(
+            "the signature value does not carry the X.509 certificate its signer names".to_owned(),
+        );
+    }
+    None
+}
+
 /// Whether the bytes of `file` in `start..end` are the hexadecimal string holding `value`.
 ///
 /// With or without the angle brackets: the `/Contents` string is a direct object of the
@@ -2502,7 +2594,8 @@ mod tests {
     };
     use super::{
         digest_covers_the_whole_file, no_deprecated_set_state_or_no_op_actions,
-        no_optional_content_or_view_action, three_dimensional_stream_format,
+        no_optional_content_or_view_action, signature_is_a_single_signer_cms_object,
+        single_signer_departure, three_dimensional_stream_format,
     };
 
     /// A file built from its objects, numbered from 1, with `/Root 1 0 R`.
@@ -3321,5 +3414,259 @@ mod tests {
             "<< /Type /Sig /Filter /Adobe.PPKLite >>",
         ]);
         assert_eq!(faults(&document, digest_covers_the_whole_file), 0);
+    }
+
+    /// A one-signer CMS `SignedData`, DER-encoded, carrying its signer's self-signed P-256
+    /// certificate: `openssl cms -sign -binary -md sha256 -outform DER` over twelve bytes.
+    ///
+    /// **A test vector rather than an oracle**, on `pdf_signature::x509_fixtures`' footing: X.690
+    /// and RFC 5652 define the encoding and the structure, and what the vector pins is that the
+    /// row walks them. The variations the tests below need are built from it by splicing its own
+    /// values, so each departs from the annex in exactly one way.
+    const ONE_SIGNER: &str = "\
+        3082034e06092a864886f70d010702a082033f3082033b020101310d300b0609\
+        608648016503040201300b06092a864886f70d010701a082018e3082018a3082\
+        0131a003020102021477eee907c9f93e0b5e2854922e2574b34572912c300a06\
+        082a8648ce3d040302301b3119301706035504030c107064662d617263686976\
+        652d74657374301e170d3236313230393233313330325a170d33363132303632\
+        33313330325a301b3119301706035504030c107064662d617263686976652d74\
+        6573743059301306072a8648ce3d020106082a8648ce3d030107034200044b30\
+        b9219897dc23906631697bd06dec3cb5886c60268f0744b783bcc07db680bf21\
+        9c05ff1837bd43b2a1f28f39740d609b4bee98a0c37a6607427ed5c9c14ba353\
+        3051301d0603551d0e04160414ce78629b7da9c0df728b7d67dcfd437ec663d0\
+        53301f0603551d23041830168014ce78629b7da9c0df728b7d67dcfd437ec663\
+        d053300f0603551d130101ff040530030101ff300a06082a8648ce3d04030203\
+        4700304402204415bc308d1e1eab8db8c1df1e88d6ca4e99890599dc1047c241\
+        aa24227e1e1d02204a14fb52b62e7c7170f0bacfa68b7908b36164dc2cf97cc8\
+        fb63c7e34530a08831820186308201820201013033301b311930170603550403\
+        0c107064662d617263686976652d74657374021477eee907c9f93e0b5e285492\
+        2e2574b34572912c300b0609608648016503040201a081e4301806092a864886\
+        f70d010903310b06092a864886f70d010701301c06092a864886f70d01090531\
+        0f170d3236313230393233313330325a302f06092a864886f70d010904312204\
+        20d6eade346b42f707c1684aa3d3c029ab0809164b8b878fcccf56fe1d83b3dc\
+        1d307906092a864886f70d01090f316c306a300b060960864801650304012a30\
+        0b0609608648016503040116300b0609608648016503040102300a06082a8648\
+        86f70d0307300e06082a864886f70d030202020080300d06082a864886f70d03\
+        02020140300706052b0e030207300d06082a864886f70d0302020128300a0608\
+        2a8648ce3d04030204483046022100c7952a52b8cfc90196cade7aa0bc505ffb\
+        0a505b6cafd16e2acb30dc2967ff670221008fbc6fce0137c9896b36efe0db32\
+        9cdfdd69eb8825ee09ec851f87dbbe3b1ac8";
+
+    /// [`ONE_SIGNER`] as bytes.
+    fn one_signer() -> Vec<u8> {
+        ONE_SIGNER
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| {
+                u8::from_str_radix(std::str::from_utf8(pair).expect("ASCII"), 16).expect("hex")
+            })
+            .collect()
+    }
+
+    /// One tag-length-value in X.690's definite form, the length in the fewest octets clause 10.1
+    /// allows.
+    fn tlv(identifier: u8, contents: &[u8]) -> Vec<u8> {
+        let mut out = vec![identifier];
+        let length = contents.len();
+        if length < 0x80 {
+            out.push(u8::try_from(length).expect("under 128"));
+        } else {
+            let octets: Vec<u8> = length
+                .to_be_bytes()
+                .into_iter()
+                .skip_while(|&octet| octet == 0)
+                .collect();
+            out.push(0x80 | u8::try_from(octets.len()).expect("a few octets"));
+            out.extend_from_slice(&octets);
+        }
+        out.extend_from_slice(contents);
+        out
+    }
+
+    /// [`ONE_SIGNER`] rebuilt with its `SignedData` members passed through `change`, which sees
+    /// each member's whole encoding in order.
+    fn rebuilt(change: impl Fn(Vec<Vec<u8>>) -> Vec<Vec<u8>>) -> Vec<u8> {
+        use pdf_signature::der::Reader;
+        let bytes = one_signer();
+        let mut reader = Reader::new(&bytes).expect("small");
+        let content_info = reader.next_value().expect("readable").expect("one value");
+        let mut outer = content_info.children().expect("constructed");
+        let content_type = outer.next_value().expect("readable").expect("the type");
+        let explicit = outer.next_value().expect("readable").expect("the [0]");
+        let signed = explicit
+            .children()
+            .expect("constructed")
+            .next_value()
+            .expect("readable")
+            .expect("the SignedData");
+        let mut members = signed.children().expect("constructed");
+        let mut kept = Vec::new();
+        while let Some(member) = members.next_value().expect("readable") {
+            kept.push(member.encoding().to_vec());
+        }
+        let body = tlv(0x30, &change(kept).concat());
+        tlv(
+            0x30,
+            &[content_type.encoding().to_vec(), tlv(0xA0, &body)].concat(),
+        )
+    }
+
+    /// A document whose one signature field's value states `contents`.
+    fn signed_with(contents: &[u8]) -> Document {
+        let hex: String = contents.iter().fold(String::new(), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        });
+        document(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [3 0 R] /SigFlags 3 >> >>",
+            "<< /Type /Pages /Count 0 /Kids [] >>",
+            "<< /FT /Sig /T (Signature1) /V 4 0 R /Subtype /Widget >>",
+            &format!(
+                "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached \
+                 /ByteRange [0 0 0 0] /Contents <{hex}> >>"
+            ),
+        ])
+    }
+
+    /// ISO 19005-2 Annex B.1: a DER-encoded signed-data object with one signer and the
+    /// certificate that signer names meets the sentence, and so does the same object followed by
+    /// the zero bytes a producer reserves room with.
+    #[test]
+    fn a_der_object_with_one_signer_and_its_certificate_meets_the_annex() {
+        let object = one_signer();
+        assert_eq!(
+            faults(
+                &signed_with(&object),
+                signature_is_a_single_signer_cms_object
+            ),
+            0
+        );
+        let reserved = [object.as_slice(), &[0; 301]].concat();
+        assert_eq!(
+            faults(
+                &signed_with(&reserved),
+                signature_is_a_single_signer_cms_object
+            ),
+            0,
+            "an odd run of zeros is the reservation, not a value"
+        );
+        assert_eq!(
+            faults(
+                &signed_with(&rebuilt(|members| members)),
+                signature_is_a_single_signer_cms_object
+            ),
+            0,
+            "the splicing itself departs from nothing"
+        );
+    }
+
+    /// ISO 19005-2 Annex B.1's *DER-encoded*: the same object with its outermost length in X.690
+    /// clause 8.1.3.6's indefinite form is still the RFC 5652 object the parse reads, and clause
+    /// 10.1 forbids that form in DER — so the row fails what a CMS parse alone would pass.
+    #[test]
+    fn an_indefinite_length_is_not_der() {
+        let object = one_signer();
+        let header = 4; // `30 82 03 4e`: a SEQUENCE whose length takes two octets.
+        let indefinite = [&[0x30, 0x80][..], &object[header..], &[0x00, 0x00]].concat();
+        assert!(pdf_signature::cms::signed_data(&indefinite).is_ok());
+        assert!(
+            single_signer_departure(&indefinite)
+                .is_some_and(|why| why.contains("indefinite length"))
+        );
+        assert!(
+            single_signer_departure(&[&[0x30, 0x83, 0x00][..], &object[2..]].concat())
+                .is_some_and(|why| why.contains("10.1 needs 3"))
+        );
+        assert_eq!(
+            faults(
+                &signed_with(&indefinite),
+                signature_is_a_single_signer_cms_object
+            ),
+            1
+        );
+        // And a length in more octets than clause 10.1's minimum, the other half of that clause.
+        let long = [&[0x30, 0x83, 0x00][..], &object[2..]].concat();
+        assert_eq!(
+            faults(&signed_with(&long), signature_is_a_single_signer_cms_object),
+            1
+        );
+    }
+
+    /// ISO 19005-2 Annex B.1's *exactly one signer*: the `signerInfos` set holding the one
+    /// `SignerInfo` twice is two signers, in an encoding that is still DER (the two members are
+    /// equal, so X.690 clause 11.6's order holds).
+    #[test]
+    fn two_signers_are_not_one() {
+        let twice = rebuilt(|mut members| {
+            let infos = members.pop().expect("signerInfos is last");
+            let mut reader = pdf_signature::der::Reader::new(&infos).expect("small");
+            let set = reader.next_value().expect("readable").expect("the SET");
+            let info = set
+                .children()
+                .expect("constructed")
+                .next_value()
+                .expect("readable")
+                .expect("one SignerInfo")
+                .encoding()
+                .to_vec();
+            members.push(tlv(0x31, &[info.clone(), info].concat()));
+            members
+        });
+        assert!(
+            single_signer_departure(&twice).is_some_and(|why| why.contains("states 2 signers"))
+        );
+        assert_eq!(
+            faults(
+                &signed_with(&twice),
+                signature_is_a_single_signer_cms_object
+            ),
+            1
+        );
+    }
+
+    /// ISO 19005-2 Annex B.1's *at least the signer's X.509 certificate*: the same object with its
+    /// `certificates` member — RFC 5652's `[0] IMPLICIT`, the `A0` among the members — taken out.
+    #[test]
+    fn a_signer_without_its_certificate_does_not_meet_the_annex() {
+        let bare = rebuilt(|members| {
+            members
+                .into_iter()
+                .filter(|member| member.first() != Some(&0xA0))
+                .collect()
+        });
+        assert!(single_signer_departure(&bare).is_some_and(|why| why.contains("certificate")));
+        assert_eq!(
+            faults(&signed_with(&bare), signature_is_a_single_signer_cms_object),
+            1
+        );
+    }
+
+    /// ISO 19005-2 Annex B.1's *PKCS#7 object*: a §12.8.3.2 `adbe.x509.rsa_sha1` value is a DER
+    /// `OCTET STRING` holding a PKCS #1 signature, not a signed-data object; and bytes written
+    /// after the one object are not the zeros of the room reserved for it.
+    #[test]
+    fn a_value_that_is_not_one_signed_data_object_does_not_meet_the_annex() {
+        let pkcs1 = tlv(0x04, &[0x5A; 256]);
+        assert!(single_signer_departure(&pkcs1).is_some_and(|why| why.contains("PKCS#7")));
+        assert_eq!(
+            faults(
+                &signed_with(&pkcs1),
+                signature_is_a_single_signer_cms_object
+            ),
+            1
+        );
+        let trailed = [one_signer().as_slice(), &[0x00, 0x01]].concat();
+        assert!(single_signer_departure(&trailed).is_some_and(|why| why.contains("bytes after")));
+        assert_eq!(
+            faults(
+                &signed_with(&trailed),
+                signature_is_a_single_signer_cms_object
+            ),
+            1
+        );
+        assert_eq!(
+            faults(&signed_with(&[]), signature_is_a_single_signer_cms_object),
+            1
+        );
     }
 }

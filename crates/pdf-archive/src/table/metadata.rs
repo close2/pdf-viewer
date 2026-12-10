@@ -945,6 +945,18 @@ fn states_attribute(header: &[u8], name: &[u8]) -> bool {
     })
 }
 
+/// The objects `metadata/xmp-packets-meet-the-xmp-serialisation` would judge and does not: every
+/// metadata stream the file states, the same population the checked XMP rows beside it read.
+/// Read by [`crate::unjudged::unjudged`] (ADR 5637).
+pub(crate) fn packets_not_judged(exam: &Examination<'_>, findings: &mut Findings) {
+    for_each_metadata_stream(exam, |id, _| {
+        findings.record(
+            Where::object(id),
+            "an XMP packet, held to the XMP serialisation only as far as the held sections state it",
+        );
+    });
+}
+
 /// ISO 19005-2 section 6.6.2.1, ISO 19005-4 section 6.7.2.1.
 fn xmp_packet_header_attributes(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;

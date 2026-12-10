@@ -1865,6 +1865,42 @@ fn icc_profiles_carry_the_tags_a_permitted_edition_requires(
     });
 }
 
+/// The objects the two unchecked ICC edition rows would judge and do not: the profile stream of
+/// every `ICCBased` colour space in the file, named by the stream where it is indirect — which a
+/// stream always is — and by the object holding the space otherwise.
+///
+/// Read by [`crate::unjudged::unjudged`] (ADR 5637). The required-tag row beside them *is* checked, so a
+/// profile named here was held to its class's tag list and to nothing else its edition requires.
+pub(crate) fn profiles_not_judged(exam: &Examination<'_>, findings: &mut Findings) {
+    for_each_colour_space(exam, b"ICCBased", |id, items| {
+        let at = match items.get(1) {
+            Some(Object::Reference(stream)) => *stream,
+            _ => id,
+        };
+        findings.record(
+            Where::object(at).named("ICCBased"),
+            "an ICC profile, judged against no more of its edition than the tags its class requires",
+        );
+    });
+}
+
+/// The objects `graphics/destination-profile-conforms-to-an-icc-edition` would judge and does
+/// not: the `DestOutputProfile` stream of every output intent dictionary in the file, the
+/// catalog's and any page's alike. Read by [`crate::unjudged::unjudged`] (ADR 5637).
+pub(crate) fn destination_profiles_not_judged(exam: &Examination<'_>, findings: &mut Findings) {
+    for (_, object) in exam.objects() {
+        let Object::Dictionary(dict) = object else {
+            continue;
+        };
+        if let Some(Object::Reference(at)) = dict.get("DestOutputProfile") {
+            findings.record(
+                Where::object(*at).named("DestOutputProfile"),
+                "a destination profile, judged against no ICC edition's definition of validity",
+            );
+        }
+    }
+}
+
 /// The tags ISO 19005-2 section 6.2.4.2's held editions find missing from one ICC profile.
 ///
 /// The reading `icc_profiles_carry_the_tags_a_permitted_edition_requires` reports, answered for

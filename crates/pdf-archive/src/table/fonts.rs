@@ -1943,6 +1943,30 @@ pub fn table_124_rows(dictionary: &str, program: &[u8]) -> Option<Vec<Table124Ro
     Some(rows)
 }
 
+/// The objects `fonts/font-programs-conform-to-their-own-specifications` would judge and does not:
+/// every stream a font descriptor files under one of Table 124's three program keys, whether or
+/// not any page draws with it, because the row's sentence is about every program in the file.
+///
+/// One place a program, named by the key it is filed under. Read by [`crate::unjudged::unjudged`], which
+/// says why a row that judges nothing still names what it did not judge (ADR 5637).
+pub(crate) fn programs_not_judged(exam: &Examination<'_>, findings: &mut Findings) {
+    for (_, object) in exam.objects() {
+        let dict = match object {
+            Object::Dictionary(dict) => dict,
+            Object::Stream(stream) => &stream.dict,
+            _ => continue,
+        };
+        for key in ["FontFile", "FontFile2", "FontFile3"] {
+            if let Some(Object::Reference(at)) = dict.get(key) {
+                findings.record(
+                    Where::object(*at).named(key),
+                    "a font program, judged against no format specification of its own",
+                );
+            }
+        }
+    }
+}
+
 /// ISO 19005-2 section 6.2.11.4.1, ISO 19005-4 section 6.2.10.4.1: a font program is embedded *as
 /// ISO 32000 section 9.9 defines it*, and ISO 32000-2 §9.9's Table 124 "summarises the ways in
 /// which font programs shall be embedded in a PDF file, depending on the representation of the font

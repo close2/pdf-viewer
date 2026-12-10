@@ -191,11 +191,11 @@ objc2-app-kit = { version = "0.3.2", default-features = false }
 objc2-quartz-core = { version = "0.3.2", default-features = false }
 
 # The software present path, and the only reason it is here: **`--cpu` has to mean *no graphics
-# device*.** Until the three-hundred-and-eighty-fourth session the flag chose the rasteriser and
-# nothing else — the presenter still loaded the driver, selected an adapter and made a device, and
-# the processor's raster went back through that device because a surface was the only path pixels
-# took to the screen. So a driver that faults while it is loading took `--cpu` down with it, which
-# is what the project owner hit on Windows. Putting a raster on a window without a device is what
+# device*** (ADR 0221). A flag that chose only the rasteriser would leave the presenter loading the
+# driver, selecting an adapter and making a device, with the processor's raster going back through
+# that device because a surface would be the only path pixels took to the screen — so a driver that
+# faults while it is loading would take `--cpu` down with it, which is what the project owner hit
+# on Windows. Putting a raster on a window without a device is what
 # this crate does and nothing else does; it is `rust-windowing`'s, beside `winit`, and shares
 # `raw-window-handle` 0.6 with it.
 #
@@ -273,8 +273,7 @@ rustls-native-certs = "0.8.4"
 #
 # **Confined to `crates/viewer-gtk` and nowhere else.** Nothing under `crates/` that
 # touches PDF bytes may name it, and the one crate `viewer-gtk` depends on that is also a
-# host's — `viewer-host`, the toolkit-free half both native hosts share since the
-# four-hundred-and-tenth session — names no toolkit at all, so `gtk4` reaches exactly one
+# host's — `viewer-host`, the toolkit-free half both native hosts share — names no toolkit at all, so `gtk4` reaches exactly one
 # manifest. `viewer-gtk` itself keeps `#![forbid(unsafe_code)]`: the binding's `unsafe` is
 # inside `gtk4-sys` and `glib`, and a host written against the safe layer needs none of its
 # own. That is the property `cxx` does not have, and ADR 0246 records exactly what it costs
@@ -290,8 +289,8 @@ rustls-native-certs = "0.8.4"
 # deprecated in that release (`GtkTreeView`, `GtkComboBoxText`), which would compile with a
 # deprecation warning and this workspace turns warnings into errors.
 #
-# **`v4_12` was raised and put back in the six-hundred-and-seventy-eighth session, and the
-# reason is worth a round's time to whoever reads this next** (ADR 0508). `doc/todo/30` recorded
+# **`v4_12` is not the floor although it was tried, and the reason is worth a round's time to
+# whoever reads this next** (ADR 0508). `doc/todo/30` recorded
 # `viewer-gtk`'s one unobeyed clause — Table 234's `/TI` — as blocked on *this line*, because
 # `GtkListView::scroll_to` is GTK 4.12. The floor was raised, the method was called, and it moved
 # nothing: what it does is put an item *into view*, which is not Table 234's "first option
@@ -750,9 +749,8 @@ allow_attributes = "warn"
 # the whole wall clock of `doc/todo/02` §5, every other binary finishing underneath it.
 # `[profile.gates]` below is where the gates went instead.
 #
-# **It stays because it was measured, in the seven-hundred-and-fifty-second session, and
-# not because the binaries here are what a launch is timed with** — which is what this
-# comment used to argue and is a reason to keep the *profile*, not a reason to keep the
+# **It stays because it was measured, and not because the binaries here are what a launch
+# is timed with** — which is a reason to keep the *profile*, not a reason to keep the
 # setting. `doc/todo/43` §1 had asked since ADR 0222 what the fat link is *for*, naming
 # `lto = "thin"` following the gates as the candidate. ADR 0666 ran it, on callgrind
 # counters because instruction counts do not care what else is on the machine:
@@ -818,9 +816,8 @@ split-debuginfo = "unpacked"
 
 # The corpus gates' profile: release-grade optimisation, cheap linking.
 #
-# Every gate in `doc/todo/02-every-round.md` §2 ran under `[profile.release]` until the
-# three-hundred-and-eighty-fifth session, which measured what that cost: a round pays a
-# whole-graph fat link *per gate binary*, eight of them, over a dependency graph that
+# Under `[profile.release]` every gate in `doc/todo/02-every-round.md` §2 would cost a round
+# a whole-graph fat link *per gate binary*, eight of them, over a dependency graph that
 # includes wgpu, vello and quorra. Fat LTO with one code generation unit has almost no
 # parallelism to give 24 cores, so the wall clock is the LLVM pass list.
 #

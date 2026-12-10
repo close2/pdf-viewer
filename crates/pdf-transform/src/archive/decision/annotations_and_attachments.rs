@@ -71,6 +71,14 @@ pub(super) const REMEDIES: &[Remedy] = &[
         requirement: "signatures/digest-covers-the-whole-file",
         answer: Answer::Loses(Loss::SignatureAssertion, Rewrite::SignatureValueRemoved),
     },
+    // ISO 19005-2 Annex B.1: a signature value that is not a DER-encoded PKCS#7 object with one
+    // signer and that signer's certificate. Re-encoding it is the signer's act, not this verb's
+    // (the signature is over the producer's octets), and the answer is the digest row's: the
+    // value is removed and the assertion it made is the loss (ADR 5638).
+    Remedy {
+        requirement: "signatures/signature-is-a-single-signer-cms-object",
+        answer: Answer::Loses(Loss::SignatureAssertion, Rewrite::SignatureValueRemoved),
+    },
     // ISO 19005-2 section 6.5.1 and ISO 19005-4 section 6.6.1: six rows naming action *types*,
     // answered by taking the action out of the tree it sits in and promoting §12.6.2's `/Next`
     // into its place. One loss for all nine rows below, because it is one thing a person is
