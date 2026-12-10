@@ -354,7 +354,7 @@ impl App {
 }
 
 /// The image's unit square onto `quad`, corners clockwise from its top-left in pixels with y
-/// downwards: §8.9.5's image space puts an image's first row at the unit square's `y = 1`, so that
+/// downwards: §8.9.4's image space puts an image's first row at the unit square's `y = 1`, so that
 /// edge goes to the quadrilateral's first side and the square's origin to its last corner.
 fn unit_square_onto(quad: [f32; 8]) -> Transform {
     let [x0, y0, x1, y1, _, _, x3, y3] = quad;

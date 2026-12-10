@@ -42,7 +42,7 @@ use raster_scene::ImageSpec;
 /// Whether to filter between the samples of a `width` × `height` grid drawn under
 /// `placement` — the caller's `smoothed`, statement for statement.
 ///
-/// `placement` maps the unit square onto the device (§8.9.5.1), so the length of its
+/// `placement` maps the unit square onto the device (§8.9.4), so the length of its
 /// two columns is how many device pixels the image covers.
 ///
 /// **One device pixel per sample is point-sampled before anything else is asked**, because

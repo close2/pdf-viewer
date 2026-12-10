@@ -73,6 +73,7 @@ pub mod pointers;
 pub mod prose;
 pub mod quote;
 pub mod quoted;
+pub mod reading_order;
 pub mod retired;
 pub mod roots;
 pub mod tables;

@@ -422,7 +422,7 @@ fn append_no_opacity(
         ),
         Nothing::ZeroAlphaImage => {
             let image = device.upload_image(&white_image()).expect("upload");
-            // §8.9.5.1 places every image on the unit square, so the placement is the
+            // §8.9.4 places every image on the unit square, so the placement is the
             // rectangle `OVER` written as an affine.
             builder.image(
                 image,

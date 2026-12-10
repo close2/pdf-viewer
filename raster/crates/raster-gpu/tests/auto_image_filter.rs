@@ -117,7 +117,7 @@ fn a_magnified_auto_image_draws_flat_rectangles() {
             )
             .expect("renders"),
     );
-    // The unit square carries the image with its top row at unit y = 1 (§8.9.5),
+    // The unit square carries the image with its top row at unit y = 1 (§8.9.4),
     // so the top-left *drawn* cell is image row 7: (0 + 7) % 2 = 1, black. Its
     // centre is far from any neighbour.
     assert_eq!(alpha_at(&bytes, 11, 11, 0), 0);

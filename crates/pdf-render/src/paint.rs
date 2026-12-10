@@ -1231,7 +1231,7 @@ impl Image {
 
 /// How many samples a raster drawn under a placement is wanted at, per axis.
 ///
-/// The unit square is where every PDF image lives (§8.9.5.1), so a placement — the transform
+/// The unit square is where every PDF image lives (§8.9.4), so a placement — the transform
 /// carrying that square onto the device — states how many device pixels the image covers, and
 /// that is the only resolution at which any question about its samples has an answer.
 ///

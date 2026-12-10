@@ -4732,7 +4732,7 @@ const NOT_COMPARABLE_THE_OBJECT_TWO_REFERENCES_THREW_AWAY: [&str; 1] =
 /// draws nothing.
 ///
 /// `mupdf` paints the image's rectangle solid black, which the closed form confirms exactly
-/// rather than approximately: the `cm` puts the unit square of §8.9.5.1 on 100 × 100 of a
+/// rather than approximately: the `cm` puts the unit square of §8.9.4 on 100 × 100 of a
 /// 400 × 400 page, so a black fill is `255 ÷ 16` = **15.9375 of 255**, and 15.9375 is what the
 /// panel measures. `poppler`, `ghostscript`, `hayro` and this tree return white.
 ///

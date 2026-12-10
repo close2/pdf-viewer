@@ -141,7 +141,7 @@ pub(super) fn decode_parts_in(
         // self-describing codestream stated another. A JPEG 2000 codestream over the worker's
         // budget comes back at a reduced resolution level (§7.4.9 NOTE 3), and a JPEG frame
         // carries its own dimensions (§7.4.8) that a malformed dictionary can contradict; an
-        // image occupies the unit square whatever its resolution (§8.9.5.1), so the raster's
+        // image occupies the unit square whatever its resolution (§8.9.4), so the raster's
         // own grid is the only honest one to build at — declaring the dictionary's would
         // shear every row.
         width: raster_width,

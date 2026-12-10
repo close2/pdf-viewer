@@ -2968,3 +2968,35 @@ mod glyph_class_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod path_pen_tests {
+    use super::PathPen;
+    use pdf_render::{Path, PathCommand, Point};
+    use skrifa::outline::OutlinePen;
+
+    /// ISO 32000-2 §8.5.2.2 gives the display list one curve, the cubic, so a `TrueType`
+    /// quadratic reaches it as the cubic tracing the same curve: control points two-thirds of the
+    /// way from each endpoint toward the quadratic's one.
+    #[test]
+    fn a_quadratic_is_the_cubic_through_the_same_curve() {
+        let mut pen = PathPen {
+            path: Path::default(),
+            scale: 1.0,
+            stretch: 1.0,
+            last: None,
+        };
+        pen.move_to(0.0, 0.0);
+        pen.quad_to(3.0, 3.0, 6.0, 0.0);
+        let Some(&PathCommand::CurveTo(first, second, end)) = pen.path.commands().last() else {
+            panic!(
+                "a quadratic is pushed as a cubic: {:?}",
+                pen.path.commands()
+            );
+        };
+        let near = |a: Point, x: f32, y: f32| (a.x - x).abs() < 1e-5 && (a.y - y).abs() < 1e-5;
+        assert!(near(first, 2.0, 2.0), "first control point {first:?}");
+        assert!(near(second, 4.0, 2.0), "second control point {second:?}");
+        assert!(near(end, 6.0, 0.0), "endpoint {end:?}");
+    }
+}

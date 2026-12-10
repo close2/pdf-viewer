@@ -509,7 +509,7 @@ note = "Aggregate of the rows below, and `implemented` because none of them owes
 clause = "7.6.1"
 title = "General"
 status = "implemented"
-code = ["crates/pdf-syntax/src/document.rs"]
+code = ["crates/pdf-syntax/src/document.rs", "crates/pdf-syntax/src/xref.rs"]
 test = ["crates/pdf-syntax/tests/real_documents.rs::every_specification_pdf_opens", "crates/pdf-syntax/tests/encryption.rs::each_revision_and_method_decrypts_to_a_readable_content_stream"]
 note = "Introductory, and the whole of it is \"A PDF file can be encrypted ( PDF 1.1 ) to protect its contents from unauthorised access.\" It states no requirement. The sentence \"The absence of this entry from the trailer dictionary means that a PDF processor shall consider the document to be not encrypted.\" is §7.6.2's, under the heading Application of encryption, and it is on §7.6.2's row. `Document::authenticate` is where both halves are executed."
 
@@ -779,9 +779,9 @@ note = "The object hierarchy from the trailer's `/Root` down to a page. What thi
 clause = "7.7.1"
 title = "General"
 status = "implemented"
-code = ["crates/pdf-syntax/src/document.rs"]
-test = ["crates/pdf-syntax/tests/robustness.rs::a_subsection_counting_more_entries_than_it_has_still_finds_the_trailer"]
-note = "Descriptive. The object hierarchy is entered at the trailer's `/Root`, which `Document::catalog` resolves, with §7.5.5's recovery when the trailer is damaged."
+code = ["crates/pdf-syntax/src/document.rs", "crates/pdf-syntax/src/xref.rs"]
+test = ["crates/pdf-syntax/tests/robustness.rs::a_subsection_counting_more_entries_than_it_has_still_finds_the_trailer", "crates/pdf-syntax/tests/robustness.rs::a_trailer_naming_no_root_still_reaches_the_catalog_and_says_so"]
+note = "Descriptive. The object hierarchy is entered at the trailer's `/Root`, which `Document::catalog` resolves. Where the trailer names no `/Root` the standard states no recovery — §7.5.5's Table 15 makes the entry required and says nothing of its absence — so taking the object whose `/Type` is `/Catalog` is this reader's choice, reported as `syntax/catalog-found-by-scan`."
 
 [[clause]]
 clause = "7.7.2"
@@ -851,7 +851,7 @@ note = "Both halves: a content stream is lexed and executed sequentially, and it
 clause = "7.8.1"
 title = "General"
 status = "implemented"
-code = ["crates/pdf-model/src/content.rs"]
+code = ["crates/pdf-model/src/content.rs", "crates/pdf-model/src/content/run.rs"]
 test = ["crates/pdf-model/tests/render_real_pdf.rs::every_specification_pdf_interprets"]
 note = "Introductory. Its one claim — that a content stream and its resource dictionary \"in combination … form a self-contained entity\" — is the shape of `Interpreter::run`, which takes the two together and nothing else about the document except what a resource resolves to."
 
@@ -885,7 +885,7 @@ title = "General"
 status = "implemented"
 code = ["crates/pdf-syntax/src/text_string.rs"]
 test = ["crates/pdf-syntax/src/text_string.rs::a_surrogate_pair_is_one_character"]
-note = "Introductory. Its claim — that these structures are \"built from the basic types described in 7.3\" and carry conventional meanings — is the reason `text_string.rs` and `annotation::rectangle` exist as functions rather than as a rule repeated at each use."
+note = "Introductory. Its claim — that these structures are \"built from the basic object types described in 7.3\" and carry conventional meanings — is the reason `text_string.rs` and `annotation::rectangle` exist as functions rather than as a rule repeated at each use."
 
 [[clause]]
 clause = "7.9.2"
@@ -1325,7 +1325,7 @@ title = "Details of graphics state parameters"
 status = "implemented"
 code = ["crates/pdf-model/src/content.rs", "crates/pdf-transform/src/redact.rs", "crates/pdf-transform/src/redact/painting.rs", "crates/pdf-transform/src/redact/graphics_state.rs"]
 test = ["crates/pdf-model/tests/line_parameters.rs::the_operators_set_all_three", "crates/pdf-model/tests/line_parameters.rs::an_ext_gstate_sets_all_three_too"]
-note = "A pointer row: the six parameters below are each in their own subclause, and all six are read. §8.4.3.1 is a sentence of introduction."
+note = "A pointer row: §8.4.3.1 is a sentence of introduction, and the five parameters it introduces — line width, line cap, line join, miter limit and dash pattern — are §8.4.3.2 to §8.4.3.6, each read in its own row."
 
 [[clause]]
 clause = "8.4.3.1"
@@ -1428,8 +1428,8 @@ clause = "8.5.2.2"
 title = "Cubic Bézier curves"
 status = "implemented"
 code = ["crates/pdf-model/src/content.rs", "crates/pdf-transform/src/redact/paths.rs", "crates/pdf-transform/src/redact.rs", "crates/pdf-transform/src/redact/painting.rs"]
-test = ["crates/pdf-model/tests/path_construction.rs::the_implied_control_points_are_the_ones_the_clause_names"]
-note = "`c`, `v` and `y`, whose difference is only which control point is implied — `v` takes the current point as the first, `y` the endpoint as the second. Cubic Béziers are the display list's only curve, so nothing is flattened or converted between here and either rasteriser; a TrueType quadratic is raised to the cubic through the same curve during glyph loading, and `render-cpu`'s `from_skia_path` raises one the same way where a dasher has produced it."
+test = ["crates/pdf-model/tests/path_construction.rs::the_implied_control_points_are_the_ones_the_clause_names", "crates/pdf-font/src/loading.rs::a_quadratic_is_the_cubic_through_the_same_curve"]
+note = "`c`, `v` and `y`, whose difference is only which control point is implied — `v` takes the current point as the first, `y` the endpoint as the second. Cubic Béziers are the display list's only curve, so nothing is flattened or converted between here and any of the three backends; a TrueType quadratic is raised to the cubic through the same curve during glyph loading, and `render-cpu`'s `from_skia_path` raises one the same way where a dasher has produced it."
 
 [[clause]]
 clause = "8.5.3"
@@ -1780,8 +1780,8 @@ clause = "8.7.4"
 title = "Shading patterns"
 status = "implemented"
 code = ["crates/pdf-model/src/content.rs", "crates/pdf-colour/src/shading.rs"]
-test = ["crates/pdf-model/tests/shadings.rs::a_shading_pattern_fills_only_the_path_it_paints", "crates/pdf-model/tests/shadings.rs::an_axial_shading_runs_from_its_first_colour_to_its_second"]
-note = "All seven shading types, on both backends, as a pattern and by `sh`. See the subclauses."
+test = ["crates/pdf-model/tests/shadings.rs::a_shading_pattern_fills_only_the_path_it_paints", "crates/pdf-model/tests/shadings.rs::an_axial_shading_runs_from_its_first_colour_to_its_second", "crates/render-gpu/tests/headless_gpu.rs::the_gpu_refuses_a_sampled_shading_by_name", "crates/render-raster/tests/headless_quorra.rs::cpu_and_quorra_agree_on_a_sampled_shading"]
+note = "All seven shading types, as a pattern and by `sh`. `render-cpu` and quorra's `render-raster` draw all seven; vello's `render-gpu` refuses Type 1 by name — its colour is resolved on the device's grid, which no Vello brush expresses — and the processor draws that frame (`the_gpu_refuses_a_sampled_shading_by_name`). See the subclauses."
 
 [[clause]]
 clause = "8.7.4.1"
@@ -1820,8 +1820,8 @@ clause = "8.7.4.5"
 title = "Shading types"
 status = "implemented"
 code = ["crates/pdf-colour/src/shading.rs", "raster/crates/raster-gpu/src/device/rare.rs"]
-test = ["crates/pdf-model/tests/shadings.rs::a_function_based_shading_maps_its_domain_through_its_matrix", "crates/pdf-model/tests/shadings.rs::an_axial_shading_runs_from_its_first_colour_to_its_second", "crates/pdf-model/tests/shadings.rs::a_radial_shading_grades_between_its_two_circles", "crates/pdf-model/tests/shadings.rs::a_triangle_mesh_puts_its_corner_colours_at_its_corners"]
-note = "All seven, on both backends. See the subclauses."
+test = ["crates/pdf-model/tests/shadings.rs::a_function_based_shading_maps_its_domain_through_its_matrix", "crates/pdf-model/tests/shadings.rs::an_axial_shading_runs_from_its_first_colour_to_its_second", "crates/pdf-model/tests/shadings.rs::a_radial_shading_grades_between_its_two_circles", "crates/pdf-model/tests/shadings.rs::a_triangle_mesh_puts_its_corner_colours_at_its_corners", "crates/render-gpu/tests/headless_gpu.rs::the_gpu_refuses_a_sampled_shading_by_name", "crates/render-raster/tests/headless_quorra.rs::cpu_and_quorra_agree_on_a_sampled_shading"]
+note = "All seven. `render-cpu` and quorra's `render-raster` draw all seven; vello's `render-gpu` refuses Type 1 by name — its colour is resolved on the device's grid, which no Vello brush expresses — and the processor draws that frame (`the_gpu_refuses_a_sampled_shading_by_name`). See the subclauses."
 
 [[clause]]
 clause = "8.7.4.5.1"
@@ -2237,7 +2237,7 @@ title = "Organisation and use of fonts"
 status = "implemented"
 code = ["crates/pdf-font/src/loading.rs", "crates/pdf-font/src/loading/advances.rs", "crates/pdf-font/src/loading/opening.rs", "crates/pdf-model/src/content.rs"]
 test = ["crates/pdf-model/tests/composite_fonts.rs::a_vertical_cmap_takes_the_second_set_of_metrics", "crates/pdf-model/tests/composite_font_fixtures.rs::the_w2_array_of_example_3_states_each_vertical_metric", "crates/pdf-model/tests/composite_font_fixtures.rs::dw2_of_example_2_places_a_glyph_no_w2_entry_names"]
-note = "Organisation and metrics. See §9.2.2's font dictionaries, which are clause 9's other families, and §9.2.4's two sets of metrics, both of which this tree now reads."
+note = "Organisation and metrics, a pointer row: §9.2.1 separates the font dictionary from its program, §9.2.2 is what showing text requires, §9.2.3 the effects a glyph can make and §9.2.4 its two sets of metrics, both of which this tree reads. See the subclauses."
 
 [[clause]]
 clause = "9.2.1"
@@ -2245,7 +2245,7 @@ title = "General"
 status = "implemented"
 code = ["crates/pdf-model/src/content.rs"]
 test = ["crates/pdf-model/tests/composite_fonts.rs::a_vertical_cmap_takes_the_second_set_of_metrics", "crates/pdf-model/tests/composite_font_fixtures.rs::an_embedded_cmap_with_one_byte_ranges_makes_one_byte_one_code", "crates/pdf-model/tests/composite_font_fixtures.rs::a_predefined_cmap_named_by_the_type_0_font_is_resolved"]
-note = "Introductory. Its division — a font is \"a graphical description of a set of glyphs\" and the font *dictionary* is what a content stream names — is the boundary between `pdf-font`, which knows programs and encodings, and `pdf-model`, which knows where a glyph goes."
+note = "Introductory. Its division — \"In PDF, the term font refers to a font dictionary, a PDF object that identifies the font program\", while \"[t]he font program contains glyph descriptions that generate glyphs\" — is the boundary between `pdf-font`, which knows programs and encodings, and `pdf-model`, which knows where a glyph goes."
 
 [[clause]]
 clause = "9.2.2"
@@ -2260,8 +2260,8 @@ clause = "9.2.3"
 title = "Achieving special graphical effects"
 status = "implemented"
 code = ["crates/pdf-model/src/content.rs"]
-test = ["crates/pdf-model/tests/text_render_modes.rs::mode_7_clips_what_follows_and_paints_nothing"]
-note = "The two effects the clause names are both implemented and both belong to §9.3.6's rendering modes: glyphs painted with any colour or pattern the graphics state holds, and glyphs added to the clipping path so that other content shows through them. A Type 3 font, which the clause names as the third route, is §9.6.4."
+test = ["crates/pdf-model/tests/text_render_modes.rs::mode_7_clips_what_follows_and_paints_nothing", "crates/pdf-model/tests/text_render_modes.rs::mode_1_strokes_only_and_in_the_stroking_colour", "crates/pdf-model/tests/text_render_modes.rs::a_glyph_is_stroked_with_a_width_stated_in_user_space", "crates/pdf-model/tests/text_render_modes.rs::a_text_clip_survives_et_and_ends_at_q"]
+note = "The three effects the clause names are §9.3.6's rendering modes, and all three are implemented there: glyphs painted in the current colour or pattern, the nonstroking or stroking one as the mode says; glyph outlines stroked as a path, with the graphics state's line width; and glyph outlines made the clipping boundary until `Q` restores an earlier one. Its sentence that only a subset of the modes applies to a Type 3 font is answered in §9.3.6's row, which states the subset."
 
 [[clause]]
 clause = "9.2.4"
@@ -2404,8 +2404,8 @@ clause = "9.6.1"
 title = "General"
 status = "implemented"
 code = ["crates/pdf-font/src/loading.rs", "crates/pdf-font/src/loading/codes.rs", "crates/pdf-model/src/content.rs"]
-test = ["crates/pdf-font/src/cmap.rs::code_length_comes_from_the_codespace_ranges"]
-note = "A simple font's codes are one byte each — `Code::single_byte`, against §9.7's variable-length codes — and there is one width per code and no writing mode 1, which is the clause's second property. The third, that a font descriptor is required except for Type 3 and certain standard Type 1 fonts, is why an absent descriptor is not an error but a substitution request."
+test = ["crates/pdf-font/src/cmap.rs::code_length_comes_from_the_codespace_ranges", "crates/pdf-font/src/metrics.rs::a_font_outside_the_fourteen_stating_no_descriptor_is_found"]
+note = "A simple font's codes are one byte each — `Code::single_byte`, against §9.7's variable-length codes — and there is one width per code and no writing mode 1, which is the clause's second property. The third requires a font descriptor except of Type 0 fonts, Type 3 fonts in non-tagged documents and certain standard Type 1 fonts; a simple font outside §9.6.2.2's fourteen that states none is drawn by substitution, from its `/BaseFont` and `/Widths`, and the absence is said rather than taken for an error (ADR 3119)."
 
 [[clause]]
 clause = "9.6.2"
@@ -2437,7 +2437,7 @@ title = "Multiple master fonts"
 status = "implemented"
 code = ["crates/pdf-font/src/loading.rs"]
 test = ["crates/pdf-font/src/loading.rs::a_simple_fonts_subtype_selects_nothing"]
-note = "Nothing distinguishes an MMType1 dictionary from a Type 1 one here, and the clause is why: an embedded multiple-master instance \"shall be an ordinary Type 1 font program\", a snapshot with the design coordinates already chosen. `/Subtype` is not consulted for a simple font at all, so the entry costs no code. The BaseFont naming convention the clause describes is explicitly \"not prescribed as part of this specification\", so nothing parses design coordinates out of a name."
+note = "Nothing distinguishes an MMType1 dictionary from a Type 1 one here, and the clause is why: an embedded multiple-master instance \"shall be an ordinary Type 1 font program\", a snapshot with the design coordinates already chosen. The loader is chosen by the program's signature, never by `/Subtype`, and every place that does read a simple font's `/Subtype` (`grep -rn MMType1 crates/pdf-font/src`) asks `MMType1` what it asks `Type1`; only membership of §9.6.2.2's fourteen reads `Type1` alone, and those fourteen are Type 1 fonts. The BaseFont naming convention the clause describes is explicitly \"not prescribed as part of this specification\", so nothing parses design coordinates out of a name."
 
 [[clause]]
 clause = "9.6.3"
@@ -3029,7 +3029,7 @@ title = "General"
 status = "implemented"
 code = ["crates/pdf-model/src/content.rs", "crates/render-cpu/src/encode.rs"]
 test = ["crates/pdf-model/tests/transparency.rs::an_object_drawn_without_a_constant_is_opaque"]
-note = "Introductory. Its one statement with a consequence here is that the transparent imaging model is an *extension* of the opaque one, so a page that uses none of clause 11 draws exactly as it did before — which is why alpha, blend mode and soft mask are graphics-state parameters with opaque defaults rather than a second pipeline."
+note = "Introductory. Its one statement with a consequence here is that the clause \"does not cover how it is implemented\" and \"a processor need not implement these exactly provided the results are equivalent\", which is what lets each of the three backends composite in its own arithmetic and be compared by result. That a page using none of clause 11 draws as the opaque model does is not this clause's: alpha, blend mode and soft mask are §8.4.1's Table 51 parameters with opaque initial values, not a second pipeline."
 
 [[clause]]
 clause = "11.2"
@@ -3043,9 +3043,9 @@ note = "The model's vocabulary — object, group, backdrop, shape, opacity, tran
 clause = "11.3"
 title = "Basic compositing computations"
 status = "implemented"
-code = ["crates/render-cpu/src/lib.rs", "crates/render-cpu/src/compose.rs", "crates/render-gpu/src/lib.rs"]
-test = ["crates/pdf-model/tests/transparency.rs::a_blend_mode_array_takes_the_first_name_this_reader_knows"]
-note = "The compositing arithmetic itself, which both rasterisers perform. See the subclauses; the load-bearing rows are §11.3.4's blending colour space and §11.3.5's sixteen modes."
+code = ["crates/render-cpu/src/lib.rs", "crates/render-cpu/src/compose.rs", "crates/render-gpu/src/lib.rs", "crates/render-raster/src/scene/groups.rs"]
+test = ["crates/pdf-model/tests/transparency.rs::a_blend_mode_array_takes_the_first_name_this_reader_knows", "crates/render-gpu/tests/headless_gpu.rs::cpu_and_gpu_agree_on_every_blend_mode", "crates/render-raster/tests/headless_quorra.rs::cpu_and_quorra_agree_on_all_sixteen_blend_modes"]
+note = "The compositing arithmetic itself, which each of the three backends performs and which `cpu_and_gpu_agree_on_every_blend_mode` and `cpu_and_quorra_agree_on_all_sixteen_blend_modes` compare with the processor's; what vello's `render-gpu` cannot composite it refuses by name, and the processor draws. See the subclauses; the load-bearing rows are §11.3.4's blending colour space and §11.3.5's sixteen modes."
 
 [[clause]]
 clause = "11.3.1"
@@ -3053,7 +3053,7 @@ title = "General"
 status = "implemented"
 code = ["crates/render-cpu/src/encode.rs", "crates/render-cpu/src/groups.rs"]
 test = ["crates/pdf-model/tests/transparency.rs::an_object_drawn_without_a_constant_is_opaque"]
-note = "Introductory to the formulas. Its framing — that compositing is defined for one object against one backdrop and then applied recursively — is why `Command::Group` needs no more than a nested command list."
+note = "Introductory to the formulas. Its framing — compositing defined for one object against its backdrop — and §11.4's extension of it to a group of objects, is why `Command::Group` holds a nested command list beside its own alpha, blend mode, soft mask, isolation and knockout, and composites onto its backdrop as one object."
 
 [[clause]]
 clause = "11.3.2"
@@ -3092,8 +3092,8 @@ clause = "11.3.5.1"
 title = "General"
 status = "implemented"
 code = ["crates/pdf-model/src/content.rs", "crates/pdf-render/src/lib.rs"]
-test = ["crates/pdf-model/tests/transparency.rs::a_blend_mode_array_takes_the_first_name_this_reader_knows"]
-note = "The two families and the rule for naming one. §11.6.3's array form is implemented — the first name this reader knows wins — and a name it does not know is `Normal`, which is what the clause requires of an unrecognised name."
+test = ["crates/pdf-model/tests/transparency.rs::a_blend_mode_array_takes_the_first_name_this_reader_knows", "crates/pdf-model/tests/repair_classes.rs::a_blend_mode_no_table_lists_is_logged_at_the_content"]
+note = "The two families, Table 134's separable and Table 135's non-separable modes; the clause requires nothing of a name. §11.6.3's array form is implemented — the first name this reader knows wins, and `Normal` where it knows none, which §11.6.3 requires — and a single name outside the two tables, which no clause admits, is read as `Normal` too and logged as `model/blend-mode-unknown`."
 
 [[clause]]
 clause = "11.3.5.2"
@@ -3157,7 +3157,7 @@ title = "Summary of basic compositing computations"
 status = "implemented"
 code = ["crates/render-cpu/src/lib.rs", "crates/render-cpu/src/compose.rs"]
 test = ["crates/render-cpu/tests/all/soft_mask.rs::a_constant_mask_interpolates_between_the_object_and_the_backdrop"]
-note = "A summary of §11.3.3 through §11.3.7, restating them with the group cases folded in. Nothing new is required of a reader; the rows above are where each of its lines is answered."
+note = "A summary of §11.3.1 through §11.3.7, the same computations reordered so that no variable is used before it is computed; it states no group case. Nothing new is required of a reader; the rows above are where each of its lines is answered."
 
 [[clause]]
 clause = "11.4"

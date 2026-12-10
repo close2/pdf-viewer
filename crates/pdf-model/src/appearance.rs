@@ -2245,7 +2245,7 @@ fn link(document: &Document, annotation: &Dictionary, stream: &mut Stream) -> Ou
 /// placement, so the image is fitted by Table 250's defaults — scaled proportionally until it
 /// meets the rectangle's width or height, and centred — and the report says so, under
 /// `doc/questions/A72`'s rule for a quantity the clause withholds. The image's own `/Width` and
-/// `/Height` are its aspect ratio, since §8.9.5 maps every image onto the unit square. Table
+/// `/Height` are its aspect ratio, since §8.9.4 maps every image onto the unit square. Table
 /// 306's `/Rotate` and `/Aspect` describe the movie being played and are not read here.
 fn movie_poster(document: &Document, annotation: &Dictionary, stream: &mut Stream) -> Outcome {
     let rect = rectangle(document, annotation)?;

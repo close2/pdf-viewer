@@ -24,7 +24,9 @@ Each row's note states one current reason and what would move it (ADR 1574). The
 **The standing task does not end where that grep prints nothing**, because the settled rows are close behind it (ADR 0465): the same blame order,
 run over every row of a clause family — `git blame --line-porcelain` keyed by each `note = ` line,
 oldest first, clauses 7, 8, 9 and 11 before the interactive ones — is the reading list, and a row
-it reaches is read against the clause and the code exactly as a `partial` one would be.
+it reaches is read against the clause and the code exactly as a `partial` one would be. The list is
+`cargo run -q -p conformance --bin reading_order` (sweep 28 below), and a round resuming
+another's reading names the clause it resumes from, because a row read and found true keeps its rank.
 
 §12.1 states no requirement and is `implemented` (ADR 1573).
 
@@ -351,6 +353,12 @@ wording it retired. It is marked rather than dropped wherever a sweep can recogn
     or more times. It ranks rather than fails, so that no round learns to drop a citation. A citation
     of a heading the ledger rows nothing under by design is counted per class (`cited::Unrowed`, ADR
     1355); every other unrowed citation is listed, and that count is zero on a clean tree.
+
+28. **Which notes has nothing rewritten for longest?** — `cargo run -q -p conformance --bin
+    reading_order [-- <family>...]`, a second (ADR 5629). The standing task's order as a program: each
+    row with a note, ranked by the commit that last wrote its `note = ` line, the technical families
+    first. It cannot see a reading that changed nothing, so a rank is where the oldest unrewritten note
+    is and never proof that nobody has read it.
 
 Three more, unnumbered because they were built as instruments of their own:
 

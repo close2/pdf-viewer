@@ -643,7 +643,7 @@ impl Command {
                 let reach = stroke.device_width(placed) * stroke.miter_limit.max(1.0);
                 Some(path.hull()?.grown(reach).mapped(placed))
             }
-            // §8.9.5.2 puts an image in the unit square and the transform carries the rest.
+            // §8.9.4 puts an image in the unit square and the transform carries the rest.
             Self::Image { transform, .. } => {
                 let placed = transform.then(to_device);
                 let corners = [

@@ -131,7 +131,7 @@ fn white_image(device: &mut Device) -> ImageId {
         .unwrap()
 }
 
-/// §8.9.5.1 places every image on the unit square, so a placement is a rectangle written
+/// §8.9.4 places every image on the unit square, so a placement is a rectangle written
 /// as an affine. Fractional corners on purpose: an image rectangle on integer boundaries
 /// has no partially covered pixel, and `f` would then be 0 or 1 everywhere.
 fn placement() -> Affine {

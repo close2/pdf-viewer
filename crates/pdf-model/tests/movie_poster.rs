@@ -32,7 +32,7 @@ const GENEROUS: u64 = 1 << 30;
 
 /// A two-sample image, red then blue, so that a placement's scale and its side are both visible.
 ///
-/// Two samples wide and one high: §8.9.5 paints any image on the unit square, so only the
+/// Two samples wide and one high: §8.9.4 paints any image on the unit square, so only the
 /// placement decides that the poster keeps this 2:1 shape in the square `/Rect` below.
 const RED_THEN_BLUE: &str = "<< /Type /XObject /Subtype /Image /Width 2 /Height 1 \
      /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 14 >>\n\

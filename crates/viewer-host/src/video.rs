@@ -1026,7 +1026,7 @@ impl VideoPlayer {
                     interpolate: true,
                     sample_alpha: SampleAlpha::Shape,
                 }),
-                // §8.9.5's image space puts an image's first row at the unit square's `y = 1`, so
+                // §8.9.4's image space puts an image's first row at the unit square's `y = 1`, so
                 // that edge goes to the quadrilateral's first side.
                 transform: Transform {
                     a: x1 - x0,

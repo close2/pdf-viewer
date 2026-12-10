@@ -265,7 +265,7 @@ fn a_soft_mask_edge_lands_on_the_device_grid_not_the_images() {
 }
 
 /// The other side of the same mapping: an image's own texel boundary lands where
-/// §8.9.5.1's unit square puts it, which for a 2 × 2 image at [`PLACED`] is device 32.
+/// §8.9.4's unit square puts it, which for a 2 × 2 image at [`PLACED`] is device 32.
 ///
 /// This is the half of hayro #1315 and #2 that is raster's — drawing an image whose grid is
 /// not the device's — measured on the grid rather than on the clock, because a placement

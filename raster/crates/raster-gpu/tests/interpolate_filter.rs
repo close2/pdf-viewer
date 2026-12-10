@@ -142,7 +142,7 @@ fn the_two_decisions_at_one_placement_draw_different_pixels() {
 /// `/Interpolate` false (§8.9.5.3's default, and Table 87's): every pixel carries a value
 /// that is *a sample*, at a placement small enough that averaging would be tempting.
 ///
-/// The expectation is derived from the mapping alone. §8.9.5's unit square puts the image
+/// The expectation is derived from the mapping alone. §8.9.4's unit square puts the image
 /// over the target exactly, `image.wgsl` fetches the texel containing the pixel centre,
 /// and the fixture's samples are 0 and 255 — so an unaveraged answer is one of those two
 /// and an averaged one is neither. Nothing here is a comparison against another renderer

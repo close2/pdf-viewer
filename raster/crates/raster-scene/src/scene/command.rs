@@ -297,7 +297,7 @@ pub enum Command {
         /// Active soft mask, or `None`.
         mask: Option<MaskId>,
     },
-    /// Draw a decoded image into the unit square (ISO 32000-2 §8.9.5: the image's
+    /// Draw a decoded image into the unit square (ISO 32000-2 §8.9.4: the image's
     /// top row sits at y = 1 of the unit square; the transform carries everything
     /// else, including PDF's y-up flip).
     Image {

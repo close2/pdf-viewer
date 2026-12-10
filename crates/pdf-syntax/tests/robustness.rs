@@ -209,6 +209,48 @@ fn a_subsection_counting_more_entries_than_it_has_still_finds_the_trailer() {
     );
 }
 
+/// ISO 32000-2 §7.7.1 enters the object hierarchy at the catalog, and Table 15 makes the
+/// trailer's `/Root` the way in. A trailer that names none leaves the hierarchy unentered; the
+/// standard states no recovery, so finding the one object whose `/Type` is `/Catalog` is this
+/// reader's, and it is reported by name rather than done quietly.
+#[test]
+fn a_trailer_naming_no_root_still_reaches_the_catalog_and_says_so() {
+    let objects = [
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        "2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n",
+        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>\nendobj\n",
+    ];
+    let mut out = String::from("%PDF-1.7\n");
+    let mut offsets = Vec::new();
+    for object in objects {
+        offsets.push(out.len());
+        out.push_str(object);
+    }
+    let xref_at = out.len();
+    out.push_str("xref\n0 4\n0000000000 65535 f \n");
+    for offset in &offsets {
+        let _ = writeln!(out, "{offset:010} 00000 n ");
+    }
+    let _ = write!(out, "trailer\n<< /Size 4 >>\nstartxref\n{xref_at}\n%%EOF\n");
+
+    let document = Document::open(out.into_bytes()).expect("the objects are all intact");
+    let catalog = document
+        .catalog()
+        .expect("the one object typed /Catalog is the catalog");
+    assert!(
+        document.get_key(&catalog, "Pages").as_dict().is_some(),
+        "and the page tree is reachable through it"
+    );
+    assert!(
+        document
+            .repairs()
+            .iter()
+            .any(|repair| repair.class.name == "syntax/catalog-found-by-scan"),
+        "the recovery is reported by name: {:?}",
+        document.repairs()
+    );
+}
+
 /// ISO 32000-2 §7.5.2: every byte offset in a file is measured from its `%PDF-`.
 ///
 /// > This provision allows for arbitrary bytes preceding the %PDF- without impacting the

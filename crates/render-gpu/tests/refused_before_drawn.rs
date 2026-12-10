@@ -146,7 +146,7 @@ fn an_image_wider_than_the_atlas_is_refused_by_name() {
         interpolate: false,
         sample_alpha: SampleAlpha::Shape,
     };
-    // §8.9.5.2: the unit square onto the whole page, one sample per pixel.
+    // §8.9.4: the unit square onto the whole page, one sample per pixel.
     list.push(image_command(
         opaque,
         Transform::new(9000.0, 0.0, 0.0, -16.0, 0.0, 16.0),

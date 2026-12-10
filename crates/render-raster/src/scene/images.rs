@@ -14,7 +14,7 @@ const WHOLE: (u32, u32) = (1, 1);
 
 /// The page-space box of the unit square an image is drawn on, under `transform`.
 ///
-/// ISO 32000-2 §8.9.5.2 states the placement that way — the samples fill the unit square in
+/// ISO 32000-2 §8.9.4 states the placement that way — the samples fill the unit square in
 /// the space `transform` maps from — so the four mapped corners bound the mark whatever the
 /// matrix does to them.
 fn unit_square(transform: Transform) -> Rect {

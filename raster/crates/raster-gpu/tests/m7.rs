@@ -93,7 +93,7 @@ fn nearest_magnification_is_exact_blocks() {
 
     for y in 0..8 {
         for x in 0..8 {
-            // Pixel centre → unit square → §8.9.5 orientation: sampling row
+            // Pixel centre → unit square → §8.9.4 orientation: sampling row
             // `floor((1 − v)·height)` puts the data's first (top) row at unit
             // y = 1, which under a flip-free transform is the larger device y.
             let u = (x as f32 + 0.5) / 8.0;
