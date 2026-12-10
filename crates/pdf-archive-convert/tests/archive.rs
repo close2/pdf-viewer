@@ -19771,6 +19771,8 @@ fn the_report_names_the_writings_its_licence_did_not_judge() {
         conversion(&report).render()
     );
 }
+#[path = "archive/packet_encodings.rs"]
+mod packet_encodings;
 #[path = "archive/relocated_by_default.rs"]
 mod relocated_by_default;
 #[path = "archive/reset_of_no_form.rs"]

@@ -1006,13 +1006,15 @@ const PROFILE_ALTERNATE_REINTERPRETS: &str = "an ICCBased colour space in this f
      read the profile: its colours there were managed, and now they are the alternate's. The \
      report counts every array rewritten";
 
-/// Why two `Separation` arrays of one name are not reconciled.
+/// Why two `Separation` arrays of one name are not reconciled by default.
 const SEPARATIONS_NOT_RECONCILED: &str = "two Separation arrays here name the same colourant and \
      define it differently. doc/pdf-a-conversion-limits.md section 4.5: making them agree means \
      choosing one definition and rewriting the others, and the two may genuinely render \
-     differently — so the converter is to report the disagreement, show both, and rewrite only \
-     when told which one wins. The report and the rewrite are both owed, and a document \
-     assembled from several producers routinely lands here";
+     differently, so nothing in the file says which one its producer meant. A configuration that \
+     answers this site with remedy = \"supply\" and winner = \"first\" or \"most-used\" names \
+     which of the file's own definitions the archive means, and every other array naming the \
+     colourant is restated to it; a document assembled from several producers routinely lands \
+     here";
 
 /// Why a reference `XObject`'s `/Ref` is not dropped in favour of its proxy.
 const REFERENCE_XOBJECT_NOT_PROXIED: &str = "doc/pdf-a-conversion-limits.md section 2.3's one \

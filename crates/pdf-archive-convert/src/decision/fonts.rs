@@ -460,13 +460,21 @@ const A_CMAP_IS_THE_ENCODING: &str = "a CMap is what maps a composite font's cha
      CMap that builds on one the base standard does not predefine: what it builds on is not here \
      to be carried, and inventing it invents the mapping";
 
-/// Why a `CMap` stream and its program disagreeing about `/WMode` is not settled.
+/// Why a `CMap` stream and its program disagreeing about `/WMode` is not settled by default.
+///
+/// ISO 32000-2 §9.7.4.3 has vertical writing selected by the `WMode` entry in the associated
+/// `CMap` dictionary, which reads at first as ranking the stream dictionary above the program. It
+/// does not rank them: §9.7.5.1 has a `CMap` specify the writing mode whatever form the `CMap`
+/// takes, a predefined `CMap` has no stream dictionary at all, and Table 118 asks the two
+/// statements to be one value without saying which stands when they are not (`doc/adr/6301`).
 const WRITE_MODE_DISAGREEMENT: &str = "this CMap stream's WMode entry and the write mode the \
      CMap program itself states disagree, and between them they decide whether the text runs \
-     down the page or across it. Making them agree means choosing which of the file's two \
-     statements its producer meant, which changes either the writing direction a reader lays the \
-     text out in or the program's own bytes. That is a question for the document's owner, and no \
-     interface exists to ask it";
+     down the page or across it. ISO 32000-2's Table 118 asks the entry to be the program's own \
+     value and says nothing of which one stands when they differ, so nothing in the file says \
+     which statement is the mistake, and this reader refuses such a font rather than choose. A \
+     configuration that answers this site with remedy = \"supply\" and write-mode = \"program\" \
+     or \"stream\" names the statement its producer meant, and the other is restated to agree \
+     with it (doc/adr/1286)";
 
 /// ISO 19005 section 6.2.11.4.1's embedded faces: a statement, or every loss the embedding
 /// incurs — `machine-face` where the shipped face goes over a face of this machine's the viewer

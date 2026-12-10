@@ -193,6 +193,65 @@ const IDENTIFICATION_PREFIX: &str = "pdfaid";
 /// The publication year ISO 19005-4's own revision property names.
 const REVISION_YEAR: &str = "2020";
 
+/// A metadata stream's packet, as the bytes this module's editors start from.
+///
+/// They are the producer's bytes, except that a packet serialised in UTF-16 or UTF-32 is restated
+/// in UTF-8 first. ISO 16684-1 section 7.1 names those three encodings as the ones a packet is
+/// serialised in, so they spell one text, and restating it changes no property, value or
+/// character. The file a conversion writes is one this converter produced, and ISO 32000-2
+/// §14.3.2, as Errata Collection 3's Issue #296 corrects it, asks a producer to encode all XMP
+/// metadata in PDF as UTF-8 (paraphrased, since the erratum's text is not in `doc/md/`;
+/// `doc/adr/1004` holds its words). The editors in `pdf_model::xmp` change a packet's own bytes
+/// and take UTF-8 only, which is why the restatement comes before every one of them.
+///
+/// The encoding is the one a leading byte-order mark names, read in the order `pdf_model::xmp`'s
+/// reader reads it, so the text edited here is the text the validator judged. The mark is the
+/// stream's signature rather than a character of the packet, and UTF-8 needs none, so it is not
+/// carried; the header's `begin` attribute keeps its U+FEFF, which then signals UTF-8. Bytes no
+/// such mark leads, or that do not decode as their mark says, are returned as they are, and an
+/// editor's own refusal is what meets them.
+pub(crate) fn producers_packet(document: &Document, stream: &Stream) -> Option<Vec<u8>> {
+    let bytes = document.decoded_stream_data(stream)?;
+    Some(restated_in_utf8(&bytes).unwrap_or_else(|| bytes.to_vec()))
+}
+
+/// [`producers_packet`]'s restatement: a packet in UTF-16 or UTF-32, by its mark, as UTF-8 bytes,
+/// or `None` where no such mark leads or the code units do not decode.
+fn restated_in_utf8(bytes: &[u8]) -> Option<Vec<u8>> {
+    // UTF-32's little-endian mark begins with UTF-16's, so the four-byte marks are asked first.
+    let text = match bytes {
+        [0xFF, 0xFE, 0x00, 0x00, rest @ ..] => utf32(rest, u32::from_le_bytes)?,
+        [0x00, 0x00, 0xFE, 0xFF, rest @ ..] => utf32(rest, u32::from_be_bytes)?,
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes)?,
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes)?,
+        _ => return None,
+    };
+    Some(text.into_bytes())
+}
+
+/// UTF-16 code units in one byte order, surrogate pairs joined.
+fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Option<String> {
+    let (units, rest) = bytes.as_chunks::<2>();
+    if !rest.is_empty() {
+        return None;
+    }
+    char::decode_utf16(units.iter().copied().map(unit))
+        .collect::<Result<String, _>>()
+        .ok()
+}
+
+/// UTF-32 code units in one byte order.
+fn utf32(bytes: &[u8], unit: fn([u8; 4]) -> u32) -> Option<String> {
+    let (units, rest) = bytes.as_chunks::<4>();
+    if !rest.is_empty() {
+        return None;
+    }
+    units
+        .iter()
+        .map(|&quad| char::from_u32(unit(quad)))
+        .collect()
+}
+
 /// Why a producer's XMP packet could not be given the identification schema.
 const PACKET_NOT_EDITABLE: &str = "this document's XMP packet cannot be edited in place, and \
      replacing it would throw away metadata its producer wrote — which is a loss nobody has been \
@@ -345,11 +404,7 @@ pub(super) fn prepare_properties(
         };
         headers
             .and_then(|headers| headers.packet(at).cloned())
-            .or_else(|| {
-                document
-                    .decoded_stream_data(&stream)
-                    .map(|bytes| bytes.to_vec())
-            })
+            .or_else(|| producers_packet(document, &stream))
     });
     let catalog = catalog_packet.as_deref();
     let mut packets = BTreeMap::new();
@@ -370,14 +425,14 @@ pub(super) fn prepare_properties(
         let Object::Stream(stream) = document.get(at) else {
             return Err(Because::NotBuiltYet(NOT_A_PACKET));
         };
-        let Some(bytes) = document.decoded_stream_data(&stream) else {
+        let Some(bytes) = producers_packet(document, &stream) else {
             return Err(Because::NotBuiltYet(NOT_A_PACKET));
         };
         // The header cut edited this packet already where it edited any, so the properties come
         // out of what that left rather than out of the producer's original.
         let bytes = headers
             .and_then(|headers| headers.packet(at).cloned())
-            .unwrap_or_else(|| bytes.to_vec());
+            .unwrap_or(bytes);
         let misused = outside_their_schemas(&bytes, catalog_packet.as_deref());
         if misused.is_empty() {
             continue;
@@ -758,11 +813,10 @@ pub(super) fn prepare_schema_descriptions(
         let Object::Stream(stream) = document.get(at) else {
             return Err(Because::NotBuiltYet(NOT_A_PACKET));
         };
-        let Some(bytes) = edited.packet(at).or_else(|| {
-            document
-                .decoded_stream_data(&stream)
-                .map(|bytes| bytes.to_vec())
-        }) else {
+        let Some(bytes) = edited
+            .packet(at)
+            .or_else(|| producers_packet(document, &stream))
+        else {
             return Err(Because::NotBuiltYet(NOT_A_PACKET));
         };
         let undescribed = pdf_archive::undescribed_schemas(&bytes, catalog_packet.as_deref());
@@ -1070,7 +1124,7 @@ fn fields_by_packet(
     let catalog_packet = catalog_at.and_then(|at| match document.get(at) {
         Object::Stream(stream) => edited
             .packet(at)
-            .or_else(|| document.decoded_stream_data(&stream).map(|it| it.to_vec())),
+            .or_else(|| producers_packet(document, &stream)),
         _ => None,
     });
     let mut out = Vec::new();
@@ -1078,11 +1132,10 @@ fn fields_by_packet(
         let Object::Stream(stream) = document.get(at) else {
             return Err(Because::NotBuiltYet(NOT_A_PACKET));
         };
-        let Some(bytes) = edited.packet(at).or_else(|| {
-            document
-                .decoded_stream_data(&stream)
-                .map(|bytes| bytes.to_vec())
-        }) else {
+        let Some(bytes) = edited
+            .packet(at)
+            .or_else(|| producers_packet(document, &stream))
+        else {
             return Err(Because::NotBuiltYet(NOT_A_PACKET));
         };
         let inherited = (catalog_at != Some(at))
@@ -1639,10 +1692,7 @@ pub(super) fn prepare_amendment(
     };
     let bytes = match edited.packet(at) {
         Some(bytes) => bytes,
-        None => document
-            .decoded_stream_data(&stream)
-            .ok_or(Because::NotBuiltYet(NOT_A_PACKET))?
-            .to_vec(),
+        None => producers_packet(document, &stream).ok_or(Because::NotBuiltYet(NOT_A_PACKET))?,
     };
     let malformed = pdf_archive::malformed_amendment_identifiers(&bytes);
     if malformed.is_empty() {
@@ -1719,7 +1769,7 @@ pub(super) fn prepare_respellings(
         let Object::Stream(stream) = document.get(at) else {
             return Err(Because::NotBuiltYet(NOT_A_PACKET));
         };
-        let Some(bytes) = document.decoded_stream_data(&stream) else {
+        let Some(bytes) = producers_packet(document, &stream) else {
             return Err(Because::NotBuiltYet(NOT_A_PACKET));
         };
         // The two writers before this one edited this packet already where they edited any, so
@@ -1727,7 +1777,7 @@ pub(super) fn prepare_respellings(
         let bytes = cleaned
             .and_then(|cleaned| cleaned.packets.get(&at).cloned())
             .or_else(|| headers.and_then(|headers| headers.packet(at).cloned()))
-            .unwrap_or_else(|| bytes.to_vec());
+            .unwrap_or(bytes);
         // A container stated as an ordered array holds the producer's descriptions, so it is
         // restated as the bag its type is before anything is cut (`doc/adr/5941`), and the
         // reading is asked again of what the restatement wrote.
@@ -1992,11 +2042,9 @@ pub(super) fn document_packet(
     let Object::Stream(stream) = document.get(at) else {
         return None;
     };
-    edited.packet(at).or_else(|| {
-        document
-            .decoded_stream_data(&stream)
-            .map(|bytes| bytes.to_vec())
-    })
+    edited
+        .packet(at)
+        .or_else(|| producers_packet(document, &stream))
 }
 
 /// The actions a conversion records in `xmpMM:History`, one per kind of thing it did that the
@@ -2156,9 +2204,7 @@ fn prepare_metadata(
         // composed afresh, so asking the document for bytes there would refuse a document this
         // conversion can in fact write.
         && let Some(held) = edited.packet(at).or_else(|| {
-            document
-                .decoded_stream_data(&stream)
-                .map(|bytes| bytes.to_vec())
+            producers_packet(document, &stream)
         })
     {
         // ISO 14289's identification is the producer's and stays here: whether it crosses the
@@ -3187,7 +3233,7 @@ fn cut_headers(
         let Object::Stream(stream) = document.get(at) else {
             return Err(Because::NotBuiltYet(HEADER_NOT_EDITABLE));
         };
-        let Some(bytes) = document.decoded_stream_data(&stream) else {
+        let Some(bytes) = producers_packet(document, &stream) else {
             return Err(Because::NotBuiltYet(HEADER_NOT_EDITABLE));
         };
         let cut = without_deprecated_header_attributes(&bytes)
@@ -3231,10 +3277,7 @@ fn cut_stray_character_data(
             let Object::Stream(stream) = document.get(at) else {
                 return Err(Because::NotBuiltYet(STRAYS_NOT_CUT));
             };
-            document
-                .decoded_stream_data(&stream)
-                .ok_or(Because::NotBuiltYet(STRAYS_NOT_CUT))?
-                .to_vec()
+            producers_packet(document, &stream).ok_or(Because::NotBuiltYet(STRAYS_NOT_CUT))?
         };
         let cut = xmp::remove_stray_character_data(&bytes)
             .map_err(|_| Because::NotBuiltYet(STRAYS_NOT_CUT))?;
