@@ -627,8 +627,11 @@ the value is not one the schema describes.
   The same holds the other way (ADR 6029): an ordered array of one item, or none, where the schema
   defines an unordered array, is restated as `rdf:Bag`, because ISO 16684-1 section 6.3 gives an
   unordered array's order no meaning and one item has none to lose. A one-item array where the
-  schema defines a *simple* value is not restated: no held clause makes the two forms one value
-  (Q2229).
+  schema defines a *simple* value is restated as that item's text, on the owner's answer
+  (`doc/questions/A2229`, ADR 6197): no held clause makes the two forms one value, and the owner
+  read them as one. An empty array and an array of two or more have no single value to become,
+  and text where the schema defines an array or a language alternative would state a count or an
+  `x-default` nobody wrote: all three keep the removal.
 - **A date whose difference from UTC alone is in the other format is restated** (ADR 4717).
   `2025-01-15T02:23:57+0100` names one instant — the basic `±hhmm` is hours then minutes, as the
   extended `±hh:mm` is — and only the working draft's one-format rule refuses it; the colon writes

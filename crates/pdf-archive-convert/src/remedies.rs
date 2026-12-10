@@ -221,7 +221,7 @@ impl Remedies {
             out.derive(document, input, plan, budget, derivation);
         }
         for supply in &plan.supplies {
-            out.supply(document, input, supply);
+            out.supply(document, input, plan.target, supply);
         }
         for resolution in &plan.resolutions {
             out.resolve(document, input, plan.target, resolution, &plan.tool_outputs);
@@ -577,7 +577,13 @@ impl Remedies {
     }
 
     /// One `supply` site, over every place its requirement failed.
-    fn supply(&mut self, document: &Document, input: &pdf_archive::Report, supply: &Supply) {
+    fn supply(
+        &mut self,
+        document: &Document,
+        input: &pdf_archive::Report,
+        target: Target,
+        supply: &Supply,
+    ) {
         let Some(judgement) = input
             .failures()
             .find(|judgement| judgement.id == supply.site)
@@ -609,8 +615,8 @@ impl Remedies {
                 self.supply_profile_text(document, judgement.id, texts);
                 return;
             }
-            Supplied::RoleMap { by_type } => {
-                self.supply_role_map(document, judgement.id, by_type);
+            Supplied::RoleMap { by_type, preset } => {
+                self.supply_role_map(document, judgement.id, target, by_type, *preset);
                 return;
             }
             Supplied::Language { tag } => {
@@ -793,20 +799,32 @@ impl Remedies {
     /// ISO 19005-2 section 6.7.3.4. Answered only where every unmapped type in the tree is one the
     /// table names and the role map can take its entry; [`super::roles`] says what refuses. The
     /// report names each type and the standard type it was given, and `xmpMM:History` records them.
+    /// A type the table does not name is answered by the `role-map-preset` the operator named,
+    /// where there is one and it names the type, and the report says the entry is the preset's
+    /// (`doc/questions/A2218`, ADR 6199).
     fn supply_role_map(
         &mut self,
         document: &Document,
         site: &'static str,
+        target: Target,
         by_type: &[(String, String)],
+        preset: Option<crate::RoleMapPreset>,
     ) {
-        let Some(entries) = super::roles::entries(document, by_type) else {
+        let part_two = matches!(target, Target::Two(_));
+        let Some(entries) = super::roles::entries(document, part_two, by_type, preset) else {
             return;
         };
         for (from, to) in &entries.entries {
+            let source = if by_type.iter().any(|(named, _)| named == from) {
+                "from the operator's role-map".to_owned()
+            } else {
+                let word = preset.map_or("", crate::RoleMapPreset::word);
+                format!("from the role-map-preset \"{word}\" the operator chose")
+            };
             self.supplied_report.push(SuppliedFact {
                 site,
                 subject: format!("the structure type {from}, which maps to no standard type"),
-                value: format!("the standard type {to}, from the operator's role-map"),
+                value: format!("the standard type {to}, {source}"),
             });
         }
         self.role_entries = Some(entries);

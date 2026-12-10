@@ -14,12 +14,21 @@
 //! `/RoleMapNS` is that namespace's map, not the root's), a chain whose last type already has an
 //! entry that does not resolve (a cycle, or an array target), a type the operator's table does not
 //! name, and a root or map this conversion cannot write as an object.
+//!
+//! At a part 2 target a type only PDF 2.0 defines is one of those types, because the part names
+//! ISO 32000-1's list (ADR 5857).
+//!
+//! **A preset is the operator's choice too.** Where the operator names `role-map-preset`, a type
+//! the table does not name takes the preset's entry where it has one; the table decides first,
+//! and with neither the refusal stands (`doc/questions/A2218`, ADR 6199).
 
 use std::collections::BTreeMap;
 
-use pdf_model::structure::{Child, Tree};
+use pdf_model::structure::{Child, StandardNamespace, Tree};
 use pdf_syntax::Document;
 use pdf_syntax::object::{Dictionary, Name, Object, ObjectId};
+
+use super::config::RoleMapPreset;
 
 /// The requirement this file answers.
 pub(super) const SITE: &str = "logical-structure/role-map-terminates-at-a-standard-type";
@@ -36,9 +45,18 @@ pub(super) struct RoleEntries {
     pub(super) entries: BTreeMap<String, String>,
 }
 
-/// The entries the operator's table gives this document's unmapped types, or `None` where any
-/// unmapped type cannot be answered that way.
-pub(super) fn entries(document: &Document, table: &[(String, String)]) -> Option<RoleEntries> {
+/// The entries the operator's table, and after it the preset the operator named, give this
+/// document's unmapped types, or `None` where any unmapped type cannot be answered that way.
+///
+/// At a part 2 target an element ending at a type only PDF 2.0 defines needs an entry as well:
+/// ISO 19005-2 section 6.7.3.4 names ISO 32000-1's 14.8.4 for its standard types, which is how
+/// `pdf_archive`'s own reading of the requirement holds it (ADR 5857).
+pub(super) fn entries(
+    document: &Document,
+    part_two: bool,
+    table: &[(String, String)],
+    preset: Option<RoleMapPreset>,
+) -> Option<RoleEntries> {
     let tree = Tree::of(document)?;
     let catalog = document.catalog().ok()?;
     let root = catalog.get("StructTreeRoot")?.as_reference()?;
@@ -59,7 +77,10 @@ pub(super) fn entries(document: &Document, table: &[(String, String)]) -> Option
         let Child::Element(element) = child else {
             continue;
         };
-        if pdf_archive::standard_structure_element(&tree, document, &element) {
+        let standard = tree
+            .standard_role(document, &element)
+            .is_some_and(|kind| !part_two || kind.defined_in(StandardNamespace::Pdf1_7));
+        if standard {
             continue;
         }
         if element.get("NS").is_some() {
@@ -70,11 +91,14 @@ pub(super) fn entries(document: &Document, table: &[(String, String)]) -> Option
         if already {
             return None;
         }
-        let (_, standard) = table.iter().find(|(from, _)| *from == last)?;
-        if !pdf_archive::standard_structure_type(standard) {
+        let standard = match table.iter().find(|(from, _)| *from == last) {
+            Some((_, standard)) => standard.clone(),
+            None => preset?.standard_type(&last)?.to_owned(),
+        };
+        if !pdf_archive::standard_structure_type(&standard) {
             return None;
         }
-        entries.insert(last, standard.clone());
+        entries.insert(last, standard);
     }
     if entries.is_empty() {
         return None;

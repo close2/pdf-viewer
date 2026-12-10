@@ -283,11 +283,16 @@ fn shown_profile_distinguishes_absent_flags_from_malformed_values() {
         ("/F true", false),
         ("/F /Unknown", false),
     ] {
+        // With an appearance stream, because without one ISO 32000-2 Table 167 ignores the Print
+        // flag and the absent entry decides itself at part 4 (A2235, ADR 6198).
         let source = Conforming {
             page: "/Annots [6 0 R]".to_owned(),
-            objects: vec![format!(
-                "<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] {entry} >>"
-            )],
+            objects: vec![
+                format!(
+                    "<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /AP << /N 7 0 R >> {entry} >>"
+                ),
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 0 >>\nstream\n\nendstream".to_owned(),
+            ],
             ..Conforming::default()
         }
         .build();

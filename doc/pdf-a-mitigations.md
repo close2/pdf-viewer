@@ -2460,8 +2460,12 @@ ISO 19005-2 6.3.2, ISO 19005-4 6.3.2 · all six · **the `discard` built** (ADR 
   or clear, so writing bit 3 loses nothing and the rewrite is mechanical with no profile at all,
   `refuse-any-loss` included, the report saying why beside it (`doc/questions/A2079`, ADRs 4853
   and 5013). A configured answer does not reach that case — a profile answers refusals, and a
-  `try = ["append-statement", "discard"]` would remove a link the rewrite keeps whole. Where one
-  flagless annotation may mark, A448 stands and the loss is asked for.
+  `try = ["append-statement", "discard"]` would remove a link the rewrite keeps whole. **At a part
+  4 target the same holds where no flagless annotation states an appearance dictionary**: ISO
+  32000-2 Table 167 says the Print flag of an annotation with no appearance stream "shall be
+  ignored", so writing it changes nothing the base standard says about paper (`doc/questions/
+  A2235`, ADR 6198); ISO 32000-1's Table 165, part 2's base, has no such sentence. Elsewhere, where
+  one flagless annotation may mark, A448 stands and the loss is asked for.
 - **By target** — none.
 - **From a configuration** — this is the profile question `doc/rfc/0007` section 5a.1 is built
   around, and the printing yardstick answers it per class without looking at any document: an
@@ -3068,7 +3072,13 @@ ISO 19005-2 6.7.3.4 · PDF/A-2a · today **`supply` built** (ADR 1990 sections 6
   already names, a type the table does not name. **The PDF 1.7 types are standard**: ISO 32000-2
   §14.8.6.1 makes the PDF 1.7 namespace the default one and Annex M lists its eleven types beyond
   PDF 2.0's (`Note`, `TOC`, `TOCI`, `Reference`, `BibEntry`, `Code`, `Quote`, `BlockQuote`, `Art`,
-  `Index`, `Private`), which the validator had reported as unmapped.
+  `Index`, `Private`), which the validator had reported as unmapped. **The types only PDF 2.0
+  defines need an entry at part 2** (ADR 5857), and nobody's map still refuses them; an operator
+  who accepts a flattening names it by one word, `role-map-preset = "pdf-2.0-types"`: `H7` and
+  deeper to `H6`, `Title` to `H1`, `FENote` to `Note`, `Em`, `Strong` and `Sub` to `Span`, `Aside`
+  and `DocumentFragment` to `Div`. `Artifact` is not in it, because ISO 32000-1 has no structure
+  type for content that is not real content; the operator's own `role-map` decides before the
+  preset, and the report names each entry as the preset's (`doc/questions/A2218`, ADR 6199).
 - **Departure** — **B**, and not needed once `supply` exists. An unmapped type leaves a reader
   unable to interpret those elements, which is a real loss at Level A but not an unrenderable file.
 

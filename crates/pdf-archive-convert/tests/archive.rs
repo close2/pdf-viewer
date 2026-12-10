@@ -1460,10 +1460,16 @@ fn an_annotation_stating_no_flags_is_made_printable_only_with_authorisation() {
     // doc/pdf-a-conversion-limits.md section 3.7 makes this an Ask.
     //
     // A Link, because Table 166 exempts that subtype from needing an appearance dictionary: the
-    // fixture then fails this requirement and no other.
+    // fixture then fails this requirement and no other. It states one all the same, because at
+    // part 4 ISO 32000-2 Table 167 ignores the Print flag of an annotation with no appearance
+    // stream, and the row then decides itself (A2235, ADR 6198).
     let source = Conforming {
         page: "/Annots [6 0 R]".to_owned(),
-        objects: vec!["<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] >>".to_owned()],
+        objects: vec![
+            "<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /AP << /N 7 0 R >> >>".to_owned(),
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 0 >>\nstream\n\nendstream"
+                .to_owned(),
+        ],
         ..Conforming::default()
     }
     .build();
@@ -1655,11 +1661,12 @@ fn an_annotation_stating_no_flags_that_marks_nothing_is_given_print_without_a_pr
     }
 
     // A width of 0 beside a /BS that states a width is not this case: Table 166 has the /BS
-    // decide, and its width of 1 strokes a border in /C's colour, so Print may change what is
-    // printed and A448's loss is asked — alone, and beside a link that marks nothing.
+    // decide, and its width of 1 strokes a border in /C's colour, so at part 2 Print may change
+    // what is printed and A448's loss is asked — alone, and beside a link that marks nothing.
+    // (At part 4 the same link states no appearance stream, which A2235 decides: the test below.)
     let marks = "/Border [0 0 0] /BS << /W 1 >> /C [1 0 0]";
     for links in [&[marks][..], &["/C []", marks][..]] {
-        let target = Target::Four(Flavour::Plain);
+        let target = Target::Two(Level::B);
         let (report, output) = profiled(&with_links(target, links), "refuse-any-loss", target);
         assert!(
             output.is_none(),
@@ -1675,6 +1682,172 @@ fn an_annotation_stating_no_flags_that_marks_nothing_is_given_print_without_a_pr
         );
         assert_eq!(named(&report), None, "{links:?}");
     }
+}
+
+/// ISO 19005-2 and ISO 19005-4 section 6.3.2's Hidden flag, met at no cost where the annotation
+/// gives a reader nothing (ADR 6200): Table 167's Hidden says "Do not render the annotation or allow
+/// it to interact with the user", and where no hide action, no script and no XFA form in the file
+/// can clear it, the flag stays set for good. A Line stating nothing but its appearance and Table
+/// 178's /L then loses nothing by its removal, and no profile is needed. A hide action anywhere in
+/// the file, or a /Contents a reader could be given, keeps the loss.
+#[test]
+fn a_hidden_annotation_nothing_can_show_is_removed_without_a_profile() {
+    let source = |annotation: &str, catalog: &str| {
+        Conforming {
+            catalog: catalog.to_owned(),
+            page: "/Annots [6 0 R]".to_owned(),
+            objects: vec![
+                format!(
+                    "<< /Type /Annot /Subtype /Line /Rect [0 0 200 200] /L [40 50 150 50] \
+                     /Border [0 0 0] /F 6 /AP << /N 7 0 R >> {annotation} >>"
+                ),
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Length 0 >>\nstream\n\nendstream"
+                    .to_owned(),
+            ],
+            ..Conforming::default()
+        }
+        .build()
+    };
+    let row = "annotations/printable-and-visible";
+    let target = Target::Four(Flavour::Plain);
+
+    let (report, output) = convert(&source("", ""), target, Authorisations::default());
+    assert_eq!(
+        decision(&report, row),
+        Decision::Mechanical(Rewrite::HiddenAnnotationRemoved),
+        "{}",
+        conversion(&report).render()
+    );
+    let output = output.expect("nothing a reader is given is lost");
+    assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
+    assert!(
+        !String::from_utf8_lossy(&output).contains("/Line"),
+        "the annotation is removed"
+    );
+    // For veraPDF, the second reader of every archive fixture's output.
+    if let Some(directory) = std::env::var_os("PDF_ARCHIVE_ARTIFACTS") {
+        let path = std::path::Path::new(&directory).join("hidden-for-good.pdf");
+        std::fs::write(path, &output).expect("the artifact is written");
+    }
+
+    for (annotation, catalog) in [
+        ("", "/OpenAction << /S /Hide /T 6 0 R /H false >>"),
+        ("/Contents (a note)", ""),
+    ] {
+        let (report, output) = convert(
+            &source(annotation, catalog),
+            target,
+            Authorisations::default(),
+        );
+        assert!(output.is_none(), "{annotation}{catalog}: the loss is asked");
+        assert!(
+            matches!(
+                decision(&report, row),
+                Decision::Unauthorised {
+                    rewrite: Rewrite::HiddenAnnotationRemoved,
+                    ..
+                }
+            ),
+            "{annotation}{catalog}: {:?}",
+            decision(&report, row)
+        );
+    }
+}
+
+/// ISO 19005-4 section 6.3.2's Print bit at a part 4 target, on the owner's answer A2235 (ADR
+/// 6198): ISO 32000-2 Table 167 ends the Print entry with "If the annotation does not contain any
+/// appearance streams this flag shall be ignored", so where no annotation the rewrite gives /F
+/// states /AP, writing /F 4 changes nothing the base standard says about the printed page and the
+/// row decides itself — even for a link whose border is stroked. At part 2 ISO 32000-1's Table 165
+/// has no such sentence and A448's loss is asked; at part 4 an annotation stating /AP is asked too.
+#[test]
+fn a_flagless_annotation_with_no_appearance_stream_is_given_print_at_part_four() {
+    let profiled = |source: &[u8], target: Target| {
+        let text = pdf_archive_convert::profiles::named("refuse-any-loss")
+            .expect("a shipped profile")
+            .text;
+        let mut plan = plan_from(text, target);
+        plan.authorised = pdf_archive_convert::Configuration::read(text, target)
+            .expect("a shipped profile reads")
+            .authorisations(target);
+        convert_with_plan(source, &plan)
+    };
+    let with = |target: Target, annotations: &[&str], extra: &[&str]| {
+        let base = match target {
+            Target::Two(_) => Conforming::part_two(),
+            Target::Four(_) => Conforming::default(),
+        };
+        let numbers: Vec<String> = (6..)
+            .take(annotations.len())
+            .map(|number| format!("{number} 0 R"))
+            .collect();
+        Conforming {
+            page: format!("/Annots [{}]", numbers.join(" ")),
+            objects: annotations
+                .iter()
+                .chain(extra)
+                .map(|object| (*object).to_owned())
+                .collect(),
+            ..base
+        }
+        .build()
+    };
+    let stroked = "<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /BS << /W 1 >> /C [1 0 0] >>";
+    let target = Target::Four(Flavour::Plain);
+
+    let (report, output) = profiled(&with(target, &[stroked], &[]), target);
+    assert_eq!(
+        decision(&report, "annotations/flags-entry-present"),
+        Decision::Mechanical(Rewrite::AnnotationFlags),
+        "{}",
+        conversion(&report).render()
+    );
+    let named = conversion(&report)
+        .decided
+        .iter()
+        .find(|decided| decided.requirement == "annotations/flags-entry-present")
+        .and_then(|decided| decided.in_this_file);
+    assert!(
+        named.is_some_and(|why| why.contains("shall be ignored")),
+        "the decision says why it asked nothing: {named:?}"
+    );
+    let output = output.expect("nothing the base standard prints changes");
+    assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
+    assert!(
+        String::from_utf8_lossy(&output).contains("/F 4"),
+        "Table 167 numbers Print at bit position 3"
+    );
+    // For veraPDF, the second reader of every archive fixture's output.
+    if let Some(directory) = std::env::var_os("PDF_ARCHIVE_ARTIFACTS") {
+        let path = std::path::Path::new(&directory).join("print-ignored-without-appearance.pdf");
+        std::fs::write(path, &output).expect("the artifact is written");
+    }
+
+    // At part 2 the base standard reads a clear Print bit as "never print", appearance or none.
+    let two = Target::Two(Level::B);
+    let (report, output) = profiled(&with(two, &[stroked], &[]), two);
+    assert!(output.is_none(), "A448's loss is asked at part 2");
+    assert_eq!(
+        decision(&report, "annotations/flags-entry-present"),
+        Decision::Unauthorised {
+            losses: Losses::one(Loss::AnnotationPrinting),
+            rewrite: Rewrite::AnnotationFlags,
+        }
+    );
+
+    // At part 4, one annotation with an appearance stream beside the link is asked about as well.
+    let drawn = "<< /Type /Annot /Subtype /Square /Rect [20 20 60 60] /AP << /N 8 0 R >> >>";
+    let form =
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 40 40] /Length 0 >>\nstream\n\nendstream";
+    let (report, output) = profiled(&with(target, &[stroked, drawn], &[form]), target);
+    assert!(output.is_none(), "an appearance stream prints by the flag");
+    assert_eq!(
+        decision(&report, "annotations/flags-entry-present"),
+        Decision::Unauthorised {
+            losses: Losses::one(Loss::AnnotationPrinting),
+            rewrite: Rewrite::AnnotationFlags,
+        }
+    );
 }
 
 #[test]
@@ -2115,6 +2288,88 @@ fn an_integer_with_a_zero_fraction_and_a_truth_value_in_other_case_are_restated_
             rewrite: Rewrite::PropertyOutsideItsSchema,
         }
     );
+}
+
+/// ISO 19005-2 section 6.6.2.3.1 by restatement rather than removal, on the owner's answer A2229
+/// (ADR 6197): the Media Management schema defines `xmpMM:VersionID` as text, and old Acrobat
+/// packets state it as an ordered array of one item. The item's text is written as the simple
+/// value, nothing is cut and nobody's authorisation is needed. An empty array and an array of two
+/// have no single value to become, and text where the schema defines an array (`dc:creator`) is
+/// the inverse shape, which would state a count the producer never wrote: all three keep the
+/// removal.
+#[test]
+fn a_version_stated_as_an_array_of_one_is_restated_as_its_item_and_nothing_is_lost() {
+    let packet = |version: &str, creator: &str| {
+        let mut packet = String::new();
+        packet.push_str("<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n");
+        packet.push_str("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n");
+        packet.push_str("<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n");
+        packet.push_str("<rdf:Description rdf:about=\"\" ");
+        packet.push_str("xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" ");
+        packet.push_str("xmlns:dc=\"http://purl.org/dc/elements/1.1/\" ");
+        packet.push_str("xmlns:xapMM=\"http://ns.adobe.com/xap/1.0/mm/\">\n");
+        packet
+            .push_str("<pdfaid:part>2</pdfaid:part>\n<pdfaid:conformance>B</pdfaid:conformance>\n");
+        packet.push_str(version);
+        packet.push_str(creator);
+        packet.push_str("</rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>");
+        Conforming {
+            metadata: Packet::Stated(packet),
+            ..Conforming::part_two()
+        }
+        .build()
+    };
+    let version =
+        |items: &str| format!("<xapMM:VersionID><rdf:Seq>{items}</rdf:Seq></xapMM:VersionID>\n");
+    let target = Target::Two(Level::B);
+
+    let (report, output) = convert(
+        &packet(&version("<rdf:li>1 &amp; 2</rdf:li>"), ""),
+        target,
+        Authorisations::default(),
+    );
+    assert_eq!(
+        decision(&report, "metadata/properties-use-known-schemas"),
+        Decision::Mechanical(Rewrite::OneItemArrayAsItsItem)
+    );
+    let output = output.expect("nothing is lost, so it converts unauthorised");
+    assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
+    // For veraPDF, the second reader of every archive fixture's output.
+    if let Some(directory) = std::env::var_os("PDF_ARCHIVE_ARTIFACTS") {
+        let path = std::path::Path::new(&directory).join("one-item-array-as-its-item.pdf");
+        std::fs::write(path, &output).expect("the artifact is written");
+    }
+    let conversion = conversion(&report);
+    assert!(conversion.removed.is_empty(), "no property went");
+    assert_eq!(
+        conversion.restated_properties.len(),
+        1,
+        "the report names the one restated: {:?}",
+        conversion.restated_properties
+    );
+    let written = String::from_utf8_lossy(&output);
+    assert!(
+        written.contains(">1 &amp; 2</xapMM:VersionID>"),
+        "the item's text crosses as the simple value the schema defines"
+    );
+    assert!(!written.contains("<rdf:Seq><rdf:li>1"), "the array is gone");
+
+    let refused = [
+        packet(&version(""), ""),
+        packet(&version("<rdf:li>1</rdf:li><rdf:li>2</rdf:li>"), ""),
+        packet("", "<dc:creator>An author</dc:creator>\n"),
+    ];
+    for source in refused {
+        let (report, output) = convert(&source, target, Authorisations::default());
+        assert!(output.is_none(), "no single value, or the inverse shape");
+        assert_eq!(
+            decision(&report, "metadata/properties-use-known-schemas"),
+            Decision::Unauthorised {
+                losses: Losses::one(Loss::MetadataProperty),
+                rewrite: Rewrite::PropertyOutsideItsSchema,
+            }
+        );
+    }
 }
 
 /// One packet describing an extension schema, with the four value-type prefixes the caller
@@ -6609,9 +6864,15 @@ fn a_preserve_at_the_absent_flags_site_keeps_the_annotation_and_gives_it_print()
     // ISO 19005-2 section 6.3.2's first sentence leaves an annotation stating no /F two futures,
     // being given Print or leaving the page. `preserve` is the word for the one that takes nothing
     // out (ADR 1942), and it needs no `--authorise`: the configuration is the operator's answer.
+    // The link states an appearance stream, because without one ISO 32000-2 Table 167 ignores the
+    // flag and the row decides itself before any configured answer (A2235, ADR 6198).
     let source = Conforming {
         page: "/Annots [6 0 R]".to_owned(),
-        objects: vec!["<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] >>".to_owned()],
+        objects: vec![
+            "<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /AP << /N 7 0 R >> >>".to_owned(),
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 0 >>\nstream\n\nendstream"
+                .to_owned(),
+        ],
         ..Conforming::default()
     }
     .build();
@@ -13564,7 +13825,10 @@ fn an_annotation_its_producer_hid_goes_only_with_authorisation() {
     // /F that says otherwise. `doc/adr/1234`: the other future is showing the annotation, which
     // puts a mark on a page its producer kept it off, so removal is what is built.
     // §12.5.3's Table 167 makes 2 the Hidden bit, and with Print clear this /F fails both halves.
-    let source = an_annotation_stating("2", "<< /N 7 0 R >>");
+    // The annotation states a /Contents, text a reader could be given: one that gives nothing and
+    // that nothing in the file can show is removed at no cost (ADR 6200,
+    // `a_hidden_annotation_nothing_can_show_is_removed_without_a_profile`).
+    let source = an_annotation_stating("2 /Contents (a note)", "<< /N 7 0 R >>");
     let target = Target::Four(Flavour::Plain);
     let row = "annotations/printable-and-visible";
     assert!(
@@ -16321,6 +16585,117 @@ fn a_type_the_operators_table_does_not_name_stays_refused() {
     };
     assert!(sentence.contains("role-map"), "{sentence}");
     assert!(output.is_none());
+}
+
+/// A tagged part 2 document whose elements are a chain of `types`, each the parent of the next.
+fn a_chain_of_types(types: &[&str], extra: &str) -> Vec<u8> {
+    let mut objects = vec![format!("<< /Type /StructTreeRoot /K [7 0 R] {extra} >>")];
+    for (at, kind) in types.iter().enumerate() {
+        let number = at.saturating_add(7);
+        let parent = if at == 0 { 6 } else { number.saturating_sub(1) };
+        let kids = if at.saturating_add(1) == types.len() {
+            String::new()
+        } else {
+            format!("{} 0 R", number.saturating_add(1))
+        };
+        objects.push(format!(
+            "<< /Type /StructElem /S /{kind} /P {parent} 0 R /K [{kids}] >>"
+        ));
+    }
+    Conforming {
+        catalog: "/MarkInfo << /Marked true >> /StructTreeRoot 6 0 R".to_owned(),
+        objects,
+        ..Conforming::part_two()
+    }
+    .build()
+}
+
+/// ISO 19005-2 section 6.7.3.4 for the types ISO 32000-2 Annex M lists as defined only in the PDF
+/// 2.0 namespace, on the owner's answer A2218 (ADR 6199): with nobody's map the row stays the
+/// refusal, and an operator who names `role-map-preset = "pdf-2.0-types"` is given the preset's
+/// entries, each reported as the preset's. `Artifact` is not in the preset, so it stays refused
+/// unless the operator's own `role-map` names it, which decides before the preset.
+#[test]
+fn the_pdf_two_preset_maps_the_types_only_pdf_two_defines_where_the_operator_names_it() {
+    let row = "logical-structure/role-map-terminates-at-a-standard-type";
+    let target = Target::Two(Level::A);
+    let preset = |table: &str| {
+        format!(
+            "[site.\"{row}\"]\nremedy = \"supply\"\nrole-map-preset = \"pdf-2.0-types\"\n{table}"
+        )
+    };
+    let source = a_chain_of_types(&["Title", "Em", "H8", "DocumentFragment"], "");
+
+    let (report, output) = convert(&source, target, Authorisations::default());
+    assert!(
+        matches!(
+            decision(&report, row),
+            Decision::Refused(Because::NotBuiltYet(_))
+        ),
+        "the default is the refusal: {:?}",
+        decision(&report, row)
+    );
+    assert!(output.is_none());
+
+    let (report, output) = convert_with_plan(&source, &plan_from(&preset(""), target));
+    let Decision::Configured { rewrite, .. } = decision(&report, row) else {
+        panic!("the preset answers the site: {:?}", decision(&report, row));
+    };
+    assert_eq!(rewrite, Rewrite::RoleMapSupplied);
+    let written = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
+    let held = holds(&written, target);
+    assert_eq!(held.verdict(), Verdict::Conforms, "{}", held.render());
+    // For veraPDF, the second reader of every archive fixture's output.
+    if let Some(directory) = std::env::var_os("PDF_ARCHIVE_ARTIFACTS") {
+        let path = std::path::Path::new(&directory).join("role-map-preset.pdf");
+        std::fs::write(path, &written).expect("the artifact is written");
+    }
+    let mut mapped = role_map_of(&written);
+    mapped.sort();
+    assert_eq!(
+        mapped,
+        [
+            ("DocumentFragment", "Div"),
+            ("Em", "Span"),
+            ("H8", "H6"),
+            ("Title", "H1")
+        ]
+        .map(|(from, to)| (from.to_owned(), to.to_owned()))
+    );
+    let supplied = &conversion(&report).supplied;
+    assert_eq!(supplied.len(), 4, "the report names each entry");
+    assert!(
+        supplied.iter().all(|fact| fact
+            .value
+            .contains("role-map-preset \"pdf-2.0-types\" the operator chose")),
+        "{supplied:?}"
+    );
+
+    let artifact = a_chain_of_types(&["Title", "Artifact"], "");
+    let (report, output) = convert_with_plan(&artifact, &plan_from(&preset(""), target));
+    assert!(
+        matches!(decision(&report, row), Decision::Refused(_)),
+        "Artifact is not the preset's: {:?}",
+        decision(&report, row)
+    );
+    assert!(output.is_none());
+    let named = preset("role-map = { Artifact = \"NonStruct\", Title = \"P\" }\n");
+    let (report, output) = convert_with_plan(&artifact, &plan_from(&named, target));
+    let written = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
+    let mut mapped = role_map_of(&written);
+    mapped.sort();
+    assert_eq!(
+        mapped,
+        [("Artifact", "NonStruct"), ("Title", "P")]
+            .map(|(from, to)| (from.to_owned(), to.to_owned())),
+        "the operator's own table decides before the preset"
+    );
+
+    let unknown = format!("[site.\"{row}\"]\nremedy = \"supply\"\nrole-map-preset = \"pdf-1.7\"\n");
+    assert!(
+        pdf_archive_convert::Configuration::read(&unknown, target).is_err(),
+        "a preset this version does not know is a configuration error"
+    );
 }
 
 /// A packet describing one extension schema whose one property is of a custom value type that

@@ -2782,6 +2782,18 @@ pub(super) fn print_marks_nothing(prepared: &Prepared) -> bool {
         && prepared.obstacle(Rewrite::AnnotationFlags).is_none()
 }
 
+/// Whether the same row is a mechanical rewrite because the flag it writes is ignored: at a part 4
+/// target every annotation stating no `/F` states no appearance dictionary either, and ISO 32000-2
+/// Table 167 says of the `Print` flag that "If the annotation does not contain any appearance
+/// streams this flag shall be ignored". Writing it then changes nothing the base standard says
+/// about the printed page, and `doc/questions/A2235` lets the case decide itself; at part 2 the
+/// base standard's Table 165 has no such sentence and `doc/questions/A448`'s loss stays asked
+/// (ADR 6198). It comes before a configured answer for [`print_marks_nothing`]'s reason.
+pub(super) fn print_ignored(prepared: &Prepared) -> bool {
+    prepared.flagless_annotations == FlaglessAnnotations::PrintIgnored
+        && prepared.obstacle(Rewrite::AnnotationFlags).is_none()
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one arm per row whose answer the preparation decides, each a guard and a call; \
@@ -2988,7 +3000,7 @@ fn answer_of(answer: Answer, authorised: Authorisations, prepared: &Prepared) ->
         // given it marks nothing on any page: it then prints nothing, so A448's loss costs nothing
         // here and the rewrite decides itself (`doc/questions/A2079`, ADR 5013).
         Answer::Loses(Loss::AnnotationPrinting, Rewrite::AnnotationFlags)
-            if print_marks_nothing(prepared) =>
+            if print_marks_nothing(prepared) || print_ignored(prepared) =>
         {
             Decision::Mechanical(Rewrite::AnnotationFlags)
         }

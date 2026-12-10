@@ -412,9 +412,11 @@ const ROLE_MAP_NEEDS_A_JUDGEMENT: &str = "mapping a non-standard structure type 
      does not guess it: Chapter to Sect is a guess that happens to be right and Sidebar to Note \
      is one that may not be. It is a question for the document's owner: a configuration that \
      answers this site with remedy = \"supply\" and a role-map table naming the standard type each \
-     of the producer's types means writes those entries into the role map (doc/adr/1990). A type \
-     the table does not name, an element in a namespace of its own, or a chain the producer's map \
-     already ends elsewhere stays refused";
+     of the producer's types means writes those entries into the role map (doc/adr/1990); for \
+     the types only PDF 2.0 defines, role-map-preset = \"pdf-2.0-types\" names a role map the \
+     operator accepts instead of writing one, and Artifact is not in it (doc/adr/6199). A type \
+     neither names, an element in a namespace of its own, or a chain the producer's map already \
+     ends elsewhere stays refused";
 
 /// Why a document outside ISO 19005-2's implementation limits is a PDF/A-4 document.
 ///

@@ -172,6 +172,7 @@ mod fonts;
 mod halftones;
 mod header;
 mod hexadecimal;
+mod hidden_for_good;
 mod icc;
 mod in_place;
 mod inline_smoothing;
@@ -240,9 +241,9 @@ pub use census::{Kind, Standing, census, standing, unconsidered};
 pub use cmaps::EmbeddedCMap;
 pub use config::{
     AnnotationFlagAnswers, ConfigError, Configuration, Coverage, Departure, Derivation,
-    Kind as RemedyKind, Original, Placement, Preservation, Resolution, Site, SiteShape, Skipped,
-    Statement, Supplied, Supply, UNTRUSTED_INPUT_WARNING, Unbuilt, Unmapped, Winner,
-    WriteModeSource, sites,
+    Kind as RemedyKind, Original, Placement, Preservation, Resolution, RoleMapPreset, Site,
+    SiteShape, Skipped, Statement, Supplied, Supply, UNTRUSTED_INPUT_WARNING, Unbuilt, Unmapped,
+    Winner, WriteModeSource, sites,
 };
 pub use decision::{
     Authorisations, Because, Conditional, Decision, Loss, Losses, answered, conditional,
@@ -1080,6 +1081,12 @@ fn decide_every_failure(
         actions::met_by_triggers_that_never_fire(&mut conversion.decided, removals);
     }
     relocated_by_default::met_by_the_relocation(&mut conversion.decided, plan, &prepared);
+    hidden_for_good::met_by_removing_nothing_shown(
+        &mut conversion.decided,
+        plan,
+        document,
+        &prepared,
+    );
     // What the appended pages carry is the report's to say and the packet's to record, and both
     // are read off the one composition rather than recomputed: `doc/adr/1014` section 5's *a page
     // was appended, carrying this, from there, placed so*.
@@ -1222,11 +1229,13 @@ fn met_by_the_replacement(decided: &mut [Decided], prepared: &Prepared) {
 /// Where every property the requirement failed at is an unordered array of one item that its
 /// schema defines as ordered, an ordered array of at most one item that its schema defines as
 /// unordered (ADR 6029), a date whose difference from UTC alone is in the other format
-/// (ADR 4717), or an integer or a truth value outside its type's spelling (ADR 6077),
+/// (ADR 4717), an integer or a truth value outside its type's spelling (ADR 6077), or an array of
+/// one simple item where its schema defines a simple value (ADR 6197),
 /// [`prepare::Cleaned::only_restated`] holds, and the row is mechanical: nothing is cut, so the
 /// loss the row's own answer names is not taken and needs nobody's authorisation. The row names
 /// [`Rewrite::OneItemArrayOrdered`] where an array was restated as ordered,
 /// [`Rewrite::OneItemArrayUnordered`] where one was restated only as unordered,
+/// [`Rewrite::OneItemArrayAsItsItem`] where one was restated only as its item,
 /// [`Rewrite::DateZoneInOneFormat`] where a date was and no array, and
 /// [`Rewrite::ValueInItsTypesSpelling`] where only spellings were; the report lists every
 /// property restated, whichever way.
@@ -1241,6 +1250,8 @@ fn met_by_the_restatement(decided: &mut [Decided], prepared: &Prepared) {
         Rewrite::OneItemArrayOrdered
     } else if !cleaned.unordered.is_empty() {
         Rewrite::OneItemArrayUnordered
+    } else if !cleaned.unwrapped.is_empty() {
+        Rewrite::OneItemArrayAsItsItem
     } else if !cleaned.dates.is_empty() {
         Rewrite::DateZoneInOneFormat
     } else {
@@ -1748,10 +1759,13 @@ const UNLISTED_STOPPED: Decision =
 /// ISO 19005-2 and ISO 19005-4 section 6.3.2's flags row, where every annotation given Print marks
 /// nothing on any page (`doc/questions/A2079`, ADR 5013): a profile that would remove such an
 /// annotation and state it, which `no-data-loss` does to a refused one, would lose a link this
-/// rewrite keeps whole.
+/// rewrite keeps whole. The same row at a part 4 target, where every annotation given Print states
+/// no appearance dictionary and ISO 32000-2 Table 167 ignores the flag (`doc/questions/A2235`,
+/// ADR 6198), for the same reason.
 fn decided_by_the_file(id: &str, prepared: &Prepared) -> Option<Decision> {
-    (id == in_place::FLAGS_ENTRY_PRESENT && decision::print_marks_nothing(prepared))
-        .then_some(Decision::Mechanical(Rewrite::AnnotationFlags))
+    (id == in_place::FLAGS_ENTRY_PRESENT
+        && (decision::print_marks_nothing(prepared) || decision::print_ignored(prepared)))
+    .then_some(Decision::Mechanical(Rewrite::AnnotationFlags))
 }
 
 /// The sentence the flags row's decision carries where every annotation the rewrite gives Print
@@ -1768,9 +1782,22 @@ fn printing_costs_nothing(decision: &Decision, prepared: &Prepared) -> Option<&'
         Decision::Mechanical(rewrite) => *rewrite == Rewrite::AnnotationFlags,
         _ => false,
     };
-    (costs_printing && prepared.flagless_annotations == FlaglessAnnotations::MarkNothing)
-        .then_some(MARKS_NOTHING)
+    if !costs_printing {
+        return None;
+    }
+    match prepared.flagless_annotations {
+        FlaglessAnnotations::MarkNothing => Some(MARKS_NOTHING),
+        FlaglessAnnotations::PrintIgnored => Some(PRINT_IGNORED),
+        FlaglessAnnotations::MayMark => None,
+    }
 }
+
+/// What [`printing_costs_nothing`] says at a part 4 target where no annotation given Print states
+/// an appearance dictionary (ADR 6198).
+const PRINT_IGNORED: &str = "every annotation stating no F entry states no appearance dictionary, \
+     and ISO 32000-2 Table 167, the base standard of this target, says of the Print flag that if \
+     the annotation does not contain any appearance streams the flag shall be ignored, so writing \
+     it changes nothing the standard says about the printed page (doc/questions/A2235)";
 
 /// What [`printing_costs_nothing`] says.
 const MARKS_NOTHING: &str = "every annotation stating no F entry marks nothing on any page — a Link \
@@ -2301,7 +2328,8 @@ fn apply_the_decisions(
         || wanted.contains(&Rewrite::OneItemArrayOrdered)
         || wanted.contains(&Rewrite::OneItemArrayUnordered)
         || wanted.contains(&Rewrite::DateZoneInOneFormat)
-        || wanted.contains(&Rewrite::ValueInItsTypesSpelling))
+        || wanted.contains(&Rewrite::ValueInItsTypesSpelling)
+        || wanted.contains(&Rewrite::OneItemArrayAsItsItem))
         && let Ok(cleaned) = &prepared.properties
     {
         conversion.restated_properties = cleaned
@@ -2310,6 +2338,7 @@ fn apply_the_decisions(
             .chain(&cleaned.unordered)
             .chain(&cleaned.dates)
             .chain(&cleaned.spellings)
+            .chain(&cleaned.unwrapped)
             .cloned()
             .collect();
     }

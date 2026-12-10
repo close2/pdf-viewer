@@ -61,7 +61,7 @@ const TABLE_171: [&str; 28] = [
 /// `/OC` a reader switches, `/StructParent`'s structure, `/AF`'s files, `/CA` and `/BM`'s drawing,
 /// Table 172's markup entries, Table 190's `/T`, `/A`, `/AA` and `/MK` — is something a reader
 /// could be given, so its presence keeps the loss.
-const ONLY_THE_APPEARANCE: [&str; 9] = [
+pub(super) const ONLY_THE_APPEARANCE: [&str; 9] = [
     "Type", "Subtype", "Rect", "AP", "P", "NM", "M", "F", "Border",
 ];
 

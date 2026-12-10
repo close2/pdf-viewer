@@ -169,12 +169,14 @@ pub(super) fn bearing(rewrite: Rewrite, photographed: bool) -> Option<Unshown> {
         // an amendment identifier is `pdfaid`'s; a header attribute and stray character data
         // express no property; an array of one item restated as ordered or as unordered states
         // the same value (ADRs 4610, 6029), as does a date, an integer or a truth value restated
-        // in its type's spelling (ADRs 4717, 6077).
+        // in its type's spelling (ADRs 4717, 6077), and an array of one simple item restated as
+        // that item where the schema defines a simple value (ADR 6197).
         Rewrite::IdentificationSchema
         | Rewrite::OneItemArrayOrdered
         | Rewrite::OneItemArrayUnordered
         | Rewrite::DateZoneInOneFormat
         | Rewrite::ValueInItsTypesSpelling
+        | Rewrite::OneItemArrayAsItsItem
         | Rewrite::MetadataStreamType
         | Rewrite::ExtensionSchemaSpellings
         | Rewrite::ExtensionSchemaDescribed

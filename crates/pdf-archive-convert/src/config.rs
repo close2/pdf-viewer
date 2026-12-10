@@ -664,6 +664,9 @@ pub enum Supplied {
     RoleMap {
         /// Non-standard type to standard type, in the order the file wrote them.
         by_type: Vec<(String, String)>,
+        /// The `role-map-preset` the operator named, answering every type `by_type` does not
+        /// name and the preset does (`doc/questions/A2218`, ADR 6199).
+        preset: Option<RoleMapPreset>,
     },
     /// Either of section 6.7.4's two sites: the language a `/Lang` that is not a language
     /// identifier is made to state.
@@ -719,6 +722,64 @@ impl WriteModeSource {
         [Self::Program, Self::Stream]
             .into_iter()
             .find(|source| source.word() == word)
+    }
+}
+
+/// A role map an operator names by one word rather than writes out, at
+/// `logical-structure/role-map-terminates-at-a-standard-type` (`doc/questions/A2218`, ADR 6199).
+///
+/// **Opt-in, never a default.** Which ISO 32000-1 type a producer's PDF 2.0 type means is a
+/// judgement about the producer's intent, which is why the site refuses with no answer; the owner
+/// chose to keep that refusal and to let an operator who accepts this flattening name it once. The
+/// report names each entry as coming from the preset the operator named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoleMapPreset {
+    /// `pdf-2.0-types`: the types ISO 32000-2 Annex M lists as defined only in the PDF 2.0
+    /// standard structure namespace, each mapped to the ISO 32000-1 type the owner's answer names
+    /// — `H7` and every deeper heading to `H6`, `Title` to `H1`, `FENote` to `Note`, `Em`,
+    /// `Strong` and `Sub` to `Span`, `Aside` and `DocumentFragment` to `Div`. `Artifact` is not
+    /// in it: ISO 32000-1 has no structure type for content that is not real content, so it stays
+    /// refused unless the operator's own `role-map` names it.
+    PdfTwoTypes,
+}
+
+impl RoleMapPreset {
+    /// The word a configuration names it by.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::PdfTwoTypes => "pdf-2.0-types",
+        }
+    }
+
+    /// The preset a configuration's word names.
+    #[must_use]
+    pub fn parse(word: &str) -> Option<Self> {
+        (word == Self::PdfTwoTypes.word()).then_some(Self::PdfTwoTypes)
+    }
+
+    /// The standard type this preset maps `from` to, where it names one.
+    #[must_use]
+    pub fn standard_type(self, from: &str) -> Option<&'static str> {
+        match self {
+            Self::PdfTwoTypes => match from {
+                "Title" => Some("H1"),
+                "FENote" => Some("Note"),
+                "Em" | "Strong" | "Sub" => Some("Span"),
+                "Aside" | "DocumentFragment" => Some("Div"),
+                // ISO 32000-2 §14.8.4.5's `Hn` is `H` followed by a level of one or more digits;
+                // `H1` to `H6` are ISO 32000-1's own, and every deeper level is `H6` here.
+                heading => heading
+                    .strip_prefix('H')
+                    .filter(|level| {
+                        !level.is_empty()
+                            && !level.starts_with('0')
+                            && level.bytes().all(|byte| byte.is_ascii_digit())
+                    })
+                    .filter(|level| level.len() > 1 || *level > "6")
+                    .map(|_| "H6"),
+            },
+        }
     }
 }
 
@@ -1509,6 +1570,8 @@ struct Row {
     profile_text: (Option<String>, Option<String>),
     /// `role-map` — the standard structure type each non-standard one is mapped to.
     role_map: Vec<(String, String)>,
+    /// `role-map-preset` — a role map named by one word (ADR 6199).
+    role_map_preset: Option<RoleMapPreset>,
     /// `language` — the tag a `/Lang` that is not a language identifier is made to state.
     language: Option<String>,
     /// `field-descriptions` — the sentence each named structure field's description states.
@@ -2427,6 +2490,11 @@ fn remedy_word(word: &str) -> Option<(Kind, bool)> {
 }
 
 /// One `[site."…"]` table read into a [`Row`], with `A55`'s guardrail applied.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one key read per line and one field of the row per line; splitting it would scatter \
+              the one place a site table is read"
+)]
 fn row(tbl: &toml::Table, site: String, remedy: Kind) -> Result<Row, ConfigError> {
     let tool = tbl.get("tool").and_then(Value::as_text).map(str::to_owned);
     // **`A55`, as a refusal rather than a warning.** A `derive` row naming no tool is half an
@@ -2488,6 +2556,7 @@ fn row(tbl: &toml::Table, site: String, remedy: Kind) -> Result<Row, ConfigError
     let (unmapped, language) = (unmapped_key(tbl, &site)?, language_key(tbl, &site)?);
     let (media_types, role_map) = (string_map(tbl, "media-types"), string_map(tbl, "role-map"));
     let field_descriptions = field_descriptions_key(tbl, &site)?;
+    let role_map_preset = role_map_preset_key(tbl, &site)?;
     let winner = match tbl.get("winner").and_then(Value::as_text) {
         Some(word) => Some(Winner::parse(word).ok_or_else(|| ConfigError::WrongValue {
             line: tbl.line,
@@ -2528,6 +2597,7 @@ fn row(tbl: &toml::Table, site: String, remedy: Kind) -> Result<Row, ConfigError
         name_template,
         profile_text,
         role_map,
+        role_map_preset,
         language,
         field_descriptions,
         line: tbl.line,
@@ -2596,6 +2666,27 @@ fn field_descriptions_key(
 /// value answers read RFC 3066 (ISO 19005-2 section 6.7.4 names ISO 32000-1:2008, 14.9.2), and
 /// every tag BCP 47 admits has RFC 3066's shape, so a supply can never write a tag the
 /// requirement it answers would refuse (`doc/adr/2066`).
+/// The `role-map-preset` key: a preset this version knows, by its word (ADR 6199).
+fn role_map_preset_key(
+    tbl: &toml::Table,
+    site: &str,
+) -> Result<Option<RoleMapPreset>, ConfigError> {
+    let Some(value) = tbl.get("role-map-preset") else {
+        return Ok(None);
+    };
+    value
+        .as_text()
+        .and_then(RoleMapPreset::parse)
+        .map(Some)
+        .ok_or_else(|| ConfigError::WrongValue {
+            line: tbl.line,
+            site: site.to_owned(),
+            key: "role-map-preset".to_owned(),
+            wanted: "\"pdf-2.0-types\"",
+            found: value.as_text().map_or(value.kind(), |_| "another word"),
+        })
+}
+
 fn language_key(tbl: &toml::Table, site: &str) -> Result<Option<String>, ConfigError> {
     let Some(value) = tbl.get("language") else {
         return Ok(None);
@@ -2954,9 +3045,12 @@ fn supplied(row: &Row) -> Option<Supply> {
         super::prepare::FIELDS_SITE => Supplied::FieldDescriptions {
             by_field: row.field_descriptions.clone(),
         },
-        super::roles::SITE if row.role_map.is_empty() => return None,
+        super::roles::SITE if row.role_map.is_empty() && row.role_map_preset.is_none() => {
+            return None;
+        }
         super::roles::SITE => Supplied::RoleMap {
             by_type: row.role_map.clone(),
+            preset: row.role_map_preset,
         },
         super::icc::SITE | super::icc::SITE_FOUR => {
             let (description, copyright) = row.profile_text.clone();

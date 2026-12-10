@@ -1141,6 +1141,10 @@ const XFA_NOT_READABLE: &str = "this configuration keeps the XFA resource as an 
 pub(crate) enum FlaglessAnnotations {
     /// There is at least one, and none of them makes a mark on any page.
     MarkNothing,
+    /// There is at least one, one of them may mark, and none states an appearance dictionary, at
+    /// a target whose base standard is ISO 32000-2: there Table 167 ignores the `Print` flag of
+    /// an annotation with no appearance stream (`doc/questions/A2235`, ADR 6198).
+    PrintIgnored,
     /// One of them may draw, there are none, or the rewrite was not asked for.
     MayMark,
 }
@@ -1153,9 +1157,18 @@ pub(crate) enum FlaglessAnnotations {
 /// §12.5.6.14's `Popup` and states no integer `/F`. ISO 32000-2 §12.5.3's Table 167 makes `Print`
 /// a statement about paper and nothing else, so where none of them draws anything the bit changes
 /// nothing a reader shows or prints.
-pub(super) fn flagless_annotations(document: &Document) -> FlaglessAnnotations {
+///
+/// Where one of them may mark, `print_ignored` asks the second question: whether the base standard
+/// is ISO 32000-2, whose Table 167 ends the `Print` entry with "If the annotation does not contain
+/// any appearance streams this flag shall be ignored", and none of them states `/AP`. ISO 32000-1's
+/// Table 165, PDF/A-2's base, has no such sentence, so `doc/questions/A448`'s loss stands there.
+pub(super) fn flagless_annotations(
+    document: &Document,
+    print_ignored: bool,
+) -> FlaglessAnnotations {
     let tree = pdf_model::Pages::new(document);
     let mut reached = false;
+    let mut may_mark = false;
     for page in tree.every().into_iter().flatten() {
         let annotations = pdf_model::page_annots(document, &page.dict);
         for entry in annotations.as_array().unwrap_or_default() {
@@ -1171,15 +1184,18 @@ pub(super) fn flagless_annotations(document: &Document) -> FlaglessAnnotations {
                 continue;
             }
             if !link_marks_nothing(document, annotation) {
-                return FlaglessAnnotations::MayMark;
+                if !print_ignored || !document.get_key(annotation, "AP").is_null() {
+                    return FlaglessAnnotations::MayMark;
+                }
+                may_mark = true;
             }
             reached = true;
         }
     }
-    if reached {
-        FlaglessAnnotations::MarkNothing
-    } else {
-        FlaglessAnnotations::MayMark
+    match (reached, may_mark) {
+        (false, _) => FlaglessAnnotations::MayMark,
+        (true, false) => FlaglessAnnotations::MarkNothing,
+        (true, true) => FlaglessAnnotations::PrintIgnored,
     }
 }
 

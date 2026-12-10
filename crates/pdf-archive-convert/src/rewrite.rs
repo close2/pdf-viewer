@@ -346,6 +346,16 @@ pub enum Rewrite {
     /// nothing is lost. A numeral naming no integer, and a quotient, keep the removal
     /// (`super::prepare::same_value`, ADR 6077).
     ValueInItsTypesSpelling,
+    /// A metadata property its schema defines as a simple value, stated as an array of exactly one
+    /// simple item, is stated as that item's text.
+    ///
+    /// ISO 19005-2 section 6.6.2.3.1, on the owner's answer `doc/questions/A2229`: the item's text
+    /// is the value the producer stated, and the array around it is the form the schema does not
+    /// define. `pdf_model::xmp::remove` takes the property out and `pdf_model::xmp::supplement`
+    /// states it again with that text, and the read-back keeps the restatement only where the
+    /// property is then inside its schema. An empty array and an array of two or more have no
+    /// single value to become, and keep the removal (ADR 6197).
+    OneItemArrayAsItsItem,
     /// Every extension schema container field spelled with another prefix gains the required one,
     /// and every property category stated in other letter case is restated in the closed choice's
     /// own.
@@ -1603,6 +1613,10 @@ impl Rewrite {
                 "a metadata integer written with a fraction of zeros, or a truth value written in \
                  other letter case, is written in its type's own spelling, which is the same value"
             }
+            Self::OneItemArrayAsItsItem => {
+                "a metadata property its schema defines as a simple value, stated as an array of \
+                 one simple item, is stated as that item's text"
+            }
             Self::MetadataStreamType => {
                 "a metadata stream a /Metadata entry names, and stating no /Type, states /Type \
                  /Metadata"
@@ -2185,6 +2199,7 @@ impl Rewrite {
             Self::OneItemArrayUnordered => "one-item-array-unordered",
             Self::DateZoneInOneFormat => "date-zone-in-one-format",
             Self::ValueInItsTypesSpelling => "value-in-its-types-spelling",
+            Self::OneItemArrayAsItsItem => "one-item-array-as-its-item",
             Self::FreshMetadataPacket => "fresh-metadata-packet",
             Self::MetadataStreamType => "metadata-stream-type",
             Self::ExtensionSchemaSpellings => "extension-schema-spellings",
@@ -2372,6 +2387,7 @@ pub(super) fn convert(
         || wanted.contains(&Rewrite::OneItemArrayUnordered)
         || wanted.contains(&Rewrite::DateZoneInOneFormat)
         || wanted.contains(&Rewrite::ValueInItsTypesSpelling)
+        || wanted.contains(&Rewrite::OneItemArrayAsItsItem)
         || wanted.contains(&Rewrite::PropertyOutsideItsSchema))
         && let Ok(cleaned) = &prepared.properties
     {
@@ -2386,6 +2402,9 @@ pub(super) fn convert(
         }
         if !cleaned.spellings.is_empty() {
             applied.insert(Rewrite::ValueInItsTypesSpelling, cleaned.spellings.len());
+        }
+        if !cleaned.unwrapped.is_empty() {
+            applied.insert(Rewrite::OneItemArrayAsItsItem, cleaned.unwrapped.len());
         }
     }
     Ok(Converted { bytes, applied })
@@ -4485,6 +4504,7 @@ impl Rewriter<'_> {
             || self.wants(Rewrite::OneItemArrayUnordered)
             || self.wants(Rewrite::DateZoneInOneFormat)
             || self.wants(Rewrite::ValueInItsTypesSpelling)
+            || self.wants(Rewrite::OneItemArrayAsItsItem)
             || self.wants(Rewrite::ExtensionContainerDiscarded)
             || self.wants(Rewrite::FreshMetadataPacket)
             || self.wants(Rewrite::AmendmentIdentifierRemoved)

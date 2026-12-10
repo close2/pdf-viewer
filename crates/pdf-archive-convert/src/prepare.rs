@@ -232,8 +232,10 @@ const NO_SPARE_OBJECT: &str = "this document uses every object number a conversi
 /// describing a predefined schema would misrepresent it in the file itself. What is restated
 /// instead is only a value already the schema's, spelled another way: an array of one item in the
 /// other of the two array forms that differ only in order (ADRs 4610, 6029), a date whose
-/// difference from UTC alone is in the other format (ADR 4717), and an integer or a truth value
-/// outside its type's spelling that names one of the type's values (ADR 6077).
+/// difference from UTC alone is in the other format (ADR 4717), an integer or a truth value
+/// outside its type's spelling that names one of the type's values (ADR 6077), and an array of
+/// one simple item where the schema defines a simple value, as that item (`doc/questions/A2229`,
+/// ADR 6197).
 #[derive(Debug)]
 pub(super) struct Cleaned {
     /// The packet each metadata stream is to carry in place of the one it holds.
@@ -252,6 +254,9 @@ pub(super) struct Cleaned {
     /// Every integer or truth value restated in its type's spelling rather than removed
     /// ([`Rewrite::ValueInItsTypesSpelling`]), for the report.
     pub(super) spellings: Vec<MisusedProperty>,
+    /// Every property its schema defines as a simple value, restated from an array of one simple
+    /// item as that item rather than removed ([`Rewrite::OneItemArrayAsItsItem`]), for the report.
+    pub(super) unwrapped: Vec<MisusedProperty>,
     /// How many streams the requirement failed at carry a fresh packet instead, which states no
     /// property and so none outside its schema.
     pub(super) replaced: usize,
@@ -272,7 +277,8 @@ impl Cleaned {
             && !(self.restated.is_empty()
                 && self.unordered.is_empty()
                 && self.dates.is_empty()
-                && self.spellings.is_empty())
+                && self.spellings.is_empty()
+                && self.unwrapped.is_empty())
     }
 }
 
@@ -1183,7 +1189,7 @@ impl Prepared {
             || prepare_hidden_annotations(document, plan.target, plan.annotation_flags),
         );
         let flagless_annotations = if wanted(Rewrite::AnnotationFlags) {
-            flagless_annotations(document)
+            flagless_annotations(document, plan.target.part() == pdf_archive::Part::Four)
         } else {
             FlaglessAnnotations::MayMark
         };
@@ -2189,7 +2195,8 @@ impl Prepared {
             | Rewrite::OneItemArrayOrdered
             | Rewrite::OneItemArrayUnordered
             | Rewrite::DateZoneInOneFormat
-            | Rewrite::ValueInItsTypesSpelling => self.properties.as_ref().err().copied(),
+            | Rewrite::ValueInItsTypesSpelling
+            | Rewrite::OneItemArrayAsItsItem => self.properties.as_ref().err().copied(),
             Rewrite::FreshMetadataPacket => self.fresh.as_ref().err().copied(),
             Rewrite::AmendmentIdentifierRemoved => self.amended.as_ref().err().copied(),
             Rewrite::ExtensionSchemaDescribed => self.described.as_ref().err().copied(),

@@ -325,6 +325,11 @@ pub(super) fn schema_packets(
 /// asked of one packet's bytes, so a property this cuts is exactly a property that row reported. What this decides is only whether the cut can be made at all — and
 /// a packet left holding one afterwards refuses the document rather than leaving it half-edited,
 /// which is `doc/pdf-a-conversion-limits.md` section 3.9's line.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass over each packet's misused properties, each restatement a guard and a \
+              continue in the order they are tried; splitting it would scatter that order"
+)]
 pub(super) fn prepare_properties(
     document: &Document,
     input: &pdf_archive::Report,
@@ -353,6 +358,7 @@ pub(super) fn prepare_properties(
     let mut unordered = Vec::new();
     let mut dates = Vec::new();
     let mut spellings = Vec::new();
+    let mut unwrapped = Vec::new();
     let mut replaced: usize = 0;
     for at in schema_packets(document, input, SCHEMA_REQUIREMENT) {
         // The fresh packet states no property at all, so there is nothing here to cut out of it
@@ -401,6 +407,15 @@ pub(super) fn prepare_properties(
                     continue;
                 }
             }
+            // An array of exactly one simple item, where the schema defines a simple value, is
+            // that item's text in the form the schema defines (`doc/questions/A2229`, ADR 6197).
+            if let Some(candidate) = one_item_as_its_item(&bytes, &property.name)?
+                && answers(&candidate, &bytes, &property.name, catalog)
+            {
+                bytes = candidate;
+                unwrapped.push(property);
+                continue;
+            }
             // A date whose difference from UTC alone is written in basic format beside an
             // extended date and time is the same instant with a colon between the difference's
             // hours and minutes (ADR 4717); an integer written `8.0`, or a truth value written
@@ -445,6 +460,7 @@ pub(super) fn prepare_properties(
         unordered,
         dates,
         spellings,
+        unwrapped,
         replaced,
     })
 }
@@ -492,6 +508,57 @@ fn holds_only_short_sequences(packet: &[u8], name: &XmpName) -> bool {
             }
             _ => false,
         })
+}
+
+/// `packet` with `name` stated as the text of the one item its one statement holds, where that
+/// statement is an `rdf:Seq`, `rdf:Bag` or `rdf:Alt` of exactly one simple item; nothing otherwise
+/// (`doc/questions/A2229`, ADR 6197).
+///
+/// The item's text is the value the producer stated, and the array around it is the form the
+/// schema does not define. An empty array and an array of two or more have no single value to
+/// become. An `rdf:Alt`'s one item is taken only where it states no language, because a language
+/// qualifier is something the producer said that a simple value written here would not carry. A
+/// property stated twice is left, because the two statements would have to be made one.
+///
+/// [`xmp::remove`] takes the statement out by span and [`xmp::supplement`] states the property
+/// again, under the prefix the packet spelled it with, in a description of its own. ISO 16684-1
+/// gives the order of properties and their grouping into descriptions no meaning, so what moves is
+/// the statement's place in the packet and nothing it says. The caller reads the result back.
+fn one_item_as_its_item(packet: &[u8], name: &XmpName) -> Result<Option<Vec<u8>>, Because> {
+    let Ok(properties) = xmp::Xmp::parse_detail(packet) else {
+        return Ok(None);
+    };
+    let mut statements = properties.iter().filter(|property| property.name == *name);
+    let (Some(statement), None) = (statements.next(), statements.next()) else {
+        return Ok(None);
+    };
+    let text = match &statement.value {
+        xmp::Detail::Seq(items) | xmp::Detail::Bag(items) => match items.as_slice() {
+            [item] => item.text(),
+            _ => None,
+        },
+        xmp::Detail::Alt(items) => match items.as_slice() {
+            [(None, item)] => item.text(),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(text) = text else {
+        return Ok(None);
+    };
+    let cut = xmp::remove(packet, std::slice::from_ref(name))
+        .map_err(|_| Because::NotBuiltYet(PACKET_NOT_CUTTABLE))?;
+    let restated = xmp::Supplement {
+        namespace: &name.namespace,
+        prefix: &statement.prefix,
+        local: &name.local,
+        value: text.to_owned(),
+        form: xmp::Form::Simple,
+        language: None,
+    };
+    // A value XML cannot carry, or a packet the writer cannot read once the statement is out,
+    // leaves the property to the route every other misused property takes.
+    Ok(xmp::supplement(&cut, &[restated]).ok())
 }
 
 /// Both halves of the requirement's reading, asked of one packet: the properties a predefined
