@@ -1,4 +1,5 @@
-//! Sweeps this tree's doc comments for a Rust path naming an item nobody declares.
+//! Sweeps this tree's doc comments, and the conformance ledger's notes, for a Rust path naming an
+//! item nobody declares.
 //!
 //! ```sh
 //! cargo run -p conformance --bin names
@@ -26,7 +27,16 @@ fn main() -> ExitCode {
     match names::sweep(&root) {
         Ok(found) => {
             print!("{}", names::report(&found));
-            ExitCode::SUCCESS
+            match names::notes(&root, &found.index) {
+                Ok(notes) => {
+                    print!("\n{}", names::notes_report(&notes));
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("names: {error}");
+                    ExitCode::FAILURE
+                }
+            }
         }
         Err(error) => {
             eprintln!("names: {error}");

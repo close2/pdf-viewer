@@ -86,3 +86,52 @@ fn the_sweep_names_a_planted_path_nothing_declares() {
          sweep owes it the finding rung"
     );
 }
+
+/// A ledger note is read whole, segment by segment (ADR 5893): §11.7.2's note named
+/// `Unsupported::BlackGeneration` after the variant was removed, and a check that asked only
+/// whether something called `BlackGeneration` is declared passed it.
+#[test]
+fn every_rust_path_a_ledger_note_names_is_declared_segment_by_segment() {
+    let root = conformance::workspace_root();
+    let index = names::index(&root).expect("the tree's sources and the names they declare");
+    let notes = names::notes(&root, &index).expect("the ledger's notes");
+    print!("{}", names::notes_report(&notes));
+    assert!(
+        !notes.is_empty(),
+        "the note sweep read no path — a clean answer over an empty population is a sentence \
+         about the sweep"
+    );
+    let absent: Vec<String> = notes
+        .iter()
+        .filter(|mention| mention.reach == Reach::Absent)
+        .map(|mention| {
+            format!(
+                "{}:{} {} {}",
+                mention.path.display(),
+                mention.line,
+                mention.text,
+                mention.named
+            )
+        })
+        .collect();
+    assert!(
+        absent.is_empty(),
+        "a ledger note names a path one of whose segments is not declared under the one before \
+         it — a removed variant, a renamed function or the wrong module, each read by the next \
+         round as a reference that works:\n  {}",
+        absent.join("\n  ")
+    );
+    // The plant, against this tree's own index: the struct `BlackGeneration` is declared, and
+    // not under `Unsupported`, so the whole-path reading has to refuse what the last segment
+    // alone would pass.
+    assert_eq!(
+        index.reach_of_whole("Unsupported::BlackGeneration"),
+        Reach::Absent,
+        "the retired variant §11.7.2's note named has to be a finding"
+    );
+    assert_eq!(
+        index.reach_of_whole("black_generation::BlackGeneration::separate"),
+        Reach::Resolved,
+        "a path that is true read whole has to resolve, or the gate is refusing everything"
+    );
+}

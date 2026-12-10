@@ -88,6 +88,9 @@ pub enum Error {
     /// The tree's shape could not be derived from the workspace manifest.
     #[error(transparent)]
     Roots(#[from] roots::Error),
+    /// The ledger, whose notes [`notes`] reads, could not be read.
+    #[error(transparent)]
+    Ledger(#[from] crate::ledger::LedgerError),
     /// A source file or directory could not be read.
     #[error("{path} could not be read: {source}")]
     Unreadable {
@@ -147,6 +150,9 @@ pub struct Index {
     crates: BTreeSet<String>,
     reachable: BTreeMap<String, BTreeSet<String>>,
     external: BTreeSet<String>,
+    /// Each name a file declares, under every module its file sits inside — `colour/press.rs`'s
+    /// items under `colour` — keyed like `declared`. Read only by [`Index::reach_of_whole`].
+    nested: BTreeMap<(String, String), BTreeSet<String>>,
     /// How many source files were read to build it.
     pub files_read: usize,
 }
@@ -224,6 +230,74 @@ impl Index {
         }
     }
 
+    /// What a path a ledger note names resolves to, read whole: every segment declared under
+    /// the one before it.
+    ///
+    /// A doc comment is read by its last two segments, for the reason the module comment gives;
+    /// a note is not, because a note has no crate to be read in and is read by the rounds that
+    /// trust it. `Unsupported::BlackGeneration` stayed in §11.7.2's note after the variant was
+    /// removed, and a check that asked only whether *something* called `BlackGeneration` is
+    /// declared passed it — a struct of that name still is (ADR 5893). So each adjacent pair is
+    /// asked, left to right, until the left side is a name with no members this index reads (a
+    /// function, a field, a constant): past that the path is about the item's own contents, and
+    /// answering it is type inference.
+    #[must_use]
+    pub fn reach_of_whole(&self, path: &str) -> Reach {
+        let segments: Vec<&str> = path.split("::").collect();
+        let Some(head) = segments.first().copied() else {
+            return Reach::Generic;
+        };
+        if segments.len() < 2 {
+            return Reach::Generic;
+        }
+        if self.external.contains(head) || PRELUDE.contains(&head) {
+            return Reach::Foreign;
+        }
+        if segments
+            .iter()
+            .take(segments.len().saturating_sub(1))
+            .any(|segment| is_generic(segment))
+        {
+            return Reach::Generic;
+        }
+        if !self.is_context(head) {
+            return Reach::Undeclared;
+        }
+        for pair in segments.windows(2) {
+            let [context, name] = pair else {
+                continue;
+            };
+            if !self.is_context(context) {
+                return Reach::Resolved;
+            }
+            if !self.declares(context, name) && !self.nests(context, name) {
+                return Reach::Absent;
+            }
+        }
+        Reach::Resolved
+    }
+
+    /// Whether a file inside module `context`'s directory declares `name`.
+    ///
+    /// A note names an item by the module a reader opens, `colour::rgb_to_ink` for the function in
+    /// `colour/ink_search.rs`, and that is a true sentence about where the item lives. What it may
+    /// not do is name a module the item is not under, which `image::adobe_transform` for
+    /// `pdf-sandbox`'s JPEG reader did.
+    fn nests(&self, context: &str, name: &str) -> bool {
+        self.nested
+            .range((context.to_owned(), String::new())..)
+            .take_while(|((held, _), _)| held == context)
+            .any(|(_, names)| names.contains(name))
+    }
+
+    /// Whether any crate of this workspace declares `name` as something with members.
+    fn is_context(&self, name: &str) -> bool {
+        self.contexts
+            .range((name.to_owned(), String::new())..)
+            .next()
+            .is_some_and(|(held, _)| held == name)
+    }
+
     /// Whether any crate of this workspace declares `name` under `context`.
     fn declares(&self, context: &str, name: &str) -> bool {
         self.declared
@@ -280,6 +354,10 @@ pub const PRIMITIVES: [&str; 17] = [
     "u32", "u64", "u128", "usize",
 ];
 
+/// The standard library's types every Rust file names without a `use`, which a note names the
+/// same way: `Vec::reserve` is `std`'s whatever this tree implements for `Vec`.
+pub const PRELUDE: [&str; 6] = ["Box", "Option", "Result", "String", "ToString", "Vec"];
+
 /// The crates every Rust program has without declaring a dependency on them.
 pub const IMPLICIT: [&str; 3] = ["std", "core", "alloc"];
 
@@ -311,6 +389,18 @@ pub fn index(root: &Path) -> Result<Index, Error> {
         let module = module_name(path);
         let home = crate_name(path).unwrap_or_else(|| module.clone());
         declare(text, &module, &home, &mut index);
+        let mut own = Index::default();
+        declare(text, &module, &home, &mut own);
+        let names = own.declared.remove(&(module.clone(), home.clone()));
+        for ancestor in enclosing_modules(path, &module) {
+            if let Some(names) = &names {
+                index
+                    .nested
+                    .entry((ancestor, home.clone()))
+                    .or_default()
+                    .extend(names.iter().cloned());
+            }
+        }
         index.files_read = index.files_read.saturating_add(1);
     }
     Ok(index)
@@ -346,6 +436,80 @@ pub fn sweep(root: &Path) -> Result<Found, Error> {
         }
     }
     Ok(found)
+}
+
+/// Every backticked Rust path in a note of the conformance ledger, read whole against `index`.
+///
+/// A note is the second place this tree names its own code to a reader, and the one rounds trust
+/// most: a row's note is what a round reads instead of the code. It is read by
+/// [`Index::reach_of_whole`] rather than by the last two segments, for the reason that function
+/// gives. Each mention carries the ledger's path, the line its row starts on, and the clause.
+///
+/// # Errors
+///
+/// If the ledger cannot be read.
+pub fn notes(root: &Path, index: &Index) -> Result<Vec<Mention>, Error> {
+    let ledger = crate::ledger::Ledger::read(&root.join(crate::LEDGER))?;
+    let mut found = Vec::new();
+    for row in &ledger.rows {
+        let Some(note) = &row.note else {
+            continue;
+        };
+        for named in paths_in(note) {
+            let reach = index.reach_of_whole(&named);
+            found.push(Mention {
+                path: PathBuf::from(crate::LEDGER),
+                line: row.line,
+                named,
+                reach,
+                text: format!("§{} ({})", row.clause, row.status),
+            });
+        }
+    }
+    Ok(found)
+}
+
+/// The note sweep's report, findings first and then what it was clean over.
+#[must_use]
+pub fn notes_report(mentions: &[Mention]) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "{} path(s) in the ledger's notes", mentions.len());
+    let absent: Vec<&Mention> = mentions
+        .iter()
+        .filter(|mention| mention.reach == Reach::Absent)
+        .collect();
+    if absent.is_empty() {
+        out.push_str("no note names a path whose segments are not each declared under the last\n");
+    } else {
+        let _ = writeln!(
+            out,
+            "{} path(s) with a segment not declared under the one before it:",
+            absent.len(),
+        );
+        for mention in absent {
+            let _ = writeln!(
+                out,
+                "  {}:{} {}  {}",
+                mention.path.display(),
+                mention.line,
+                mention.text,
+                mention.named,
+            );
+        }
+    }
+    for (reach, why) in [
+        (Reach::Resolved, "resolved"),
+        (Reach::Generic, "a relative or generic segment"),
+        (Reach::Foreign, "another crate's, named"),
+        (Reach::Undeclared, "a head this tree does not declare"),
+    ] {
+        let count = mentions
+            .iter()
+            .filter(|mention| mention.reach == reach)
+            .count();
+        let _ = writeln!(out, "{count:>6}  {why}");
+    }
+    out
 }
 
 /// The calibration: a path whose prefix this tree declares and whose last segment it does not,
@@ -549,6 +713,29 @@ fn module_name(path: &Path) -> String {
         return crate_name(path).unwrap_or_else(|| stem.to_owned());
     }
     stem.replace('-', "_")
+}
+
+/// The modules a source file sits inside, by its directories below `src`: `src/a/b/c.rs` and
+/// `src/a/b/c/mod.rs` are both inside `a` and `b`, and `c` is the file's own module, not an
+/// enclosing one.
+fn enclosing_modules(path: &Path, module: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut below = false;
+    let directories = path.parent().into_iter().flat_map(Path::components);
+    for component in directories {
+        let Some(name) = component.as_os_str().to_str() else {
+            continue;
+        };
+        if below {
+            found.push(name.replace('-', "_"));
+        } else if name == "src" {
+            below = true;
+        }
+    }
+    if found.last().is_some_and(|last| last == module) {
+        found.pop();
+    }
+    found
 }
 
 /// The crate a source belongs to: the directory holding the `src`, `tests`, `examples`, `benches`
@@ -1167,5 +1354,36 @@ mod tests {
         assert_eq!(lines, 4);
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].1, "thing::apply");
+    }
+
+    #[test]
+    fn a_note_path_is_read_whole_and_not_by_its_last_two_segments() {
+        let mut index =
+            index_of("pub enum Unsupported {\n    Shading,\n}\npub struct BlackGeneration;\n");
+        declare("pub fn other() {}\n", "elsewhere", "some_crate", &mut index);
+        declare(
+            "pub mod elsewhere;\npub mod thing;\n",
+            "some_crate",
+            "some_crate",
+            &mut index,
+        );
+        assert_eq!(
+            index.reach_of_whole("thing::Unsupported::Shading"),
+            Reach::Resolved
+        );
+        assert_eq!(
+            index.reach_of_whole("some_crate::thing::Unsupported::Shading"),
+            Reach::Resolved
+        );
+        // The last two segments resolve, and the module before them holds no `Unsupported`.
+        assert_eq!(
+            index.reach_of_whole("elsewhere::Unsupported::Shading"),
+            Reach::Absent
+        );
+        // The last segment is declared in this crate, and not under the enum the path names.
+        assert_eq!(
+            index.reach_of_whole("Unsupported::BlackGeneration"),
+            Reach::Absent
+        );
     }
 }

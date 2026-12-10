@@ -274,20 +274,30 @@ pub enum Mark {
 /// §9.4.3 names two text-showing operators `'` and `"`, so a note listing them opens a span on
 /// an operator. `closing_single` is what bounds the damage that does.
 ///
+/// A mark inside a backticked code span is code and not a mark at all — `` `"` `` is the
+/// operator's name, and read as an opening mark it took the prose up to the next quotation as a
+/// quotation and lost the real one after it (`code_spans`, ADR 5893).
+///
 /// A mark that never closes is dropped rather than run to the end of the text: nothing closed
 /// it, so there is no span. Both curly shapes are the same marks — these documents are typed
 /// with both — and a span shorter than [`MIN_WORDS`] is not collected.
 #[must_use]
 pub fn quoted_spans(text: &str) -> Vec<(Mark, String)> {
     let characters: Vec<char> = text.chars().collect();
+    let code = code_spans(&characters);
+    let in_code = |index: usize| code.get(index).copied().unwrap_or(false);
     let mut found = Vec::new();
     let mut at = 0usize;
     while let Some(&character) = characters.get(at) {
         let opening = at.saturating_add(1);
+        if in_code(at) {
+            at = opening;
+            continue;
+        }
         if is_double(character) {
-            let Some(close) = (opening..characters.len())
-                .find(|index| characters.get(*index).copied().is_some_and(is_double))
-            else {
+            let Some(close) = (opening..characters.len()).find(|index| {
+                !in_code(*index) && characters.get(*index).copied().is_some_and(is_double)
+            }) else {
                 break;
             };
             collect(&mut found, Mark::Double, &characters, opening, close);
@@ -296,7 +306,7 @@ pub fn quoted_spans(text: &str) -> Vec<(Mark, String)> {
         }
         let before = at.checked_sub(1).and_then(|back| characters.get(back));
         if opens_single(character, before.copied())
-            && let Some(close) = closing_single(&characters, opening)
+            && let Some(close) = closing_single(&characters, &code, opening)
         {
             collect(&mut found, Mark::Single, &characters, opening, close);
             at = close.saturating_add(1);
@@ -317,9 +327,12 @@ pub fn quoted_spans(text: &str) -> Vec<(Mark, String)> {
 /// of the standard's own `(see 9.8, "Font descriptors")` cross-references, and it costs it
 /// cheaply: the inner span is then collected as a quotation in its own right, so nothing goes
 /// unread either way.
-fn closing_single(characters: &[char], from: usize) -> Option<usize> {
+fn closing_single(characters: &[char], code: &[bool], from: usize) -> Option<usize> {
     for index in from..characters.len() {
         let character = characters.get(index).copied()?;
+        if code.get(index).copied().unwrap_or(false) {
+            continue;
+        }
         if is_double(character) {
             return None;
         }
@@ -328,6 +341,53 @@ fn closing_single(characters: &[char], from: usize) -> Option<usize> {
         }
     }
     None
+}
+
+/// Which characters sit inside a backticked code span, the backticks included.
+///
+/// Markdown's rule, which these notes are written in: a run of backticks opens a span that the
+/// next run of the same length closes, so a span opened by two backticks may hold one. A run
+/// nothing closes is literal backticks and opens nothing.
+fn code_spans(characters: &[char]) -> Vec<bool> {
+    let mut inside = vec![false; characters.len()];
+    let run_at = |from: usize| {
+        characters
+            .get(from..)
+            .unwrap_or_default()
+            .iter()
+            .take_while(|character| **character == '`')
+            .count()
+    };
+    let mut at = 0usize;
+    while at < characters.len() {
+        let length = run_at(at);
+        if length == 0 {
+            at = at.saturating_add(1);
+            continue;
+        }
+        let body = at.saturating_add(length);
+        let mut search = body;
+        let mut close = None;
+        while search < characters.len() {
+            let found = run_at(search);
+            if found == length {
+                close = Some(search);
+                break;
+            }
+            search = search.saturating_add(found.max(1));
+        }
+        match close {
+            Some(close) => {
+                let end = close.saturating_add(length);
+                for flag in inside.get_mut(at..end).unwrap_or_default() {
+                    *flag = true;
+                }
+                at = end;
+            }
+            None => at = body,
+        }
+    }
+    inside
 }
 
 /// Takes the span between two marks, where it is long enough to be a quotation.
@@ -542,6 +602,24 @@ mod tests {
                 Mark::Double,
                 "a 'sticky note' attached to a point".to_owned()
             )]
+        );
+    }
+
+    /// §9.4.3's `"` operator written as code — `` `"` `` — is code, not an opening mark: it
+    /// opened a span that ran to the next real quotation mark and took the prose between as a
+    /// quotation, and the real quotation after it was lost.
+    #[test]
+    fn a_mark_inside_a_code_span_is_code_and_not_a_quotation_mark() {
+        assert_eq!(
+            quoted_spans(
+                "the operator `\"` sets Tw and Tc first, and `'` moves to the next line; the \
+                 clause says \"the string shall be shown here\" of both"
+            ),
+            vec![(Mark::Double, "the string shall be shown here".to_owned())]
+        );
+        assert_eq!(
+            quoted_spans("a run ``a`\"b`` of two backticks, then \"four words in quotes\""),
+            vec![(Mark::Double, "four words in quotes".to_owned())]
         );
     }
 }
