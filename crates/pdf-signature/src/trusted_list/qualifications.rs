@@ -23,6 +23,8 @@
 //! nesting bound already hold the reading and the recursion of [`CriteriaList::identifies`]: a
 //! nested criteria list is a nested element, and no element is read twice.
 
+use std::sync::Arc;
+
 use crate::trust::names::{self, Match};
 use crate::trust::policies;
 use crate::x509::{self, Certificate, KeyUsage};
@@ -120,8 +122,14 @@ pub enum Assertion {
     /// Clause 5.5.9.2.2.0's recursion: a criteria list as an assertion.
     CriteriaList(CriteriaList),
     /// A criterion clause 5.5.9.2.2.3 leaves to the scheme operator to define, by its expanded
-    /// name.
-    Unrecognised(String),
+    /// name. The namespace is the list's own declaration, shared rather than copied per
+    /// criterion (ADR 6053).
+    Unrecognised {
+        /// The element's namespace name, empty for none.
+        namespace: Arc<str>,
+        /// The element's local name.
+        local: String,
+    },
 }
 
 /// A certificate field the criteria ask about: absent, read, or present and unreadable.
@@ -256,7 +264,7 @@ impl Assertion {
                 contains_all(&examined.subject_attributes, wanted)
             }
             Self::CriteriaList(nested) => nested.identifies(examined),
-            Self::Unrecognised(_) => Match::Undecided,
+            Self::Unrecognised { .. } => Match::Undecided,
         }
     }
 }
@@ -295,7 +303,7 @@ fn contains_all(field: &Field<Vec<String>>, wanted: &[Option<String>]) -> Match 
 /// Reads one `Extension` element's `Qualifications`, where it holds one.
 pub(super) fn read(tree: &Tree, extension: &Element) -> Option<Qualifications> {
     let qualifications = children(tree, extension)
-        .find(|child| child.namespace == SIE_NAMESPACE && child.local == "Qualifications")?;
+        .find(|child| child.namespace() == SIE_NAMESPACE && child.local == "Qualifications")?;
     let critical = matches!(attribute(extension, "Critical"), Some("true" | "1"));
     let elements = sie_children(tree, qualifications, "QualificationElement")
         .map(|element| QualificationElement {
@@ -328,8 +336,8 @@ fn criteria(tree: &Tree, list: &Element) -> CriteriaList {
     let mut assertions = Vec::new();
     let mut description = None;
     for child in children(tree, list) {
-        if child.namespace != SIE_NAMESPACE {
-            assertions.push(Assertion::Unrecognised(child.expanded.clone()));
+        if child.namespace() != SIE_NAMESPACE {
+            assertions.push(unrecognised(child));
             continue;
         }
         match child.local.as_str() {
@@ -359,7 +367,7 @@ fn criteria(tree: &Tree, list: &Element) -> CriteriaList {
                     assertions.push(other_criterion(tree, other));
                 }
             }
-            _ => assertions.push(Assertion::Unrecognised(child.expanded.clone())),
+            _ => assertions.push(unrecognised(child)),
         }
     }
     CriteriaList {
@@ -369,10 +377,18 @@ fn criteria(tree: &Tree, list: &Element) -> CriteriaList {
     }
 }
 
+/// A criterion this reader does not define, by its expanded name.
+fn unrecognised(element: &Element) -> Assertion {
+    Assertion::Unrecognised {
+        namespace: element.shared_namespace(),
+        local: element.local.clone(),
+    }
+}
+
 /// Clause 5.5.9.2.2.3's two defined criteria, in Annex C's additional types namespace; any other
 /// is the scheme operator's, and unrecognised here.
 fn other_criterion(tree: &Tree, other: &Element) -> Assertion {
-    if other.namespace == super::ADDITIONAL_TYPES {
+    if other.namespace() == super::ADDITIONAL_TYPES {
         match other.local.as_str() {
             "ExtendedKeyUsage" => {
                 return Assertion::ExtendedKeyUsage(identifiers(
@@ -393,7 +409,7 @@ fn other_criterion(tree: &Tree, other: &Element) -> Assertion {
             _ => {}
         }
     }
-    Assertion::Unrecognised(other.expanded.clone())
+    unrecognised(other)
 }
 
 /// The object identifiers of `parent`'s `local` children, each `XAdES`'s `ObjectIdentifierType`
@@ -401,7 +417,7 @@ fn other_criterion(tree: &Tree, other: &Element) -> Assertion {
 /// `urn:oid:` URN.
 fn identifiers(tree: &Tree, parent: &Element, namespace: &str, local: &str) -> Vec<Option<String>> {
     children(tree, parent)
-        .filter(|child| child.namespace == namespace && child.local == local)
+        .filter(|child| child.namespace() == namespace && child.local == local)
         .map(|identifier| {
             children(tree, identifier)
                 .find(|child| child.local == "Identifier")
@@ -448,7 +464,7 @@ fn sie_children<'t>(
     local: &'t str,
 ) -> impl Iterator<Item = &'t Element> + 't {
     children(tree, parent)
-        .filter(move |child| child.namespace == SIE_NAMESPACE && child.local == local)
+        .filter(move |child| child.namespace() == SIE_NAMESPACE && child.local == local)
 }
 
 fn attribute<'e>(element: &'e Element, local: &str) -> Option<&'e str> {

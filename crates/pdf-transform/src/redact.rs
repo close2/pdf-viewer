@@ -2600,7 +2600,24 @@ struct Walk<'a> {
     /// the cut (its replacement then holds no marks), and an image every sample of which the
     /// region destroys.
     painted_gone: usize,
+    /// What this walk has charged against [`MAX_WALKED`]: every content stream it entered, the
+    /// page's, a form's or a tiling cell's, at its length and [`ENTRY_CHARGE`] (ADR 6056).
+    walked: u64,
 }
+
+/// What one walk of one page may interpret, in content bytes, each stream it enters charged its
+/// length and [`ENTRY_CHARGE`] (review 2500's W05, ADR 6056).
+///
+/// A form's edit depends on the CTM it is drawn under, so the walk enters a form at every `Do`
+/// rather than once, and a form that draws the next twice, forty deep, asks for 2^40 entries from
+/// forty small streams. §8.10.1 states no bound; this is the program's, and the page it cuts is
+/// refused by name rather than left with its marks.
+const MAX_WALKED: u64 = 256 << 20;
+
+/// What entering one content stream costs beyond its bytes: the frame saved, the resources
+/// cloned, the sequences opened and closed. So that a short form drawn many times is not cheaper
+/// than its walk is; 4 KiB makes [`MAX_WALKED`] at most 65 536 entries (ADR 6056).
+const ENTRY_CHARGE: u64 = 4 << 10;
 
 impl<'a> Walk<'a> {
     fn new(
@@ -2667,6 +2684,7 @@ impl<'a> Walk<'a> {
             removed_codes: Vec::new(),
             painted: 0,
             painted_gone: 0,
+            walked: 0,
         }
     }
 
@@ -2722,6 +2740,17 @@ impl<'a> Walk<'a> {
     /// Walks one content stream — the page's, or a form's under [`Walk::run_form`] — leaving its
     /// edits in `self.edits`.
     fn run_stream(&mut self, content: &[u8]) -> Result<(), String> {
+        let charge = u64::try_from(content.len())
+            .unwrap_or(u64::MAX)
+            .saturating_add(ENTRY_CHARGE);
+        self.walked = self.walked.saturating_add(charge);
+        if self.walked > MAX_WALKED {
+            return Err(format!(
+                "§8.10.1: the page's content, its forms entered at every placement, asks this \
+                 removal to walk more than {MAX_WALKED} bytes (redact/walked-content); the page \
+                 is refused rather than walked for ever"
+            ));
+        }
         let floor = std::mem::replace(&mut self.sequence_floor, self.sequences.len());
         let walked = self.run_stream_operators(content);
         let closed = walked.and_then(|()| self.close_every_sequence());
@@ -4989,7 +5018,6 @@ impl Carried<'_> {
             document,
             &Object::Dictionary(stated),
             self.private,
-            0,
         );
         let resources = with_overrides(name_forms(resources, self.named), self.overrides);
         let Object::Dictionary(mut resources) = resources else {
@@ -5031,16 +5059,13 @@ fn mask_state(
                 let carried = if entry.as_bytes() == b"G" {
                     Object::Reference(slot)
                 } else {
-                    privatise(assembly, document, item, private, 0)
+                    privatise(assembly, document, item, private)
                 };
                 restated.insert(entry.clone(), carried);
             }
             out.insert(key.clone(), Object::Dictionary(restated));
         } else {
-            out.insert(
-                key.clone(),
-                privatise(assembly, document, value, private, 0),
-            );
+            out.insert(key.clone(), privatise(assembly, document, value, private));
         }
     }
     Object::Dictionary(out)
@@ -5251,7 +5276,7 @@ fn place_built(
         Ok::<Dictionary, Refusal>(dict)
     };
     Ok(match built {
-        located::Built::Source(value) => privatise(assembly, document, value, private, 0),
+        located::Built::Source(value) => privatise(assembly, document, value, private),
         located::Built::Dict(values) => Object::Dictionary(entries(assembly, values)?),
         located::Built::Array(items) => Object::Array(
             (items
@@ -5322,117 +5347,168 @@ fn name_forms(resources: Object, named: &[(Vec<u8>, ObjectId)]) -> Object {
 /// reference would point every other page at the copy. It is rebuilt instead, and everything that
 /// reaches nothing replaced is carried by reference and shared as before, so the copying stops
 /// where it stops mattering.
+///
+/// Which objects reach a replaced one is decided once for the value, over every object it reaches
+/// ([`reaching`]), and each such object is copied once and named by every path to it, so a graph
+/// whose paths multiply — an array naming the next array twice, thirty deep — costs its objects
+/// rather than its paths (review 2500's W06, ADR 6057).
 fn privatise(
     assembly: &mut Assembly<'_>,
     document: &Document,
     value: &Object,
     private: &HashMap<ObjectId, ObjectId>,
-    depth: usize,
 ) -> Object {
-    if depth >= MAX_DEPTH {
-        return Object::Null;
-    }
-    let next = depth.saturating_add(1);
-    match value {
-        Object::Reference(id) => {
-            if let Some(placed) = private.get(id) {
-                return Object::Reference(*placed);
+    let mut privatising = Privatising {
+        document,
+        private,
+        reaching: reaching(document, value, private),
+        copies: HashMap::new(),
+    };
+    privatising.carry(assembly, value, 0)
+}
+
+/// One [`privatise`]: the objects that reach a replaced one, and the copy made of each.
+struct Privatising<'d, 'p> {
+    document: &'d Document,
+    private: &'p HashMap<ObjectId, ObjectId>,
+    /// Every object reachable from the value carried from which a replaced object is reachable.
+    reaching: HashSet<ObjectId>,
+    /// Each of [`Self::reaching`] copied so far, by its output slot, reserved before its value is
+    /// carried so that a cycle back to it names the copy.
+    copies: HashMap<ObjectId, ObjectId>,
+}
+
+impl Privatising<'_, '_> {
+    /// `value` carried, `hops` the references followed to reach it. A copy is made only of an
+    /// object in [`Self::reaching`]; past [`MAX_DEPTH`] references the value is dropped, never
+    /// carried by reference, because the original it would name is the graph the copy replaces.
+    fn carry(&mut self, assembly: &mut Assembly<'_>, value: &Object, hops: usize) -> Object {
+        match value {
+            Object::Reference(id) => {
+                if let Some(placed) = self.private.get(id) {
+                    return Object::Reference(*placed);
+                }
+                if !self.reaching.contains(id) {
+                    return carry(assembly, self.document, value, 0);
+                }
+                if let Some(copy) = self.copies.get(id) {
+                    return Object::Reference(*copy);
+                }
+                if hops >= MAX_DEPTH {
+                    return Object::Null;
+                }
+                let Ok(slot) = assembly.reserve() else {
+                    return Object::Null;
+                };
+                self.copies.insert(*id, slot);
+                let object = self.document.get(*id);
+                let copy = self.carry(assembly, &object, hops.saturating_add(1));
+                match assembly.place(slot, copy) {
+                    Ok(()) => Object::Reference(slot),
+                    Err(_) => Object::Null,
+                }
             }
-            if !reaches(document, *id, private, &mut Vec::new(), 0) {
-                return carry(assembly, document, value, depth);
+            Object::Array(items) => Object::Array(
+                items
+                    .iter()
+                    .map(|item| self.carry(assembly, item, hops))
+                    .collect(),
+            ),
+            Object::Dictionary(dict) => {
+                let mut out = Dictionary::new();
+                for (key, entry) in dict.iter() {
+                    out.insert(key.clone(), self.carry(assembly, entry, hops));
+                }
+                Object::Dictionary(out)
             }
-            let object = document.get(*id);
-            let copy = privatise(assembly, document, &object, private, next);
-            match assembly.add(copy) {
-                Ok(placed) => Object::Reference(placed),
-                Err(_) => Object::Null,
+            Object::Stream(stream) => {
+                let mut out = Dictionary::new();
+                // Out of the source's §7.6 encryption, so out of its `/Crypt` stage too (ADR 3685).
+                let dict =
+                    pdf_syntax::serialize::carried_stream_dictionary(self.document, &stream.dict);
+                for (key, entry) in dict.iter() {
+                    out.insert(key.clone(), self.carry(assembly, entry, hops));
+                }
+                Object::Stream(Arc::new(Stream {
+                    dict: out,
+                    data: stream.data.clone(),
+                    decryption_failed: stream.decryption_failed,
+                }))
             }
+            other => other.clone(),
         }
-        Object::Array(items) => Object::Array(
-            items
-                .iter()
-                .map(|item| privatise(assembly, document, item, private, next))
-                .collect(),
-        ),
-        Object::Dictionary(dict) => {
-            let mut out = Dictionary::new();
-            for (key, entry) in dict.iter() {
-                out.insert(
-                    key.clone(),
-                    privatise(assembly, document, entry, private, next),
-                );
-            }
-            Object::Dictionary(out)
-        }
-        Object::Stream(stream) => {
-            let mut out = Dictionary::new();
-            // Out of the source's §7.6 encryption, so out of its `/Crypt` stage too (ADR 3685).
-            let dict = pdf_syntax::serialize::carried_stream_dictionary(document, &stream.dict);
-            for (key, entry) in dict.iter() {
-                out.insert(
-                    key.clone(),
-                    privatise(assembly, document, entry, private, next),
-                );
-            }
-            Object::Stream(Arc::new(Stream {
-                dict: out,
-                data: stream.data.clone(),
-                decryption_failed: stream.decryption_failed,
-            }))
-        }
-        other => other.clone(),
     }
 }
 
-/// Whether any object privately replaced for this page is reachable from `id`.
+/// Every object reachable from `value` from which an object in `private` is reachable.
 ///
-/// `seen` is the chain of objects already on this descent, which is what makes a `/Parent` or any
-/// other cycle terminate: an object already being visited answers nothing new.
-fn reaches(
-    document: &Document,
-    id: ObjectId,
-    private: &HashMap<ObjectId, ObjectId>,
-    seen: &mut Vec<ObjectId>,
-    depth: usize,
-) -> bool {
-    if private.contains_key(&id) {
-        return true;
-    }
-    if depth >= MAX_DEPTH || seen.contains(&id) {
-        return false;
-    }
-    seen.push(id);
-    let object = document.get(id);
-    let found = reaches_in(document, &object, private, seen, depth.saturating_add(1));
-    seen.pop();
-    found
-}
-
-/// The same question asked of a value rather than an object.
-fn reaches_in(
+/// One walk forward over what `value` reaches, each object entered once and a replaced object not
+/// entered at all, recording who names whom; then one walk back from the replaced objects it met.
+/// Both are linear in the objects and references met, and neither has a depth at which it answers
+/// "reaches nothing" — the answer that would carry the original graph into this page's closure
+/// (review 2500's W06, ADR 6057).
+fn reaching(
     document: &Document,
     value: &Object,
     private: &HashMap<ObjectId, ObjectId>,
-    seen: &mut Vec<ObjectId>,
-    depth: usize,
-) -> bool {
+) -> HashSet<ObjectId> {
+    let mut named_by: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
+    let mut seen: HashSet<ObjectId> = HashSet::new();
+    let mut pending: Vec<ObjectId> = Vec::new();
+    references_in(value, &mut pending, 0);
+    let mut found = Vec::new();
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id) || private.contains_key(&id) {
+            continue;
+        }
+        found.clear();
+        references_in(&document.get(id), &mut found, 0);
+        for &next in &found {
+            named_by.entry(next).or_default().push(id);
+        }
+        pending.extend_from_slice(&found);
+    }
+    let mut reaching: HashSet<ObjectId> = seen
+        .iter()
+        .filter(|id| private.contains_key(id))
+        .copied()
+        .collect();
+    let mut back: Vec<ObjectId> = reaching.iter().copied().collect();
+    while let Some(id) = back.pop() {
+        for &by in named_by.get(&id).into_iter().flatten() {
+            if reaching.insert(by) {
+                back.push(by);
+            }
+        }
+    }
+    reaching
+}
+
+/// Every reference a direct value holds, a stream's dictionary included, nested direct values to
+/// [`MAX_DEPTH`] (the parser's own nesting bound is far below it).
+fn references_in(value: &Object, out: &mut Vec<ObjectId>, depth: usize) {
     if depth >= MAX_DEPTH {
-        return false;
+        return;
     }
     let next = depth.saturating_add(1);
     match value {
-        Object::Reference(id) => reaches(document, *id, private, seen, next),
-        Object::Array(items) => items
-            .iter()
-            .any(|item| reaches_in(document, item, private, seen, next)),
-        Object::Dictionary(dict) => dict
-            .iter()
-            .any(|(_key, entry)| reaches_in(document, entry, private, seen, next)),
-        Object::Stream(stream) => stream
-            .dict
-            .iter()
-            .any(|(_key, entry)| reaches_in(document, entry, private, seen, next)),
-        _ => false,
+        Object::Reference(id) => out.push(*id),
+        Object::Array(items) => {
+            for item in items.iter() {
+                references_in(item, out, next);
+            }
+        }
+        Object::Dictionary(dict) => {
+            for (_key, entry) in dict.iter() {
+                references_in(entry, out, next);
+            }
+        }
+        Object::Stream(stream) => {
+            for (_key, entry) in stream.dict.iter() {
+                references_in(entry, out, next);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -5476,7 +5552,7 @@ fn build_form(
             _ => {
                 dict.insert(
                     key.clone(),
-                    privatise(assembly, document, value, carried.private, 0),
+                    privatise(assembly, document, value, carried.private),
                 );
             }
         }
@@ -5549,10 +5625,7 @@ fn build_cleared_image(
                 b"Filter" | b"DecodeParms" | b"DP" | b"Length" | b"Alternates" => {}
                 key if STALE_IMAGE_ENTRIES.contains(&key) => {}
                 _ => {
-                    dict.insert(
-                        key.clone(),
-                        privatise(assembly, document, value, private, 0),
-                    );
+                    dict.insert(key.clone(), privatise(assembly, document, value, private));
                 }
             }
         }
@@ -5650,10 +5723,7 @@ fn own_dictionary(
             _ => false,
         };
         if !dropped {
-            dict.insert(
-                key.clone(),
-                privatise(assembly, document, value, private, 0),
-            );
+            dict.insert(key.clone(), privatise(assembly, document, value, private));
         }
     }
     let space = match &own.space {

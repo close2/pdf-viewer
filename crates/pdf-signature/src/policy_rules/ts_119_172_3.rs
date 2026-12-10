@@ -269,9 +269,15 @@ impl Identifier<'_> {
 pub enum ExtensionName<'a> {
     /// The extension's object identifier.
     Identifier(&'a [u8]),
-    /// The `{namespace}local` name of the extension's first element, or `text` where it holds
-    /// character data alone.
-    Element(&'a str),
+    /// The expanded name of the extension's first element.
+    Element {
+        /// Its namespace name, empty for none.
+        namespace: &'a str,
+        /// Its local name.
+        local: &'a str,
+    },
+    /// An extension that holds character data alone.
+    Text,
 }
 
 impl ExtensionName<'_> {
@@ -280,7 +286,8 @@ impl ExtensionName<'_> {
     pub fn sentence(&self) -> String {
         match self {
             Self::Identifier(identifier) => name(identifier),
-            Self::Element(element) => (*element).to_owned(),
+            Self::Element { namespace, local } => format!("{{{namespace}}}{local}"),
+            Self::Text => "text".to_owned(),
         }
     }
 }

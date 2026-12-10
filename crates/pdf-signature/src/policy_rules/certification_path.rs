@@ -239,6 +239,9 @@ pub enum Found {
     },
     /// No chain from the signer's certificate reaches any trust point.
     NoChain,
+    /// The search for a chain reached one of its bounds before any chain was found, so whether
+    /// one exists is not known (review 2499's G10, ADR 6054).
+    Cut(trust::SearchBound),
     /// The signature states no `signature-time-stamp` attribute, so there is no time-stamping
     /// authority whose path a time-stamp trust condition could judge.
     NoTimestamp,
@@ -592,6 +595,7 @@ fn search_target(
     let mut not_followed = None;
     let mut refused = None;
     let mut past = None;
+    let mut cut = None;
     for (point, through_list) in points.into_iter().take(MAX_TRUST_POINTS) {
         let Ok(anchor) = x509::parse(&point.certificate) else {
             unexamined = unexamined.saturating_add(1);
@@ -650,6 +654,12 @@ fn search_target(
             Trust::Refused { refusal, .. } => {
                 refused.get_or_insert((refusal, evaluated));
             }
+            Trust::Cut { bound, refusal, .. } => {
+                cut.get_or_insert(bound);
+                if let Some(refusal) = refusal {
+                    refused.get_or_insert((refusal, evaluated));
+                }
+            }
             Trust::NoPathToAnyAnchor { .. } | Trust::NoAnchorSupplied => {}
         }
     }
@@ -666,6 +676,13 @@ fn search_target(
         (Some((refusal, named)), None) => Found::Refused(refusal, named),
         (None, None) if readable == 0 && !listed.determined => Found::NoTrustPoint,
         (None, None) => Found::NoChain,
+    };
+    // A search a bound cut is reported as cut rather than as refused or chainless, as
+    // `trust::validate_constrained` reports it: the paths it left unexamined may hold one that
+    // validates (ADR 6054).
+    let found = match (cut, found) {
+        (Some(bound), Found::Refused(..) | Found::NoChain) => Found::Cut(bound),
+        (_, found) => found,
     };
     outcome(found, unexamined)
 }
@@ -1109,6 +1126,10 @@ pub(super) fn path_words(
         Found::PastReliable { until } => write!(
             f,
             "the only trust point a path reached was reliable until {until}, which is before the instant validated at, so the path is indeterminate (ETSI EN 319 102-1 clause 5.2.6.4)"
+        )?,
+        Found::Cut(bound) => write!(
+            f,
+            "no chain from {whose} certificate reached any of the policy's own trust points before the search stopped at its bound — {bound} — so whether one exists is not known, which ETSI EN 319 102-1 clause 5.2.6.4 calls indeterminate"
         )?,
         Found::NoChain => write!(
             f,

@@ -9,6 +9,8 @@
 //!
 //! The tokenizer is `xmlparser`, the one XMP, XFDF and XFA are read with (ADR 0186).
 
+use std::sync::Arc;
+
 use crate::der;
 use crate::x509;
 
@@ -28,16 +30,33 @@ pub(crate) enum XmlError {
 pub(crate) struct Element {
     /// The prefix its tag was written with, until the start tag's declarations are read.
     pub(crate) prefix: String,
-    /// The namespace name its prefix resolves to, empty for none.
-    pub(crate) namespace: String,
-    /// `{namespace}local`, the name an extension is reported by.
-    pub(crate) expanded: String,
+    /// The namespace name its prefix resolves to, empty for none: the declaration's own value,
+    /// shared rather than copied, because one declaration is in scope for every element under it
+    /// and a copy per element would hold elements × URI length (ADR 6053).
+    namespace: Arc<str>,
     pub(crate) local: String,
     /// The unprefixed attributes, by local name, references expanded.
     pub(crate) attributes: Vec<(String, String)>,
     pub(crate) children: Vec<usize>,
     /// Direct character data, references expanded.
     pub(crate) text: String,
+}
+
+impl Element {
+    /// The namespace name its prefix resolves to, empty for none (XML Namespaces 1.0 section 6.2).
+    pub(crate) fn namespace(&self) -> &str {
+        &self.namespace
+    }
+
+    /// The namespace name, shared with the declaration it was resolved from.
+    pub(crate) fn shared_namespace(&self) -> Arc<str> {
+        Arc::clone(&self.namespace)
+    }
+
+    /// Whether the element is `local` in `namespace`.
+    pub(crate) fn is(&self, namespace: &str, local: &str) -> bool {
+        *self.namespace == *namespace && self.local == local
+    }
 }
 
 /// The document's elements in document order; the root is the first.
@@ -63,7 +82,11 @@ pub(crate) fn read_tree(octets: &[u8], remaining: &mut usize) -> Result<Tree, Xm
         .map_err(|_| XmlError::Unreadable("the document is not UTF-8".to_owned()))?;
     let mut elements: Vec<Element> = Vec::new();
     let mut open: Vec<usize> = Vec::new();
-    let mut scope = Declarations::default();
+    let mut scope = Declarations {
+        bindings: Vec::new(),
+        declared: Vec::new(),
+        none: Arc::from(""),
+    };
     let unbalanced =
         || XmlError::Unreadable("an element is closed without being opened".to_owned());
     for token in xmlparser::Tokenizer::from(text) {
@@ -86,8 +109,7 @@ pub(crate) fn read_tree(octets: &[u8], remaining: &mut usize) -> Result<Tree, Xm
                 }
                 elements.push(Element {
                     prefix: prefix.as_str().to_owned(),
-                    namespace: String::new(),
-                    expanded: String::new(),
+                    namespace: Arc::clone(&scope.none),
                     local: local.as_str().to_owned(),
                     attributes: Vec::new(),
                     children: Vec::new(),
@@ -108,7 +130,10 @@ pub(crate) fn read_tree(octets: &[u8], remaining: &mut usize) -> Result<Tree, Xm
                 if prefix == "xmlns" || (prefix.is_empty() && local == "xmlns") {
                     take(remaining)?;
                     scope
-                        .declare(if prefix.is_empty() { "" } else { local }, expanded)
+                        .declare(
+                            if prefix.is_empty() { "" } else { local },
+                            Arc::from(expanded),
+                        )
                         .ok_or_else(unbalanced)?;
                 } else if prefix.is_empty() {
                     open.last()
@@ -160,7 +185,7 @@ fn end_tag(
             .last()
             .and_then(|&index| elements.get_mut(index))
             .ok_or_else(unbalanced)?;
-        resolve(element, &scope.bindings)?;
+        resolve(element, scope)?;
     }
     if let xmlparser::ElementEnd::Close(prefix, local) = end {
         let element = open
@@ -182,16 +207,17 @@ fn end_tag(
 }
 
 /// The namespace declarations in scope, innermost last, and how many each open element added.
-#[derive(Default)]
 struct Declarations {
-    bindings: Vec<(String, String)>,
+    bindings: Vec<(String, Arc<str>)>,
     declared: Vec<usize>,
+    /// The empty namespace name, which an unprefixed element outside any default declaration has.
+    none: Arc<str>,
 }
 
 impl Declarations {
     /// Binds `prefix` (empty for the default namespace) on the innermost open element; `None`
     /// where no element is open.
-    fn declare(&mut self, prefix: &str, uri: String) -> Option<()> {
+    fn declare(&mut self, prefix: &str, uri: Arc<str>) -> Option<()> {
         let count = self.declared.last_mut()?;
         *count = count.saturating_add(1);
         self.bindings.push((prefix.to_owned(), uri));
@@ -208,24 +234,25 @@ impl Declarations {
 }
 
 /// An element's namespace, from the declarations in scope at the end of its start tag (XML
-/// Namespaces 1.0 section 6.2).
-fn resolve(element: &mut Element, bindings: &[(String, String)]) -> Result<(), XmlError> {
-    let uri = bindings
+/// Namespaces 1.0 section 6.2). The element refers to the binding's value rather than copying it,
+/// so the bytes a document makes this reader hold are bounded by the bytes it is (ADR 6053).
+fn resolve(element: &mut Element, scope: &Declarations) -> Result<(), XmlError> {
+    let uri = scope
+        .bindings
         .iter()
         .rev()
         .find(|(prefix, _)| *prefix == element.prefix)
-        .map(|(_, uri)| uri.as_str());
+        .map(|(_, uri)| uri);
     let uri = match (uri, element.prefix.as_str()) {
         (Some(uri), _) => uri,
-        (None, "") => "",
+        (None, "") => &scope.none,
         (None, prefix) => {
             return Err(XmlError::Unreadable(format!(
                 "the prefix {prefix} is not declared"
             )));
         }
     };
-    element.namespace = uri.to_owned();
-    element.expanded = format!("{{{uri}}}{}", element.local);
+    element.namespace = Arc::clone(uri);
     Ok(())
 }
 

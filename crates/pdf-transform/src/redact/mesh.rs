@@ -184,6 +184,14 @@ pub(super) fn read(document: &Document, stream: &Stream) -> Result<Mesh, String>
                 .and_then(|count| usize::try_from(count).ok())
                 .filter(|count| *count >= 2)
                 .ok_or_else(|| refused("its /VerticesPerRow is not a count of two or more"))?;
+            // Each vertex of §8.7.4.5.6's lattice is padded to a whole byte, so a row longer than
+            // the data's bytes cannot be read: the row is sized from the data, never from the
+            // dictionary alone (review 2500's W04, ADR 6055).
+            if per_row > data.len() {
+                return Err(refused(
+                    "its /VerticesPerRow states a row longer than its stream's data can hold",
+                ));
+            }
             read_lattice(&mut reader, per_row, &mut mesh.triangles)?;
         }
         6 | 7 => read_patches(&mut reader, flag, kind == 7, &mut mesh.patches)?,

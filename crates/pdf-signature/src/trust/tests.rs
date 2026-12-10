@@ -15,7 +15,8 @@
 //! rather than about the algorithm.
 
 use super::{
-    CertifiedKey, Material, PathRefusal, Revocation, Trust, TrustAnchor, TrustAnchors, validate,
+    CertifiedKey, MAX_CANDIDATES, Material, PathRefusal, Revocation, SearchBound, Trust,
+    TrustAnchor, TrustAnchors, validate,
 };
 use crate::x509::{Certificate, Instant, parse};
 
@@ -782,4 +783,102 @@ fn the_fields_a_path_needs_are_read_off_a_certificate() {
     assert_eq!(validity.not_after.unix_seconds(), 2_082_758_400);
     assert!(validity.includes(WITHIN));
     assert!(!validity.includes(BEFORE_ANY_OF_THEM));
+}
+
+/// Review 2499's G10: sixty-four certificates no chain of names asks for, listed before the
+/// intermediate, as a later `/DSS` may list them. The candidates are chosen by name before
+/// [`MAX_CANDIDATES`] applies, so the intermediate is still among them and the path anchors.
+#[test]
+fn certificates_listed_first_with_other_names_do_not_push_the_issuer_out() {
+    let (root, mid, leaf) = (
+        hex(fixtures::ROOT),
+        hex(fixtures::INTERMEDIATE),
+        hex(fixtures::SIGNER),
+    );
+    let decoys: Vec<Vec<u8>> = (0..64u8)
+        .map(|serial| {
+            let name = format!("decoy {serial}");
+            crate::x509_built::certificate(&[0x10, serial], &name, &name, &[])
+        })
+        .collect();
+    let mut others: Vec<Certificate<'_>> = decoys.iter().map(|der| certificate(der)).collect();
+    others.push(certificate(&mid));
+    assert!(
+        others.len() > MAX_CANDIDATES,
+        "the decoys alone fill the bound"
+    );
+    let anchors = TrustAnchors::of(&[certificate(&root)]);
+    let answer = validate(
+        &certificate(&leaf),
+        &others,
+        &anchors,
+        &Material::none(),
+        WITHIN,
+    );
+    assert!(
+        matches!(answer, Trust::Anchored { length: 2, .. }),
+        "the intermediate is chosen by its name: {answer:?}"
+    );
+}
+
+/// Sixty-five certificates that each could issue the target, one more than [`MAX_CANDIDATES`],
+/// none of whose signatures verifies: the search that finds no path says that it was cut, and how
+/// many the names asked for, rather than that there is no path (review 2499's G10, ADR 6054).
+#[test]
+fn a_search_cut_at_its_candidates_names_the_cut() {
+    let target = crate::x509_built::certificate(&[0x01], "X", "target", &[]);
+    let issuers: Vec<Vec<u8>> = (0..65u8)
+        .map(|serial| crate::x509_built::certificate(&[0x10, serial], "Y", "X", &[]))
+        .collect();
+    let anchor = crate::x509_built::certificate(&[0x02], "Y", "Y", &[]);
+    let others: Vec<Certificate<'_>> = issuers.iter().map(|der| certificate(der)).collect();
+    let anchors = TrustAnchors::of(&[certificate(&anchor)]);
+    let answer = validate(
+        &certificate(&target),
+        &others,
+        &anchors,
+        &Material::none(),
+        WITHIN,
+    );
+    assert!(
+        matches!(
+            answer,
+            Trust::Cut {
+                bound: SearchBound::Candidates { named: 65 },
+                ..
+            }
+        ),
+        "the candidates' bound is named: {answer:?}"
+    );
+}
+
+/// Sixty-four self-issued certificates under the anchor's name: every placement reaches the
+/// anchor by name and no walk verifies, so the search runs out of [`MAX_STEPS`] and says so
+/// rather than that there is no path (review 2499's G10, ADR 6054).
+#[test]
+fn a_search_stopped_at_its_steps_names_the_cut() {
+    let target = crate::x509_built::certificate(&[0x01], "X", "target", &[]);
+    let issuers: Vec<Vec<u8>> = (0..64u8)
+        .map(|serial| crate::x509_built::certificate(&[0x10, serial], "X", "X", &[]))
+        .collect();
+    let anchor = crate::x509_built::certificate(&[0x02], "X", "X", &[]);
+    let others: Vec<Certificate<'_>> = issuers.iter().map(|der| certificate(der)).collect();
+    let anchors = TrustAnchors::of(&[certificate(&anchor)]);
+    let answer = validate(
+        &certificate(&target),
+        &others,
+        &anchors,
+        &Material::none(),
+        WITHIN,
+    );
+    assert!(
+        matches!(
+            answer,
+            Trust::Cut {
+                bound: SearchBound::Steps,
+                ..
+            }
+        ),
+        "the steps' bound is named: {answer:?}"
+    );
 }

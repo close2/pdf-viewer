@@ -98,7 +98,10 @@ pub const MAX_PATH_LENGTH: usize = 8;
 /// How many of the file's certificates are considered as candidate issuers.
 ///
 /// A CMS `SignedData` may carry any number of certificates and the search below looks at each of
-/// them at every level, so this is what keeps the product finite alongside [`MAX_STEPS`].
+/// them at every level, so this is what keeps the product finite alongside [`MAX_STEPS`]. The
+/// bound is applied to the certificates whose subject some chain of issuer names from the target,
+/// or from an indirect CRL's issuer, asks for, never to the file's order of the rest, and a search
+/// it cut that found no path says so as [`Trust::Cut`] (review 2499's G10, ADR 6054).
 pub const MAX_CANDIDATES: usize = 64;
 
 /// How many certificates the search will validate before giving up, and how many it will place
@@ -624,8 +627,7 @@ fn anchor_revocation(
 ) -> AnchorRevocation {
     let issuer = others
         .iter()
-        .take(MAX_CANDIDATES)
-        .filter(|candidate| candidate.tbs != target.tbs && candidate.subject == target.issuer)
+            .filter(|candidate| candidate.tbs != target.tbs && candidate.subject == target.issuer)
         .filter(|candidate| {
             candidate.version >= 3
                 && candidate
@@ -640,6 +642,9 @@ fn anchor_revocation(
                     .validity
                     .is_some_and(|validity| validity.includes(at))
         })
+        // The signature checks are what is bounded, so the cheap tests by name and extension go
+        // first and certificates with another subject never use up the bound (ADR 6054).
+        .take(MAX_CANDIDATES)
         .find(|candidate| matches!(verify_certificate(target, candidate.public_key), Ok(true)));
     let Some(issuer) = issuer else {
         return AnchorRevocation {
@@ -773,6 +778,47 @@ pub enum Trust {
         /// How many certificates the search looked at.
         examined: usize,
     },
+    /// The search reached one of its bounds before any path validated, so "no path" is not
+    /// known: a path may exist among what the bound left unexamined (review 2499's G10,
+    /// ADR 6054). Never a statement that the signature is or is not trusted.
+    Cut {
+        /// The bound that was reached.
+        bound: SearchBound,
+        /// How many certificates the search looked at.
+        examined: usize,
+        /// The first refusal any prospective path produced before the cut, where one did.
+        refusal: Option<PathRefusal>,
+    },
+}
+
+/// A bound of the certification path search, named where it ended a search that found no path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SearchBound {
+    /// More certificates could issue on a chain of names than [`MAX_CANDIDATES`]: the first
+    /// `MAX_CANDIDATES` of them, in the order the signature and then the store hold them, were
+    /// considered.
+    Candidates {
+        /// How many certificates a chain of names asked for.
+        named: usize,
+    },
+    /// [`MAX_STEPS`] certificates were validated or placed on prospective paths.
+    Steps,
+}
+
+impl std::fmt::Display for SearchBound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Candidates { named } => write!(
+                f,
+                "{named} certificates could issue on the way to an anchor and the first {MAX_CANDIDATES} were considered"
+            ),
+            Self::Steps => write!(
+                f,
+                "the search stopped after {MAX_STEPS} certificates were validated or placed"
+            ),
+        }
+    }
 }
 
 /// One certificate's key and validity, owned, as ETSI TS 119 312's key tables classify a key.
@@ -1007,12 +1053,12 @@ pub fn validate_constrained<'p, 'c: 'p>(
             revocation_issuer: None,
         });
     }
-    let candidates = others
-        .get(..others.len().min(MAX_CANDIDATES))
-        .unwrap_or(&[]);
+    let mut candidates = issuers_by_name(target, others, material);
+    let named = candidates.len();
+    candidates.truncate(MAX_CANDIDATES);
     let mut search = Search {
-        candidates,
-        reach: reach(candidates, anchors),
+        candidates: &candidates,
+        reach: reach(&candidates, anchors),
         anchors,
         material,
         at,
@@ -1021,6 +1067,7 @@ pub fn validate_constrained<'p, 'c: 'p>(
         target: target.tbs,
         steps: 0,
         placed: 0,
+        stopped: false,
         first_refusal: None,
         revocation: Revocation::NotChecked,
         revocation_issued: None,
@@ -1047,21 +1094,92 @@ pub fn validate_constrained<'p, 'c: 'p>(
             wanted: search.wanted,
         };
     }
-    let trust = match search.first_refusal {
-        Some(refusal) => Trust::Refused {
-            refusal,
-            examined: search.steps,
-        },
-        None => Trust::NoPathToAnyAnchor {
-            examined: search.steps,
-        },
-    };
+    let trust = unanchored(&mut search, named);
     Validation {
         trust,
         path: Vec::new(),
         policies: Policies::default(),
         wanted: Vec::new(),
     }
+}
+
+/// The answer of a search that validated no path: cut where a bound ended it with work left,
+/// refused where a path was, and otherwise no path (ADR 6054). The steps bound is named before the
+/// candidates', because a search that ran out of steps had not finished even the candidates it
+/// was given.
+fn unanchored(search: &mut Search<'_, '_, '_>, named: usize) -> Trust {
+    let bound = if search.stopped {
+        Some(SearchBound::Steps)
+    } else {
+        (named > MAX_CANDIDATES).then_some(SearchBound::Candidates { named })
+    };
+    match (bound, search.first_refusal.take()) {
+        (Some(bound), refusal) => Trust::Cut {
+            bound,
+            examined: search.steps,
+            refusal,
+        },
+        (None, Some(refusal)) => Trust::Refused {
+            refusal,
+            examined: search.steps,
+        },
+        (None, None) => Trust::NoPathToAnyAnchor {
+            examined: search.steps,
+        },
+    }
+}
+
+/// The certificates of `others` that some chain of issuer names asks for, in `others`' order: each
+/// whose subject is the target's issuer, or an indirect CRL issuer in `material`, or the issuer of
+/// one already chosen, followed for as many levels as a path may hold.
+///
+/// Section 6.1 leaves how a path is built to the implementation, and a certificate no such chain
+/// names can be placed on no path the search would try, nor on the path of an indirect CRL's
+/// issuer ([`Search::crl_signers`]). So choosing these before [`MAX_CANDIDATES`] is applied loses
+/// no path, and a file that lists unrelated certificates first does not push the issuer out of the
+/// bound (review 2499's G10, ADR 6054). Names compared by their bytes, as the search compares them.
+fn issuers_by_name<'p, 'c: 'p>(
+    target: &'p Certificate<'c>,
+    others: &'p [Certificate<'c>],
+    material: &Material<'c>,
+) -> Vec<&'p Certificate<'c>> {
+    let mut asked: std::collections::HashSet<&'c [u8]> = std::iter::once(target.issuer)
+        .chain(indirect_list_issuers(material))
+        .collect();
+    let mut chosen = vec![false; others.len()];
+    // Each level chooses the certificates whose subject the previous one asked for and asks for
+    // their issuers; a path holds at most `MAX_PATH_LENGTH` certificates, the target among them.
+    for _ in 1..MAX_PATH_LENGTH {
+        let mut next = std::collections::HashSet::new();
+        for (certificate, taken) in others.iter().zip(chosen.iter_mut()) {
+            if !*taken && asked.contains(certificate.subject) {
+                *taken = true;
+                next.insert(certificate.issuer);
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        asked = next;
+    }
+    others
+        .iter()
+        .zip(&chosen)
+        .filter_map(|(certificate, taken)| taken.then_some(certificate))
+        .collect()
+}
+
+/// The issuers of `material`'s indirect CRLs (RFC 5280 section 5.2.5's `indirectCRL`).
+fn indirect_list_issuers<'m, 'c>(
+    material: &'m Material<'c>,
+) -> impl Iterator<Item = &'c [u8]> + 'm {
+    material.lists.iter().filter_map(|list| {
+        list.scope()
+            .ok()
+            .flatten()
+            .filter(|scope| scope.indirect)
+            .map(|_| list.issuer)
+    })
 }
 
 /// For each candidate, by position, the fewest further certificates a path needs above it before
@@ -1073,7 +1191,7 @@ pub fn validate_constrained<'p, 'c: 'p>(
 /// so the figure is never larger than a real path's: a candidate it rules out could close no path
 /// the walk would accept, and the search prunes on it without losing one (review 2499's G01,
 /// ADR 6005). Relaxed once per possible path length, each pass over the candidates' pairs.
-fn reach(candidates: &[Certificate<'_>], anchors: &TrustAnchors<'_>) -> Vec<Option<usize>> {
+fn reach(candidates: &[&Certificate<'_>], anchors: &TrustAnchors<'_>) -> Vec<Option<usize>> {
     let mut reach: Vec<Option<usize>> = candidates
         .iter()
         .map(|candidate| {
@@ -1111,8 +1229,9 @@ fn reach(candidates: &[Certificate<'_>], anchors: &TrustAnchors<'_>) -> Vec<Opti
 /// Two lifetimes: `'c` is the buffer the certificates were read out of and `'p` the borrow of the
 /// slice holding them, which outlives nothing and is what lets a caller keep its certificates in a
 /// local.
-struct Search<'p, 'c: 'p> {
-    candidates: &'p [Certificate<'c>],
+struct Search<'s, 'p, 'c: 'p> {
+    /// The certificates [`issuers_by_name`] chose, at most [`MAX_CANDIDATES`] of them.
+    candidates: &'s [&'p Certificate<'c>],
     /// For each of [`Self::candidates`], by position, how many more certificates a path needs
     /// above it before its top is issued by an anchor, or `None` where no chain of names reaches
     /// one ([`reach`]).
@@ -1133,6 +1252,8 @@ struct Search<'p, 'c: 'p> {
     /// How many candidates the search has placed on prospective paths, bounded by [`MAX_STEPS`]
     /// apart from [`Self::steps`].
     placed: usize,
+    /// Whether [`MAX_STEPS`] ended the search with work left, which [`Trust::Cut`] reports.
+    stopped: bool,
     /// The first refusal any prospective path produced.
     ///
     /// The first rather than the last, and the distinction is worth the field name: a search that
@@ -1161,7 +1282,14 @@ struct Search<'p, 'c: 'p> {
     crl_signers_wanted: bool,
 }
 
-impl<'p, 'c: 'p> Search<'p, 'c> {
+impl<'p, 'c: 'p> Search<'_, 'p, 'c> {
+    /// Whether [`MAX_STEPS`] is spent, either count; marks the search as stopped where it is.
+    fn spent(&mut self) -> bool {
+        let spent = self.steps >= MAX_STEPS || self.placed >= MAX_STEPS;
+        self.stopped |= spent;
+        spent
+    }
+
     /// The first extension of `path` that reaches an anchor and validates, target first.
     ///
     /// `path` is ordered target-first, and the copy returned is the one it was at the moment it
@@ -1170,7 +1298,7 @@ impl<'p, 'c: 'p> Search<'p, 'c> {
     /// [`MAX_STEPS`] across the whole search, so a file carrying sixty-four mutually-issuing
     /// certificates cannot make this run long.
     fn extend(&mut self, path: &mut Vec<&'p Certificate<'c>>) -> Option<Vec<&'p Certificate<'c>>> {
-        if self.steps >= MAX_STEPS || path.len() > MAX_PATH_LENGTH {
+        if path.len() > MAX_PATH_LENGTH || self.spent() {
             return None;
         }
         let &top = path.last()?;
@@ -1189,7 +1317,7 @@ impl<'p, 'c: 'p> Search<'p, 'c> {
             return None;
         }
         let candidates = self.candidates;
-        for (position, candidate) in candidates.iter().enumerate() {
+        for (position, &candidate) in candidates.iter().enumerate() {
             if candidate.subject != top.issuer {
                 continue;
             }
@@ -1207,7 +1335,7 @@ impl<'p, 'c: 'p> Search<'p, 'c> {
             if path.iter().any(|held| held.tbs == candidate.tbs) {
                 continue;
             }
-            if self.placed >= MAX_STEPS {
+            if self.spent() {
                 return None;
             }
             // One certificate placed on a prospective path, counted whether or not a walk ever
@@ -1219,7 +1347,7 @@ impl<'p, 'c: 'p> Search<'p, 'c> {
             if found.is_some() {
                 return found;
             }
-            if self.steps >= MAX_STEPS || self.placed >= MAX_STEPS {
+            if self.spent() {
                 return None;
             }
         }
@@ -1244,13 +1372,7 @@ impl<'p, 'c: 'p> Search<'p, 'c> {
         if !self.crl_signers_wanted {
             return signers;
         }
-        let issuers = self.material.lists.iter().filter_map(|list| {
-            list.scope()
-                .ok()
-                .flatten()
-                .filter(|scope| scope.indirect)
-                .map(|_| list.issuer)
-        });
+        let issuers = indirect_list_issuers(self.material);
         let mut asked: Vec<&'c [u8]> = Vec::new();
         for name in issuers {
             if asked.contains(&name) {
@@ -1267,7 +1389,7 @@ impl<'p, 'c: 'p> Search<'p, 'c> {
             }
             let mut only = TrustAnchors::none();
             only.push(*anchor);
-            for candidate in self.candidates.iter().filter(|held| held.subject == name) {
+            for &candidate in self.candidates.iter().filter(|held| held.subject == name) {
                 let mut inner = Search {
                     candidates: self.candidates,
                     reach: reach(self.candidates, &only),
@@ -1282,6 +1404,7 @@ impl<'p, 'c: 'p> Search<'p, 'c> {
                     target: candidate.tbs,
                     steps: self.steps,
                     placed: self.placed,
+                    stopped: false,
                     first_refusal: None,
                     revocation: Revocation::NotChecked,
                     revocation_issued: None,
@@ -1293,6 +1416,7 @@ impl<'p, 'c: 'p> Search<'p, 'c> {
                 let validated = inner.extend(&mut vec![candidate]).is_some();
                 self.steps = inner.steps;
                 self.placed = inner.placed;
+                self.stopped |= inner.stopped;
                 if validated && matches!(inner.revocation, Revocation::Good { .. }) {
                     signers.push(CrlSigner {
                         name,

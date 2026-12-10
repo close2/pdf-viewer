@@ -53,7 +53,7 @@
 
 use crate::revocation::{Revocation, Undetermined};
 use crate::signature::{Authenticity, Integrity};
-use crate::trust::{CertifiedKey, PathRefusal, Responder, Trust};
+use crate::trust::{CertifiedKey, PathRefusal, Responder, SearchBound, Trust};
 use crate::x509::Instant;
 
 /// A certification path that reached an anchor a host supplied.
@@ -390,6 +390,17 @@ pub enum Reservation {
         /// How many certificates the search looked at.
         examined: usize,
     },
+    /// The path search reached one of its bounds before any path to an anchor validated, so
+    /// whether one exists is not known (review 2499's G10, ADR 6054).
+    #[error(
+        "the search for a certification path stopped at its bound before reaching an anchor: {bound} ({examined} certificate(s) examined)"
+    )]
+    PathSearchCut {
+        /// The bound that was reached.
+        bound: SearchBound,
+        /// How many certificates the search looked at.
+        examined: usize,
+    },
     /// Every path the search found was refused by RFC 5280 section 6.1.
     #[error("every certification path to a supplied anchor was refused: {refusal}")]
     PathRefused {
@@ -620,6 +631,12 @@ impl Verdict {
                 },
                 Trust::Refused { refusal, .. } => Reservation::PathRefused {
                     refusal: refusal.clone(),
+                },
+                Trust::Cut {
+                    bound, examined, ..
+                } => Reservation::PathSearchCut {
+                    bound: *bound,
+                    examined: *examined,
                 },
                 // Unreachable while `Anchored::of` answers `Some` for exactly `Trust::Anchored`,
                 // and named rather than folded into one of the three above: [`Trust`] is

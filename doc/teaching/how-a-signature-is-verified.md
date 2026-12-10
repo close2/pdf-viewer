@@ -342,12 +342,23 @@ says choosing them is a matter of policy (ADR 1039). **That sentence is this sta
    `crates/pdf-signature/src/signature.rs::StoredCertificates` parses once per document, each
    distinct certificate once, and lends to every validation of every signature (ADR 6008) —
    bounded by `MAX_PATH_LENGTH`, `MAX_CANDIDATES` and `MAX_STEPS`, with no certificate
-   twice in one path. `MAX_STEPS` bounds two counts apart: the certificates the walks validate,
+   twice in one path. The candidates are chosen by name before their bound is applied:
+   `crates/pdf-signature/src/trust.rs::issuers_by_name` keeps, in that order, each certificate whose
+   subject is the signer's issuer, an indirect CRL's issuer, or the issuer of one already kept, for as
+   many levels as a path may hold, and `MAX_CANDIDATES` is then the first of those. A certificate no
+   such chain of names asks for could stand on no path the search tries, so none is lost, and
+   unrelated certificates listed before the issuer cannot push it out of the bound (ADR 6054).
+   `MAX_STEPS` bounds two counts apart: the certificates the walks validate,
    which is what a report calls *examined*, and the certificates placed on prospective paths, since
    a search no anchor's name ever closes runs no walk at all. A candidate whose chain of names
    reaches no anchor within the path's remaining length is not placed
    (`crates/pdf-signature/src/trust.rs::reach`, names only, so it never prunes a path the walk
-   would accept; ADR 6005). Each certificate is checked in section 6.1.3's lettering — its signature under
+   would accept; ADR 6005). A search that `MAX_STEPS` stopped with work left, or that had more
+   named candidates than `MAX_CANDIDATES` admitted, and validated no path, is `Trust::Cut` with its
+   `SearchBound` — `Steps`, named first because such a search had not finished even its candidates,
+   or `Candidates { named }` — and the first refusal kept beside it: a cut wins over `Refused`,
+   because what the bound left unexamined may hold a path that validates. A path longer than
+   `MAX_PATH_LENGTH` is not a cut; it is the shape of a path (ADR 6054). Each certificate is checked in section 6.1.3's lettering — its signature under
    the working key (the same five families as stage 2), its validity period at the instant asked,
    its issuer name, `basicConstraints`, path length, `keyUsage` — and **a critical extension this
    reader does not recognise is a refusal** (step (o)). The policy tree of sections 6.1.2 to 6.1.5
@@ -395,7 +406,8 @@ says choosing them is a matter of policy (ADR 1039). **That sentence is this sta
    one over it established (`crates/pdf-signature/src/timestamp.rs::chain`, ADR 1071).
 
 The answer is `Trust`. `Trust::Anchored` carries the path's length and what the material said about
-revocation; `NoPathToAnyAnchor` and `Refused` say how far the search got. **None of its variants
+revocation; `NoPathToAnyAnchor` and `Refused` say how far the search got, and `Cut` that a bound
+stopped it before it could say there is no path. **None of its variants
 says *trusted***: a path that reached a host's anchor is a path that reached a host's anchor.
 
 ```mermaid
@@ -405,11 +417,11 @@ flowchart TD
     NONE["no anchor and no trusted list: Trust::NoAnchorSupplied, nothing more asked"]
     WHEN["BestSignatureTime: the clock, or the earliest proven moment<br/>timestamp.rs::chain, timestamp.rs::established"]
     STOREDCERTS["StoredCertificates: the store's /Certs, parsed once per document<br/>ADR 6008"]
-    SEARCH["trust.rs::validate_constrained: depth-first, bounded<br/>MAX_PATH_LENGTH, MAX_CANDIDATES, MAX_STEPS over validations and placements<br/>pruned by reach, ADR 6005"]
+    SEARCH["trust.rs::validate_constrained: depth-first, bounded<br/>candidates chosen by name before MAX_CANDIDATES, issuers_by_name, ADR 6054<br/>MAX_PATH_LENGTH, MAX_STEPS over validations and placements<br/>pruned by reach, ADR 6005"]
     CHECKS["section 6.1.3 per certificate, the policy tree and the name constraints<br/>pdf-signature/src/trust/policies.rs and names.rs, ADR 2724; unknown critical extension refused"]
     STORE["security_store.rs::security_store and revocation.rs::archived<br/>each stream decoded once, under der::MAX_VALUE and MAX_STORE_BYTES, ADRs 6006, 6007"]
     REVOKE["revocation.rs::status, the worst over the path<br/>absence is Unknown, never Good"]
-    ANSWER["Trust: Anchored, NoPathToAnyAnchor, Refused"]
+    ANSWER["Trust: Anchored, NoPathToAnyAnchor, Refused, Cut with its SearchBound"]
 
     HOST --> POLICYIN
     POLICYIN -->|"empty"| NONE
@@ -418,8 +430,8 @@ flowchart TD
     STORE --> STOREDCERTS --> SEARCH
 ```
 
-**Maintenance note.** Depends on: `crates/pdf-signature/src/trust.rs`,
-`crates/pdf-signature/src/trust/policies.rs`, `crates/pdf-signature/src/trust/names.rs`,
+**Maintenance note.** Depends on: `crates/pdf-signature/src/trust.rs` (`validate_constrained`,
+`issuers_by_name`, `reach`, `SearchBound`), `crates/pdf-signature/src/trust/policies.rs`, `crates/pdf-signature/src/trust/names.rs`,
 `crates/pdf-signature/src/revocation.rs`,
 `crates/pdf-signature/src/signature/security_store.rs`, `crates/pdf-signature/src/timestamp.rs`,
 `crates/pdf-signature/src/trusted_list.rs` (`listed_anchors`),
@@ -428,9 +440,10 @@ flowchart TD
 (`signatures`, `verdicts`, `BestSignatureTime`'s use, `listed_or_local`, `candidates`),
 `crates/viewer-core/src/command.rs` (`Trust`), `crates/viewer-host/src/policy.rs`,
 `crates/pdf-signature/src/verdict.rs` (`Anchored::listed`), ADR 1039, ADR 1067, ADR 1071, ADR 2724,
-ADR 2834, ADR 3939, ADR 4059, ADR 4160, ADR 6005, ADR 6006, ADR 6007 and ADR 6008. Redraw it when
-anything here opens a socket, when a default anchor set appears, when the store or its
-certificates start being read more than once per document, when name chaining stops being byte comparison, when the defaults the signer's path is
+ADR 2834, ADR 3939, ADR 4059, ADR 4160, ADR 6005, ADR 6006, ADR 6007, ADR 6008 and ADR 6054. Redraw
+it when anything here opens a socket, when a default anchor set appears, when the store or its
+certificates start being read more than once per document, when the candidates stop being chosen
+by name before their bound or a cut search stops saying so, when name chaining stops being byte comparison, when the defaults the signer's path is
 asked under change, or when the instant is chosen by another rule.
 
 ## Stage 4 — the signer's policy (`pdf-signature`)
@@ -498,7 +511,9 @@ document itself.
    (`crates/pdf-signature/src/policy_rules/revocation_checks.rs`, ADR 2720); and an attribute trust condition is evaluated on
    the signer's attributes and their certificates (`crates/pdf-signature/src/policy_rules/signer_attributes.rs`, ADR 2787).
    A condition is met only where a path validated to a trust point; where an anchor this program
-   could not examine might have met it, it is *not evaluated*. Such a verdict can withhold the
+   could not examine might have met it, it is *not evaluated*, and so is one whose search a bound
+   cut before any chain was found (`Found::Cut`, which wins over a refusal or no chain as
+   `Trust::Cut` does in stage 3, ADR 6054). Such a verdict can withhold the
    word *valid* and never grant it (`under_policy`, stage 5). Named and not evaluated: the verifier
    rules of the policy's clause 6.5.2, which would have a verifier *add* attributes, and every
    extension of its clause 6.11.
@@ -539,7 +554,8 @@ flowchart TD
 `crates/pdf-signature/src/policy_rules/signer_attributes.rs`, `crates/pdf-pki/src/der.rs`,
 `crates/pdf-signature/src/trust.rs` (`validate_constrained`), `crates/viewer-core/src/command.rs`
 (`PolicyCopy`), `crates/viewer-core/src/viewer/navigation.rs`, ADR 1219, ADR 1738, ADR 2560,
-ADR 2580, ADR 2604, ADR 2624, ADR 2644, ADR 2710, ADR 2714, ADR 2720, ADR 2724 and ADR 2787. Redraw
+ADR 2580, ADR 2604, ADR 2624, ADR 2644, ADR 2710, ADR 2714, ADR 2720, ADR 2724, ADR 2787 and
+ADR 6054. Redraw
 it when a fourth syntax is read, when a fetched copy stops being held to the stored copy's binding,
 or when a broken constraint stops withholding the verdict of stage 5.
 
@@ -559,7 +575,8 @@ or when a broken constraint stops withholding the verdict of stage 5.
    invalid (answer A800 item 3, ADR 2834). `notes.rs`'s `listed_or_local` (stage 3) calls
    `Verdict::reached` itself with an `Anchored::listed`, and otherwise `Verdict::of`, which makes an
    `Anchored::of` from the trust and without an anchored path is a `Reservation` naming why — no
-   anchor, no path, the path refused.
+   anchor, no path, the search cut at its bound (`Reservation::PathSearchCut`, ADR 6054), the path
+   refused.
 2. **The checks run in §12.8.1's order, and the first failure is the answer.** `Verdict::reached`
    asks question 1 (`Changed` stops it as `Reservation::TheDocumentChanged`; every variant but
    `Unchanged` and `UnderTheSignersKey` stops it as `Reservation::ChangeNotDecided`, so
@@ -668,7 +685,7 @@ flowchart TD
 `crates/pdf-signature/src/verdict/binding.rs`, `crates/pdf-signature/src/revision.rs`
 (`Comparison::signed_revision`), `crates/pdf-signature/src/signature.rs` (`certification`,
 `field_lock_of`, `usage_rights_of`), ADR 1044, ADR 1076, ADR 2560, ADR 2834, ADR 3937, ADR 4011,
-ADR 4058, ADR 4063 and ADR 5669. Redraw it when a second function can make a `Valid`, when the
+ADR 4058, ADR 4063, ADR 5669 and ADR 6054. Redraw it when a second function can make a `Valid`, when the
 level or the rights stop being read from the signed revision, when the order of
 `Verdict::reached`'s checks or the `Binding` it reads changes, or when the report moves in front of the first page.
 

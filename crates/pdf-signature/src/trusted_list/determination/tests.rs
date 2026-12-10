@@ -266,7 +266,10 @@ fn a_qualifications_extension_reads_as_the_schema_writes_it() {
                 Assertion::KeyUsage(vec![(Some(1), Some(true))]),
                 Assertion::PolicySet(vec![Some("0.4.0.194112.1.2".to_owned())]),
                 Assertion::ExtendedKeyUsage(vec![Some("1.3.6.1.5.5.7.3.4".to_owned())]),
-                Assertion::Unrecognised("{urn:example}Mine".to_owned()),
+                Assertion::Unrecognised {
+                    namespace: "urn:example".into(),
+                    local: "Mine".to_owned(),
+                },
             ],
             description: Some("Seals".to_owned()),
         }
@@ -293,7 +296,10 @@ fn criteria_identify_by_their_indicator() {
     let digital_signature = Assertion::KeyUsage(vec![(Some(0), Some(true))]);
     let not_digital_signature = Assertion::KeyUsage(vec![(Some(0), Some(false))]);
     let policy = Assertion::PolicySet(vec![Some("0.4.0.194112.1.2".to_owned())]);
-    let unknown = Assertion::Unrecognised("{urn:example}Mine".to_owned());
+    let unknown = Assertion::Unrecognised {
+        namespace: "urn:example".into(),
+        local: "Mine".to_owned(),
+    };
     let subject_country = Assertion::CertSubjectDnAttribute(vec![Some("2.5.4.6".to_owned())]);
     let subject_serial = Assertion::CertSubjectDnAttribute(vec![Some("2.5.4.5".to_owned())]);
     let cases = [

@@ -366,7 +366,7 @@ fn prefix_list<'t>(found: &Found<'t>, method: &Element) -> Option<&'t str> {
         .iter()
         .filter_map(|&index| found.at(index))
         .find(|element| {
-            element.namespace == canonical_xml::EXC_C14N_NAMESPACE
+            element.namespace() == canonical_xml::EXC_C14N_NAMESPACE
                 && element.local == "InclusiveNamespaces"
         })
         .and_then(|element| attribute(element, "PrefixList"))
@@ -403,7 +403,7 @@ impl<'t> Found<'t> {
             .children
             .iter()
             .filter_map(|&index| tree.elements.get(index))
-            .filter(|child| child.namespace == DSIG && child.local == "Signature");
+            .filter(|child| child.namespace() == DSIG && child.local == "Signature");
         let signature = signatures.next().ok_or(XmlSignatureError::Unsigned)?;
         if signatures.next().is_some() {
             return Err(XmlSignatureError::Ambiguous("ds:Signature".to_owned()));
@@ -438,7 +438,7 @@ impl<'t> Found<'t> {
             .children
             .iter()
             .filter_map(|&index| self.at(index))
-            .filter(|child| child.namespace == namespace && child.local == local)
+            .filter(|child| child.namespace() == namespace && child.local == local)
             .collect()
     }
 
@@ -657,7 +657,7 @@ impl<'t> Found<'t> {
         signed_ids: &[String],
     ) -> Result<(), XmlSignatureError> {
         for element in &self.tree.elements {
-            let is_signed = element.namespace == XADES
+            let is_signed = element.namespace() == XADES
                 && element.local == "SignedProperties"
                 && attribute(element, "Id").is_some_and(|id| signed_ids.iter().any(|s| s == id));
             if !is_signed {

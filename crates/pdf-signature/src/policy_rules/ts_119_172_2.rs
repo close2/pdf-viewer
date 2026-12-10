@@ -171,11 +171,11 @@ enum Space {
 
 /// Which of the namespaces this reader tells apart an element is in.
 fn space(element: &Element) -> Space {
-    if NAMESPACE.contains(&element.namespace.as_str()) {
+    if NAMESPACE.contains(&element.namespace()) {
         Space::Policy
-    } else if element.namespace == XMLDSIG_NAMESPACE {
+    } else if element.namespace() == XMLDSIG_NAMESPACE {
         Space::Signature
-    } else if element.namespace == crate::trusted_list::NAMESPACE {
+    } else if element.namespace() == crate::trusted_list::NAMESPACE {
         Space::TrustedList
     } else {
         Space::Other
@@ -455,8 +455,14 @@ impl<'t> Reader<'t> {
     fn extension(&self, index: usize) -> Result<ExtensionName<'t>, PolicyDocumentError> {
         let element = self.element(index)?;
         Ok(match element.children.first() {
-            Some(&first) => ExtensionName::Element(&self.element(first)?.expanded),
-            None => ExtensionName::Element("text"),
+            Some(&first) => {
+                let first = self.element(first)?;
+                ExtensionName::Element {
+                    namespace: first.namespace(),
+                    local: &first.local,
+                }
+            }
+            None => ExtensionName::Text,
         })
     }
 
@@ -897,16 +903,12 @@ impl<'t> Reader<'t> {
     /// Canonicalization 1.0's namespace, which its section 4 makes the parameter's element.
     fn prefix_list(&self, method: usize) -> Result<Option<&'t str>, PolicyDocumentError> {
         let tree = self.tree;
-        let expanded = format!(
-            "{{{}}}InclusiveNamespaces",
-            canonical_xml::EXC_C14N_NAMESPACE
-        );
         Ok(self
             .element(method)?
             .children
             .iter()
             .filter_map(|&child| tree.elements.get(child))
-            .find(|element| element.expanded == expanded)
+            .find(|element| element.is(canonical_xml::EXC_C14N_NAMESPACE, "InclusiveNamespaces"))
             .and_then(|element| {
                 element
                     .attributes

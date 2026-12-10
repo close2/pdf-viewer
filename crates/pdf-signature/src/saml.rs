@@ -307,7 +307,7 @@ pub fn read(octets: &[u8]) -> Result<Assertion, Unreadable> {
         .ok_or(Unreadable::Malformed("Issuer"))?;
     let signed = children
         .iter()
-        .any(|child| child.namespace == DSIG && child.local == "Signature");
+        .any(|child| child.namespace() == DSIG && child.local == "Signature");
     let subject = children
         .iter()
         .find(|child| is(child, "Subject"))
@@ -420,7 +420,7 @@ fn read_statement(tree: &Tree, statement: &Element, out: &mut Assertion) -> Resu
 
 /// Whether `element` is the assertion namespace's `local`.
 fn is(element: &Element, local: &str) -> bool {
-    element.namespace == ASSERTION_NAMESPACE && element.local == local
+    element.namespace() == ASSERTION_NAMESPACE && element.local == local
 }
 
 /// The first child of `parent` that is the assertion namespace's `local`.

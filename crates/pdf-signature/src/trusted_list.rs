@@ -855,7 +855,7 @@ impl Reading {
 
 /// Whether `element` is the list namespace's `local`.
 fn is(element: &Element, local: &str) -> bool {
-    element.namespace == NAMESPACE && element.local == local
+    element.namespace() == NAMESPACE && element.local == local
 }
 
 /// The second step: the tree's elements read as clause 5's fields.
@@ -985,7 +985,7 @@ impl<'t> Reader<'t> {
                     let value = Some(qualifier.text.trim().to_owned());
                     if is(qualifier, "SchemeTerritory") {
                         territory = territory.or(value);
-                    } else if qualifier.namespace == ADDITIONAL_TYPES
+                    } else if qualifier.namespace() == ADDITIONAL_TYPES
                         && qualifier.local == "MimeType"
                     {
                         mime_type = mime_type.or(value);
