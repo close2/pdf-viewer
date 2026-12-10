@@ -28,7 +28,7 @@ use std::collections::BTreeSet;
 use pdf_syntax::{Dictionary, Document, Object, ObjectId};
 
 use super::Unmet;
-use crate::structure::{Child, Tree, well_formed_language_tag};
+use crate::structure::{Child, Tree, rfc_3066_language_tag, well_formed_language_tag};
 use crate::xmp::{DC, Value, Xmp};
 
 /// More outline items or fields than this is a document built to make the walk the cost; the
@@ -119,25 +119,17 @@ fn identifier(stated: &Object, at: &'static str, part: u32, unmet: &mut Vec<Unme
     }
 }
 
-/// Whether `text` is a `Language-Tag` of the grammar the part's base standard names. /// Part 1
+/// Whether `text` is a `Language-Tag` of the grammar the part's base standard names. Part 1
 /// reads ISO 32000-1 section 14.9.2, whose language identifier is a `Language-Tag` as RFC 3066
-/// defines one: a primary subtag of one to eight letters, then any number of subtags of one to
-/// eight letters or digits, each after a hyphen (RFC 3066 section 2.1). Part 2 reads ISO 32000-2
-/// §14.9.2.2, which names BCP 47 ([`well_formed_language_tag`]), whose grammar is narrower: `p` is
-/// an RFC 3066 tag and no BCP 47 one (ADR 4609).
+/// defines one ([`rfc_3066_language_tag`]). Part 2 reads ISO 32000-2 §14.9.2.2, which names
+/// BCP 47 ([`well_formed_language_tag`]), whose grammar is narrower: `p` is an RFC 3066 tag and
+/// no BCP 47 one (ADR 4609).
 fn language_tag(text: &str, part: u32) -> bool {
-    if part != 1 {
-        return well_formed_language_tag(text);
+    if part == 1 {
+        rfc_3066_language_tag(text)
+    } else {
+        well_formed_language_tag(text)
     }
-    let mut subtags = text.split('-');
-    let subtag = |subtag: &str, letters_only: bool| {
-        (1..=8).contains(&subtag.len())
-            && subtag
-                .bytes()
-                .all(|byte| byte.is_ascii_alphabetic() || (!letters_only && byte.is_ascii_digit()))
-    };
-    subtags.next().is_some_and(|primary| subtag(primary, true))
-        && subtags.all(|rest| subtag(rest, false))
 }
 
 /// Whether a text string declares its own language by §7.9.2.2.2's escape sequence at its start,

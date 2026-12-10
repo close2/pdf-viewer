@@ -56,7 +56,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use pdf_model::Pages;
-use pdf_model::structure::{Child, MarkInfo, StandardType, Tree, document_language};
+use pdf_model::structure::{Child, MarkInfo, StandardType, Tree};
 use pdf_syntax::walk::WALK_ENTRIES;
 use pdf_syntax::{Allowance, Depth, Dictionary, Document, Mode, Object, ObjectId, Walk};
 
@@ -399,10 +399,9 @@ pub fn standard_structure_element(tree: &Tree, document: &Document, element: &Di
 /// actually begins: the clause makes the requirement about a `/Lang` *wherever* it is present,
 /// and a document whose catalog is silent may still state a malformed one on an element.
 ///
-/// **Judged with `pdf-model`'s own grammar rather than a second one.** `well_formed_language_tag`
-/// was made public for this: RFC 5646's ABNF and its grandfathered list are ninety lines that
-/// this project should not have two of, and `pdf-archive` states that it adds no reader of its
-/// own.
+/// **Judged by RFC 3066, the grammar of the edition the clause names**, through `pdf-model`'s
+/// `rfc_3066_language_tag` rather than a grammar of this crate's own: see
+/// `catalog_language_identifier` for why it is not §14.9.2.2's BCP 47.
 ///
 /// # The second place a `/Lang` stands
 ///
@@ -423,8 +422,8 @@ fn element_language_identifiers(exam: &Examination<'_>, findings: &mut Findings)
             ),
             Ok(bytes) => {
                 let text = pdf_syntax::text_string(bytes);
-                // The empty text string is §14.9.2.2's identifier for an unknown language.
-                if text.is_empty() || pdf_model::structure::well_formed_language_tag(&text) {
+                // The empty text string is the identifier for an unknown language in both editions.
+                if text.is_empty() || pdf_model::structure::rfc_3066_language_tag(&text) {
                     continue;
                 }
                 findings.record(
@@ -453,9 +452,9 @@ fn element_language_identifiers(exam: &Examination<'_>, findings: &mut Findings)
             );
             continue;
         };
-        // The empty text string is §14.9.2.2's identifier for an unknown language, and is not a
+        // The empty text string is the identifier for an unknown language, and is not a
         // malformed tag — the same carve-out the catalog rule makes.
-        if text.is_empty() || pdf_model::structure::well_formed_language_tag(&text) {
+        if text.is_empty() || pdf_model::structure::rfc_3066_language_tag(&text) {
             continue;
         }
         findings.record(
@@ -471,18 +470,23 @@ fn element_language_identifiers(exam: &Examination<'_>, findings: &mut Findings)
 /// `/Lang` on the catalog, a `/Lang` wherever the text departs from it, the escape sequence inside
 /// a Unicode string — and a row for any of those would be this table asserting a rule the standard
 /// does not state. What the subclause *requires* is that a `/Lang` which is present be a language
-/// identifier as the base standard defines one, and §14.9.2.2 defines that:
+/// identifier as ISO 32000-1:2008, 14.9.2 describes one — the subclause names the edition and
+/// the clause itself, so this row reads that edition rather than the one the rest of the tree is
+/// written against.
 ///
-/// > A language identifier shall either be the empty text string, to indicate that the
-/// > language is unknown, or a Language-Tag as defined in BCP 47.
+/// **There the two editions differ in the grammar.** ISO 32000-1:2008, 14.9.2.2 makes a language
+/// identifier the empty text string, for an unknown language, or a `Language-Tag` as RFC 3066
+/// defines one; §14.9.2.2 keeps the empty string and replaces RFC 3066 with BCP 47, whose grammar
+/// is narrower. A tag of RFC 3066's shape that BCP 47 rejects — `en-a`, a singleton with nothing
+/// after it — conforms to the edition a PDF/A-2 file adheres to (ISO 19005-2 section 5.1), so
+/// judging it by BCP 47 failed a conforming file. `tools/pdfa-editions.py` is the sieve that
+/// found it, and `editions::READ_IN_BOTH` records the reading.
 ///
-/// So three things pass and everything else fails. `pdf_model::structure::document_language`
-/// already applies exactly that test to the catalog's entry — it answers `None` for an absent, an
-/// empty, or an ill-formed tag — which makes "the entry is there and not empty, and that reader
-/// still answers `None`" the failure the sentence describes, without a second BCP 47 grammar in
-/// this crate.
+/// So three things pass and everything else fails: no entry, the empty string, and an RFC 3066
+/// tag (`pdf_model::structure::rfc_3066_language_tag`, one grammar shared with PDF/UA-1, which is
+/// written on the same edition).
 ///
-/// An entry that is not a text string at all is reported too: §14.9.2.2 makes a language
+/// An entry that is not a text string at all is reported too: both editions make a language
 /// identifier a text string, so a name or a number there is not one.
 fn catalog_language_identifier(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
@@ -495,11 +499,14 @@ fn catalog_language_identifier(exam: &Examination<'_>, findings: &mut Findings) 
         return;
     }
     let text = stated.as_string().map(pdf_syntax::text_string);
-    // The empty text string is the identifier §14.9.2.2 gives to an unknown language.
+    // The empty text string is the identifier both editions give to an unknown language.
     if text.as_ref().is_some_and(String::is_empty) {
         return;
     }
-    if document_language(document).is_none() {
+    if !text
+        .as_deref()
+        .is_some_and(pdf_model::structure::rfc_3066_language_tag)
+    {
         findings.record(
             Where::file().named(text.unwrap_or_else(|| stated.type_name().to_owned())),
             "the catalog's Lang is not a language identifier the base standard defines",
@@ -1369,7 +1376,9 @@ mod tests {
         role_map_terminates_at_a_standard_type, structure_tree_root,
     };
     use super::{STREAMS_JUDGED, embedded_file_is_itself_pdfa, is_media_type};
-    use super::{associated_file_media_type, catalog_language_identifier};
+    use super::{
+        associated_file_media_type, catalog_language_identifier, element_language_identifiers,
+    };
     use crate::target::{Flavour, Level, Target};
 
     /// A one-page document with whatever the fixture adds to its catalog and to its object body.
@@ -1736,14 +1745,15 @@ mod tests {
         assert_eq!(found(role_map_terminates_at_a_standard_type, &in_pdf_2), 1);
     }
 
-    /// ISO 19005-2 section 6.7.4, over the four shapes §14.9.2.2's sentence distinguishes.
+    /// ISO 19005-2 section 6.7.4, over the four shapes the language-identifier sentence of either
+    /// edition's 14.9.2.2 distinguishes.
     ///
     /// The tags are the corpus's own witnesses for the clause, which is why they are these rather
     /// than invented ones: `zh-Hant-HK` and `ru-petr1708` exercise the script, region and variant
     /// subtags, and each refusal names a different way of not being a `Language-Tag` — a digit
     /// where the primary subtag goes, a separator that is not a hyphen, and an empty subtag.
     #[test]
-    fn a_catalog_language_is_a_bcp_47_tag_or_the_empty_string() {
+    fn a_catalog_language_is_a_language_tag_or_the_empty_string() {
         for accepted in ["zh-Hant-HK", "lv", "ru-petr1708", "hr-ba", ""] {
             let file = document(&format!(" /Lang ({accepted})"), "");
             assert_eq!(
@@ -1770,6 +1780,46 @@ mod tests {
             1,
             "a language identifier is a text string, so a name is not one"
         );
+    }
+
+    /// ISO 19005-2 section 6.7.4 names ISO 32000-1:2008, 14.9.2, whose language identifier is an
+    /// RFC 3066 tag, and RFC 3066 section 2.1 admits a tag BCP 47 does not: any subtags of one to
+    /// eight letters or digits after a primary subtag of letters. `en-a` ends in a singleton with
+    /// no extension after it and `de-DE-DE` states a second two-letter subtag after the region,
+    /// both ill-formed under RFC 5646 section 2.1 and both conforming in a PDF/A-2 file, on the
+    /// catalog and on a structure element alike.
+    #[test]
+    fn a_part_two_language_is_an_rfc_3066_tag_which_bcp_47_does_not_narrow() {
+        for tag in ["en-a", "de-DE-DE"] {
+            assert!(
+                !pdf_model::structure::well_formed_language_tag(tag),
+                "{tag:?} is meant to be a tag only the earlier edition admits"
+            );
+            let on_the_catalog = document(&format!(" /Lang ({tag})"), "");
+            assert_eq!(
+                found(catalog_language_identifier, &on_the_catalog),
+                0,
+                "{tag:?}"
+            );
+            let on_an_element = document(
+                " /StructTreeRoot 4 0 R",
+                &format!(
+                    "4 0 obj\n<< /Type /StructTreeRoot /K [5 0 R] >>\nendobj\n\
+                     5 0 obj\n<< /Type /StructElem /S /P /P 4 0 R /Lang ({tag}) >>\nendobj\n"
+                ),
+            );
+            assert_eq!(
+                found(element_language_identifiers, &on_an_element),
+                0,
+                "{tag:?}"
+            );
+        }
+        let element_not_a_tag = document(
+            " /StructTreeRoot 4 0 R",
+            "4 0 obj\n<< /Type /StructTreeRoot /K [5 0 R] >>\nendobj\n\
+             5 0 obj\n<< /Type /StructElem /S /P /P 4 0 R /Lang (de/AT) >>\nendobj\n",
+        );
+        assert_eq!(found(element_language_identifiers, &element_not_a_tag), 1);
     }
 
     /// ISO 19005-2 section 6.8, ISO 19005-4 section 6.9: the half of the rule that needs no

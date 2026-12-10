@@ -461,8 +461,10 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
         // that are descendants of this node within the page tree.", and the NOTE under the table
         // that makes the consistency the writer's: "A PDF writer shall ensure that the value of
         // the Count key is consistent with the number of entries in the Kids array and its
-        // descendants which definitively determines the number of descendant pages." A `/Count`
-        // that is no integer is the row above's (ADR 2819).
+        // descendants which definitively determines the number of descendant pages." That
+        // sentence is ISO 32000-2's alone; for part 2, ISO 32000-1:2008's Table 29 `/Count` row
+        // asks the same number of a file by itself. A `/Count` that is no integer is the row
+        // above's (ADR 2819).
         clauses: Clauses::both("5.1", "5.1"),
         applies: Applies::Always,
         check: Check::Implemented(page_tree_node_count_counts_its_leaves),

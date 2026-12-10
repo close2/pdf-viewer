@@ -241,12 +241,126 @@ pub fn shift_of(clause: &str) -> Option<&'static Shift> {
     SHIFTS.iter().find(|shift| shift.clause == clause)
 }
 
+/// One row of the requirement table whose clauses were read in both editions.
+#[derive(Debug, Clone, Copy)]
+pub struct Reading {
+    /// The row's [`crate::Requirement::id`].
+    pub row: &'static str,
+    /// What the reading found: that the row is written against ISO 32000-1:2008, or that the
+    /// difference between the editions reaches no verdict it gives, and why.
+    pub finding: &'static str,
+}
+
+/// The part 2 rows somebody has read in ISO 32000-1:2008 as well as in ISO 32000-2.
+///
+/// The other half of [`SHIFTS`]: that table says where a cited number is in the earlier edition,
+/// and this one says which rows have been *judged* there. `python3 tools/pdfa-editions.py`
+/// subtracts it from the rows whose cited clauses differ between the editions, and prints what
+/// is left; `--count` is the number. A row is added here when it has been read in both, never to
+/// shorten that list.
+pub static READ_IN_BOTH: &[Reading] = &[
+    Reading {
+        row: "logical-structure/role-map-terminates-at-a-standard-type",
+        finding: "its doc comment reads the standard structure types of ISO 32000-1:2008 for part 2",
+    },
+    Reading {
+        row: "file-structure/file-identifier",
+        finding: "its doc comment reads ISO 32000-1:2008's Annex F for the first-page trailer",
+    },
+    Reading {
+        row: "file-structure/cross-reference-keyword-line-endings",
+        finding: "its doc comment reads the character set at ISO 32000-1:2008, 7.2.2",
+    },
+    Reading {
+        row: "file-structure/document-signature-states-no-digest",
+        finding: "its doc comment reads ISO 32000-1:2008's Table 253 for part 2",
+    },
+    Reading {
+        row: "file-structure/hexadecimal-string-digits",
+        finding: "its doc comment finds ISO 32000-1:2008, 7.3.4.3 in the same terms",
+    },
+    Reading {
+        row: "file-structure/inline-image-filters",
+        finding: "its doc comment reads ISO 32000-1:2008's Table 6 of standard filters",
+    },
+    Reading {
+        row: "implementation-limits/name-lengths",
+        finding: "its doc comment reads ISO 32000-1:2008's Annex C limit",
+    },
+    Reading {
+        row: "fonts/simple-font-states-its-widths",
+        finding: "its doc comment reads ISO 32000-1:2008's Table 111 for part 2, where the editions differ",
+    },
+    Reading {
+        row: "fonts/truetype-codes-reach-glyphs-by-the-standard-route",
+        finding: "its doc comment reads the TrueType encoding procedure part 2 cites from ISO 32000-1:2008",
+    },
+    Reading {
+        row: "graphics/only-operators-the-base-standard-defines",
+        finding: "each part is held to its own base standard's operator summary",
+    },
+    Reading {
+        row: "graphics/jpeg2000-one-best-colour-space-specification",
+        finding: "its doc comment reads ISO 32000-1:2008, 8.6.5.5, which part 2 names",
+    },
+    Reading {
+        row: "annotations/subtype-defined-in-iso-32000-1",
+        finding: "the subtypes are ISO 32000-1:2008's, less those ISO 32000-2 added",
+    },
+    Reading {
+        row: "annotations/normal-appearance-shape",
+        finding: "its doc comment reads ISO 32000-1:2008, 12.7.4.2.3 for part 2",
+    },
+    Reading {
+        row: "signatures/digest-covers-the-whole-file",
+        finding: "its doc comment reads ISO 32000-1:2008, 12.8.1 for part 2",
+    },
+    Reading {
+        row: "logical-structure/catalog-language-identifier",
+        finding: "written against ISO 32000-1:2008, 14.9.2.2: an RFC 3066 tag, where ISO 32000-2 narrows it to BCP 47",
+    },
+    Reading {
+        row: "logical-structure/element-and-property-list-language-identifiers",
+        finding: "written against ISO 32000-1:2008, 14.9.2.2, as the catalog row",
+    },
+    Reading {
+        row: "file-structure/page-tree-node-kids-is-an-array",
+        finding: "ISO 32000-1:2008's Table 29 states the row this judges in the same terms; what ISO 32000-2 adds to 7.7.3.2 — the writer's Count sentence, and that no node is referenced twice — is judged by no part 2 row",
+    },
+    Reading {
+        row: "file-structure/page-tree-root-states-no-parent",
+        finding: "ISO 32000-1:2008's Table 29 states the row this judges in the same terms; what ISO 32000-2 adds to 7.7.3.2 — the writer's Count sentence, and that no node is referenced twice — is judged by no part 2 row",
+    },
+    Reading {
+        row: "file-structure/page-tree-kids-name-dictionaries",
+        finding: "ISO 32000-1:2008's Table 29 states the row this judges in the same terms; what ISO 32000-2 adds to 7.7.3.2 — the writer's Count sentence, and that no node is referenced twice — is judged by no part 2 row",
+    },
+    Reading {
+        row: "file-structure/page-tree-node-count-is-an-integer",
+        finding: "ISO 32000-1:2008's Table 29 states the row this judges in the same terms; what ISO 32000-2 adds to 7.7.3.2 — the writer's Count sentence, and that no node is referenced twice — is judged by no part 2 row",
+    },
+    Reading {
+        row: "file-structure/page-tree-node-count-counts-its-leaves",
+        finding: "ISO 32000-1:2008's Table 29 states the row this judges in the same terms; what ISO 32000-2 adds to 7.7.3.2 — the writer's Count sentence, and that no node is referenced twice — is judged by no part 2 row",
+    },
+    Reading {
+        row: "file-structure/page-tree-holds-a-page-it-counts",
+        finding: "ISO 32000-1:2008's Table 29 states the row this judges in the same terms; what ISO 32000-2 adds to 7.7.3.2 — the writer's Count sentence, and that no node is referenced twice — is judged by no part 2 row",
+    },
+];
+
+/// The reading recorded for a row, if one is.
+#[must_use]
+pub fn reading_of(row: &str) -> Option<&'static Reading> {
+    READ_IN_BOTH.iter().find(|reading| reading.row == row)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::{Path, PathBuf};
 
-    use super::{Earlier, SHIFTS, shift_of};
+    use super::{Earlier, READ_IN_BOTH, SHIFTS, shift_of};
 
     /// The section sign, spelled by its code point so that the conformance gate's scanner —
     /// which reads this file too — does not meet a bare one in a character literal.
@@ -582,5 +696,29 @@ mod tests {
             folded("colour space  special considerations")
         );
         assert_ne!(folded("Type 3 fonts"), folded("Font subsets"));
+    }
+
+    /// A reading names a row that exists, binds part 2 and decides a verdict, and names it once:
+    /// a reading of a row that is gone, or of one no edition difference can move, would shorten
+    /// the sieve's list for nothing.
+    #[test]
+    fn each_reading_names_one_implemented_part_two_row() {
+        let mut seen = BTreeSet::new();
+        for reading in READ_IN_BOTH {
+            assert!(seen.insert(reading.row), "{} is read twice", reading.row);
+            let row = crate::table::requirements()
+                .find(|row| row.id == reading.row)
+                .unwrap_or_else(|| panic!("{} is no row of the table", reading.row));
+            assert!(
+                row.clauses.two.is_some(),
+                "{} binds no part 2 target",
+                row.id
+            );
+            assert!(
+                matches!(row.check, crate::requirement::Check::Implemented(_)),
+                "{} decides no verdict",
+                row.id
+            );
+        }
     }
 }

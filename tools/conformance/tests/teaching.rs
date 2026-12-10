@@ -21,13 +21,25 @@
 //! 3. every `ADR NNNN` names a record in `doc/adr/`, and `raster ADR NNNN` one in `raster/doc/adr/`;
 //! 4. every Mermaid diagram is followed, before the next heading, by a maintenance note, and the
 //!    walk has as many diagrams as it has stages and one for the whole;
-//! 5. `doc/HANDOVER.md` and `doc/crate-map.md` each point at every walk.
+//! 5. `doc/HANDOVER.md` and `doc/crate-map.md` each point at every walk;
+//! 6. every `§` names a clause ISO 32000-2 has, and every blockquote is ISO 32000-2's text,
+//!    verbatim, in the clause the walk cited last before it — the rule `conformance.rs` holds over
+//!    the Rust sources, held over the walks' prose too (review 2321, W58);
+//! 7. every `Type::member` pair whose type the tree defines names a member the type's definition
+//!    or one of its `impl` blocks states, so a method or a variant renamed away is seen the way a
+//!    file moved away is (W59). A type the tree does not define is another crate's and is passed
+//!    over, which is why [`FOREIGN_TYPES`] lists the ones the walks name: a name that is neither
+//!    is a fault, so a type renamed away cannot pass as somebody else's.
 //!
 //! The checks are a function of a text and a root, so that the calibration at the bottom can run
-//! them over a text with four planted faults and see all four reported.
+//! them over a text with one planted fault of each kind and see each reported.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+use conformance::citation::scan_prose;
+use conformance::clause::ClauseIndex;
 
 /// The walks under test, relative to the repository root, each with the diagrams it owes: one for
 /// the whole walk and one for each stage — seven stages from bytes to pixel (ADR 2002), six from a
@@ -50,6 +62,13 @@ const ROOT_PREFIXES: [&str; 4] = ["crates/", "raster/", "doc/", "tools/"];
 
 /// The extensions that make a word containing a `/` a file the document claims exists.
 const FILE_EXTENSIONS: [&str; 4] = [".rs", ".md", ".wgsl", ".toml"];
+
+/// The types a walk names that another crate defines: a `Type::member` pair of one of these is
+/// about that crate's interface, which this tree cannot hold true.
+const FOREIGN_TYPES: [&str; 1] = ["QGuiApplication"];
+
+/// The directories whose Rust sources define the types a walk names.
+const SOURCE_ROOTS: [&str; 3] = ["crates", "raster/crates", "tools"];
 
 /// Where the repository root is, relative to this crate's manifest.
 fn repository_root() -> PathBuf {
@@ -192,11 +211,194 @@ fn diagram_faults(text: &str, owed: usize) -> Vec<String> {
     faults
 }
 
-/// Everything wrong with `text` as a teaching document under `root`.
-fn faults(root: &Path, text: &str, owed: usize) -> Vec<String> {
-    let mut all = path_faults(root, text);
-    all.extend(record_faults(root, text));
+/// Faults in the clause numbers and the quotations: a `§` naming no clause ISO 32000-2 has, and a
+/// blockquote the clause cited last before it does not hold verbatim.
+///
+/// A walk quotes only ISO 32000-2 — every other text is cited and paraphrased (`doc/todo/02`
+/// section 0) — so a blockquote is a quotation of the standard, and the clause it is from is the
+/// one the sentence leading into it names, or the one before that where the lead-in names none
+/// (`and, a paragraph later`). [`ClauseIndex::holds_quotation`] reads the clause with its
+/// subclauses, through the same normalisation the Rust sources are held to.
+fn standard_faults(index: &ClauseIndex, text: &str) -> Vec<String> {
+    let scan = scan_prose(text);
+    let mut faults: Vec<String> = scan
+        .citations
+        .iter()
+        .filter(|citation| !index.contains(&citation.number))
+        .map(|citation| {
+            format!(
+                "line {}: \u{a7}{} is no clause of ISO 32000-2",
+                citation.line, citation.number
+            )
+        })
+        .collect();
+    let lines: Vec<&str> = text.lines().collect();
+    let mut at = 0;
+    while at < lines.len() {
+        if !lines[at].starts_with('>') {
+            at = at.saturating_add(1);
+            continue;
+        }
+        let start = at.saturating_add(1);
+        let mut quoted = Vec::new();
+        while at < lines.len() && lines[at].starts_with('>') {
+            quoted.push(lines[at].trim_start_matches('>').trim());
+            at = at.saturating_add(1);
+        }
+        let quotation = quoted.join(" ");
+        let Some(cited) = scan
+            .citations
+            .iter()
+            .rev()
+            .find(|citation| citation.line < start)
+        else {
+            faults.push(format!(
+                "line {start}: a quotation with no clause cited before it"
+            ));
+            continue;
+        };
+        if !index.holds_quotation(&cited.number, &quotation) {
+            faults.push(format!(
+                "line {start}: \u{a7}{} does not hold the quotation \"{quotation}\"",
+                cited.number
+            ));
+        }
+    }
+    faults
+}
+
+/// Every Rust source under [`SOURCE_ROOTS`], read once: the population a `Type::member` pair is
+/// looked up in.
+fn rust_sources(root: &Path) -> std::io::Result<Vec<String>> {
+    let roots: Vec<PathBuf> = SOURCE_ROOTS.iter().map(|dir| root.join(dir)).collect();
+    conformance::citation::rust_sources(&roots)?
+        .iter()
+        .map(fs::read_to_string)
+        .collect()
+}
+
+/// The identifiers in `text` that start with a capital letter, which is how a type is spelled.
+fn type_names(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|word| word.chars().next().is_some_and(|c| c.is_ascii_uppercase()))
+}
+
+/// Which sources define each type, and which hold an `impl` block naming it, read in one pass so
+/// that a walk's hundred pairs cost one reading of the tree rather than one each.
+#[derive(Default)]
+struct TypeIndex {
+    /// Type name to the sources stating `struct`, `enum`, `trait`, `type` or `union` of it.
+    defined: BTreeMap<String, Vec<usize>>,
+    /// Type name to the sources with a line opening `impl` that names it.
+    implemented: BTreeMap<String, Vec<usize>>,
+}
+
+impl TypeIndex {
+    fn of(sources: &[String]) -> Self {
+        let mut index = Self::default();
+        for (at, source) in sources.iter().enumerate() {
+            for line in source.lines() {
+                let line = line.trim_start();
+                let line = line.strip_prefix("pub ").unwrap_or(line);
+                let line = line
+                    .strip_prefix("pub(crate) ")
+                    .or_else(|| line.strip_prefix("pub(super) "))
+                    .unwrap_or(line);
+                for keyword in ["struct ", "enum ", "trait ", "type ", "union "] {
+                    if let Some(name) = line.strip_prefix(keyword).and_then(|rest| {
+                        type_names(rest)
+                            .next()
+                            .filter(|name| rest.starts_with(name))
+                    }) {
+                        let files = index.defined.entry(name.to_owned()).or_default();
+                        if files.last() != Some(&at) {
+                            files.push(at);
+                        }
+                    }
+                }
+                if line.starts_with("impl") {
+                    for name in type_names(line) {
+                        let files = index.implemented.entry(name.to_owned()).or_default();
+                        if files.last() != Some(&at) {
+                            files.push(at);
+                        }
+                    }
+                }
+            }
+        }
+        index
+    }
+}
+
+/// Faults in the `Type::member` pairs: a type nothing defines that is not [`FOREIGN_TYPES`]', and a
+/// member that neither the type's definition nor any of its `impl` blocks' files states.
+///
+/// The pair is the last two segments of a `::` path, so `pdf_syntax::Document::open` is read as
+/// `Document::open`; a path that names a file is the path check's.
+fn pair_faults(sources: &[String], types: &TypeIndex, text: &str) -> Vec<String> {
+    let mut faults = Vec::new();
+    for word in words(text).into_iter().filter(|word| !claims_a_path(word)) {
+        let segments: Vec<&str> = word.split("::").collect();
+        let [.., kind, member] = segments.as_slice() else {
+            continue;
+        };
+        let is_type = kind.chars().next().is_some_and(|c| c.is_ascii_uppercase());
+        if !is_type || member.is_empty() || *kind == "Self" || FOREIGN_TYPES.contains(kind) {
+            continue;
+        }
+        let Some(defined) = types.defined.get(*kind) else {
+            faults.push(format!("`{kind}::{member}`: no source defines `{kind}`"));
+            continue;
+        };
+        let implemented = types.implemented.get(*kind).map_or(&[][..], Vec::as_slice);
+        let stated = defined
+            .iter()
+            .chain(implemented)
+            .any(|&at| contains_word(&sources[at], member));
+        if !stated {
+            faults.push(format!(
+                "`{kind}::{member}`: neither `{kind}`'s definition nor its impls state `{member}`"
+            ));
+        }
+    }
+    faults.sort();
+    faults.dedup();
+    faults
+}
+
+/// What the checks read besides the walk: the tree's root, the standard, and the tree's sources.
+struct Tree {
+    root: PathBuf,
+    index: ClauseIndex,
+    sources: Vec<String>,
+    types: TypeIndex,
+}
+
+impl Tree {
+    /// The tree as the checks read it, or what could not be read.
+    fn read() -> Result<Self, String> {
+        let root = repository_root();
+        let index = ClauseIndex::read(&root.join(conformance::STANDARD))
+            .map_err(|problem| format!("the standard: {problem}"))?;
+        let sources =
+            rust_sources(&root).map_err(|problem| format!("the tree's sources: {problem}"))?;
+        let types = TypeIndex::of(&sources);
+        Ok(Self {
+            root,
+            index,
+            sources,
+            types,
+        })
+    }
+}
+
+/// Everything wrong with `text` as a teaching document in `tree`.
+fn faults(tree: &Tree, text: &str, owed: usize) -> Vec<String> {
+    let mut all = path_faults(&tree.root, text);
+    all.extend(record_faults(&tree.root, text));
     all.extend(diagram_faults(text, owed));
+    all.extend(standard_faults(&tree.index, text));
+    all.extend(pair_faults(&tree.sources, &tree.types, text));
     all
 }
 
@@ -206,12 +408,12 @@ fn read(relative: &str) -> std::io::Result<String> {
 
 #[test]
 fn every_name_each_walk_makes_exists() {
-    let root = repository_root();
+    let tree = Tree::read().expect("the walks' tree is readable");
     let found: Vec<String> = WALKS
         .iter()
         .flat_map(|(walk, owed)| {
             faults(
-                &root,
+                &tree,
                 &read(walk).expect("the teaching document's text"),
                 *owed,
             )
@@ -237,29 +439,39 @@ fn the_index_and_the_crate_map_point_at_every_walk() {
     }
 }
 
-/// The gate's own calibration: a text with one fault of each kind is reported four times, and the
-/// same text with the faults mended is reported none, so a pass above means something.
+/// The gate's own calibration: a text with one fault of each kind is reported once for each, and
+/// the same text with the faults mended is reported none, so a pass above means something.
+///
+/// The section sign is spelled by its code point, so that the citation gate reading this file
+/// does not count the planted clause as one this tree cites.
 #[test]
 fn the_gate_sees_a_planted_fault_of_each_kind() {
-    let root = repository_root();
+    let tree = Tree::read().expect("the walks' tree is readable");
     let planted = "\
 `crates/pdf-syntax/src/no_such_file.rs` is a path that is not there.\n\
 `crates/pdf-syntax/src/xref.rs::no_such_function_anywhere` is a name the file lacks.\n\
 ADR 9999 is a record nobody wrote.\n\
 ```mermaid\nflowchart LR\n    A --> B\n```\n\
-No note follows that diagram.\n";
-    let found = faults(&root, planted, 1);
+No note follows that diagram.\n\
+\u{a7}7.99 is a clause the standard does not have, and \u{a7}7.5.6 says:\n\n\
+> The contents of a PDF file can never be updated.\n\n\
+`Document::no_such_method_anywhere` is a member nothing states, and \
+`NoSuchTypeAnywhere::open` a type nothing defines.\n";
+    let found = faults(&tree, planted, 1);
     assert_eq!(
         found.len(),
-        4,
-        "the four planted faults, and only those: {found:?}"
+        8,
+        "the eight planted faults, and only those: {found:?}"
     );
 
     let mended = "\
 `crates/pdf-syntax/src/xref.rs` is there, and `crates/pdf-syntax/src/xref.rs::rebuild` too.\n\
 ADR 0395 is a record.\n\
 ```mermaid\nflowchart LR\n    A --> B\n```\n\
-**Maintenance note.** Depends on nothing.\n";
-    let found = faults(&root, mended, 1);
+**Maintenance note.** Depends on nothing.\n\
+\u{a7}7.5.6 says:\n\n\
+> The contents of a PDF file can be updated incrementally without rewriting the entire file.\n\n\
+`Document::open` is a member its type states.\n";
+    let found = faults(&tree, mended, 1);
     assert!(found.is_empty(), "the mended text is clean: {found:?}");
 }

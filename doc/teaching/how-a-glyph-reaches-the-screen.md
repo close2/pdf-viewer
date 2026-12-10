@@ -347,7 +347,7 @@ or when the report's order of questions changes.
 
 **The advance is one lookup.** `crates/pdf-font/src/loading/advances.rs::advance` reads a table by
 the code's selector — the code for a simple font, the CID for a composite one — and divides by a
-thousand, Table 109's unit:
+thousand, the unit of Table 109's `/Widths` in §9.6.2.1:
 
 > The glyph widths shall be measured in units in which 1000 units correspond to 1 unit in text space.
 

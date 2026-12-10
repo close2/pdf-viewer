@@ -27,14 +27,16 @@ pub enum Part {
     /// while `doc/md/`, the conformance ledger and every doc comment in `crates/` are ISO
     /// 32000-2's.
     ///
-    /// **The edition itself is now readable.** The owner obtained ISO 32000-1:2008 on
-    /// 2026-09-07 — Adobe publishes it without charge — and it is `doc/PDF32000_2008.pdf`,
-    /// which this tree's own reader opens. So a rule that turns on a difference between the
-    /// editions can now be *written* against the right one; what remains is the work of going
-    /// through the part 2 rows and saying which have been. Until a row says so, reading its
-    /// requirement in the later edition is what this crate did, and where the editions agree —
-    /// most of the file format — that gives the same answer. `doc/questions/Q49` tracks what is
-    /// left of it, which is no longer a purchase.
+    /// **The edition itself is readable**: ISO 32000-1:2008 is `doc/PDF32000_2008.pdf`, which
+    /// Adobe publishes without charge (`doc/questions/A49`), so a rule that turns on a difference
+    /// between the editions is written against the right one. Where they agree — most of the file
+    /// format — reading a requirement in the later edition gives the same answer, and the work is
+    /// finding where they do not. `python3 tools/pdfa-editions.py` is that sieve: it lists the
+    /// part 2 rows whose cited clauses state a requirement in one edition that the other does
+    /// not, less the rows `crate::editions::READ_IN_BOTH` records as read in both, largest
+    /// corpus reach first, and `--count` prints how many remain — those that differ, and those
+    /// whose predicate cites no clause for it to compare. A row is not written against ISO
+    /// 32000-1:2008 until it is read there, so until then the later edition's reading stands.
     Two,
     /// ISO 19005-4:2020, PDF/A-4, defined on ISO 32000-2.
     ///

@@ -3896,13 +3896,11 @@ pub fn language_runs(
 /// `x-` tail; a private tail may also stand alone, and a closed list of grandfathered tags
 /// predates the grammar.
 ///
-/// **Public because a second reader needs the same test and may not have a second grammar.**
-/// ISO 19005-2 section 6.7.4's only `shall` is that a `/Lang` which is present be a language
-/// identifier as §14.9.2 defines, and `crates/pdf-archive` judges that for a *structure element*
-/// and a marked-content property list where [`document_language`] answers only for the
-/// catalog. Duplicating ninety lines of RFC 5646 ABNF and the grandfathered list into that crate
-/// would give this project two grammars to keep in step, and would contradict `pdf-archive`'s own
-/// design, which is to add no reader of its own.
+/// **Public because other readers need the same test and may not have a second grammar.**
+/// `crates/pdf-transform`'s archive conversion and the PDF/UA-2 check judge a `/Lang` against
+/// §14.9.2.2, and duplicating ninety lines of RFC 5646 ABNF and the grandfathered list into
+/// another crate would give this project two grammars to keep in step. A reader held to ISO
+/// 32000-1:2008 asks [`rfc_3066_language_tag`] instead.
 ///
 /// Widening it costs the viewer nothing: the function is pure, allocates one `Vec` of borrowed
 /// subtags, and is on no path the viewer walks more than once per document.
@@ -3929,6 +3927,32 @@ pub fn well_formed_language_tag(tag: &str) -> bool {
         return subtags.len() > 1;
     }
     language_tag_roles(&subtags)
+}
+
+/// Whether `tag` is a `Language-Tag` as RFC 3066 defines one, the grammar ISO 32000-1:2008
+/// names where ISO 32000-2 names BCP 47.
+///
+/// ISO 32000-1:2008, 14.9.2.2 makes a language identifier the empty text string or a
+/// `Language-Tag` as RFC 3066 defines; §14.9.2.2 replaced that reference with BCP 47. A reader
+/// held to the earlier edition — ISO 19005-2 section 6.7.4 sends a PDF/A-2 file's `/Lang` there
+/// by clause number, and PDF/UA-1 is written on the same edition (ADR 4609) — asks this.
+///
+/// RFC 3066 section 2.1's grammar is one primary subtag of one to eight letters, then any
+/// number of subtags of one to eight letters or digits, each after a hyphen. It is the wider of
+/// the two: every tag [`well_formed_language_tag`] accepts has that shape, and `en-a` — a
+/// singleton with no extension after it — has it and is no BCP 47 tag. The registry half of
+/// RFC 3066 section 2.2 is left out for the reason the BCP 47 test leaves out its own registry.
+#[must_use]
+pub fn rfc_3066_language_tag(tag: &str) -> bool {
+    let subtag = |subtag: &str, letters_only: bool| {
+        (1..=8).contains(&subtag.len())
+            && subtag
+                .bytes()
+                .all(|byte| byte.is_ascii_alphabetic() || (!letters_only && byte.is_ascii_digit()))
+    };
+    let mut subtags = tag.split('-');
+    subtags.next().is_some_and(|primary| subtag(primary, true))
+        && subtags.all(|rest| subtag(rest, false))
 }
 
 /// RFC 5646 section 2.1's `langtag` production, one role at a time over the split subtags.
