@@ -250,7 +250,9 @@ A normal round can advance or close each of these today; there is no missing sur
 package, no cross-round architecture. Membership is re-derived from the ledger rather than carried: a
 row is in this bucket when its note names none of those three.
 
-§12.2 was here, and is `departed` again on `/HideMenubar` alone, the reading ADR 1622 gave it: Table
+§12.2 was here, and is `departed` again on `/HideMenubar` alone, the reading ADR 1622 gave it, and
+since `doc/questions/A2234` only over the levels' menu, the command menus hidden at a document's
+request (ADR 6189): Table
 147's `/Enforce` is a restriction at the reader's four levels (`doc/questions/A834`, ADR 2840), and where
 the level holds the print scaling every dialogue that offers one locks it — `quorra-qt`'s control,
 GTK's own dialogue by its scale capability and the job's scale, and a C caller's through

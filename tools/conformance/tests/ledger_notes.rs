@@ -369,3 +369,124 @@ fn the_rich_media_rows_state_what_the_players_do() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// What a share of a run is a share of, where the share is a measured cost: the words that follow
+/// the percentage, as the notes wrote them before ADR 6191.
+const COST_SHARES: [&str; 8] = [
+    "of the rasteriser",
+    "more instructions",
+    "instructions",
+    "of interpreting",
+    "of a rasterisation",
+    "of `Document::open`",
+    "of the query",
+    "of `Query::",
+];
+
+/// `word` with the emphasis, brackets, signs and sentence punctuation a note puts around a figure
+/// taken off.
+fn figure(word: &str) -> &str {
+    word.trim_start_matches(['*', '(', '+', '-', '−'])
+        .trim_end_matches(['*', ')', ',', ';', ':', '.'])
+}
+
+/// Whether `word` is a number as a note writes one: digits, with a decimal point or a group comma.
+fn is_number(word: &str) -> bool {
+    !word.is_empty()
+        && word.chars().any(|c| c.is_ascii_digit())
+        && word
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '.' || c == ',')
+}
+
+/// The measured costs `note` states, each as the words that state it (ADR 5861 point 4, ADR 6191):
+/// a number of instructions, a share of a run's instructions, two instruction totals either side of
+/// an arrow, and a time a clock read in milliseconds, microseconds or decimal seconds. A whole
+/// number of seconds is left alone, because that is how the standard states a page's `/Dur`.
+fn measured_costs(note: &str) -> Vec<String> {
+    let words: Vec<&str> = note.split_whitespace().collect();
+    let mut found = Vec::new();
+    for (at, word) in words.iter().enumerate() {
+        let next = words
+            .get(at.saturating_add(1))
+            .map_or("", |next| figure(next));
+        let after: String =
+            words[at.saturating_add(1)..words.len().min(at.saturating_add(4))].join(" ");
+        let bare = figure(word);
+        let costs = if let Some(share) = bare.strip_suffix('%') {
+            is_number(share) && COST_SHARES.iter().any(|of| after.starts_with(of))
+        } else if *word == "→" {
+            // An instruction total runs to millions, written in groups of three: a count either
+            // side of an arrow, a corpus's tally, is shorter.
+            let digits: usize = words[..at]
+                .iter()
+                .rev()
+                .map(|before| figure(before))
+                .take_while(|before| is_number(before))
+                .map(|before| before.chars().filter(char::is_ascii_digit).count())
+                .sum();
+            digits >= 7 && is_number(next)
+        } else if is_number(bare) {
+            matches!(
+                next,
+                "instructions" | "ms" | "µs" | "microseconds" | "milliseconds"
+            ) || (next == "M" && after.starts_with("M instructions"))
+                || (next == "s" && bare.contains('.'))
+        } else {
+            false
+        };
+        if costs {
+            let from = at.saturating_sub(3);
+            found.push(words[from..words.len().min(at.saturating_add(3))].join(" "));
+        }
+    }
+    found
+}
+
+#[test]
+fn each_shape_of_measured_cost_is_found_and_a_budget_is_not() {
+    for cost in [
+        "on that path +5120 instructions on a page",
+        "it is 446 M instructions",
+        "it costs 18% of the rasteriser's instructions",
+        "worth **−11.1% of a rasterisation** of it",
+        "from 1 232 459 681 → 1 232 459 426, flat",
+        "a clone is 39 microseconds",
+        "the walk is 151 ms on the largest",
+        "is 5.84 s of interpretation",
+    ] {
+        assert_eq!(measured_costs(cost).len(), 1, "{cost}");
+    }
+    for not in [
+        "a 64 KiB window that grows to 1 MiB",
+        "displayed for 5 seconds",
+        "the page is 5 s long",
+        "55% of the corpus",
+        "a dozen instructions",
+        "pdf.js corpus: **23987 → 24003 of 24220",
+    ] {
+        assert!(measured_costs(not).is_empty(), "{not}");
+    }
+}
+
+/// No note states a measured cost — an instruction count or share under callgrind, or a clock's
+/// time: the note keeps the claim and cites the ADR that measured it and the example that measures
+/// it again (the owner's `doc/questions/A2215`, ADR 5861 point 4, ADR 6191). Held at zero, as
+/// [`ORDINALS_IN_THE_LEDGER`] is.
+#[test]
+fn no_ledger_note_states_a_measured_cost() {
+    let root = conformance::workspace_root();
+    let ledger = Ledger::read(&root.join(conformance::LEDGER)).expect("the ledger");
+    let mut stated = Vec::new();
+    for row in &ledger.rows {
+        let Some(note) = &row.note else { continue };
+        for cost in measured_costs(note) {
+            stated.push(format!("{}: {cost}", row.clause));
+        }
+    }
+    assert!(
+        stated.is_empty(),
+        "a ledger note states a measured cost; record it in an ADR and cite that ADR and the \
+         example that measures it again (ADRs 5861, 6191): {stated:#?}"
+    );
+}

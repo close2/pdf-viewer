@@ -200,10 +200,12 @@ argument; the shape is:
 **Every window builds its menu when it is opened and never before.** `CLAUDE.md` section 2's rule,
 and the only way the ticks can be right: the levels change while the window is up.
 
-**§12.2's `/HideMenubar` is read, answered and deliberately not obeyed.** The only menu bar these
-windows have is the one holding the reader's levels, and a document that could hide it would be
-taking away the control over itself; `viewer_host::restriction::NOT_THE_DOCUMENTS_TO_HIDE` names the
-clause, the entry and the reason. `/HideToolbar` and `/HideWindowUI` are obeyed, and Table 29's full
+**§12.2's `/HideMenubar` hides the command menus and is deliberately not obeyed over the levels.**
+The bar of `quorra-gtk` and `quorra-qt` holds the key table's command menus, which a document may
+hide, every command still on its key, and the reader's levels, which no document hides: one that
+could would be taking away the control over itself (`doc/questions/A2234`, ADR 6189);
+`viewer_host::restriction::NOT_THE_DOCUMENTS_TO_HIDE` names the clause, the entry, what was hidden
+and the reason. `/HideToolbar` and `/HideWindowUI` are obeyed, and Table 29's full
 screen still takes the bar — that sentence is the reader asking rather than the document.
 
 ## What is left

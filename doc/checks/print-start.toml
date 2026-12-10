@@ -19,8 +19,10 @@
 #
 #   start_band <machine> <worker-json>...
 #
-# CI's `print-windows` job runs it over its second and third starts; on the notebook it is run by
-# hand over the same objects.
+# It prints every start's figures and judges their **median**, figure by figure — of two starts, their
+# mean — so one slow start on a shared runner does not fail a merge while two do
+# (`doc/questions/A2223`, ADR 6190). CI's `print-windows` job runs it over its second and third
+# starts; on the notebook it is run by hand over the same objects.
 
 [[machine]]
 name = "notebook-i7-3540m"
@@ -40,13 +42,12 @@ why = "the two-core end: a start the person who pressed print waits through, on 
 name = "github-windows-latest"
 # CI's runner, `windows-latest`, a release build; `vector-page.pdf`, one page, a dry run, with the
 # restricted token (ADR 5221). The first start after the link (14.5 to 75.7 ms in `created`) is not
-# judged. The band is rule 3 over the eight warm starts, the second and third, of four runs
-# (A2153, ADR 5661): 48170096597 (`ci/round-2627-1`, 2026-12-08), 48196934793, 48267884990 and
-# 48288009995 (2026-12-09). Profile 0.387 to 0.507 ms, created 1.837 to 2.575, hello 3.191 to
-# 4.546: the smallest of each are run 48288009995's, on a runner a fifth faster than the other
-# three's, which is the spread of GitHub's pool rather than a change in the worker, so both ends are
-# its readings and the upper ends, the first run's, did not move.
-profile_ms = 0.32 .. 0.61
-created_ms = 1.56 .. 3.09
-hello_ms = 2.71 .. 5.46
+# judged. The band is rule 3 over the fourteen warm starts, the second and third, of the seven runs
+# `doc/questions/Q2223` tabulates (A2223, ADR 6190): A2153's four (ADR 5661), then 48451507416,
+# 48486115553 and 48526755682. Profile 0.387 to 0.661 ms, created 1.837 to 3.059, hello
+# 3.191 to 5.294: the upper ends are run 48526755682's second start, on a tree whose start path had
+# read 0.527 four hours before, which is a slow runner of GitHub's pool and not a change in the worker.
+profile_ms = 0.32 .. 0.80
+created_ms = 1.56 .. 3.68
+hello_ms = 2.71 .. 6.36
 why = "the gate every merge's CI runs"

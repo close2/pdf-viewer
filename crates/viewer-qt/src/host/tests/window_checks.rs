@@ -3,7 +3,7 @@
 //! The rest of this suite drives `Host` with no `QApplication`; these four findings live in
 //! `window.cpp`, so the window is built for real and `window_checks` reports what it found there.
 
-use super::{committed, opened};
+use super::{committed, opened, written};
 
 /// 2392-Q01, Q02, Q05, Q11 and Q12, each a sentence when it fails: a field destroyed while its
 /// chooser is open is not written to; a sentence quoting a document is shown as the characters it
@@ -23,6 +23,49 @@ fn the_window_holds_no_dead_field_and_reads_no_document_as_markup() {
             .expect("the committed document's path is UTF-8"),
     );
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// Table 147's `/HideMenubar` hides the key table's command menus and leaves the reader's levels:
+/// "\[a] flag specifying whether to hide the interactive PDF processor's menu bar when the
+/// document is active" is obeyed over the commands, every one still on its key, and the menus
+/// holding the restriction levels stay, which `CLAUDE.md` principle 3 decides (A2234, ADR 6189).
+#[test]
+fn hide_menubar_takes_the_command_menus_and_leaves_the_levels() {
+    let directory =
+        std::env::temp_dir().join(format!("quorra-qt-hide-menubar-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("a temporary directory");
+    let path = directory.join("hidden.pdf");
+    std::fs::write(
+        &path,
+        written(&[
+            "<< /Type /Catalog /Pages 2 0 R /ViewerPreferences << /HideMenubar true >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>",
+        ]),
+    )
+    .expect("the document is written");
+    let host = opened(&path);
+    std::fs::remove_dir_all(&directory).expect("the temporary directory is removed");
+    assert!(
+        !host.chrome().menu_bar,
+        "the document's flag reaches the window"
+    );
+    let shown = crate::bridge::ffi::menu_bar_shown(Box::new(host));
+    let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
+    let commands = viewer_host::menu::Heading::ALL.len();
+    assert!(
+        shown.len() > commands,
+        "the levels' menus follow the commands: {shown:#?}"
+    );
+    let (hidden, kept) = shown.split_at(commands);
+    assert!(
+        hidden.iter().all(|line| line.ends_with(": hidden")),
+        "every command menu is hidden: {shown:#?}"
+    );
+    assert!(
+        kept.iter().all(|line| line.ends_with(": shown")),
+        "every menu of the reader's levels stays: {shown:#?}"
+    );
 }
 
 /// 2392-Q02 across the whole window: every label `window.cpp` makes is `plainLabel`'s but the

@@ -1067,8 +1067,8 @@ jobs:
           & "$bare/quorra-print.exe" --install
           if ($LASTEXITCODE -ne 0) { Fail "the copy's --install exited $LASTEXITCODE" }
           # Its start, stage by stage (ADR 5198), three times: the first meets a program the
-          # system has not loaded before and is printed, not judged; the second and third are held
-          # to this runner's band in doc/checks/print-start.toml (ADR 5223).
+          # system has not loaded before and is printed, not judged; the second and third are held,
+          # by their median, to this runner's band in doc/checks/print-start.toml (ADRs 5223, 6190).
           $warm = @()
           foreach ($run in 1..3) {
             $object = (& "$bare/quorra-print.exe" --paper Letter --report json --dry-run (Join-Path $work 'granted.xps') $document) | ConvertFrom-Json
@@ -1078,7 +1078,7 @@ jobs:
             if ($run -gt 1) { $warm += $start }
           }
           & "$bin/examples/start_band.exe" github-windows-latest @warm
-          if ($LASTEXITCODE -ne 0) { Fail "a warm start is outside this runner's band, or the runner has none (start_band exited $LASTEXITCODE)" }
+          if ($LASTEXITCODE -ne 0) { Fail "the warm starts' median is outside this runner's band, or the runner has none (start_band exited $LASTEXITCODE)" }
           $here = Join-Path $work 'confined-here.xps'
           $there = Join-Path $work 'confined-there.xps'
           & "$bin/quorra-print.exe" --unconfined --paper Letter --dry-run $here $document | Out-Null

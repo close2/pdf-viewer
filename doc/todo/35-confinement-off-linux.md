@@ -79,7 +79,7 @@ what `ALL APPLICATION PACKAGES` may read and execute, which `quorra-print --inst
 own folder and the broker reads before it starts a worker, refusing by name (ADR 5197). A warm
 start costs about 21 ms over the in-process job on a two-core notebook (ADR 5198), and each
 stage is held to its machine's band in `doc/checks/print-start.toml` (ADR 5223), CI's row taken
-from run 48170096597. The worker delay-loads the three libraries only a decoder's start names,
+over the fourteen warm starts of seven runs and judged by the median of a run's two (ADR 6190). The worker delay-loads the three libraries only a decoder's start names,
 which cost its `hello` 2.4 ms on the notebook once it decoded in itself (ADR 5349). The C ABI's job is held in the same worker and driven a step at a time, its settings
 sent with each step and its state read back (ADR 5254): `quorra_print_job_open` is confined on
 Windows with the worker beside the host's program, `quorra_print_job_open_in` names another or

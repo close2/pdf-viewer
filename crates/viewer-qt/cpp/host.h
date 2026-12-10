@@ -39,4 +39,9 @@ std::int32_t run_qt_host(rust::Box<Host> host, std::int32_t quit_after);
 /// tests and nothing else; it is compiled into the library because `build.rs` builds one C++ unit.
 rust::Vec<rust::String> window_checks(rust::Box<Host> host, rust::Str chosen);
 
+/// Builds the window around `host` on Qt's offscreen platform, applies its chrome, and answers
+/// each heading on the menu bar as `"<title>: shown"` or `"<title>: hidden"`, in the bar's order:
+/// what §12.2's `/HideMenubar` reached (ADR 6189). Called by the crate's tests and nothing else.
+rust::Vec<rust::String> menu_bar_shown(rust::Box<Host> host);
+
 } // namespace quorra_qt

@@ -1,7 +1,8 @@
 //! A confined start judged against its machine's band (ADR 5223): CI's `print-windows` job and a
 //! run by hand on a named machine give it the machine's name and each warm start's `worker`
-//! object from `quorra-print --report json`, and it prints one line per figure and exits 1 where
-//! any is outside its band.
+//! object from `quorra-print --report json`, and it prints each start's figures, then judges their
+//! median figure by figure and exits 1 where any is outside its band (`doc/questions/A2223`,
+//! ADR 6190): one slow start on a shared runner does not fail a merge, and two do.
 //!
 //! ```text
 //! start_band MACHINE WORKER-JSON...     from the workspace's root
@@ -19,7 +20,7 @@
 use std::time::Duration;
 
 use print_windows::confined::StartTimes;
-use print_windows::confined::band::{BAND_FILE, judge, parse};
+use print_windows::confined::band::{BAND_FILE, judge, median, parse};
 
 fn main() {
     std::process::exit(judged());
@@ -45,17 +46,27 @@ fn judged() -> i32 {
         eprintln!("start_band: {BAND_FILE} has no row for {machine:?}: take one (ADR 5223)");
         return 1;
     };
-    let mut outside = 0_usize;
+    let mut read = Vec::with_capacity(starts.len());
     for (number, start) in (1_usize..).zip(starts) {
         let Some(times) = times_of(start) else {
             eprintln!("start_band: start {number}: not a worker object: {start}");
             return 2;
         };
+        // Each start is printed against the band as it read, and is not what passes or fails.
         for verdict in judge(row, &times) {
             println!("start {number}: {verdict}");
-            if !verdict.holds() {
-                outside = outside.saturating_add(1);
-            }
+        }
+        read.push(times);
+    }
+    let Some(middle) = median(&read) else {
+        eprintln!("start_band: no start to judge");
+        return 2;
+    };
+    let mut outside = 0_usize;
+    for verdict in judge(row, &middle) {
+        println!("median of {}: {verdict}", read.len());
+        if !verdict.holds() {
+            outside = outside.saturating_add(1);
         }
     }
     i32::from(outside != 0)

@@ -3510,15 +3510,19 @@ void MainWindow::applyChrome()
     // Table 29: "or any other window visible".
     tabs_->setVisible(chrome.other_windows);
     documents_->tabBar()->setVisible(documents_->count() > 1 && !chrome.full_screen);
-    // §12.2's `/HideMenubar` names the only menu this window has, and it is **deliberately not
-    // obeyed**: that menu holds the reader's own restriction levels, so a document that could hide
-    // it would be taking away the control over what that document is allowed to do. CLAUDE.md: "a
-    // restriction a reader cannot switch off is a restriction imposed on the reader by somebody
-    // else's file, and this program is the reader's". The flag is answered in words rather than in
-    // silence, by `viewer_host::restriction::NOT_THE_DOCUMENTS_TO_HIDE` on the Rust side (trap 5,
-    // ADR 1145). Full screen is a different sentence and does take the bar: Table 29's FullScreen
-    // is "no menu bar, window controls, or any other window visible", which is the *reader*
-    // asking for a slide show rather than the document asking for a smaller window.
+    // §12.2's `/HideMenubar` takes the key table's command menus, every command still on its key
+    // (ADR 4140), and **leaves the levels' menus**: those hold the reader's own restriction levels,
+    // so a document that could hide them would be taking away the control over what that document
+    // is allowed to do. CLAUDE.md: "a restriction a reader cannot switch off is a restriction
+    // imposed on the reader by somebody else's file, and this program is the reader's". What is kept
+    // is said rather than kept in silence, by `viewer_host::restriction::NOT_THE_DOCUMENTS_TO_HIDE`
+    // on the Rust side (trap 5; A2234, ADR 6189). Full screen is a different sentence and does take
+    // the whole bar: Table 29's FullScreen is "no menu bar, window controls, or any other window
+    // visible", which is the *reader* asking for a slide show rather than the document asking for a
+    // smaller window.
+    for (QMenu* command : commands_) {
+        command->menuAction()->setVisible(chrome.menu_bar);
+    }
     if (menus_ != nullptr) {
         menus_->setVisible(!chrome.full_screen);
     }
@@ -4682,6 +4686,32 @@ std::int32_t run_qt_host(rust::Box<Host> host, std::int32_t quit_after)
         QTimer::singleShot(quit_after, &app, &QCoreApplication::quit);
     }
     return QApplication::exec();
+}
+
+rust::Vec<rust::String> menu_bar_shown(rust::Box<Host> host)
+{
+    // Offscreen, as `window_checks` is: what is read is `QAction::isVisible`, which a platform
+    // with no screen answers as any other does.
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+    qunsetenv("QT_QPA_PLATFORMTHEME");
+    static char program[] = "pdf-viewer-qt-checks";
+    static char* argv[] = {program, nullptr};
+    static int argc = 1;
+    QApplication app(argc, argv);
+
+    MainWindow window(std::move(host));
+    window.show();
+    // Applied here rather than waited for: the host was opened before the window existed, so the
+    // update that would have carried the document's chrome was taken before there was a bar.
+    window.applyChrome();
+    rust::Vec<rust::String> shown;
+    for (const QAction* heading : window.menus_->actions()) {
+        const QString line = QStringLiteral("%1: %2").arg(
+            heading->text(), heading->isVisible() ? QStringLiteral("shown") : QStringLiteral("hidden"));
+        const QByteArray utf8 = line.toUtf8();
+        shown.push_back(rust::String(utf8.constData(), static_cast<std::size_t>(utf8.size())));
+    }
+    return shown;
 }
 
 rust::Vec<rust::String> window_checks(rust::Box<Host> host, rust::Str chosen)

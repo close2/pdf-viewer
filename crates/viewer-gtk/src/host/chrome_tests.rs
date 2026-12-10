@@ -525,3 +525,39 @@ fn a_said_sentence_shows_no_escape_or_bidirectional_control() {
         "{said:?}"
     );
 }
+
+/// Table 147's `/HideMenubar` hides the key table's command menus and leaves the reader's levels:
+/// "\[a] flag specifying whether to hide the interactive PDF processor's menu bar when the
+/// document is active" is obeyed over the commands, every one still on its key, and the menu
+/// holding the restriction levels stays, which `CLAUDE.md` principle 3 decides (A2234, ADR 6189).
+#[gtk4::test]
+fn hide_menubar_takes_the_command_menus_and_leaves_the_levels() {
+    let directory =
+        std::env::temp_dir().join(format!("quorra-gtk-hide-menubar-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("a temporary directory");
+    let path = directory.join("hidden.pdf");
+    std::fs::write(
+        &path,
+        super::print_losses_tests::written(&[
+            "<< /Type /Catalog /Pages 2 0 R /ViewerPreferences << /HideMenubar true >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>",
+        ]),
+    )
+    .expect("the document is written");
+    let host = a_window_on(&path);
+    std::fs::remove_dir_all(&directory).expect("the temporary directory is removed");
+    let host = host.borrow();
+    assert!(
+        !host.ui.commands.is_visible(),
+        "the command menus are hidden"
+    );
+    assert!(host.ui.menu.is_visible(), "the levels' menu stays");
+
+    let plain = a_window();
+    let plain = plain.borrow();
+    assert!(
+        plain.ui.commands.is_visible() && plain.ui.menu.is_visible(),
+        "a document that does not ask hides neither"
+    );
+}

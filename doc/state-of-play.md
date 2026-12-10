@@ -466,9 +466,9 @@ requirements processing, where a document whose unmet requirements pass §12.11.
 threshold is refused, asked about or warned of *before it is opened at all* — `on` raising no
 `Event::Opened`, which is what the clause's "the processing of the document shall not continue"
 is, and `off` being the default (ADR 1167). The *ask* level puts its question on a modal window in
-all three, worded once in `viewer_host::restriction`; §12.2's `/HideMenubar` is read, answered in words and
-deliberately not obeyed over that menu, because a file that could hide the reader's levels would be
-taking away the control over itself (ADR 1145).
+all three, worded once in `viewer_host::restriction`; §12.2's `/HideMenubar` hides the command menus in
+`quorra-gtk` and `quorra-qt` and is deliberately not obeyed over the levels' menu, because a file that
+could hide the reader's levels would be taking away the control over itself (ADRs 1145, 6189).
 
 ### Printing
 

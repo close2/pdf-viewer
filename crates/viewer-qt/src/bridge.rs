@@ -1415,5 +1415,9 @@ pub mod ffi {
         /// sentence per failed check (`cpp/host.h`). `chosen` is an existing file for the
         /// file-select chooser to be answered with.
         fn window_checks(host: Box<Host>, chosen: &str) -> Vec<String>;
+
+        /// The window built around `host` on Qt's offscreen platform, its chrome applied, and each
+        /// menu bar heading answered as `"<title>: shown"` or `"<title>: hidden"` (`cpp/host.h`).
+        fn menu_bar_shown(host: Box<Host>) -> Vec<String>;
     }
 }

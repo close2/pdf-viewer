@@ -109,16 +109,20 @@ impl Host {
 
     /// Puts the window in the state [`viewer_host::Presenting`] says the document asked for.
     ///
-    /// Four sentences, four widgets. §12.2's `/HideToolbar` is the header bar's own buttons and
-    /// the find bar; `/HideWindowUI` — "scroll bars and navigation controls" — is the status line;
-    /// Table 29's "any other window visible" is the notebook of three trees; and full screen is
-    /// the window itself, with the titlebar gone because that sentence names the window controls
-    /// too. **`/HideMenubar` names the restrictions menu and is deliberately not obeyed** — a
-    /// document that could hide the reader's own levels would be taking away the control over
-    /// itself — and it is reported rather than ignored when a document asks for it
-    /// (`viewer_host::restriction::NOT_THE_DOCUMENTS_TO_HIDE`).
+    /// Five sentences, five widgets. §12.2's `/HideMenubar` is the bar of command menus;
+    /// `/HideToolbar` is the header bar's own buttons and the find bar; `/HideWindowUI` — "scroll
+    /// bars and navigation controls" — is the status line; Table 29's "any other window visible"
+    /// is the notebook of three trees; and full screen is the window itself, with the titlebar
+    /// gone because that sentence names the window controls too. **The restrictions menu is not
+    /// the document's to hide** — a document that could hide the reader's own levels would be
+    /// taking away the control over itself — so `/HideMenubar` takes the command menus and leaves
+    /// the levels, and says so (`viewer_host::restriction::NOT_THE_DOCUMENTS_TO_HIDE`; A2234,
+    /// ADR 6189).
     pub(super) fn apply_chrome(&mut self) {
         let chrome = self.state.presenting.chrome();
+        // Every command stays on its key while the bar is hidden: the key table is the window's
+        // controller, and the menus only show it (ADR 4140).
+        self.ui.commands.set_visible(chrome.menu_bar);
         for button in &self.ui.tool_buttons {
             button.set_visible(chrome.tool_bar);
         }
@@ -552,6 +556,7 @@ pub(super) fn build_window(
         split,
         page_area: overlay,
         tool_buttons,
+        commands,
         menu,
         status_bar,
         status,

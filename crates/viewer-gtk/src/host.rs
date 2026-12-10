@@ -388,7 +388,14 @@ struct Ui {
     /// controls and a document asking for no tool bar has not asked for no close button. Full
     /// screen takes the whole titlebar, which is Table 29's separate sentence.
     tool_buttons: Vec<gtk4::Button>,
-    /// The restrictions menu, which is §12.2's `/HideMenubar` finally naming something here.
+    /// The key table's command menus, which are what §12.2's `/HideMenubar` hides here.
+    ///
+    /// Apart from [`Ui::menu`] because the flag reaches one and not the other: the commands are
+    /// the producer's to hide, every one still on its key, and the levels are the reader's
+    /// (A2234, ADR 6189).
+    commands: gtk4::PopoverMenuBar,
+    /// The restrictions menu, which no document hides: §12.2's `/HideMenubar` takes
+    /// [`Ui::commands`] and leaves this (ADR 6189).
     ///
     /// Separate from [`Ui::tool_buttons`] because a `GtkMenuButton` is not a `GtkButton` and
     /// because the two flags are different sentences: a document asking for no tool bar has not

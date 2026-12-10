@@ -554,6 +554,7 @@ public:
     void accessibilityActiveChanged(bool active) override;
     /// The window's own checks, which reach into it (`host.h`).
     friend rust::Vec<rust::String> window_checks(rust::Box<Host> host, rust::Str chosen);
+    friend rust::Vec<rust::String> menu_bar_shown(rust::Box<Host> host);
     /// Watches the window's `QWindow` for exposure once it exists, which is after `show`: §12.4.4's
     /// presentation parks while the window is not exposed (ADR 2300).
     void watchExposure();
@@ -741,10 +742,11 @@ private:
     QListView* buildPages();
     /// Puts the window in the state Table 29 and ISO 32000-2 §12.2 ask for.
     ///
-    /// Four sentences, four widgets: `/HideMenubar` is `QMainWindow::menuBar`, `/HideToolbar` the
-    /// navigate and find tool bars, `/HideWindowUI` the status bar, and Table 29's "any other
-    /// window visible" the panel of three trees. Full screen is `showFullScreen`, which is a
-    /// fifth thing rather than a fourth: the sentence names the window controls too. ADR 0470.
+    /// Four sentences, four widgets: `/HideMenubar` is the command menus on `QMainWindow::menuBar`
+    /// and never the levels' menus beside them (ADR 6189), `/HideToolbar` the navigate and find
+    /// tool bars, `/HideWindowUI` the status bar, and Table 29's "any other window visible" the
+    /// panel of three trees. Full screen is `showFullScreen`, which is a fifth thing rather than a
+    /// fourth: the sentence names the window controls too. ADR 0470.
     void applyChrome();
     /// Table 147's `/FitWindow` and `/CenterWindow`, once, at the first frame (ADR 1429).
     void placeWindow();
@@ -822,9 +824,9 @@ private:
     QToolBar* navigate_ = nullptr;
     /// CLAUDE.md's four restriction levels, one menu per scope.
     ///
-    /// The bar is kept rather than found again, because §12.2's `/HideMenubar` is deliberately not
-    /// obeyed over it (`applyChrome`) and Table 29's full screen is: two different sentences about
-    /// one widget, and a `findChild` would have answered for both at once.
+    /// The bar is kept rather than found again, because §12.2's `/HideMenubar` hides only the
+    /// command menus on it (`applyChrome`, ADR 6189) and Table 29's full screen hides all of it:
+    /// two different sentences about one widget, and a `findChild` would have answered for both.
     QMenuBar* menus_ = nullptr;
     /// The two menus in it, in `viewer_host::Scope::ALL`'s order, refilled when one is opened.
     std::vector<QMenu*> scopes_;

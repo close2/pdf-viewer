@@ -1916,10 +1916,10 @@ pub trait NativeWindow {
             }
             let presenting = self.state().presenting;
             self.state_mut().showing.parked_presentation = Some(presenting);
-            // Trap 5: a document asking for something and getting silence. Two of Table 147's
-            // three flags name widgets the window hides on request, and the third names one it
-            // keeps on purpose — the menu holding this reader's own restriction levels
-            // (`crate::restriction::NOT_THE_DOCUMENTS_TO_HIDE`).
+            // Trap 5: a document asking for something and getting silence. Table 147's three
+            // flags name widgets the window hides on request, and the menu bar's flag reaches the
+            // command menus and not the one holding this reader's own restriction levels, which
+            // it keeps on purpose (`crate::restriction::NOT_THE_DOCUMENTS_TO_HIDE`, ADR 6189).
             if preferences.hide_menubar {
                 self.say(crate::restriction::NOT_THE_DOCUMENTS_TO_HIDE);
             }

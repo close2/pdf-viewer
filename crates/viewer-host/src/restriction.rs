@@ -157,18 +157,22 @@ pub const INHERIT: &str = "use the window's level";
 /// a switch that does nothing.
 pub const INERT: &str = "no verb in this window yet";
 
-/// What a window says when a document asks for §12.2's `/HideMenubar` and this menu stays.
+/// What a window says when a document asks for §12.2's `/HideMenubar`: the command menus go and
+/// the levels' menu stays.
 ///
 /// **A documented choice, and `CLAUDE.md` principle 3 is what decides it.** Table 147's entry is
 /// "\[a] flag specifying whether to hide the interactive PDF processor's menu bar when the document
-/// is active", and this program's only menu is the one holding the reader's levels — so obeying
-/// the flag over *this* menu would let a file take away the control over what that file is allowed
-/// to do. "\[A] restriction a reader cannot switch off is a restriction imposed on the reader by
-/// somebody else's file, and this program is the reader's." The flag is not ignored in silence,
-/// which is trap 5: it is answered with this sentence (ADR 1145).
-pub const NOT_THE_DOCUMENTS_TO_HIDE: &str = "this document asks to hide the menu bar (§12.2's /HideMenubar); the only menu here is this \
-     reader's own restriction levels, which a document does not get to take away (CLAUDE.md: it \
-     shall always be possible to turn them off). /HideToolbar and /HideWindowUI are obeyed";
+/// is active". The bar of `quorra-gtk` and `quorra-qt` holds two things: the key table's command
+/// menus, which the flag hides and whose every command stays on its key (ADR 4140), and the menu of
+/// the reader's own restriction levels, which it does not — obeying the flag over *that* menu would
+/// let a file take away the control over what that file is allowed to do. "\[A] restriction a
+/// reader cannot switch off is a restriction imposed on the reader by somebody else's file, and
+/// this program is the reader's." What is kept is not kept in silence, which is trap 5: it is
+/// answered with this sentence (ADR 1145; `doc/questions/A2234`, ADR 6189).
+pub const NOT_THE_DOCUMENTS_TO_HIDE: &str = "this document asks to hide the menu bar (§12.2's /HideMenubar): the command menus are \
+     hidden and every command is still on its key; the menu of this reader's own restriction \
+     levels stays, which a document does not get to take away (CLAUDE.md: it shall always be \
+     possible to turn them off). /HideToolbar and /HideWindowUI are obeyed";
 
 /// The heading a window puts over what a document may ask this machine to do.
 pub const MACHINE: &str = "What a document may ask this machine to do";
@@ -1183,14 +1187,18 @@ mod tests {
     /// §12.2's `/HideMenubar` is answered in words, and the words name the clause and the rule.
     ///
     /// The sentence is the whole of a documented departure from a Table 147 entry, so what this
-    /// holds is that it stays legible as one: a reader who finds a menu bar a document asked to
-    /// hide is owed the clause number and the reason, and a note that said only "ignored" would be
-    /// this program overriding a file without saying why (ADR 1145).
+    /// holds is that it stays legible as one: a reader who finds the levels' menu a document asked
+    /// to hide is owed the clause number, what was hidden and the reason, and a note that said only
+    /// "ignored" would be this program overriding a file without saying why (ADRs 1145, 6189).
     #[test]
     fn the_menu_a_document_may_not_hide_says_which_clause_and_why() {
         let said = super::NOT_THE_DOCUMENTS_TO_HIDE;
         assert!(said.contains("12.2"), "the clause: {said}");
         assert!(said.contains("/HideMenubar"), "the entry: {said}");
+        assert!(
+            said.contains("command menus are hidden") && said.contains("restriction levels stays"),
+            "what is obeyed and what is kept (A2234): {said}"
+        );
         assert!(
             said.contains("turn them off"),
             "`CLAUDE.md`'s rule, which is what makes it a choice rather than a refusal: {said}"

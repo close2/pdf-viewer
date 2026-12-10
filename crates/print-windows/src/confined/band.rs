@@ -7,6 +7,10 @@
 //! starts it was taken from: the smallest × 0.85 to the largest × 1.20. A first start of a newly
 //! linked program is not judged: the system's antivirus reads the image once (ADR 5198).
 //!
+//! **What is judged is the [`median`] of the warm starts a run gives, figure by figure**, and not
+//! each start: one slow start on a shared runner is the pool's spread rather than the worker's, and
+//! the middle of the starts is what moves when the worker does (`doc/questions/A2223`, ADR 6190).
+//!
 //! The file's shape is that file's: comment lines, `[[machine]]` opening a row, `name = "…"`,
 //! one `figure = low .. high` or `figure = none` line per figure, and `why = "…"`. A key the file
 //! does not know, a row without a name or a figure missing from a row is an error, so a row
@@ -164,6 +168,34 @@ pub fn judge(row: &Row, times: &StartTimes) -> [Verdict; 3] {
     })
 }
 
+/// The median of `starts`, each figure taken on its own: the middle start's where their number is
+/// odd and the mean of the two middle ones where it is even, so that two starts are judged by their
+/// mean. `None` where there is no start.
+///
+/// Figure by figure rather than the start whose `created` is the middle one, because each figure is
+/// banded on its own and a start slow in one stage is not slow in the others (ADR 6190).
+#[must_use]
+pub fn median(starts: &[StartTimes]) -> Option<StartTimes> {
+    let middle = |figure: fn(&StartTimes) -> std::time::Duration| {
+        let mut taken: Vec<std::time::Duration> = starts.iter().map(figure).collect();
+        taken.sort_unstable();
+        let upper = *taken.get(taken.len() / 2)?;
+        if taken.len() % 2 == 1 {
+            return Some(upper);
+        }
+        // An even count has an upper middle at `len / 2` and a lower one just before it.
+        let lower = *taken.get((taken.len() / 2).checked_sub(1)?)?;
+        // Half the gap added to the lower, which cannot overflow where a sum could: the two are
+        // sorted, so the gap is not negative.
+        lower.checked_add(upper.checked_sub(lower)?.checked_div(2)?)
+    };
+    Some(StartTimes {
+        profile: middle(|start| start.profile)?,
+        created: middle(|start| start.created)?,
+        hello: middle(|start| start.hello)?,
+    })
+}
+
 fn quoted(value: &str, number: usize) -> Result<String, BandError> {
     value
         .strip_prefix('"')
@@ -222,6 +254,42 @@ mod tests {
                 .to_string()
                 .ends_with("(no band taken on this machine)")
         );
+    }
+
+    /// A2223: of two warm starts, one inside the band and one outside it, the median is judged and
+    /// holds; two outside fail; and an odd count takes its middle start (ADR 6190).
+    #[test]
+    fn the_median_of_two_starts_is_judged_and_not_each() {
+        let rows = parse(TWO).expect("the two rows read");
+        let start = |profile: u64, created: u64, hello: u64| StartTimes {
+            profile: Duration::from_micros(profile),
+            created: Duration::from_micros(created),
+            hello: Duration::from_micros(hello),
+        };
+        let inside = start(600, 6_000, 6_000);
+        let outside = start(1_100, 9_400, 8_800);
+        assert!(!judge(&rows[0], &outside).iter().all(Verdict::holds));
+        let both = median(&[inside, outside]).expect("two starts have a median");
+        assert_eq!(both, start(850, 7_700, 7_400), "the mean of the two");
+        assert!(
+            judge(&rows[0], &both).iter().all(Verdict::holds),
+            "{both:?}"
+        );
+
+        let twice = median(&[outside, start(1_200, 9_600, 9_000)]).expect("a median");
+        assert!(
+            judge(&rows[0], &twice)
+                .iter()
+                .all(|verdict| !verdict.holds())
+        );
+
+        let three = median(&[outside, inside, start(700, 6_500, 9_000)]).expect("a median");
+        assert_eq!(
+            three,
+            start(700, 6_500, 8_800),
+            "each figure's middle on its own"
+        );
+        assert_eq!(median(&[]), None);
     }
 
     #[test]

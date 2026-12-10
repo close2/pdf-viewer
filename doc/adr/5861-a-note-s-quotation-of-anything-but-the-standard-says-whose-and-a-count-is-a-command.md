@@ -31,6 +31,13 @@ described as *forbidding* a pair where the clause folds one pair into another.
 3. **A count of a corpus is not written into a note**; the note names the census that prints it
    (`examples/…_census`) and the ADR that recorded what it found. Another renderer's figure is not
    written into a note at all: it is evidence for an ADR, never a row's claim (principle 5).
+4. **A measured cost is not written into a note either** — an instruction count or a share of one
+   under callgrind, a clock's time, a peak of memory (the owner's `doc/questions/A2215`, ADR 6191).
+   The note keeps the claim the figure supports, names the ADR that measured it and the example
+   that measures it again (`examples/callgrind_rasterise`, `examples/callgrind_interpret`,
+   `pdf-syntax`'s `examples/callgrind_open`, or the instrument the ADR names); a figure no ADR holds
+   is recorded in one first. `ledger_notes::no_ledger_note_states_a_measured_cost` holds the count
+   at zero.
 
 ## Consequences
 
