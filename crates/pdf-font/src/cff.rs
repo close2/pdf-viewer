@@ -145,8 +145,19 @@ impl CodeToGlyph {
         let mut by_glyph: BTreeMap<u16, Arc<str>> = BTreeMap::new();
         // One name per string identifier, shared by every glyph the charset gives it: a charset
         // may give one identifier to every glyph, and a copy per glyph would multiply the
-        // string's length by the glyph count (review 2492's U03, ADR 5653).
-        let mut by_string: BTreeMap<u16, Arc<str>> = BTreeMap::new();
+        // string's length by the glyph count (review 2492's U03, ADR 5653). The table is indexed
+        // by the identifier itself, a slot for each of the 391 standard strings and each entry of
+        // the String INDEX — the only identifiers `font.string` answers — rather than a map,
+        // because a charset usually names each identifier once, and a map's search and insertion
+        // for every glyph more than doubled this function's instructions on page one (ADR 5909).
+        let strings = font
+            .strings()
+            // not a repair: a program without a String INDEX names only the standard strings,
+            // so no slot past them is wanted; nothing the file says is replaced.
+            .and_then(|index| usize::try_from(index.count()).ok())
+            .unwrap_or(0);
+        let mut by_string: Vec<Option<Arc<str>>> =
+            vec![None; STANDARD_STRINGS.saturating_add(strings)];
         // The charset inverted once, for the predefined encodings below: `read-fonts`'
         // `Charset::glyph_id` walks a custom charset from its start on every call, which is the
         // glyph count once per code (ADR 1596). A predefined encoding names only standard
@@ -159,7 +170,8 @@ impl CodeToGlyph {
             if let Some(slot @ None) = by_sid.get_mut(usize::from(sid.to_u16())) {
                 *slot = Some(glyph);
             }
-            let name = if let Some(name) = by_string.get(&sid.to_u16()) {
+            let slot = by_string.get_mut(usize::from(sid.to_u16()));
+            let name = if let Some(Some(name)) = &slot {
                 Arc::clone(name)
             } else {
                 let Some(name) = font.string(sid) else {
@@ -174,7 +186,9 @@ impl CodeToGlyph {
                 // Glyph names are ASCII by specification; a font that breaks that is
                 // malformed, not a reason to give up on the glyphs that are well formed.
                 let name: Arc<str> = Arc::from(String::from_utf8_lossy(name));
-                by_string.insert(sid.to_u16(), Arc::clone(&name));
+                if let Some(slot) = slot {
+                    *slot = Some(Arc::clone(&name));
+                }
                 name
             };
             by_glyph.entry(glyph).or_insert(name);

@@ -501,7 +501,11 @@ open_kinstructions = 1915 .. 1954
 # one's §14.9 structure left for its readback the figure is 10864.3, inside the band as taken.
 # Moved for ADRs 4413 and 4414 (C1, shared values): 9761.8 to 9761.9 thousand in four children of
 # `98c538fe7` with round 2518 on 2026-12-04, this file's rule.
-frame_kinstructions = 9664 .. 9860
+# Moved for ADRs 5607 and 5653, priced by ADR 5909: 9863.0 thousand in one child of `6b597bc4f` with
+# round 2713 on 2026-12-10, 9841.5 before the shared names, 9812.8 on 2026-12-09; this file's rule. The text
+# list's checks inside a show and a CFF's names shared per string are principle 3's, and a
+# shared name's table is indexed by its identifier rather than searched (ADR 5909).
+frame_kinstructions = 9764 .. 9962
 script_first_run_kinstructions = none
 why = "the five-page end of principle 2's own claim that a 500-page document must open no slower than a five-page one"
 
@@ -729,7 +733,11 @@ open_kinstructions = 201 .. 206
 # reason; this file's rule.
 # Moved for ADRs 4413 and 4414 (C1, shared values): 3163.3 to 3163.4 thousand in four children of
 # `98c538fe7` with round 2518 on 2026-12-04, this file's rule.
-frame_kinstructions = 3131 .. 3196
+# Moved for ADRs 5607 and 5653, priced by ADR 5909: 3226.9 thousand in one child of `6b597bc4f` with
+# round 2713 on 2026-12-10, 3199.9 before the shared names, 3178.0 on 2026-12-09; this file's rule. The text
+# list's checks inside a show and a CFF's names shared per string are principle 3's, and a
+# shared name's table is indexed by its identifier rather than searched (ADR 5909).
+frame_kinstructions = 3194 .. 3260
 script_first_run_kinstructions = none
 why = "the population's missing case: large **and** signed. Three megabytes, one page, and a §12.8 signature — so opening it used to read 1304 KiB in 118 calls and execute 47.6 M instructions, against the 99 KiB, 26 calls and 1.80 M that page one actually needs. None of the other four rows is signed, so none of them could see it (round 1027, ADR 1044)"
 
@@ -788,7 +796,11 @@ open_kinstructions = 316 .. 324
 # file's rule.
 # Moved for ADRs 4413 and 4414 (C1, shared values): 2851.9 thousand in four children of `98c538fe7`
 # with round 2518 on 2026-12-04, this file's rule.
-frame_kinstructions = 2823 .. 2881
+# Moved for ADRs 5607 and 5653, priced by ADR 5909: 2889.1 thousand in one child of `6b597bc4f` with
+# round 2713 on 2026-12-10, 2888.0 before the shared names, 2870.0 on 2026-12-09; this file's rule. The text
+# list's checks inside a show and a CFF's names shared per string are principle 3's, and a
+# shared name's table is indexed by its identifier rather than searched (ADR 5909).
+frame_kinstructions = 2860 .. 2918
 # What the open sequence's first run executes in its own object (ADR 3934): the realm constructed
 # with the bridge installed and `0;` run, collected inside that function alone in
 # `pdf-script-worker`'s example `script_first_run`. 1449.3 thousand in five runs of HEAD on
