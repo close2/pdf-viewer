@@ -84,7 +84,7 @@ because questions 1 and 2 need no trust store and the whole clause used to be re
 
 ```mermaid
 flowchart TD
-    ASK["the window presents its first frame<br/>viewer-host/src/report.rs::owed sends Command::Report"]
+    ASK["the window presents its first frame<br/>viewer-host/src/report.rs::Due says the report is due: Command::Report"]
     ONCE["Open::about: a OnceLock, worded once per trust policy<br/>viewer-core/src/open/deferred.rs<br/>ADR 1044"]
     FIND["stage 1: the field, the range, the digest<br/>pdf-signature/src/signature.rs<br/>ADR 0215, ADR 0812"]
     CMS["stage 2: the CMS container and the signer's key<br/>pdf-pki/src/der.rs, pdf-signature/src/cms.rs, pdf-pki/src/x509.rs<br/>ADR 0229, ADR 0532"]
@@ -105,7 +105,7 @@ flowchart TD
 ```
 
 **Maintenance note.** Depends on: `crates/viewer-host/src/report.rs`,
-`crates/viewer-core/src/viewer/navigation.rs`, `crates/viewer-core/src/open/deferred.rs`,
+`crates/viewer-ui/src/bin/quorra/surface.rs`, `crates/viewer-core/src/viewer/navigation.rs`, `crates/viewer-core/src/open/deferred.rs`,
 `crates/viewer-core/src/notes.rs`, `crates/pdf-signature/src/signature.rs`,
 `crates/pdf-signature/src/verdict.rs`, ADR 0215 and ADR 1044. Redraw it when the report moves onto
 the open path, when a stage is added or two merge, or when the policy's findings stop deciding
@@ -164,7 +164,11 @@ those bytes still hash to what the signature recorded?
    `adbe.pkcs7.sha1` and report a modified document that is not.
 5. **The file is read once, a window at a time.** `Signature::signed_digests` digests every range
    off `pdf_syntax::FileBytes` without holding the signed bytes in memory — on a signed document
-   that is nearly the whole file, and none of it draws a page (ADR 0812).
+   that is nearly the whole file, and none of it draws a page (ADR 0812). One route is the
+   exception, and it is stage 2's: an `EdDSA` signature over the document's own bytes, with no
+   signed attributes, signs the message itself rather than a digest of it — RFC 8032 hashes
+   `R ‖ A ‖ M` inside the verification — so `Signature::signed_bytes` hands
+   `crates/pdf-signature/src/eddsa.rs::verify` every range whole.
 
 The answer is `crates/pdf-signature/src/signature.rs::Integrity`, and its variants are the point:
 `Changed` and `Unchanged` name the digest; `UnderTheSignersKey` says nothing records the digest in
@@ -198,12 +202,13 @@ flowchart TD
 
 **Maintenance note.** Depends on: `crates/pdf-signature/src/signature.rs` (`signatures`,
 `collect`, `read`, `coverage`, `excluded`, `must_cover_whole_file`, `covers_its_revision`,
-`integrity`, `signed_digests`, `usage_rights_signatures`),
+`integrity`, `signed_digests`, `signed_bytes`, `usage_rights_signatures`),
+`crates/pdf-signature/src/cms.rs` (`signed_data`), `crates/pdf-signature/src/eddsa.rs`,
 `crates/pdf-signature/src/verdict/binding.rs` (`Binding`, `of_range`),
-`crates/viewer-core/src/notes.rs` (`every_signature`, `range_notes`), ADR 0215, ADR 0812, ADR 3230
-and ADR 4063.
+`crates/viewer-core/src/notes.rs` (`every_signature`, `range_notes`), ADR 0215, ADR 0812, ADR 2814,
+ADR 3230, ADR 3937 and ADR 4063.
 Redraw it when a new `/SubFilter` places its digest somewhere else, when the walk starts to depend on
-`/SigFlags`, or when the signed bytes start being held in memory. A test of this stage's
+`/SigFlags`, or when a route other than `EdDSA`'s starts holding the signed bytes in memory. A test of this stage's
 behaviour over real files is `crates/pdf-signature/tests/signatures.rs`.
 
 ## Stage 2 — the CMS container and the signer's key (`pdf-signature`)
@@ -228,9 +233,10 @@ ASN.1, so this stage is mostly about bounds.
    that region asks first. The tolerance has the RFC's boundary, not the reader's.
 3. **The container, read for what the questions need.** `crates/pdf-signature/src/cms.rs::signed_data`
    makes a `SignedData` of slices: the encapsulated content and its type, the certificates (at most
-   `MAX_CERTIFICATES`), the one `SignerInfo`'s digest and signature algorithms, its signed and
-   unsigned attributes, its signature value, and the `message-digest` stage 1 compared. Nothing
-   here is a trust decision.
+   `MAX_CERTIFICATES`), the first `SignerInfo`'s digest and signature algorithms, its signed and
+   unsigned attributes, its signature value, and the `message-digest` stage 1 compared. A value
+   may hold several `SignerInfo`s: the first is the one read, and the rest are counted
+   (`SignedData::signers`). Nothing here is a trust decision.
 4. **The verification, in the order the clause states it.** `Signature::authenticity` sends
    §12.8.3.2's `adbe.x509.rsa_sha1` — a PKCS #1 value with the certificate in `/Cert` and no CMS
    object at all — down its own path, and every CMS format to
@@ -268,8 +274,8 @@ ECDSA and `EdDSA` modules' named-curve seams: Ed448 is a module private to `pdf-
 `crates/pdf-pki/src/ec/brainpool_p512.rs`, which key agreement shares (ADRs 1385 and 3157).
 
 In the example there are no signed attributes and no encapsulated content, so what was signed is
-`Signed::TheDocumentsBytes` — the byte range itself — and the digest the signature commits to is
-recomputed off the file a window at a time, as in stage 1. The signature verifies. **Here question 1's
+`Signed::TheDocumentsBytes` — the byte range itself — and, the key being RSA, the digest the
+signature commits to is recomputed off the file a window at a time, as in stage 1. The signature verifies. **Here question 1's
 answer comes from question 2**, and `notes.rs`'s `verdicts` says so by printing one sentence, not
 the two that would call the same question unanswered and then answer it.
 
@@ -294,8 +300,13 @@ flowchart TD
 **Maintenance note.** Depends on: `crates/pdf-pki/src/der.rs`,
 `crates/pdf-signature/src/cms.rs`, `crates/pdf-signature/src/ess.rs`,
 `crates/pdf-pki/src/x509.rs`, `crates/pdf-signature/src/signature.rs` (`authenticity`,
-`authenticity_of`, `signing_certificate_bindings`), the five family modules, ADR 0215, ADR 0229 and
-ADR 0532. Redraw it when the order of `authenticity_of`'s steps changes, when a family or a curve
+`authenticity_of`, `signing_certificate_bindings`, `signed_bytes`), the five family modules
+`crates/pdf-signature/src/pkcs1.rs`, `crates/pdf-signature/src/pss.rs`,
+`crates/pdf-signature/src/dsa.rs`, `crates/pdf-signature/src/ecdsa.rs` and
+`crates/pdf-signature/src/eddsa.rs`, `crates/pdf-pki/src/bigint.rs`,
+`crates/pdf-signature/src/ed448.rs`, `crates/pdf-pki/src/ec/brainpool_p512.rs`,
+`crates/viewer-core/src/notes.rs` (`verdicts`), ADR 0215, ADR 0229, ADR 0532, ADR 1385, ADR 1386 and
+ADR 3157. Redraw it when the order of `authenticity_of`'s steps changes, when a family or a curve
 is added, or when `der.rs` starts allocating.
 
 ## Stage 3 — the certification path, revocation and the instant (`pdf-signature`, `viewer-core`)
@@ -303,28 +314,30 @@ is added, or when `der.rs` starts allocating.
 **Question answered:** is the signer's certificate anybody's the reader was told to believe, had it
 been revoked, and as of when is either asked?
 
-§12.8.3.4.5 b) hands the path to RFC 5280 clause 6, "using a set of validation parameters", and RFC
-5280 section 6.1.1 makes the trust anchors one of those parameters — input (d) — and says choosing
-them is a matter of policy. **That sentence is this stage's design.**
+§12.8.3.4.5 b) hands the path to RFC 5280 clause 6, "using a set of validation parameters"; RFC
+5280 section 6.1.1 makes the trust anchors one of those parameters — input (d) — and section 6.1
+says choosing them is a matter of policy (ADR 1039). **That sentence is this stage's design.**
 
 1. **The anchors are an input, and empty by default.** `crates/pdf-signature/src/trust.rs` holds
    no certificate list, reads no file, opens no socket and asks no clock (ADR 1039). A host reads a
    directory of certificates — the `quorra` window's `--trust-anchors`, read by
    `crates/viewer-host/src/policy.rs::trust_anchors` — and hands `viewer-core` a `TrustPolicy` by
-   `Command::Trust`; with none, `Signature::trust` answers `Trust::NoAnchorSupplied` and `verdicts`
-   in `notes.rs` returns before asking anything further. That is the example's case, and why its
-   output has no verdict line. Beside the anchors a host may hand over ETSI TS 119 612 trusted
-   lists (`TrustPolicy::lists`, the window's `--trusted-lists`, ADR 2834): `notes.rs`'s
-   `listed_or_local` builds a path to each listed service's identities, and a path that ends there
-   is an `Anchored::listed`, reported as listed, where one that ends at a host's own anchor only is
-   *locally valid*. A listed identity that is the signer's own certificate closes a path of no
+   `Command::Trust`. Beside the anchors a host may hand over ETSI TS 119 612 trusted lists
+   (`TrustPolicy::lists`, the window's `--trusted-lists`, ADR 2834), the second source of anchors.
+   With neither, `Signature::trust` answers `Trust::NoAnchorSupplied` and `verdicts` in `notes.rs`
+   returns before asking anything further. That is the example's case, and why its output has no
+   verdict line. With either, `notes.rs`'s `listed_or_local` first asks
+   `crates/pdf-signature/src/trusted_list.rs::listed_anchors` for each listed service's identities
+   and builds a path to them — a path that ends there is an `Anchored::listed`, reported as listed —
+   and only where no listed service gave the word builds one to the host's own anchors, where a path
+   that ends is *locally valid*. A listed identity that is the signer's own certificate closes a path of no
    certificates, but only where that certificate is current at the instant asked
    (`EndEntityAnchors::Current`, refused otherwise with `PathRefusal::NotCurrent`), and its
    revocation is still owed to a host that requires good revocation: the reader's verdict is
    §12.8.3.4.5 (b)'s RFC 5280 validation, which asks the signer's validity whoever lists it (ADR
    4059).
-2. **The path is built and validated, under bounds.** `crates/pdf-signature/src/trust.rs::validate_for`
-   searches depth-first from the signer's certificate upwards through the certificates the file
+2. **The path is built and validated, under bounds.** `crates/pdf-signature/src/trust.rs::validate_constrained`,
+   which the signer's path reaches through `Signature::trust_beside`, searches depth-first from the signer's certificate upwards through the certificates the file
    carries, bounded by `MAX_PATH_LENGTH`, `MAX_CANDIDATES` and `MAX_STEPS`, with no certificate
    twice in one path. Each certificate is checked in section 6.1.3's lettering — its signature under
    the working key (the same five families as stage 2), its validity period at the instant asked,
@@ -333,8 +346,8 @@ them is a matter of policy. **That sentence is this stage's design.**
    is processed too (`crates/pdf-signature/src/trust/policies.rs`), and so are the name constraints
    on directory names, `rfc822Name`, `dNSName`, URIs and IP addresses
    (`crates/pdf-signature/src/trust/names.rs`), under the initial inputs `PathInputs` carries.
-   `validate_for` passes section 6.1.1's defaults — `any-policy`, every flag clear, no initial
-   subtrees — so a path no certificate on it constrains validates exactly as before; a signature
+   The signer's path is asked under section 6.1.1's defaults — `any-policy`, every flag clear, no
+   initial subtrees, `PathInputs::default`, which `validate_for` and `validate_path` pass too — so a path no certificate on it constrains validates exactly as before; a signature
    policy's trust point supplies inputs of its own (stage 4, ADR 2724). Names are *chained* by
    comparing their encoded bytes, so a mistake fails a path that should chain and never joins one
    that should not.
@@ -343,14 +356,16 @@ them is a matter of policy. **That sentence is this stage's design.**
    (`crates/pdf-signature/src/signature/security_store.rs::security_store`, read once per document)
    and from the signature's own `adbe-revocationInfoArchival` attribute
    (`crates/pdf-signature/src/revocation.rs::archived`). `crates/pdf-signature/src/revocation.rs::status`
-   asks every applicable OCSP response and CRL about each certificate. The latest issued instance
-   decides (ETSI EN 319 102-1 clause 5.2.6.4 step 4)), except that a revocation for any reason but
+   asks every applicable OCSP response and CRL about one certificate, and the path's search asks it
+   of each certificate in turn. The latest issued instance
+   decides (ETSI EN 319 102-1 clause 5.2.6.4 step 4), except that a revocation for any reason but
    `certificateHold` stands whatever was issued after it, because RFC 5280 section 5.3.1 makes the
    hold the one reversible reason. A hold is `Undetermined::OnHold` (INDETERMINATE/TRY_LATER), not
    revoked, and withholds the word whatever the host accepts. The path's answer is then the worst
-   over its certificates (`crates/pdf-signature/src/revocation.rs::worst`). A list that states an
-   issuing distribution point, critical or not, leaves a certificate it does not list unknown
-   (`Undetermined::ScopedByDistributionPoint`), and a store that repeats the same bytes is read
+   over its certificates (`crates/pdf-signature/src/revocation.rs::worst`). A list from the
+   certificate's own issuer that states an issuing distribution point, critical or not, and whose
+   scope takes the certificate under no point says nothing about it
+   (`Undetermined::ScopedByDistributionPoint`, RFC 5280 section 6.3.3 (b)), and a store that repeats the same bytes is read
    once (`Material::read`, ADR 3939). A certificate no material covers is `Revocation::Unknown`,
    never `Revocation::Good`; a `Revoked` does not need a fresh list, because a revocation is a
    statement its issuer made and an expiry window does not withdraw it (ADR 1067). Nothing here
@@ -360,7 +375,9 @@ them is a matter of policy. **That sentence is this stage's design.**
    a §12.8.5 document timestamp over it, or the signature's own RFC 3161 timestamp attribute — and
    then the earliest proven moment, which is ETSI EN 319 102-1 clause 5.5.4's rule. A token's
    `genTime` becomes an instant only when its own signature verifies and its own path reaches an
-   anchor (`crates/pdf-signature/src/timestamp.rs::established`), and §12.8.5's chain of document
+   anchor — a document timestamp's through `crates/pdf-signature/src/timestamp.rs::established`,
+   the signature's own through `timestamp.rs::signature_timestamp_established`, which must also
+   cover this signature's value (`SignatureTimestamp::covers_the_signature`) — and §12.8.5's chain of document
    timestamps is established from the outside in, each earlier token asked about at the instant the
    one over it established (`crates/pdf-signature/src/timestamp.rs::chain`, ADR 1071).
 
@@ -371,10 +388,10 @@ says *trusted***: a path that reached a host's anchor is a path that reached a h
 ```mermaid
 flowchart TD
     HOST["--trust-anchors: a directory the host reads<br/>viewer-host/src/policy.rs"]
-    POLICYIN["Command::Trust: TrustPolicy, anchors and acceptance"]
-    NONE["no anchor: Trust::NoAnchorSupplied, nothing more asked"]
+    POLICYIN["Command::Trust: TrustPolicy, anchors, trusted lists and acceptance"]
+    NONE["no anchor and no trusted list: Trust::NoAnchorSupplied, nothing more asked"]
     WHEN["BestSignatureTime: the clock, or the earliest proven moment<br/>timestamp.rs::chain, timestamp.rs::established"]
-    SEARCH["trust.rs::validate_for: depth-first, bounded<br/>MAX_PATH_LENGTH, MAX_CANDIDATES, MAX_STEPS"]
+    SEARCH["trust.rs::validate_constrained: depth-first, bounded<br/>MAX_PATH_LENGTH, MAX_CANDIDATES, MAX_STEPS"]
     CHECKS["section 6.1.3 per certificate, the policy tree and the name constraints<br/>pdf-signature/src/trust/policies.rs and names.rs, ADR 2724; unknown critical extension refused"]
     STORE["security_store.rs::security_store and revocation.rs::archived"]
     REVOKE["revocation.rs::status, the worst over the path<br/>absence is Unknown, never Good"]
@@ -382,7 +399,7 @@ flowchart TD
 
     HOST --> POLICYIN
     POLICYIN -->|"empty"| NONE
-    POLICYIN -->|"anchors read"| WHEN --> SEARCH --> CHECKS --> ANSWER
+    POLICYIN -->|"anchors or lists read"| WHEN --> SEARCH --> CHECKS --> ANSWER
     STORE --> REVOKE --> CHECKS
 ```
 
@@ -390,12 +407,14 @@ flowchart TD
 `crates/pdf-signature/src/trust/policies.rs`, `crates/pdf-signature/src/trust/names.rs`,
 `crates/pdf-signature/src/revocation.rs`,
 `crates/pdf-signature/src/signature/security_store.rs`, `crates/pdf-signature/src/timestamp.rs`,
-`crates/pdf-signature/src/signature.rs` (`trust`, `trust_for`), `crates/viewer-core/src/notes.rs`
-(`signatures`, `BestSignatureTime`'s use, `listed_or_local`), `crates/viewer-host/src/policy.rs`,
+`crates/pdf-signature/src/trusted_list.rs` (`listed_anchors`),
+`crates/pdf-signature/src/signature.rs` (`trust`, `trust_beside`), `crates/viewer-core/src/notes.rs`
+(`signatures`, `verdicts`, `BestSignatureTime`'s use, `listed_or_local`),
+`crates/viewer-core/src/command.rs` (`Trust`), `crates/viewer-host/src/policy.rs`,
 `crates/pdf-signature/src/verdict.rs` (`Anchored::listed`), ADR 1039, ADR 1067, ADR 1071, ADR 2724,
-ADR 2834 and ADR 4059. Redraw it when anything here opens a socket, when a default anchor set
-appears, when name chaining stops being byte comparison, when the defaults `validate_for` passes
-change, or when the instant is chosen by another rule.
+ADR 2834, ADR 3939 and ADR 4059. Redraw it when anything here opens a socket, when a default anchor
+set appears, when name chaining stops being byte comparison, when the defaults the signer's path is
+asked under change, or when the instant is chosen by another rule.
 
 ## Stage 4 — the signer's policy (`pdf-signature`)
 
@@ -422,11 +441,16 @@ document itself.
 3. **Where a copy is published, the host may fetch it.** A URL qualifier names one, and
    `SignaturePolicy::published` becomes `Event::SignaturePoliciesPublished` after the report's
    sentences; the windows fetch it under the reader's level (ADR 1738) — nothing in this crate reaches a
-   network — and a fetched copy is held to the same binding by `PublishedPolicy::binding`.
+   network — and hand it back by `Command::PolicyCopy`. A fetched copy is held to the same binding
+   (`SignaturePolicy::fetched_binding`, from the signature's own identifier and never from what a
+   host says it stated) and enforced by the same readers through `policy_rules.rs::enforce_fetched`,
+   which `notes.rs`'s `enforce_fetched_once` runs once per copy; a copy it does not bind is
+   `NotEnforced::FetchedCopyNotBound`, and the report is worded again with the copy's findings
+   (ADR 2624).
 4. **A bound copy is enforced, one constraint at a time.**
    `crates/pdf-signature/src/policy_rules.rs::enforce` acts only on a stored copy that is bound —
-   by the signed digest, or by the policy's own hash that `PolicyDocument::parse` re-computes — and
-   that names the policy the signer named; anything else is a `NotEnforced` reason, said as one.
+   by the signed digest, or by the digest the document states over its own rules, which each
+   syntax's reader re-computes — and that names the policy the signer named; anything else is a `NotEnforced` reason, said as one.
    `policy_rules.rs::Syntax` tells the three syntaxes apart and `enforce_copy` sends each to its
    reader: `Syntax::Tr102272` (ETSI TR 102 272's ASN.1) is read in place, `enforce_components`
    reads `Syntax::Ts1191723` (ETSI TS 119 172-3's ASN.1, ADR 2580), and `enforce_xml` reads
@@ -436,7 +460,8 @@ document itself.
    checked before anything is allocated: `MAX_POLICY_OCTETS`, `der::MAX_DEPTH` through the DER
    pre-pass `der::is_canonical` (which walks the whole document before a list is built), and
    `MAX_ENTRIES`. Each constraint becomes a `Finding` whose `Verdict` is met, broken, or not
-   evaluated — the signing period against `SignerFacts::of`'s instant, the mandated attributes, the
+   evaluated — the signing period against `SignerFacts::of`'s instant (not evaluated where no
+   signature timestamp established one), the mandated attributes, the
    certificate references, the commitment types, the signer's algorithms and minimum key length —
    and **a constraint this program cannot evaluate is said to be one, never counted as met** — the
    module's own rule, with the readings behind its findings recorded in ADR 2560. What is not
@@ -448,7 +473,7 @@ document itself.
    points are not the anchors a host supplies for stage 3: the host decides whom the reader
    believes, the policy decides which hierarchies the agreement admits (ADR 1076). So
    `crates/pdf-signature/src/policy_rules/certification_path.rs` builds the signer's path a second
-   time, through `trust::validate_path`, to each trust point the policy states, under that point's
+   time, through `trust::validate_constrained`, to each trust point the policy states, under that point's
    own `pathLenConstraint`, acceptable policies and name constraints (ADRs 2714, 2724), and holds
    the path's certificate requirements and algorithm constraints against it. A time-stamp trust
    condition is evaluated the same way from the time-stamping authority's certificate; the
@@ -472,29 +497,34 @@ flowchart TD
     POL["policy.rs::SignaturePolicy: identifier, PolicyHash, Store"]
     BIND["SignaturePolicy::binding: the stored copy's digest against the signed one"]
     PUB["SignaturePolicy::published, then Event::SignaturePoliciesPublished<br/>a host's fetch, ADR 1738"]
+    FETCHED["Command::PolicyCopy: enforce_fetched, bound by SignaturePolicy::fetched_binding<br/>ADR 2624"]
     PARSE["Syntax: PolicyDocument::parse (TR 102 272), enforce_components (TS 119 172-3), enforce_xml (TS 119 172-2)<br/>under MAX_POLICY_OCTETS, der::MAX_DEPTH, MAX_ENTRIES"]
     ENFORCE["policy_rules.rs::enforce: bound, and the same identifier"]
     PATHS["trust conditions over the policy's own trust points<br/>certification_path.rs, revocation_checks.rs, signer_attributes.rs<br/>ADRs 2714, 2720, 2724, 2787"]
-    NOT["NotEnforced: no copy, not bound, unreadable, another policy, a canonical digest not computed or differing"]
+    NOT["NotEnforced: no copy, not bound, a fetched copy not bound, unreadable, another policy, a canonical digest not computed or differing"]
     FIND["Finding per constraint: met, broken, not evaluated"]
 
     ATTR --> POL --> BIND --> ENFORCE
-    POL --> PUB
+    POL --> PUB --> FETCHED --> ENFORCE
     PARSE --> ENFORCE
     ENFORCE -->|"Enforcement::Enforced"| FIND
     PATHS --> FIND
     ENFORCE -->|"Enforcement::NotEnforced"| NOT
 ```
 
-**Maintenance note.** Depends on: `crates/pdf-signature/src/policy.rs`,
-`crates/pdf-signature/src/policy_rules.rs`, `crates/pdf-signature/src/signature.rs`
-(`signature_policy`), `crates/viewer-core/src/notes.rs` (`signature_policy`, `policy_constraints`),
+**Maintenance note.** Depends on: `crates/pdf-signature/src/policy.rs` (`fetched_binding`),
+`crates/pdf-signature/src/policy_rules.rs`, `crates/pdf-signature/src/policy_rules/ts_119_172_2.rs`,
+`crates/pdf-signature/src/policy_rules/ts_119_172_3.rs`,
+`crates/pdf-signature/src/policy_rules/canonical_xml.rs`, `crates/pdf-signature/src/signature.rs`
+(`signature_policy`), `crates/viewer-core/src/notes.rs` (`signature_policy`, `policy_constraints`, `enforce_fetched_once`),
 `crates/pdf-signature/src/policy_rules/certification_path.rs`,
 `crates/pdf-signature/src/policy_rules/revocation_checks.rs`,
-`crates/pdf-signature/src/policy_rules/signer_attributes.rs`, ADR 1219, ADR 1738, ADR 2560, ADR 2580,
-ADR 2604, ADR 2644, ADR 2710, ADR 2714, ADR 2720, ADR 2724 and ADR 2787. Redraw it when a fourth syntax
-is read, when a fetched copy is enforced as well as bound, or when a broken constraint stops
-withholding the verdict of stage 5.
+`crates/pdf-signature/src/policy_rules/signer_attributes.rs`, `crates/pdf-pki/src/der.rs`,
+`crates/pdf-signature/src/trust.rs` (`validate_constrained`), `crates/viewer-core/src/command.rs`
+(`PolicyCopy`), `crates/viewer-core/src/viewer/navigation.rs`, ADR 1219, ADR 1738, ADR 2560,
+ADR 2580, ADR 2604, ADR 2624, ADR 2644, ADR 2710, ADR 2714, ADR 2720, ADR 2724 and ADR 2787. Redraw
+it when a fourth syntax is read, when a fetched copy stops being held to the stored copy's binding,
+or when a broken constraint stops withholding the verdict of stage 5.
 
 ## Stage 5 — the verdict, and the sentences a reader is shown (`pdf-signature`, `viewer-core`, the window)
 
@@ -509,14 +539,16 @@ withholding the verdict of stage 5.
    host or an organisation chose, or `Standing::Listed` for a service a trusted list publishes,
    with what the list and the signer's certificate state about qualification — so a company's own
    certificate is never called valid in the words a supervisory body stands behind, nor called
-   invalid (answer A800 item 3, ADR 2834). `Verdict::of` is the entry
-   `notes.rs` calls: without an anchored path it is a `Reservation` naming why — no anchor, no path,
-   the path refused.
+   invalid (answer A800 item 3, ADR 2834). `notes.rs`'s `listed_or_local` (stage 3) calls
+   `Verdict::reached` itself with an `Anchored::listed`, and otherwise `Verdict::of`, which makes an
+   `Anchored::of` from the trust and without an anchored path is a `Reservation` naming why — no
+   anchor, no path, the path refused.
 2. **The checks run in §12.8.1's order, and the first failure is the answer.** `Verdict::reached`
    asks question 1 (`Changed` stops it as `Reservation::TheDocumentChanged`; every variant but
    `Unchanged` and `UnderTheSignersKey` stops it as `Reservation::ChangeNotDecided`, so
    `NoDigestOfTheDocument` is a change not decided; `UnderTheSignersKey` does not stop it, since
-   question 2 answers it),
+   question 2 answers it — unless question 2's verification is over something other than the
+   document's bytes, which is again `ChangeNotDecided`),
    then reads the `Binding` of stage 1 — `Reservation::RangeLeavesBytesUnsigned` where the range
    hides bytes, and `Reservation::ChangedAfterSigning` where the later changes are `binding::Later`
    `NotPermitted`, `NotRanked` or `NotCompared` against §12.8.2.2's Table 257, the `/P` of
@@ -527,16 +559,20 @@ withholding the verdict of stage 5.
    certifies; `/Perms` adds prevention), and `signature.rs::usage_rights_of` reads Table 258's
    parameters from the `/UR3` that revision's `/Perms` names, each asked of
    `Comparison::signed_revision`, because the signed range "is known to correspond to the state of
-   the document at the time of signing" (§12.8.2.2.2). A later update that dropped `/Perms` or
-   loosened `/P` therefore weakens nothing, and what it changed is said beside the ranking (ADRs
+   the document at the time of signing" (§12.8.2.2.2); only where the signed revision states none,
+   or the two states cannot be compared, is the current file's reading used. A later update that
+   dropped `/Perms` or loosened `/P` therefore weakens nothing, and what it changed is said beside the ranking (ADRs
    4058, 4063) — then question 2, then what the document's material said about revocation, then the host's
    `Acceptance` where that material decided nothing, then the document timestamps. A revocation that
    took effect after the signature is *proven* to have existed does not reach it (ETSI EN 319 102-1
-   clause 5.5.4) — and the reader's clock is not a proof, so without a token it does. One check
-   runs after the word is reached: `Verdict::under_policy` takes stage 4's findings and turns a
-   `Valid` into a `Reservation` naming the first broken constraint of a bound policy, because
-   §12.8.3.4.4 says handlers "shall enforce signature policy constraints"; it can only withhold
-   the word, never grant it, and a constraint that was not evaluated changes nothing (ADR 2560).
+   clause 5.5.4) — and the reader's clock is not a proof, so without a token it does. Two checks
+   run after the word is reached, and each can only withhold it, never grant it.
+   `Verdict::under_policy` takes stage 4's findings and turns a `Valid` into a `Reservation` naming
+   the first broken constraint of a bound policy, because §12.8.3.4.4 says handlers "shall enforce
+   signature policy constraints"; a constraint that was not evaluated changes nothing (ADR 2560).
+   `Verdict::under_suites` then holds ETSI TS 119 312's assessment of the signature's algorithms
+   and key against the `TrustPolicy`'s `SuiteConstraint`, which by default withholds the word for
+   a suite the specification no longer admits (ADR 4011).
    viewer-core's `crates/viewer-core/src/notes.rs::Compared` takes the comparison of the current file
    with the signed revision once per signature, gives its `later` to the verdict's `Binding`, and
    words the same comparison in `modifications` (including `ranked_by_field_mdp`), so the sentence
@@ -547,17 +583,20 @@ withholding the verdict of stage 5.
    words `Integrity` (`changed`) and `Authenticity` (`verifies`), and — only where a host named an
    anchor — the verdict with the instant it was asked at and on whose word; then the revocation
    attribute, the signature's own timestamp, §12.8.3.4's PAdES departures, and stage 4's policy.
-   After every signature, `signatures` adds what the security store, the document timestamps and the
-   anchors came to, and a closing paragraph naming the three questions and which of them were asked —
-   **keyed on the anchors that read, not on what a host handed over**, so a directory of files none of
+   After every signature, `signatures` adds what the security store, the document timestamps, the
+   trusted lists, the fetched material and the anchors came to, and a closing paragraph naming the three questions and which of them were asked —
+   **keyed on the anchors and lists that read, not on what a host handed over**, so a directory of files none of
    which is a certificate does not make the paragraph claim the third question was asked.
 4. **The report waits for the first page.** Nothing here is on the launch path: digesting the signed
-   ranges reads nearly the whole file and draws nothing (principle 2, ADR 1044). Once the window
-   has presented a frame, `crates/viewer-host/src/report.rs::owed` sends `Command::Report`;
-   `crates/viewer-core/src/viewer/navigation.rs::report_the_document` answers with
-   `Event::Reported` with no page, built by `crates/viewer-core/src/open/deferred.rs::about` — a
-   `OnceLock`, so a second asking is free, which `forget_about` drops when `Command::Trust` changes
-   whom the reader believes. The `quorra` window prints each sentence as a `note:` line
+   ranges reads nearly the whole file and draws nothing (principle 2, ADR 1044). Every window keeps
+   a `crates/viewer-host/src/report.rs::Due`, armed when a document opens, and once the window has
+   presented a frame `Due::after_a_frame` says the report is due: the `quorra` window then sends
+   `Command::Report` itself (`crates/viewer-ui/src/bin/quorra/surface.rs`), and the native windows
+   send the two commands `report.rs::owed` names. `crates/viewer-core/src/viewer/navigation.rs::report_the_document`
+   answers with `Event::Reported` with no page, where there is anything to say, built by
+   `crates/viewer-core/src/open/deferred.rs::about` — a `OnceLock`, so a second asking is free,
+   which `forget_about` drops when `Command::Trust` changes whom the reader believes or a fetched
+   policy copy or revocation material arrives. The `quorra` window prints each sentence as a `note:` line
    (`crates/viewer-ui/src/bin/quorra/dispatch.rs`); the native windows show the same list
    (`crates/viewer-host/src/native_window.rs`).
 
@@ -571,10 +610,11 @@ flowchart TD
     I["Integrity, stage 1"]
     A["Authenticity, stage 2"]
     T["Trust, stage 3"]
-    OF["Verdict::of: Anchored::of(trust), Anchored::listed for a trusted list's service, or a Reservation"]
+    LISTED["listed_or_local: Anchored::listed for a trusted list's service"]
+    OF["Verdict::of: Anchored::of(trust), or a Reservation"]
     BINDING["Compared::later and Binding::of_range<br/>RangeLeavesBytesUnsigned, ChangedAfterSigning"]
     REACHED["Verdict::reached: question 1, the Binding, question 2, revocation, Acceptance, timestamps"]
-    POLICY["Verdict::under_policy: a bound policy's broken constraint withholds the word"]
+    POLICY["Verdict::under_policy, then Verdict::under_suites: a broken constraint withholds the word<br/>ADR 2560, ADR 4011"]
     VALID["Verdict::Valid: the only route to the word, with its Standing: Local or Listed, ADR 2834"]
     RES["Verdict::Reserved: the first thing that stopped it"]
     WORDS["notes.rs::about_one and verdicts: changed, verifies, the verdict and its instant"]
@@ -585,7 +625,9 @@ flowchart TD
     I --> OF
     BINDING --> REACHED
     A --> OF
-    T --> OF
+    T --> LISTED
+    LISTED -->|"no listed service gave the word"| OF
+    LISTED -->|"Anchored::listed"| REACHED
     OF -->|"Trust::Anchored"| REACHED
     OF -->|"otherwise"| RES
     REACHED --> POLICY
@@ -600,11 +642,16 @@ flowchart TD
 ```
 
 **Maintenance note.** Depends on: `crates/pdf-signature/src/verdict.rs`,
-`crates/viewer-core/src/notes.rs` (`about_one`, `verdicts`, `changed`, `verifies`, `signatures`),
+`crates/viewer-core/src/notes.rs` (`about_one`, `verdicts`, `listed_or_local`, `changed`, `verifies`,
+`signatures`),
 `crates/viewer-core/src/open/deferred.rs`, `crates/viewer-core/src/viewer/navigation.rs`,
-`crates/viewer-host/src/report.rs`, `crates/viewer-ui/src/bin/quorra/dispatch.rs`,
-`crates/pdf-signature/src/signature.rs` (`certification`, `field_lock_of`,
-`usage_rights_of`), ADR 1044, ADR 1076, ADR 3937, ADR 4058, ADR 4063 and ADR 5669. Redraw it when a second function can make a `Valid`, when the
+`crates/viewer-core/src/viewer.rs` (`Command::Trust`'s `forget_about`),
+`crates/viewer-host/src/report.rs`, `crates/viewer-ui/src/bin/quorra/surface.rs`,
+`crates/viewer-ui/src/bin/quorra/dispatch.rs`, `crates/viewer-host/src/native_window.rs`,
+`crates/pdf-signature/src/verdict/binding.rs`, `crates/pdf-signature/src/revision.rs`
+(`Comparison::signed_revision`), `crates/pdf-signature/src/signature.rs` (`certification`,
+`field_lock_of`, `usage_rights_of`), ADR 1044, ADR 1076, ADR 2560, ADR 2834, ADR 3937, ADR 4011,
+ADR 4058, ADR 4063 and ADR 5669. Redraw it when a second function can make a `Valid`, when the
 level or the rights stop being read from the signed revision, when the order of
 `Verdict::reached`'s checks or the `Binding` it reads changes, or when the report moves in front of the first page.
 
@@ -640,8 +687,8 @@ Written for the round that changes the code, not for the one that reads this.
    redraws the diagram and rewrites the sentence beside it **in the present tense, as what is** (ADR
    1023), not as what changed.
 
-   **The stamp holds the re-read** (A2193, ADR 5966). Once this walk leaves `UNSTAMPED` in
-   `tools/conformance/tests/teaching/stamps.rs`, a change to any file a stage's Maintenance note
+   **The stamp holds the re-read** (A2193, ADR 5966). Every stage is stamped in
+   `doc/teaching/stamps.tsv`, and a change to any file a stage's Maintenance note
    names fails `cargo test -p conformance --test teaching` until that whole stage, not the
    sentences near the diff, is read again, corrected and stamped with
    `TEACHING_STAMP='how-a-signature-is-verified.md#Stage n'`.

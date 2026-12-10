@@ -388,6 +388,22 @@ field as it was before the typing began, and the sentence reaches the person.
   script with the Boa engine under a budget, and one realm per document keeps what the document's
   scripts defined (ADR 1602). A script's `app.alert` comes back as a question, held in the worker,
   which `quorra` puts on its card and the toolkits in a dialogue (ADR 1627).
+- **A worker can be lost, and the next trigger replaces it** (ADR 1609). The engine's budgets stop
+  every script they can see, and what they cannot see the host bounds from outside: a run that has
+  not answered by `DEADLINE`, a quarter of a second, has its worker killed. That is one of the three
+  `crates/pdf-script-worker/src/client.rs::Cause`s — `Deadline`, `Died` for a worker that ended
+  without answering, `Garbled` for one that answered with bytes that are not a reply — and `lose`
+  records it: the trigger that was running changed nothing, the field keeps its value, and the
+  report carries `Death::sentence`, naming the script and why, then that the next trigger starts
+  another worker. Nothing is started at once. The next trigger finds no worker, starts one, and
+  `ScriptWorker::restore` brings its realm back to where the last one was: it is told every field
+  the runner has heard of (`State::fields`), and every document-level script run so far
+  (`State::library`) is run in it again, in the order first run, its edits set aside because they
+  were made the first time. Only that is rebuilt — whatever a field's own script left in the old
+  realm is gone with it. A script that kills its worker kills it every time it runs, so after
+  `MAX_DEATHS`, four, no worker is started for the document again and every later trigger is
+  answered with the sentence saying scripts stopped running for it, which is RFC 0008 section 6.8's
+  row for a crashed engine.
 
 **And the level is the reader's.** No runner is supplied at the level `off`, which is the default:
 then Tier 0 still runs and every other script is reported as not run, never silently skipped.
@@ -403,6 +419,7 @@ flowchart TD
     T0["Tier 0: one AF call, run natively<br/>pdf-model/src/aform<br/>ADR 1579"]
     RUN["Tier 1: a ScriptRunner the host supplied<br/>viewer-host/src/policy.rs<br/>ADR 1591, ADR 1616"]
     WORK["the confined worker<br/>pdf-script-worker/src/client.rs, worker.rs<br/>ADR 1608, ADR 1609"]
+    LOST["a worker lost: Cause::Deadline, Died, Garbled<br/>Death::sentence; the next trigger starts another, restored<br/>at MAX_DEATHS, no more"]
     ENG["the engine and one realm per document<br/>pdf-script/src/engine<br/>ADR 1602, ADR 1904"]
     NONE["level off: not run, and reported"]
     VERDICT["stands, rewritten, or refused<br/>back into ViewState"]
@@ -412,6 +429,8 @@ flowchart TD
     SITE -->|"any other script"| RUN
     RUN --> WORK
     WORK --> ENG
+    WORK -->|"deadline, death, garbage"| LOST
+    LOST -->|"the next trigger: State::fields, State::library"| WORK
     SITE -->|"no runner"| NONE
     T0 --> VERDICT
     ENG --> VERDICT
@@ -426,7 +445,8 @@ flowchart TD
 `crates/viewer-host/src/policy.rs`, `doc/rfc/0008-a-script-is-a-document-acting-on-its-reader.md`,
 ADR 1579, ADR 1591, ADR 1602, ADR 1603, ADR 1608, ADR 1609, ADR 1616, ADR 1627 and ADR 1904.
 Redraw it when the order of the commit's triggers changes, when a third tier appears, when the
-worker stops being a process of its own, or when the default level changes.
+worker stops being a process of its own, when a lost worker's realm is rebuilt from anything but the
+fields and the document-level scripts, or when the default level changes.
 
 ## Stage 5 — the appearance is constructed (`pdf-model`)
 
