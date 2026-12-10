@@ -3192,10 +3192,17 @@ const CONTRADICTED_SYMBOLIC_FONT_FLAGS: [&str; 0] = [];
 /// standard 14, so `pdf_font::standard` answers it before any ranking is asked, and the page is
 /// still contradicted on the run after that ADR at 3.10x on the structural similarity — the same
 /// outline difference the closed form above prices.
-const CONTRADICTED_SUBSTITUTED_FONT: [&str; 9] = [
+///
+/// # `issue15716.pdf` page 1 left, and not for its font
+///
+/// Its page is object 10 under a trailer's `/Size 8`, and ISO 32000-2 §7.5.5, Table 15's `/Size`
+/// row, defines it missing: "Any object in a cross-reference section whose number is greater than
+/// this value shall be ignored and defined to be missing by a PDF reader". So this reader draws no
+/// page 1, and the page is [`NO_RENDER_NO_PAGE_IN_THE_TREE`]'s (ADR 5933, `doc/questions/A2196`).
+/// The closed form above stays the group's account of Foxit's ZapfDingbats against the machine's.
+const CONTRADICTED_SUBSTITUTED_FONT: [&str; 8] = [
     "bug847420.pdf page 1",
     "bug850854.pdf page 1",
-    "issue15716.pdf page 1",
     "issue7580.pdf page 1",
     "issue9243.pdf page 1",
     "pdfbox/PDFBOX-2984-rotations.pdf page 1",
@@ -4344,11 +4351,19 @@ const NO_RENDER_ENCRYPTION_THE_STANDARD_DOES_NOT_STATE: [&str; 1] = ["PDFBOX-435
 /// reader cannot inflate. Two renderers implementing an unpublished extension is not evidence
 /// about a clause. `tests/corpus.rs` carries the same reading and nothing is owed until the
 /// filter is published.
-const NO_RENDER_NO_PAGE_IN_THE_TREE: [&str; 6] = [
+///
+/// **`issue15716.pdf` is the one the references draw and the standard defines missing.** Its
+/// trailer states `/Size 8` and its page is object 10, and Table 15's `/Size` row says "\[a]ny
+/// object in a cross-reference section whose number is greater than this value shall be ignored
+/// and defined to be missing by a PDF reader": the catalogue and the page tree root are read, the
+/// root's `/Kids` names §7.3.10's null object, and the table is otherwise sound, so nothing is
+/// rebuilt. The references drawing the page is agreement among readers, not a clause (ADR 5933).
+const NO_RENDER_NO_PAGE_IN_THE_TREE: [&str; 7] = [
     "Brotli-Prototype-FileA.pdf page 1",
     "Pages-tree-refs.pdf page 2",
     "REDHAT-1531897-0.pdf page 1",
     "bug1020226.pdf page 1",
+    "issue15716.pdf page 1",
     "poppler-85140-0.pdf page 1",
     "poppler-937-0-fuzzed.pdf page 1",
 ];

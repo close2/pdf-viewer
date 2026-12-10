@@ -2178,12 +2178,18 @@ fn object_stream_dictionary_values_may_reference_uncompressed_objects() {
     );
 }
 
-/// ADR 2346's deliberate Table 15 departure: stated entries are retained past `/Size`.
-/// The smaller-size fixture violates the producer's size rule. This pins the chosen
-/// recovery behavior; it is not an assertion of ISO conformance. Unlike the older-object
-/// stream recovery test, object 5 has an explicit entry in an intact current section.
+/// **An explicit entry in an intact current section is missing once its number passes `/Size`** —
+/// ISO 32000-2 §7.5.5, Table 15's `/Size` row:
+///
+/// > Any object in a cross-reference section whose number is greater than this value shall be
+/// > ignored and defined to be missing by a PDF reader.
+///
+/// The same file twice: under `/Size 6` object 5 is read; under `/Size 4` its entry is ignored, so
+/// object 5 is §7.3.10's missing object, the null object, while object 4, whose number is not
+/// *greater* than the value, is still read, and the table still names its catalogue, so nothing is
+/// rebuilt (ADR 5933, `doc/questions/A2196`).
 #[test]
-fn an_explicit_current_entry_past_size_is_retained_by_the_chosen_departure() {
+fn an_explicit_current_entry_past_size_is_missing() {
     let (mut out, offsets) = body(&[
         SKELETON[0],
         SKELETON[1],
@@ -2193,17 +2199,25 @@ fn an_explicit_current_entry_past_size_is_retained_by_the_chosen_departure() {
     ]);
     classic_section(&mut out, &offsets, "");
     assert!(out.contains("/Size 6 "));
-    for bytes in [
-        out.as_bytes().to_vec(),
-        out.replace("/Size 6 ", "/Size 4 ").into_bytes(),
-    ] {
-        let document = open(bytes);
-        assert_eq!(
-            object(&document, 5).as_string().map(<[u8]>::to_vec),
-            Some(b"the high object".to_vec()),
-            "the explicit entry is retained even when its number exceeds the stated size"
-        );
-    }
+    let within = open(out.as_bytes().to_vec());
+    assert_eq!(
+        object(&within, 5).as_string().map(<[u8]>::to_vec),
+        Some(b"the high object".to_vec()),
+        "object 5 is not greater than /Size 6"
+    );
+    let past = open(out.replace("/Size 6 ", "/Size 4 ").into_bytes());
+    assert!(!past.was_recovered(), "the table still names its catalogue");
+    assert_eq!(
+        object(&past, 5),
+        Object::Null,
+        "object 5 is greater than /Size 4"
+    );
+    assert_eq!(past.xref().ignored_past_size(), Some(5));
+    assert_eq!(within.xref().ignored_past_size(), None);
+    assert!(
+        object(&past, 4).as_string().is_some(),
+        "object 4 is not greater than /Size 4"
+    );
 }
 
 /// A string that holds what looks like a header is read whole by the rebuild scan (ADR 5605).
@@ -2219,4 +2233,69 @@ fn the_rebuild_scan_reads_an_object_past_a_header_inside_its_string() {
     );
     assert_eq!(table.location(1), Some(pdf_syntax::Location::Offset(0)));
     assert_eq!(table.location(2), None);
+}
+
+/// One classic section over the skeleton, the spare and `extra` (objects 5 and 6), every entry in
+/// use, under a trailer whose `/Size` is `size` and whose `/Root` is `root`.
+fn under_size(size: u32, root: u32, extra: &[&str]) -> Vec<u8> {
+    let mut chunks: Vec<&str> = SKELETON.to_vec();
+    chunks.push(SPARE);
+    chunks.extend_from_slice(extra);
+    let (mut out, offsets) = body(&chunks);
+    let at = out.len();
+    out.push_str("xref\n");
+    let mut entries = vec![(0, 'f')];
+    entries.extend(offsets.iter().map(|offset| (*offset, 'n')));
+    subsection(&mut out, 0, &entries);
+    let _ = write!(
+        out,
+        "trailer\n<< /Size {size} /Root {root} 0 R >>\nstartxref\n{at}\n%%EOF\n"
+    );
+    out.into_bytes()
+}
+
+/// **An entry numbered past its section's `/Size` is ignored and its object is missing** — ISO
+/// 32000-2 §7.5.5, Table 15's `/Size` row: "Any object in a cross-reference section whose number
+/// is greater than this value shall be ignored and defined to be missing by a PDF reader". `/Size
+/// 5` and an entry for object 6 that locates a string: object 6 is §7.3.10's missing object, the
+/// null object, while object 5, whose number is not *greater* than the value, is read. The number
+/// stays stated, so no writer gives it to a new object (ADR 5933).
+#[test]
+fn an_entry_numbered_past_size_is_ignored() {
+    let document = open(under_size(
+        5,
+        1,
+        &[
+            "5 0 obj\n(at the value)\nendobj\n",
+            "6 0 obj\n(past the value)\nendobj\n",
+        ],
+    ));
+    assert!(!document.was_recovered(), "the table names its catalogue");
+    assert!(
+        object(&document, 5).as_string().is_some(),
+        "object 5 is not greater than /Size 5"
+    );
+    assert_eq!(object(&document, 6), Object::Null, "object 6 is missing");
+    assert!(!document.xref().object_numbers().any(|number| number == 6));
+    assert_eq!(document.xref().highest_stated_number(), Some(6));
+    assert_eq!(document.xref().next_object_number(), 7);
+    assert_eq!(document.xref().ignored_past_size(), Some(6));
+}
+
+/// **A table the rule leaves with no catalogue is damaged, and §C.4's rebuild reads the file.**
+/// The trailer's `/Root` names object 6 under `/Size 5`, so what the section leaves names no
+/// catalogue, which is a damaged table as one that never named it is: the rebuild finds object 6
+/// by its own header, and the document opens (ADR 5933).
+#[test]
+fn a_catalogue_numbered_past_size_is_found_by_the_rebuild() {
+    let catalogue = "6 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n";
+    let document = Document::open(under_size(5, 6, &["5 0 obj\n(spare)\nendobj\n", catalogue]))
+        .expect("the rebuild finds the catalogue");
+    assert!(document.was_recovered(), "the table is rebuilt");
+    assert!(object(&document, 6).as_dict().is_some());
+    assert_eq!(
+        document.xref().ignored_past_size(),
+        Some(6),
+        "the rebuilt table still names what the section's own reading ignored"
+    );
 }

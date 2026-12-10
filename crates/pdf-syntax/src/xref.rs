@@ -77,6 +77,9 @@ pub struct XrefTable {
     unread: Vec<(u32, u32)>,
     /// The highest number a table this one replaced had stated. See [`Self::keep_stated`].
     stated_by_replaced: Option<u32>,
+    /// The highest number an in-use entry stated past its own section's `/Size`, which Table 15
+    /// has this reader ignore (ADR 5933). See [`Section::ignoring_past_size`].
+    stated_past_size: Option<u32>,
     /// Whether the `/Prev` chain stopped at a section the file names and this reader could not
     /// read. See [`Self::chain_cut`].
     chain_cut: bool,
@@ -215,7 +218,9 @@ impl XrefTable {
     /// §7.5.8.3's type 0, which [`Self::object_numbers`] does not yield — and an entry the header
     /// declared and this reader did not read ([`Self::declared_and_unread`]), which an object's own
     /// header may still resolve. A table rebuilt by scanning keeps the highest number the table it
-    /// replaced had stated, because the sections still stand in the file (ADR 2362).
+    /// replaced had stated, because the sections still stand in the file (ADR 2362). An in-use
+    /// entry numbered past its section's `/Size` is ignored and still counts here, because the
+    /// file's own references may name that number (ADR 5933).
     ///
     /// `None` only for a table that states nothing, which [`crate::Document::empty`]'s is.
     #[must_use]
@@ -235,7 +240,22 @@ impl XrefTable {
             .into_iter()
             .chain(unread)
             .chain(self.stated_by_replaced)
+            .chain(self.stated_past_size)
             .max()
+    }
+
+    /// The highest number of an in-use entry this file's sections stated past the `/Size` they
+    /// were read with, and which this reader therefore ignored — ISO 32000-2 §7.5.5, Table 15's
+    /// `/Size` row: "Any object in a cross-reference section whose number is greater than this
+    /// value shall be ignored and defined to be missing by a PDF reader" (ADR 5933).
+    ///
+    /// `None` where no section stated one. A table rebuilt by scanning carries the answer of the
+    /// table it replaced, as [`Self::highest_stated_number`] does, because the sections that
+    /// stated the numbers still stand in the file — so a census can name the documents the
+    /// sentence reached whether or not what it left still named a catalogue.
+    #[must_use]
+    pub fn ignored_past_size(&self) -> Option<u32> {
+        self.stated_past_size
     }
 
     /// The object number an incremental update or a conversion gives the first object it adds.
@@ -276,11 +296,13 @@ impl XrefTable {
     /// Carries the highest number `replaced` stated into this table, which replaces it.
     ///
     /// A rebuild discards the table it was asked to repair, and the numbers that table stated are
-    /// still in the file's sections for any reader that opens it — so a writer must not take them.
+    /// still in the file's sections for any reader that opens it — so a writer must not take them,
+    /// and [`Self::ignored_past_size`] still answers for the ones Table 15 had this reader ignore.
     pub(crate) fn keep_stated(&mut self, replaced: &XrefTable) {
         self.stated_by_replaced = self
             .stated_by_replaced
             .max(replaced.highest_stated_number());
+        self.stated_past_size = self.stated_past_size.max(replaced.stated_past_size);
     }
 
     /// The object streams a scan found, earliest in the file first.
@@ -464,6 +486,7 @@ impl XrefTable {
         for filed in &section.entries.in_use {
             self.entries.insert(filed.number, filed.location);
         }
+        self.stated_past_size = self.stated_past_size.max(section.past_size);
         for (key, value) in section.trailer.iter() {
             self.trailer.insert(key.clone(), value.clone());
         }
@@ -1189,6 +1212,7 @@ fn read_from_startxref(
         if let Some(record) = record.as_mut() {
             record.push(section.record(next));
         }
+        table.stated_past_size = table.stated_past_size.max(section.past_size);
         entries.append(section.entries);
         table.entries_lost = table.entries_lost.saturating_add(section.lost);
         table.unread.extend(section.unread);
@@ -1224,6 +1248,7 @@ fn read_from_startxref(
                 table.note_section(&extra, hybrid.saturating_add(base));
                 read_position = read_position.saturating_add(1);
                 budget = budget.saturating_sub(extra.entries.in_use.len());
+                table.stated_past_size = table.stated_past_size.max(extra.past_size);
                 entries.append(extra.entries);
                 table.entries_lost = table.entries_lost.saturating_add(extra.lost);
                 table.unread.extend(extra.unread);
@@ -1327,9 +1352,53 @@ struct Section {
     /// The repairs reading this section needed, recorded by the chain's reader at the
     /// section's offset (ADR 3477).
     repaired: Vec<&'static RepairClass>,
+    /// The highest number of an in-use entry this section stated past its own `/Size`, which
+    /// [`Section::ignoring_past_size`] took out of `entries`.
+    past_size: Option<u32>,
 }
 
 impl Section {
+    /// The section with every in-use entry numbered past its own `/Size` taken out — ISO 32000-2
+    /// §7.5.5, Table 15's `/Size` row:
+    ///
+    /// > Any object in a cross-reference section whose number is greater than this value shall be
+    /// > ignored and defined to be missing by a PDF reader.
+    ///
+    /// "This value" is the `/Size` of the dictionary the section is read with: a classic table's
+    /// trailer, and a cross-reference stream's own dictionary, which §7.5.8.2 gives the same `/Size`
+    /// entry and which a hybrid-reference file's `/XRefStm` stream carries as well. A free entry
+    /// describes no object, so there is nothing to ignore and it stays. A `/Size` that does not read
+    /// as a whole number states no value, and nothing is taken out on its account.
+    ///
+    /// **Ignored is not unstated**: the number is still one the file's references may name, so it
+    /// stays in [`XrefTable::highest_stated_number`] and no writer gives it to a new object. The
+    /// document is then read from what is left — §7.3.10 makes a reference to a missing object the
+    /// null object — and where what is left leads to no catalogue, or nothing is left at all, the
+    /// table is damaged and §C.4's rebuild reads the file's objects, as it does for any other
+    /// damaged table (ADR 5933).
+    fn ignoring_past_size(mut self) -> Self {
+        // not a repair: a `/Size` that is not a whole number states no value, and Table 15's
+        // sentence takes out nothing on account of a value the dictionary does not state.
+        let size = self
+            .trailer
+            .get("Size")
+            .and_then(Object::as_integer)
+            .and_then(|size| u32::try_from(size).ok());
+        if let Some(size) = size {
+            self.past_size = self
+                .entries
+                .in_use
+                .iter()
+                .map(|filed| filed.number)
+                .filter(|&number| number > size)
+                .max();
+            if self.past_size.is_some() {
+                self.entries.in_use.retain(|filed| filed.number <= size);
+            }
+        }
+        self
+    }
+
     /// What [`sections`] hands a caller of this section, read at `offset`.
     fn record(&self, offset: usize) -> SectionRecord {
         SectionRecord {
@@ -1408,6 +1477,7 @@ fn read_section(
             };
         (section, parser.examined())
     })
+    .map(|section| section.map(Section::ignoring_past_size))
 }
 
 /// Reads a classic `xref` table, with `lexer` positioned just after the keyword.
@@ -1532,6 +1602,7 @@ fn read_classic_table(
                     classic: true,
                     free_head,
                     repaired,
+                    past_size: None,
                 });
             }
             _ => {
@@ -1695,6 +1766,7 @@ fn finish(
         classic: true,
         free_head,
         repaired,
+        past_size: None,
     }
 }
 
@@ -1812,6 +1884,7 @@ fn read_xref_stream(
         classic: false,
         free_head,
         repaired,
+        past_size: None,
     }))
 }
 

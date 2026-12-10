@@ -195,7 +195,7 @@ const UNREADABLE_ENCRYPTION: [&str; 1] = [
 /// before the gate speaks; the run prints the population and a constant does not, so the two
 /// are kept equal (ADR 1075).
 ///
-/// # The five, opened one by one
+/// # The six, opened one by one
 ///
 /// Nobody had asked of this population the question it is *for*: is the page tree genuinely
 /// absent, or is it a tree this reader fails to walk that somebody else walks? Each was put to
@@ -234,6 +234,13 @@ const UNREADABLE_ENCRYPTION: [&str; 1] = [
 ///   with 1785 black pixels in its bottom three rows, having ignored the generation number and
 ///   clamped `/MediaBox [0 0 595 2147483647]`. That is evidence about `hayro`, and principle 5
 ///   runs one way: it is not a clause.
+/// - **`issue15716.pdf` — the file broke it, and the standard defines the page missing.** Its
+///   trailer states `/Size 8` and its one page is object 10, so ISO 32000-2 §7.5.5, Table 15's
+///   `/Size` row, applies: "Any object in a cross-reference section whose number is greater than
+///   this value shall be ignored and defined to be missing by a PDF reader". The catalogue and the
+///   page tree root are numbered below it and the table is otherwise sound, so nothing is rebuilt,
+///   and the root's `/Kids` names §7.3.10's null object. The references draw the page, which is
+///   agreement among readers and not a clause (ADR 5933, `doc/questions/A2196`).
 /// - **`Brotli-Prototype-FileA.pdf` — unspecified.** It is a prototype of the `/BrotliDecode`
 ///   filter the PDF Association is standardising (pdf.js issue #20290), and the references
 ///   divide over it: `mupdf` 1.28 and `ghostscript` 10.07 both decode
@@ -250,12 +257,12 @@ const UNREADABLE_ENCRYPTION: [&str; 1] = [
 ///   is loudness, and the file is not silent: the rebuild note says one of its object streams
 ///   could not be read, and the gate now says which clause the page tree stopped at.
 ///
-/// **Named rather than counted** (ADR 1081). The paragraphs above are what opening each of the
-/// five answered; a count of five could not say that one of them had been replaced by a sixth
+/// **Named rather than counted** (ADR 1081). The paragraphs above are what opening each of
+/// them answered; a count could not say that one of them had been replaced by a sixth
 /// file failing for a sixth reason, which is the direction this population moves in when it moves
 /// at all. [`why_no_page_one`] is what the run prints beside each name, so the clause a file
 /// stopped at is on the output rather than only here.
-const PAGELESS: [&str; 5] = [
+const PAGELESS: [&str; 6] = [
     // 184 bytes of unterminated dictionaries, no `xref` and no `startxref`. All four references
     // refuse; the Mozilla bug it is named after is a null dereference in Firefox's worker
     // shutdown, so the file was never a document.
@@ -272,6 +279,9 @@ const PAGELESS: [&str; 5] = [
     // object. Three references refuse; `hayro` draws a 595 × 65535 raster, which is evidence
     // about `hayro`.
     "poppler-85140-0.pdf",
+    // `/Size 8` and its page numbered 10: Table 15 defines the page missing, and the root's
+    // `/Kids` names the null object. The references draw it, which is no clause (ADR 5933).
+    "issue15716.pdf",
     // Every object including the cross-reference stream is `/BrotliDecode`, which ISO 32000-2
     // does not define — `doc/md/` holds not one occurrence of the name — so the catalogue comes
     // from a scan and its `/Pages` lives in the one object stream this reader cannot inflate.

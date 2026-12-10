@@ -41,7 +41,12 @@ const OBJECTS: [&str; 8] = [
 ];
 
 /// The fixture's `/Size`, which understates the sections' highest object number, 9.
-const UNDERSTATED_SIZE: u32 = 7;
+///
+/// Eight and not less, because Table 15's `/Size` row has a reader ignore "\[a]ny object in a
+/// cross-reference section whose number is greater than this value" (ADR 5933): under `/Size 8`
+/// only object 9 is ignored, so the font, object 8, is still read — and is the very number an
+/// update that took its own from `/Size` alone would overwrite.
+const UNDERSTATED_SIZE: u32 = 8;
 
 /// Writes objects 1 to 8, returning the file so far and each object's offset.
 fn body() -> (Vec<u8>, Vec<usize>) {
@@ -56,7 +61,7 @@ fn body() -> (Vec<u8>, Vec<usize>) {
     (out, offsets)
 }
 
-/// A §7.5.4 table indexing objects 0 to 9 (object 9 a plain dictionary) under `/Size 7`.
+/// A §7.5.4 table indexing objects 0 to 9 (object 9 a plain dictionary) under `/Size 8`.
 fn classic_understating() -> Vec<u8> {
     let (mut out, mut offsets) = body();
     offsets.push(out.len());
@@ -75,7 +80,7 @@ fn classic_understating() -> Vec<u8> {
 }
 
 /// A §7.5.8 cross-reference stream, object 9, whose `/Index [0 10]` indexes objects 0 to 9
-/// under `/Size 7`: review 2363's reproduction of W01.
+/// under `/Size 8`: review 2363's reproduction of W01, its `/Size` one higher.
 fn stream_understating() -> Vec<u8> {
     let (mut out, offsets) = body();
     let xref_at = out.len();

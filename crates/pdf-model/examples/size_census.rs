@@ -3,12 +3,11 @@
 //! > Any object in a cross-reference section whose number is greater than this value shall be
 //! > ignored and defined to be missing by a PDF reader.
 //!
-//! For every document whose cross-reference table was read from the file rather than rebuilt by
-//! a scan, this counts the in-use entries numbered above the trailer's `/Size` and walks every
-//! reference reachable from the trailer, so that a document is classed by whether the sentence
-//! would take away an object its own graph reaches, and whether `/Root` is among them. The last
-//! column, page one present, is the reader's answer, so the same census run on a reader that
-//! obeys the sentence prints what obeying costs — which is how ADR 2346 calibrated it.
+//! This reader obeys the sentence (ADR 5933), so the census asks it what it ignored: every
+//! document whose sections stated an in-use entry numbered past the `/Size` they were read with
+//! is printed with the highest such number, whether what the sentence left named no catalogue and
+//! §C.4's rebuild read the file instead, and whether a page one is shown — the last two being what
+//! obeying the sentence costs that document.
 //!
 //! ```sh
 //! cargo run --profile gates -p pdf-model --example size_census -- <file-or-directory>…
@@ -20,27 +19,17 @@
     reason = "an example whose entire output is a measurement"
 )]
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use pdf_model::Pages;
 use pdf_syntax::{Document, Object};
 
-/// How many objects one document's walk visits before it stops counting.
-const WALK_BOUND: usize = 200_000;
-
 /// What one document says.
 struct Finding {
     /// The trailer's `/Size`, where it states an integer.
     size: Option<i64>,
-    /// Table entries numbered above `/Size`.
-    beyond: usize,
-    /// Of those, the ones the trailer's own graph reaches.
-    reached: usize,
-    /// Of the entries above `/Size`, the ones the table places inside an object stream.
-    compressed: usize,
-    /// Whether `/Root` itself is numbered above `/Size`.
-    root_beyond: bool,
+    /// The highest in-use entry a section stated past its own `/Size`, which this reader ignored.
+    ignored: Option<u32>,
     /// Whether the reader shows a page one.
     page_one: bool,
     /// The table came from a scan rather than from the file.
@@ -51,62 +40,10 @@ fn census(path: &Path) -> Option<Finding> {
     let bytes = std::fs::read(path).ok()?;
     let document = Document::open(bytes).ok()?;
     let xref = document.xref();
-    let size = xref.trailer().get("Size").and_then(Object::as_integer);
-    let beyond: BTreeSet<u32> = match size {
-        Some(size) => xref
-            .object_numbers()
-            .filter(|&number| i64::from(number) > size)
-            .collect(),
-        None => BTreeSet::new(),
-    };
-    let root_beyond = xref
-        .trailer()
-        .get("Root")
-        .and_then(Object::as_reference)
-        .is_some_and(|id| beyond.contains(&id.number));
-    let mut seen: BTreeSet<u32> = BTreeSet::new();
-    let mut stack: Vec<Object> = xref
-        .trailer()
-        .iter()
-        .filter(|(key, _)| key.as_bytes() != b"Prev")
-        .map(|(_, value)| value.clone())
-        .collect();
-    while let Some(object) = stack.pop() {
-        if seen.len() >= WALK_BOUND {
-            break;
-        }
-        match &object {
-            Object::Reference(id) => {
-                if seen.insert(id.number) {
-                    stack.push(document.get(*id));
-                }
-            }
-            Object::Array(items) => stack.extend(items.iter().cloned()),
-            other => {
-                if let Some(dict) = other.as_dict() {
-                    stack.extend(dict.iter().map(|(_, value)| value.clone()));
-                }
-            }
-        }
-    }
-    let reached = beyond.intersection(&seen).count();
-    let compressed = beyond
-        .iter()
-        .filter(|&&number| {
-            matches!(
-                xref.location(number),
-                Some(pdf_syntax::Location::InStream { .. })
-            )
-        })
-        .count();
-    let page_one = Pages::new(&document).get(0).is_some();
     Some(Finding {
-        size,
-        beyond: beyond.len(),
-        reached,
-        compressed,
-        root_beyond,
-        page_one,
+        size: xref.trailer().get("Size").and_then(Object::as_integer),
+        ignored: xref.ignored_past_size(),
+        page_one: Pages::new(&document).get(0).is_some(),
         rebuilt: xref.recovered_by_scan(),
     })
 }
@@ -153,9 +90,8 @@ fn main() {
         println!("page one reached in {reached} document(s)");
         return;
     }
-    let (mut read, mut opened, mut rebuilt, mut stating, mut reaching, mut root, mut pageless) = (
-        0_usize, 0_usize, 0_usize, 0_usize, 0_usize, 0_usize, 0_usize,
-    );
+    let (mut read, mut opened, mut rebuilt, mut pageless) = (0_usize, 0_usize, 0_usize, 0_usize);
+    let (mut ignoring, mut ignoring_rebuilt, mut ignoring_pageless) = (0_usize, 0_usize, 0_usize);
     for path in files(arguments) {
         read = read.saturating_add(1);
         let Some(finding) = census(&path) else {
@@ -168,34 +104,29 @@ fn main() {
         if !finding.page_one {
             pageless = pageless.saturating_add(1);
         }
-        // A table a scan rebuilt has no cross-reference section, so the sentence has no subject in
-        // it, whatever its recovered trailer's `/Size` says.
-        if finding.beyond == 0 || finding.rebuilt {
+        let Some(ignored) = finding.ignored else {
             continue;
+        };
+        ignoring = ignoring.saturating_add(1);
+        if finding.rebuilt {
+            ignoring_rebuilt = ignoring_rebuilt.saturating_add(1);
         }
-        stating = stating.saturating_add(1);
-        if finding.reached > 0 {
-            reaching = reaching.saturating_add(1);
-        }
-        if finding.root_beyond {
-            root = root.saturating_add(1);
+        if !finding.page_one {
+            ignoring_pageless = ignoring_pageless.saturating_add(1);
         }
         println!(
-            "{}\tsize={}\tbeyond={}\treached={}\tcompressed={}\troot_beyond={}\tpage_one={}",
+            "{}\tsize={}\tignored_up_to={ignored}\trebuilt={}\tpage_one={}",
             path.display(),
             finding
                 .size
                 .map_or_else(|| "-".to_owned(), |size| size.to_string()),
-            finding.beyond,
-            finding.reached,
-            finding.compressed,
-            finding.root_beyond,
+            finding.rebuilt,
             finding.page_one
         );
     }
     println!(
         "size census: {read} read, {opened} opened, {rebuilt} on a rebuilt table, {pageless} with \
-         no page one; {stating} read from the file state an entry above /Size, {reaching} reach one from the \
-         trailer, {root} name a /Root above it"
+         no page one; {ignoring} state an in-use entry past /Size, {ignoring_rebuilt} of them \
+         rebuilt, {ignoring_pageless} of them with no page one"
     );
 }
