@@ -190,13 +190,148 @@ pub(super) fn stroke(
         width: if style.width == 0.0 { 0.0 } else { coverage },
         ..style.clone()
     };
-    if surface.contains(reach) {
-        if place.corner == (0, 0) && place.paint == place.at {
-            return false;
-        }
-        return on_the_surface(pixmap, &on_grid, &paint, &style, surface, mask);
+    if surface.contains(reach) && place.corner == (0, 0) && place.paint == place.at {
+        return false;
     }
-    beyond_the_edge(pixmap, (&on_grid, &paint, &style), (surface, reach), mask)
+    // A round or square cap is the library's half-pixel push of each open end, added at whatever
+    // magnitude the coordinates have where it draws; pushed here on the page's grid instead, the
+    // ends a surface is handed are the page's less a whole number of pixels (ADR 6062).
+    let capped;
+    let butt;
+    let (on_grid, style) = if style.line_cap == tiny_skia::LineCap::Butt {
+        (&on_grid, &style)
+    } else {
+        let Some(ends) = capped_on_the_grid(&on_grid, style.line_cap) else {
+            return false;
+        };
+        capped = ends;
+        butt = tiny_skia::Stroke {
+            line_cap: tiny_skia::LineCap::Butt,
+            ..style.clone()
+        };
+        (&capped, &butt)
+    };
+    if surface.contains(reach) {
+        return on_the_surface(pixmap, on_grid, &paint, style, surface, mask);
+    }
+    beyond_the_edge(pixmap, (on_grid, &paint, style), (surface, reach), mask)
+}
+
+/// `on_grid`, the hairline's page vertices, with each segment's ends pushed out by the library's
+/// own round or square cap, each segment a contour of its own, to be drawn with a butt cap.
+///
+/// `tiny-skia`'s hairline (`scan::hairline::stroke_path_impl` and its `extend_pts`) draws a cap as
+/// the segment lengthened along its own tangent: a contour's first segment at its start and its
+/// last at its end, by half a pixel for a square cap and by π/8 for a round one, the cap's area
+/// over a pixel's width. The push is added to the vertex in `f32` at the coordinates the library
+/// is handed, so a vertex at 555.49 on the page and at 25.49 in a window from 530 are rounded to
+/// different units, and a short stroke's ends part by a level in a pixel the cap covers in part;
+/// §10.7.4 fixes that pixel by the page's device coordinates alone, so the push is made here at
+/// the page's. This is the library's construction step for step — the same tangent, the same
+/// normalisation and the same constant, the segments in the same order — so the page drawn whole,
+/// which still takes the library's own call, is unchanged, and every surface is now that page
+/// less a whole number of pixels. `None` where no segment is left to draw.
+fn capped_on_the_grid(
+    on_grid: &tiny_skia::Path,
+    cap: tiny_skia::LineCap,
+) -> Option<tiny_skia::Path> {
+    use tiny_skia::{PathSegment, Point};
+
+    let outset = cap_outset(cap);
+    let segments: Vec<PathSegment> = on_grid.segments().collect();
+    let mut builder = tiny_skia::PathBuilder::new();
+    let (mut first, mut last) = (Point::zero(), Point::zero());
+    let mut after_move = true;
+    for (index, segment) in segments.iter().enumerate() {
+        let ends = matches!(
+            segments.get(index.saturating_add(1)),
+            None | Some(PathSegment::MoveTo(_) | PathSegment::Close)
+        );
+        let mut points: Vec<Point> = match *segment {
+            PathSegment::MoveTo(point) => {
+                (first, last) = (point, point);
+                after_move = true;
+                continue;
+            }
+            PathSegment::LineTo(point) => vec![last, point],
+            PathSegment::QuadTo(control, point) => vec![last, control, point],
+            PathSegment::CubicTo(one, two, point) => vec![last, one, two, point],
+            PathSegment::Close => vec![last, first],
+        };
+        let closing = matches!(segment, PathSegment::Close);
+        if !closing || after_move {
+            if after_move {
+                push_end(&mut points, outset, Point::from_xy(1.0, 0.0));
+            }
+            if ends {
+                points.reverse();
+                push_end(&mut points, outset, Point::from_xy(-1.0, 0.0));
+                points.reverse();
+            }
+        }
+        builder.move_to(points[0].x, points[0].y);
+        match points.as_slice() {
+            [_, end] => builder.line_to(end.x, end.y),
+            [_, control, end] => builder.quad_to(control.x, control.y, end.x, end.y),
+            [_, one, two, end] => builder.cubic_to(one.x, one.y, two.x, two.y, end.x, end.y),
+            _ => {}
+        }
+        if !closing {
+            // The library closes a contour to its moved start, and draws the next segment from
+            // the unmoved end.
+            if after_move {
+                first = points[0];
+            }
+            last = match *segment {
+                PathSegment::LineTo(point)
+                | PathSegment::QuadTo(_, point)
+                | PathSegment::CubicTo(_, _, point) => point,
+                PathSegment::MoveTo(_) | PathSegment::Close => last,
+            };
+        }
+        after_move = false;
+    }
+    builder.finish()
+}
+
+/// How far the library pushes an end for `cap`: half a pixel for a square cap, and for a round one
+/// `FLOAT_PI / 8.0` with its `FLOAT_PI = 3.14159265`, which is `f32`'s π, so π/8 to the bit.
+fn cap_outset(cap: tiny_skia::LineCap) -> f32 {
+    if cap == tiny_skia::LineCap::Square {
+        0.5
+    } else {
+        core::f32::consts::FRAC_PI_8
+    }
+}
+
+/// The library's `extend_pts` at one end, the end `points` starts with: that point, and every
+/// control point equal to it, pushed by `outset` away from the first point that differs, along the
+/// unit tangent; where none differs, the point alone along `fallback`. The far end is the same
+/// step on the points reversed, as the library's second half is the first read backwards.
+fn push_end(points: &mut [tiny_skia::Point], outset: f32, fallback: tiny_skia::Point) {
+    let Some(&anchor) = points.first() else {
+        return;
+    };
+    let away = |point: &tiny_skia::Point| {
+        tiny_skia::Point::from_xy(anchor.x - point.x, anchor.y - point.y)
+    };
+    let equal = points
+        .iter()
+        .take_while(|point| away(point).is_zero())
+        .count();
+    let (tangent, moved) = match points.get(equal) {
+        Some(differing) => {
+            let mut tangent = away(differing);
+            // The library ignores whether the length could be set; so does this.
+            let _ = tangent.normalize();
+            (tangent, equal)
+        }
+        None => (fallback, 1),
+    };
+    for point in points.iter_mut().take(moved) {
+        point.x += tangent.x * outset;
+        point.y += tangent.y * outset;
+    }
 }
 
 /// The hairline `on_grid`, the page's vertices, drawn on `pixmap`, which shows `surface` of the

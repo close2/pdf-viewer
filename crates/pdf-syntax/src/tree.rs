@@ -818,6 +818,14 @@ mod tests {
 
     /// A root of 4096 kids, kid `n` naming object `leaf(n)` as its `/Nums` or `/Names` array, and
     /// every such object resolving to `array`: review 2497's D05 shape.
+    ///
+    /// **Every test that calls this carries `#[cfg_attr(miri, ignore = …)]`.** Its subject is a
+    /// count bound — [`super::MAX_TREE_PAIRS`] pairs or [`super::MAX_TREE_KEY_BYTES`] bytes of keys
+    /// reached through 4096 leaves — and reaching the bound is the point, so the plant cannot
+    /// be made smaller without making it a different test. Under the interpreter one such test runs
+    /// past CI's 30-minute ceiling on its own and takes the job with it (ADR 6061); Miri is there for
+    /// aliasing and undefined behaviour in the parsers (ADR 0450), and the walk's code is the same
+    /// code the small trees above take through it, so what is skipped is arithmetic, not memory.
     fn shared_leaves(
         entry: &'static str,
         leaf: fn(u32) -> u32,
@@ -851,6 +859,10 @@ mod tests {
     }
 
     /// 4096 leaves naming one array of 65 536 pairs were 2^28 pairs; the array is read once.
+    #[cfg_attr(
+        miri,
+        ignore = "a walk to the tree bound, past CI's ceiling under the interpreter; ADR 6061"
+    )]
     #[test]
     fn leaves_that_share_one_array_read_it_once() {
         let (root, resolve) = shared_leaves("Nums", |_| 9999, numbered(65_536));
@@ -861,6 +873,10 @@ mod tests {
 
     /// Distinct leaves holding 2^21 pairs between them stop at the bound, and say so; a caller's
     /// smaller bound is the walk's.
+    #[cfg_attr(
+        miri,
+        ignore = "a walk to the tree bound, past CI's ceiling under the interpreter; ADR 6061"
+    )]
     #[test]
     fn a_walk_past_its_bound_keeps_the_pairs_before_it_and_names_the_cut() {
         let (root, resolve) = shared_leaves("Nums", |number| number + 10_000, numbered(512));
@@ -876,6 +892,10 @@ mod tests {
 
     /// Keys a name tree hands back as owned bytes are bounded in bytes as well as in count: a 64
     /// KiB key named 2048 times stops at 64 MiB of keys.
+    #[cfg_attr(
+        miri,
+        ignore = "a walk to the tree bound, past CI's ceiling under the interpreter; ADR 6061"
+    )]
     #[test]
     fn name_keys_are_bounded_in_bytes() {
         let key = Object::String(vec![b'k'; 1 << 16].into());
