@@ -55,6 +55,12 @@
 //! ([`Owed::VerticalWritingMode`]). A refusal here
 //! leaves whatever appearance stream the file itself states standing, which is why it is the
 //! right answer where a wrong axis or a wrong glyph would be the alternative.
+//!
+//! **A value a person entered is not refused for any of the three** ([`Request::persons`], ADR
+//! 6093). The stream the file states draws the value it was written with, which is no longer the
+//! field's, and §12.5.2 has this program, as the writer, include an appearance: so the value is
+//! set in [`FALLBACK_FONT`] with every other operator the `/DA` states, and
+//! [`Owed::SetInFallback`] says so.
 
 use pdf_syntax::write::NonFinite;
 use pdf_syntax::{Dictionary, Document, Lexer, Object, Token};
@@ -211,6 +217,10 @@ pub(crate) struct Request<'a> {
     /// The `/DA` fonts already loaded by the layouts before this one, which [`set_in`] asks
     /// first.
     pub fonts: &'a LayoutFonts<'a>,
+    /// Whether the text is one a person entered — a field's typed value, a retyped note — which
+    /// this program writes; such a text whose `/DA` names no font that can set it is set in
+    /// [`FALLBACK_FONT`] rather than refused ([`Owed::SetInFallback`], ADR 6093).
+    pub persons: bool,
 }
 
 /// The `/DA` fonts one interpretation has loaded, each kept for the layouts after it (ADR 1956).
@@ -442,6 +452,13 @@ pub(crate) enum Owed {
     FormsNotInFont(String),
     /// The value is longer than [`MAX_CODES`] and the rest is not laid out.
     Truncated(usize),
+    /// The value is a person's, its `/DA` names no font that can set it — the refusal carried
+    /// is why — and it is set in [`FALLBACK_FONT`] with every other operator the `/DA` states.
+    ///
+    /// **A report beside a drawing** (ADR 6093): §12.5.2 has a writer include an appearance
+    /// dictionary, and the value is this program's to write, so the face is chosen and the
+    /// choice is said, where the file's own value keeps the refusal.
+    SetInFallback(Box<Owed>),
     /// §12.7.5.4's list box: its options are drawn and the ones its value selects are marked
     /// with [`SELECTION_HIGHLIGHT`], a mark whose colour and extent this program chose.
     ///
@@ -519,6 +536,16 @@ impl From<NonFinite> for Owed {
 }
 
 impl Owed {
+    /// Whether this is a refusal that leaves the value no face at all — no `Tf`, a font that will
+    /// not load or be addressed by character, a vertical writing mode — the three a person's
+    /// value is set in [`FALLBACK_FONT`] for (ADR 6093). A shortfall *within* a face is not one.
+    pub(crate) fn has_no_face(&self) -> bool {
+        matches!(
+            self,
+            Self::NoFont | Self::FontUnusable(_) | Self::VerticalWritingMode(_)
+        )
+    }
+
     /// The report's detail, following the annotation's subtype name.
     pub(crate) fn detail(&self) -> String {
         match self {
@@ -565,6 +592,11 @@ impl Owed {
             Self::Truncated(limit) => {
                 format!("its value is longer than the {limit} characters laid out here")
             }
+            Self::SetInFallback(refusal) => format!(
+                "{}, so the value a person entered is set in {FALLBACK_FONT} with the rest of its \
+                 /DA, because §12.5.2 has a writer include an appearance",
+                refusal.detail()
+            ),
             Self::RichTextUnapplied(phrase) => format!(
                 "its rich text is drawn in the formatting it states, except {phrase}, which XFA \
                  3.3's chapter 27 names and this program does not carry out"
@@ -792,9 +824,10 @@ fn set_in(
     document: &Document,
     request: &Request,
     font_name: &pdf_syntax::Name,
+    resolved: (Dictionary, Resolution, Option<pdf_syntax::ObjectId>),
     paragraphs: Option<&pdf_font::shaping::Paragraphs>,
 ) -> Result<SetIn, Owed> {
-    let (dict, resolution, reference) = resolve_font_object(document, request.resources, font_name);
+    let (dict, resolution, reference) = resolved;
     // The label `FontError` puts in its message, which is §7.3.5's text exception rather than a
     // lookup — so it is the escaped form, which names the name exactly.
     let label = font_name.escaped();
@@ -865,6 +898,84 @@ fn set_in(
         resolution,
         unreadable,
     })
+}
+
+/// The face [`lay_out`] sets the value in, and the refusal it stands in for where it is
+/// [`FALLBACK_FONT`] (ADR 6093): the `/DA`'s own font where it can set text, and for a person's
+/// value whose `/DA` names no face that can, the fallback.
+///
+/// # Errors
+///
+/// The `/DA`'s refusal where the value is the file's, or where it is a shortfall within a face
+/// ([`Owed::has_no_face`]), or where the fallback will not load either.
+fn face(
+    document: &Document,
+    request: &Request,
+    appearance: &DefaultAppearance,
+    paragraphs: Option<&pdf_font::shaping::Paragraphs>,
+) -> Result<(pdf_syntax::Name, SetIn, Option<Owed>), Owed> {
+    let stated = match appearance.font.clone() {
+        Some(name) => {
+            let resolved = resolve_font_object(document, request.resources, &name);
+            set_in(document, request, &name, resolved, paragraphs).map(|set| (name, set))
+        }
+        None => Err(Owed::NoFont),
+    };
+    match stated {
+        Ok((name, set)) => Ok((name, set, None)),
+        Err(refusal) if request.persons && refusal.has_no_face() => {
+            match set_in_fallback(document, request, paragraphs) {
+                Ok((name, set)) => Ok((name, set, Some(refusal))),
+                Err(_) => Err(refusal),
+            }
+        }
+        Err(refusal) => Err(refusal),
+    }
+}
+
+/// The face a person's text is set in where its `/DA` names none that can set it (ADR 6093).
+///
+/// **A choice, and the standard makes none**: §12.7.4.3 sets the text in the `/DA`'s font and
+/// says nothing of a `/DA` that names none. §9.6.2.2's Helvetica is the face this program's own
+/// notes are set in (`crate::view::markup`'s `/Helv`), it is carried in this binary, so the value
+/// draws the same on every machine, and its encoding is one a simple font may state. A value it
+/// cannot encode is asked of the machine as any stood-in face's is ([`machine_set`]).
+pub(crate) const FALLBACK_FONT: &str = "Helvetica";
+
+/// The value set in [`FALLBACK_FONT`], under a resource name the stream's resources do not hold.
+///
+/// The name is the face's own abbreviation where it is free and a numbered one where `/DR`
+/// already defines it, because the font is written into the appearance's `/Resources` beside
+/// the form's and §7.3.7 lets a dictionary hold one value under one key.
+fn set_in_fallback(
+    document: &Document,
+    request: &Request,
+    paragraphs: Option<&pdf_font::shaping::Paragraphs>,
+) -> Result<(pdf_syntax::Name, SetIn), Owed> {
+    let fonts = document.get_key(request.resources, "Font");
+    let fonts = fonts.as_dict();
+    let claimed =
+        |name: &pdf_syntax::Name| fonts.is_some_and(|fonts| fonts.get_by_name(name).is_some());
+    let abbreviation = pdf_syntax::Name::new(&b"Helv"[..]);
+    // One more candidate than the dictionary has entries, so one of them is unclaimed.
+    let name = std::iter::once(abbreviation.clone())
+        .chain(
+            (0..=fonts.map_or(0, Dictionary::len))
+                .map(|n| pdf_syntax::Name::new(format!("Helv{n}").as_bytes())),
+        )
+        .find(|name| !claimed(name))
+        // not a repair: unreachable, since one of the candidates is unclaimed; a resource name
+        // this program chose, not a value the file states.
+        .unwrap_or(abbreviation);
+    let dict = substituted_font(&pdf_syntax::Name::new(FALLBACK_FONT.as_bytes()));
+    let set = set_in(
+        document,
+        request,
+        &name,
+        (dict, Resolution::Abbreviated, None),
+        paragraphs,
+    )?;
+    Ok((name, set))
 }
 
 /// What [`set_in`] answers: the font dictionary, the face, the value encoded through it, how the
@@ -2004,20 +2115,18 @@ pub(crate) const AUTO_SIZE_STEPS: u32 = 20;
 /// is not says two true things rather than one.
 pub(crate) fn lay_out(document: &Document, request: &Request) -> Result<LaidOut, Owed> {
     let appearance = DefaultAppearance::parse(request.default_appearance);
-    let Some(font_name) = appearance.font.clone() else {
-        return Err(Owed::NoFont);
-    };
 
     // UAX #9's resolution of the value, `None` where every character is left to right; the lines
     // it is reordered by are only known once the layout has broken them (ADR 1413).
     let paragraphs = pdf_font::shaping::Paragraphs::new(request.text);
+    let (font_name, set, fell_back) = face(document, request, &appearance, paragraphs.as_ref())?;
     let SetIn {
         dict,
         font,
         runs,
         resolution,
         unreadable,
-    } = set_in(document, request, &font_name, paragraphs.as_ref())?;
+    } = set;
 
     let metrics = Metrics::read(document, &dict);
     if resolution != Resolution::Named && !(runs.missing.is_empty() && runs.unformed.is_empty()) {
@@ -2037,6 +2146,11 @@ pub(crate) fn lay_out(document: &Document, request: &Request) -> Result<LaidOut,
         // rather than the face, and a report that does not say so sends a reader looking in the
         // wrong place. A value in another script reaches here only where the machine offers no
         // face covering it, since [`machine_set`] is asked first (ADR 1414).
+        // A fallback that falls short says what the `/DA` itself lacked, since the name below is
+        // this program's and the document never wrote it.
+        if let Some(refusal) = fell_back {
+            return Err(refusal);
+        }
         let mut characters = runs.missing;
         for letter in runs.unformed.chars() {
             if !characters.contains(letter) {
@@ -2048,7 +2162,10 @@ pub(crate) fn lay_out(document: &Document, request: &Request) -> Result<LaidOut,
             characters,
         });
     }
-    let mut owed = if resolution == Resolution::StoodIn && !request.fonts.stand_in_unreported {
+    let mut owed = if let Some(refusal) = fell_back {
+        // First, because it is what the face every glyph below is drawn in follows from.
+        Some(Owed::SetInFallback(Box::new(refusal)))
+    } else if resolution == Resolution::StoodIn && !request.fonts.stand_in_unreported {
         // Named ahead of the two below: a value laid out in a font the document did not name
         // is a different statement from one whose length fell short, and it is the one that
         // explains the other when it follows from it.

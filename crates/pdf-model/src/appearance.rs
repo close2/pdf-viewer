@@ -976,7 +976,7 @@ pub(crate) fn regenerate(
     let resources = with_default_resources(document, stream_resources(document, stored));
     // §12.7.4.3 puts the appearance stream's `/BBox` at the origin, so the text is laid out in
     // the stream's own space rather than the page's.
-    let (marks, report) = match field_text(
+    let (marks, report, invented) = match field_text(
         document,
         annotation,
         source,
@@ -990,11 +990,15 @@ pub(crate) fn regenerate(
         fonts,
         Some(&resources),
     ) {
-        Ok(Some(laid_out)) => (laid_out.content, laid_out.owed.map(|owed| owed.detail())),
+        Ok(Some(laid_out)) => (
+            laid_out.content,
+            laid_out.owed.map(|owed| owed.detail()),
+            laid_out.fonts,
+        ),
         // A field with no value has no marks, and an empty marked-content region is the
         // "corresponding new contents" for it. This is the case the clause's own wording
         // makes different from leaving the stream alone.
-        Ok(None) => ("/Tx BMC\nEMC\n".to_owned(), None),
+        Ok(None) => ("/Tx BMC\nEMC\n".to_owned(), None, Vec::new()),
         // Nothing can be laid out, so the stored marks are the best the file offers and are
         // left where they are — with the shortfall named.
         Err(refusal) => {
@@ -1009,7 +1013,10 @@ pub(crate) fn regenerate(
 
     Some(Regenerated {
         content: spliced(&data, marks.as_bytes()),
-        resources,
+        // A font the layout invented — a stand-in for a name `/DR` does not define, or the face a
+        // person's value is set in (ADR 6093) — is named by the spliced `Tf`, so it goes in
+        // under that name, as a constructed stream's does.
+        resources: with_stand_in_font(resources, invented),
         report,
         laid_out: true,
     })
@@ -3315,6 +3322,7 @@ fn caption(
                 asked: Asked::default(),
                 selected: &[],
                 fonts: &fonts,
+                persons: false,
             },
         )
     };
@@ -4723,7 +4731,12 @@ fn field_text(
     // Table 228 marks `/DA` and `/Q` inheritable, and Table 224 gives the interactive form
     // dictionary "a document-wide default value" for each — so the chain runs from the widget
     // up its parents and ends at the form.
-    let Some(mut default_appearance) = variable_text::bytes(document, &sources, "DA") else {
+    // A person's value is set in `variable_text::FALLBACK_FONT` where no `/DA` names a face for it,
+    // so an absent one is the empty string the layout reads as stating no `Tf` (ADR 6093).
+    let persons = matches!(value, FieldValue::Edited { .. });
+    let Some(mut default_appearance) =
+        variable_text::bytes(document, &sources, "DA").or_else(|| persons.then(Vec::new))
+    else {
         return Err(Refusal::Text(Owed::NoFont));
     };
     // `AFNumber_Format`'s two red negative styles colour the text, which Adobe's library does by
@@ -4777,6 +4790,7 @@ fn field_text(
         asked,
         selected: &selected,
         fonts,
+        persons,
     };
     variable_text::lay_out(document, &request)
         .map(|mut laid_out| {
@@ -4892,6 +4906,7 @@ fn one_style_laid_out(
         asked: route.asked,
         selected: &[],
         fonts: route.fonts,
+        persons: false,
     };
     let mut laid_out = variable_text::lay_out(document, &plain)?;
     laid_out.fonts.extend(one.font);
@@ -5492,7 +5507,11 @@ pub(crate) fn accepted_prefix(
         .into_iter()
         .chain(std::iter::once(&form))
         .collect();
-    let default_appearance = variable_text::bytes(document, &sources, "DA")?;
+    // What a person types is measured as it is drawn: in `variable_text::FALLBACK_FONT` where no
+    // `/DA` names a face for it (ADR 6093).
+    // not a repair: the empty string is how a person's value with no `/DA` reaches the fallback
+    // face this program chose, the same route `field_text` draws it by, not a value the file states.
+    let default_appearance = variable_text::bytes(document, &sources, "DA").unwrap_or_default();
     let resources = default_resources(document);
     let quadding = Quadding::read(document, &sources);
     let shape = field.text_shape(document, annotation);
@@ -5518,6 +5537,7 @@ pub(crate) fn accepted_prefix(
             asked: Asked::default(),
             selected: &[],
             fonts: &fonts,
+            persons: true,
         };
         // A layout this crate cannot build says nothing about how much text the box holds, so
         // it constrains nothing — the report `field_text` raises is the honest answer there.
@@ -5912,14 +5932,19 @@ fn free_text_layout(
             stated
         } else {
             let form = interactive_form_or_empty(document);
-            let Some(borrowed) = variable_text::bytes(document, &[&form], "DA") else {
-                return Err(Refusal::Text(Owed::NoFont));
-            };
-            document.record_repair(
-                &crate::repair::FREE_TEXT_DEFAULT_APPEARANCE_FROM_FORM,
-                pdf_syntax::Site::WholeFile,
-            );
-            borrowed
+            match variable_text::bytes(document, &[&form], "DA") {
+                Some(borrowed) => {
+                    document.record_repair(
+                        &crate::repair::FREE_TEXT_DEFAULT_APPEARANCE_FROM_FORM,
+                        pdf_syntax::Site::WholeFile,
+                    );
+                    borrowed
+                }
+                // A retyped note is set in `variable_text::FALLBACK_FONT`, so the absence is the
+                // empty string the layout reads as stating no `Tf` (ADR 6093).
+                None if retyped.is_some() => Vec::new(),
+                None => return Err(Refusal::Text(Owed::NoFont)),
+            }
         };
     let resources = default_resources(document);
     let quadding = Quadding::read(document, &[annotation]);
@@ -5955,6 +5980,7 @@ fn free_text_layout(
         asked,
         selected: &[],
         fonts,
+        persons: retyped.is_some(),
     };
     variable_text::lay_out(document, &request)
         .map(Some)

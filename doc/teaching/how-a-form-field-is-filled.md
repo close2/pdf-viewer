@@ -481,7 +481,11 @@ The text inside the pair is `crates/pdf-model/src/variable_text.rs::lay_out`, re
    and not kept. A font an earlier layout loaded is found first; one `/DR` names by reference is
    then asked of the open document's `crates/pdf-model/src/content/font.rs::FontCache`
    (`LayoutFonts::sharing`), so the appearance's own `Tf` later finds the same font (ADR 1974). A `/DA` font `/DR` does not define gets a stand-in and a report
-   (ADR 0112).
+   (ADR 0112), and the stand-in goes into the spliced stream's `/Resources` under that name. A
+   value a person typed whose `/DA` names no face that can set it — no `Tf`, a font that will not
+   load, a vertical writing mode — is set in `variable_text.rs::FALLBACK_FONT`, the compiled-in
+   Helvetica, under a name the resources do not hold, and reported (ADR 6093); the file's own
+   value keeps the refusal and its stored marks.
 3. **The value is formatted**, where the field has a `/F` script: `appearance.rs`'s `Formatting`
    runs a Tier 0 call, or shows what a runner displayed — except for the value a person is still
    typing, which shows as typed until it is committed (ADR 1579).
@@ -558,7 +562,7 @@ every save: proceed or warn writes, ask holds the save for an answer, refuse wri
    same `/Tx BMC EMC` stream, so writing under stream 5's number would draw this value in every
    widget that names it. The cost is one object nothing points at, which a reader ignores.
 3. **What could not be written is said.** A widget whose appearance could not be laid out, or only
-   in part, is named
+   in part, or only in a face its `/DA` did not name (ADR 6093), is named
    and Table 224's `/NeedAppearances` is set for exactly that case (ADR 1159); a Table 231 bit 14
    password field's value is not written at all, and the person is told (`Written::withheld`).
    The walk follows the one field typed into; the same update also carries, through their own
