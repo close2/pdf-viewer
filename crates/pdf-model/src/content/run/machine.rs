@@ -19,6 +19,11 @@ pub(in crate::content) struct Composed {
     /// nothing but whether they hide (§8.11.3.2), where a piece of a divided stream begins
     /// inside them (ADR 1894).
     pub(in crate::content) marked: Vec<Marked>,
+    /// What the state the stream began in holds as a saved copy would: the one copy of it a run
+    /// charges beside the stack (ADR 4488). A piece of a divided stream begins in the state its
+    /// spine composed, but its stream began in the page's initial state, and the piece charges
+    /// that, as the page read whole does — the figure is the document's, not the cut's (ADR 6293).
+    pub(in crate::content) initial_bytes: usize,
 }
 
 impl Composed {
@@ -28,6 +33,7 @@ impl Composed {
             state: initial.clone(),
             stack: Vec::new(),
             marked: Vec::new(),
+            initial_bytes: initial.saved_bytes(),
         }
     }
 
@@ -44,6 +50,8 @@ impl Composed {
 /// change the part they own, which is why this is one value passed to them rather than a dozen
 /// borrows.
 pub(super) struct Machine {
+    /// [`Composed::initial_bytes`]: what the run charged for the state its stream began in.
+    pub(super) initial_bytes: usize,
     /// The current graphics state.
     pub(super) state: GraphicsState,
     /// §8.4.2's stack, carrying §9.4.2's two text matrices beside the graphics state.
@@ -104,8 +112,10 @@ impl Machine {
             state,
             stack,
             marked,
+            initial_bytes,
         } = from;
         Self {
+            initial_bytes,
             state,
             stack,
             path: Path::new(),
@@ -134,6 +144,7 @@ impl Machine {
                 state: self.state,
                 stack: self.stack,
                 marked: Vec::new(),
+                initial_bytes: self.initial_bytes,
             },
             in_text: self.in_text,
             text_object: self.text_object,

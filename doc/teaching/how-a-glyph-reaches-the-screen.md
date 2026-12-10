@@ -349,10 +349,11 @@ is kept on the font (`LoadedFont::repaired`, gathered by `repair::logged_by` fro
 channel hears of it once. `crates/pdf-model/src/content/font.rs`'s `Interpreter::say_font_repairs`
 puts those classes into `Interpretation::repaired` wherever the page says its other per-font
 notes: after a fresh load, after the substitute for an unreadable program, after a metrics-only
-font, and when a font is served from the cache that outlives the page. The two whose fault this
-stage's sentences already say are left out — the unreadable program, as the refusal naming the
-substitute face, and the `/ToUnicode` bound, as a limit reached (ADR 6261). A Type 3 font says
-none.
+font, and when a font is served from the cache that outlives the page. The fresh load and the
+cache say one list, `Interpreter::say_what_the_font_owes`, so a page served the font says every
+note a page that loaded it says (ADR 6293). The two whose fault this stage's sentences already
+say are left out — the unreadable program, as the refusal naming the substitute face, and the
+`/ToUnicode` bound, as a limit reached (ADR 6261). A Type 3 font says none.
 
 ```mermaid
 flowchart TD

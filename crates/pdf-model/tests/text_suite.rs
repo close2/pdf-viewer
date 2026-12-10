@@ -25,6 +25,7 @@ mod direct_cid_font_descriptor_spec_audit;
 mod encoding_cmap_usecmap_spec_audit;
 mod font_cache_identity_audit;
 mod font_collections;
+mod font_notes_on_every_page;
 mod font_paint_type_audit;
 mod font_subset_reader_audit;
 mod glyph_clip_direction;

@@ -1185,6 +1185,9 @@ struct PieceRun {
     reach_scanned: usize,
     budget: super::list_budget::ListBudget,
     resident: super::resident::Resident,
+    /// The shadings the piece built, which the page holds as its colour tables' meshes (ADR 2546)
+    /// and the join takes into the page's cache, each build once (ADR 6293).
+    shadings: crate::shading::Cache,
     view_dependent: bool,
     magnified_tiling: bool,
 }
@@ -1351,6 +1354,7 @@ impl Interpreter<'_> {
             self.text_operations = readback.text_operations;
         }
         self.resident.absorb(run.resident);
+        self.shadings.absorb(run.shadings);
         self.list_budget.absorb(
             run.budget,
             returned,
@@ -1567,6 +1571,7 @@ fn run_piece(
         reach_scanned: piece.reach_scanned,
         budget: piece.list_budget,
         resident: piece.resident,
+        shadings: piece.shadings,
         view_dependent: piece.view_dependent,
         magnified_tiling: piece.magnified_tiling,
         readings: piece.readings,

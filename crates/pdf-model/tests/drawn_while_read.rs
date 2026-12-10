@@ -363,6 +363,66 @@ fn a_page_read_in_pieces_is_the_page_read_whole() {
     }
 }
 
+/// A page whose current state holds a colour table wherever it is cut — an `Indexed` space's
+/// lookup, which a copy of the state holds (ADR 4488): each piece charges the one copy of the
+/// stream's initial state the page read whole charges, and not the state its spine composed, so
+/// the most the saved states held is the same figure however the page was read. That figure is a
+/// function of the document alone (ADR 4485), never of where the reader cut it.
+#[test]
+fn a_piece_charges_the_streams_initial_state_as_the_whole_reading_does() {
+    let resources = "<< /ColorSpace << /Lookup [/Indexed /DeviceRGB 1 <FF000000FF00>] >> >>";
+    let mut content = String::from("/Lookup cs 1 sc\n");
+    for index in 0..6_000_usize {
+        let (x, y) = ((index * 7) % 190, (index * 13) % 190);
+        let _ = writeln!(content, "q 1 0 0 1 {x} {y} cm 0 0 6 4 re f Q");
+    }
+    let document = Document::open(page_with(200, resources, &content)).expect("the fixture opens");
+    for pieces in [2, 3, 7] {
+        let (declined, same) = divided_against_whole(&document, pieces).expect("page one reads");
+        assert_eq!(declined, None, "{pieces} pieces: the page divides");
+        assert!(
+            same,
+            "{pieces} pieces: the page read in pieces states the whole reading's saved states"
+        );
+    }
+}
+
+/// One mesh shading (§8.7.4.5.5's free-form type) painted only by later pieces, twice: the colour
+/// tables a page holds count each mesh its reading built (ADR 2546) once, as the whole reading's
+/// cache built it once, whichever pieces painted it and however often.
+#[test]
+fn a_mesh_painted_by_later_pieces_is_held_once_as_the_whole_reading_holds_it() {
+    // Three vertices, flag 0, at (0,0), (100,0) and (0,100), in red, green and blue.
+    let data = "000000FF0000 00FF0000FF00 0000FF0000FF";
+    let objects = format!(
+        "5 0 obj\n<< /ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 \
+         /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 100 0 100 0 1 0 1 0 1] \
+         /Filter /ASCIIHexDecode /Length {} >>\nstream\n{data}>\nendstream\nendobj\n",
+        data.len().saturating_add(1)
+    );
+    let mut content = marks(3_000);
+    content.push_str("q /Mesh sh Q\n");
+    content.push_str(&marks(3_000));
+    content.push_str("q /Mesh sh Q\n");
+    content.push_str(&marks(1_000));
+    let document = Document::open(page_with_catalog(
+        200,
+        "",
+        "<< /Shading << /Mesh 5 0 R >> >>",
+        &content,
+        &objects,
+    ))
+    .expect("the fixture opens");
+    for pieces in [2, 3, 7] {
+        let (declined, same) = divided_against_whole(&document, pieces).expect("page one reads");
+        assert_eq!(declined, None, "{pieces} pieces: the page divides");
+        assert!(
+            same,
+            "{pieces} pieces: the page read in pieces states the whole reading's colour tables"
+        );
+    }
+}
+
 #[test]
 fn a_page_whose_state_the_join_does_not_carry_is_read_whole_and_says_why() {
     // §11.6.4.3's alpha source changed part-way down the page: the record of which reading the

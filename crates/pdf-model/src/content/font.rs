@@ -950,13 +950,24 @@ impl Interpreter<'_> {
         // the cache that outlives the page owes the same sentence a fresh load owes: a second
         // page drawing part of a damaged `/CharProcs` in silence is trap 5's own failure, and it
         // is the level above that keeps it from firing once per `Tf`.
-        self.note_char_procs_damage(&font, name);
-        self.note_cmap_truncation(&font);
-        self.note_to_unicode_truncation(&font);
-        self.note_supplied_widths(&font, name, true);
-        self.say_font_repairs(&font);
+        self.say_what_the_font_owes(&font, name, true);
         self.fonts.insert(key.clone(), Some(font.clone()));
         Some(Some(font))
+    }
+
+    /// Says every sentence a page owes for a font it selects that loaded as itself, whether it was
+    /// loaded for this page or served from the cache that outlives the page: a report is about the
+    /// page that draws the font, not about the load (ADR 3119, ADR 6261), so both routes say one
+    /// list and cannot come to say two. Each sentence is said only where its own condition holds,
+    /// which leaves a Type 3 font its `/CharProcs` and a font program the rest. A font standing
+    /// for a refused program says what stood in where it is made, and never reaches the cache.
+    fn say_what_the_font_owes(&mut self, font: &Font, name: &str, referenced: bool) {
+        self.note_char_procs_damage(font, name);
+        self.note_cmap_truncation(font);
+        self.note_to_unicode_truncation(font);
+        self.note_supplied_widths(font, name, referenced);
+        self.note_missing_descriptor(font, name, referenced);
+        self.say_font_repairs(font);
     }
 
     /// Says what a Type 3 font drawn from part of its `/CharProcs` is not drawing.
@@ -1104,11 +1115,7 @@ impl Interpreter<'_> {
         let result = match loaded {
             Some(Ok(font)) => {
                 let font = Font::Program(Arc::new(font));
-                self.note_cmap_truncation(&font);
-                self.note_to_unicode_truncation(&font);
-                self.note_supplied_widths(&font, name, key.is_some());
-                self.note_missing_descriptor(&font, name, key.is_some());
-                self.say_font_repairs(&font);
+                self.say_what_the_font_owes(&font, name, key.is_some());
                 Some(font)
             }
             // A Type 3 font has no program for `pdf-font` to read: its glyphs are content
@@ -1118,7 +1125,7 @@ impl Interpreter<'_> {
                 match dict.map(|dict| crate::type3::Type3Font::read(self.document, dict, name)) {
                     Some(Ok(font)) => {
                         let font = Font::Type3(Arc::new(font));
-                        self.note_char_procs_damage(&font, name);
+                        self.say_what_the_font_owes(&font, name, key.is_some());
                         Some(font)
                     }
                     Some(Err(error)) => {

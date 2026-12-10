@@ -522,6 +522,39 @@ impl Cache {
         self.mesh_bytes
     }
 
+    /// Takes the builds of `other`, a cache filled reading another part of the same page, into
+    /// this one, each key still once, so that [`Self::mesh_bytes_held`] is what one cache would
+    /// hold that had built everything the two did.
+    ///
+    /// A page read in pieces gives each piece a cache of its own on a thread of its own (`pdf_model`'s
+    /// divided reading, ADR 1880), and the page holds what they built together: one object painted
+    /// by two pieces is one build to the page read whole, and is one here (ADR 6293). A build of a
+    /// shading stated inline has no key and is counted as built, as [`Self::build`] counts every
+    /// such build. The key's resources entry is found again in this cache's own table, since each
+    /// cache numbers the entries in the order it met them. The parsed spaces and functions are
+    /// memos and stay behind.
+    pub fn absorb(&mut self, other: Self) {
+        let mut keyed = 0_usize;
+        for ((id, resolution, into, entry), built) in other.built {
+            let bytes = mesh_bytes(&built.kind);
+            keyed = keyed.saturating_add(bytes);
+            // not a repair: `other` gave this index out for an entry of its own table.
+            let Some(stated) = other.colour_spaces.get(entry) else {
+                continue;
+            };
+            let index = self.index_of(stated);
+            if let std::collections::btree_map::Entry::Vacant(slot) =
+                self.built.entry((id, resolution, into, index))
+            {
+                self.mesh_bytes = self.mesh_bytes.saturating_add(bytes);
+                slot.insert(built);
+            }
+        }
+        self.mesh_bytes = self
+            .mesh_bytes
+            .saturating_add(other.mesh_bytes.saturating_sub(keyed));
+    }
+
     /// This shading's colour space, parsed once where the shading states it by reference.
     ///
     /// `None` where there is nothing to remember — an inline space, or a name — and
@@ -577,6 +610,12 @@ impl Cache {
     /// first time it is seen.
     fn colour_spaces_of(&mut self, resources: &Dictionary) -> usize {
         let entry = resources.get(COLOUR_SPACES).unwrap_or(&NO_COLOUR_SPACES);
+        self.index_of(entry)
+    }
+
+    /// The index of `entry` in [`Self::colour_spaces`], which it is given where it is not yet
+    /// there.
+    fn index_of(&mut self, entry: &Object) -> usize {
         if let Some(index) = self.colour_spaces.iter().position(|seen| seen == entry) {
             return index;
         }

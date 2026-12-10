@@ -173,8 +173,9 @@ impl Interpreter<'_> {
         let mut machine = Machine::begin(from);
         // The stream's initial state is one more copy, and the states a piece begins with are its
         // own to hold: both are lines of the page's resident account while this run lasts (ADR
-        // 4488), and given back however it ends.
-        let initial = machine.state.saved_bytes();
+        // 4488), and given back however it ends. The copy is of the state the stream began in,
+        // which for a piece is the page's and not the one its spine composed (ADR 6293).
+        let initial = machine.initial_bytes;
         self.charge_saved_state(initial.saturating_add(machine.saved_bytes()));
         // How many `[` are open. An array is *one* operand, so nothing inside it is an
         // operator; see the keyword arm below.
