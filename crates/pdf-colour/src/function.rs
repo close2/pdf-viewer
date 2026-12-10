@@ -922,7 +922,17 @@ impl Function {
                 detail: format!("/C0 has {} values and /C1 has {}", c0.len(), c1.len()),
             });
         }
-        let exponent = document.get_key(dict, "N").as_number().map_or(1.0, narrow);
+        // ISO 32000-2 §7.10.3, Table 40: `/N` is "( Required ) The interpolation exponent", and
+        // unlike `/C0` and `/C1` beside it the table states no default — so a function without
+        // one, or with one that is no number, defines no curve, and it is refused by name as a
+        // missing `/Domain` is rather than drawn under an exponent the file never stated.
+        let exponent = document
+            .get_key(dict, "N")
+            .as_number()
+            .map(narrow)
+            .ok_or_else(|| FunctionError::Malformed {
+                detail: "a type 2 function needs the number /N, which Table 40 requires".to_owned(),
+            })?;
         Ok(Kind::Exponential { c0, c1, exponent })
     }
 
@@ -4357,6 +4367,34 @@ mod tests {
         });
         assert!(watched.len() < 64, "{} cells kept", watched.len());
         assert_eq!(watched.faults(), [EvaluationFault::NonNumberOutput]);
+    }
+
+    /// ISO 32000-2 §7.10.3, Table 40: `/N` is required and has no default, so a type 2 function
+    /// stating none, or a name in its place, is refused and says which entry; the same function
+    /// with `/N 1` parses.
+    #[test]
+    fn a_type_2_function_without_its_required_exponent_is_refused_by_name() {
+        let parse = |entries: &str| {
+            let source = format!(
+                "%PDF-1.7\n1 0 obj\n<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] {entries} >>\n\
+                 endobj\ntrailer\n<< /Root 1 0 R >>\n"
+            );
+            let document = pdf_syntax::Document::open(source.into_bytes()).expect("opens");
+            let object = document.get(pdf_syntax::ObjectId {
+                number: 1,
+                generation: 0,
+            });
+            Function::parse(&document, &object)
+        };
+        for entries in ["", "/N /One"] {
+            match parse(entries) {
+                Err(FunctionError::Malformed { detail }) => {
+                    assert!(detail.contains("/N"), "{entries:?}: {detail}");
+                }
+                other => panic!("{entries:?} was not refused: {other:?}"),
+            }
+        }
+        assert!(parse("/N 1").is_ok());
     }
 
     /// A type 2 function, which §7.10.5.3's errors cannot reach.

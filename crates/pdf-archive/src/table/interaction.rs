@@ -1145,7 +1145,14 @@ fn push_document_scripts(
         return;
     };
     let resolve = |object: &Object| document.resolve(object);
-    for (key, entry) in pdf_syntax::tree::name_entries(scripts, &resolve) {
+    // The walk's cut is recorded on the document rather than read as a tree that holds no more,
+    // so a verdict over a tree cut short is "not fully read" (ADR 4397, review 2497's D05).
+    let collected =
+        pdf_syntax::tree::name_entries_within(scripts, &resolve, pdf_syntax::tree::MAX_TREE_PAIRS);
+    if let Some(cut) = collected.cut {
+        document.record_cut(cut);
+    }
+    for (key, entry) in collected.pairs {
         let script = String::from_utf8_lossy(&key).into_owned();
         roots.push((Where::file().named(script), entry));
     }
@@ -2612,6 +2619,34 @@ mod tests {
         no_optional_content_or_view_action, signature_is_a_single_signer_cms_object,
         single_signer_departure, three_dimensional_stream_format,
     };
+
+    /// Review 2497's D05: a document `/JavaScript` name tree holding one pair more than a walk
+    /// collects. The walk's cut was dropped with the bare form, so the verdict read a tree cut
+    /// short as whole; it is recorded on the document's channel, where it reads "not fully read".
+    #[test]
+    fn a_script_tree_past_the_walks_bound_records_its_cut() {
+        // Two leaves of half the bound each and a third of one pair: an array holds at most
+        // 2^20 elements, which is the bound's pairs and not its keys and values together.
+        let half = format!(
+            "<< /Names [{}] >>",
+            "(a) null ".repeat(pdf_syntax::tree::MAX_TREE_PAIRS / 2)
+        );
+        let document = document(&[
+            "<< /Type /Catalog /Pages 2 0 R /Names << /JavaScript 3 0 R >> >>",
+            "<< /Type /Pages /Kids [] /Count 0 >>",
+            "<< /Kids [4 0 R 5 0 R 6 0 R] >>",
+            &half,
+            &half,
+            "<< /Names [(b) null] >>",
+        ]);
+        let catalog = document.catalog().expect("the catalog");
+        let mut roots = Vec::new();
+        super::push_document_scripts(&document, &catalog, &mut roots);
+        assert_eq!(roots.len(), pdf_syntax::tree::MAX_TREE_PAIRS);
+        let cuts: Vec<_> = document.cuts().iter().map(|cut| cut.bound.name).collect();
+        assert_eq!(cuts, ["syntax/tree-pairs"]);
+        assert!(crate::repairs::reads_cut(cuts[0]));
+    }
 
     /// A file built from its objects, numbered from 1, with `/Root 1 0 R`.
     fn document(objects: &[&str]) -> Document {

@@ -120,7 +120,9 @@ use pdf_syntax::{Allowance, Depth, Dictionary, Document, Mode, Object, ObjectId,
 
 use crate::repair;
 
-/// Most fields flattened out of one FDF file's `/Fields` tree.
+/// Most fields flattened out of one FDF file — its `/Fields` tree, its templates' trees and its
+/// embedded files' together, since templates and embedded files may name one `/Fields` array by
+/// reference and a bound per tree would multiply by how often they do (review 2496, B03).
 ///
 /// A form a person fills in has tens of fields and a generated one has thousands; a file
 /// claiming more than this is making a reader work rather than describing a form.
@@ -133,9 +135,10 @@ pub(crate) const MAX_FIELDS: usize = 65536;
 /// 249 permits a *direct* child, so a cycle needs an indirect one, and a file may write one.
 pub(crate) const MAX_FIELD_DEPTH: usize = 64;
 
-/// Field dictionaries entered walking one `/Fields` tree, named or not (ADR 4396).
+/// Field dictionaries entered walking one FDF file's `/Fields` trees, named or not (ADR 4396),
+/// over the same whole file [`MAX_FIELDS`] is counted over.
 ///
-/// [`MAX_FIELDS`] counts the fields a tree yields; this counts the work of finding them, which a
+/// [`MAX_FIELDS`] counts the fields the trees yield; this counts the work of finding them, which a
 /// tree of nameless intermediate nodes makes without yielding any. It is the walks' figure, far
 /// past any form's tree and far short of a hang in the window's own process, where an import
 /// runs (`doc/questions/A1743`).
@@ -144,10 +147,27 @@ const MAX_FIELD_TREE_ENTRIES: u64 = pdf_syntax::walk::WALK_ENTRIES;
 /// Most annotations listed from one FDF file's `/Annots`.
 pub(crate) const MAX_ANNOTATIONS: usize = 4096;
 
-/// Most Table 251 pages read, and most templates read from one of them.
+/// Most Table 251 pages read out of one FDF file, its embedded files' included.
 ///
 /// A file adding more pages than this to a document is not composing a form.
-const MAX_PAGES: usize = 4096;
+const MAX_PAGES: u64 = 4096;
+
+/// Most Table 252 templates read out of one FDF file, its embedded files' included.
+///
+/// Sixteen to a page at [`MAX_PAGES`]: a page is one template's page and the rest overlay it,
+/// and a figure per page would let a file name one `/Templates` array from every page and be read
+/// `MAX_PAGES` times over (review 2496, B03).
+const MAX_TEMPLATES: u64 = 16 * MAX_PAGES;
+
+/// Most bytes of field names and `/Opt` text decoded out of one FDF file (review 2496, B04).
+///
+/// Each partial name and each option is a text string the file states once and may name from
+/// any number of places by reference, so what this counts is what the reader *decodes*, and it
+/// is charged before the decode. A qualified name is charged as well, twice, since it is kept
+/// on the field and carried down to its children. Sixteen mebibytes is [`MAX_EMBEDDED_BYTES`]'s
+/// figure and its reasoning: far past any form's names and choices, far short of what exhausts a
+/// reader.
+const MAX_TEXT_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Most FDF files read out of Table 246's `/EmbeddedFDFs`, counted over the whole nesting.
 ///
@@ -855,19 +875,15 @@ impl FormsData {
         );
 
         let mut owed = Vec::new();
-        let fields = read_field_tree(
+        let mut reading = Reading {
             document,
-            &document.get_key(&fdf, "Fields"),
-            &encoding,
-            &mut owed,
-        );
-
-        let pages = read_pages(
-            document,
-            &document.get_key(&fdf, "Pages"),
-            &encoding,
-            &mut owed,
-        );
+            encoding: &encoding,
+            budget,
+            owed: &mut owed,
+            fields: Vec::new(),
+        };
+        let fields = read_field_tree(&mut reading, &document.get_key(&fdf, "Fields"));
+        let pages = read_pages(&mut reading, &document.get_key(&fdf, "Pages"));
         if pages
             .iter()
             .flat_map(|page| &page.templates)
@@ -1008,28 +1024,91 @@ impl FormsData {
     }
 }
 
-/// What a whole `/EmbeddedFDFs` nesting is allowed to cost, in files and in decoded bytes.
+/// What one outermost FDF file is allowed to cost, its whole `/EmbeddedFDFs` nesting included:
+/// files and bytes embedded, and the fields, templates, pages and text read out of all of them.
 ///
 /// One object for the whole nesting rather than one per level: a file that embeds two FDFs each
 /// embedding two more has written four decodes, and a per-level bound would let it write as many
 /// as it liked. `CLAUDE.md` principle 3 — "\[m]emory safety is not enough" — is why the bytes are
 /// counted at all, since every one of them is a decode this reader performs on the file's say-so.
 ///
-/// Two instances of the one allowance type (ADR 4394), scoped to the outermost FDF file: a file
+/// Instances of the one allowance type (ADR 4394), scoped to the outermost FDF file: a file
 /// is charged when it is reached, whether or not it opens, and its bytes when they are decoded.
+/// The rest are the same reasoning one level in (review 2496, B03): a template or an embedded file
+/// may name a `/Fields` array another already named, so an allowance per tree is multiplied by
+/// however often the file repeats the name, and only one per file bounds what the file can ask.
 struct Budget {
     /// FDF files read out of embedded streams.
     files: Allowance,
     /// Bytes decoded out of embedded streams.
     bytes: Allowance,
+    /// Fields listed.
+    fields: Counted,
+    /// Field dictionaries entered by the `/Fields` walks, handed from walk to walk.
+    entries: Counted,
+    /// Bytes of names and options decoded.
+    text: Counted,
+    /// Table 251 pages read.
+    pages: Counted,
+    /// Table 252 templates read.
+    templates: Counted,
 }
 
 impl Budget {
-    /// A whole nesting's allowance, as [`MAX_EMBEDDED_FILES`] and [`MAX_EMBEDDED_BYTES`] state it.
+    /// A whole nesting's allowance, as the `MAX_` figures above state it.
     const fn new() -> Self {
         Self {
             files: Allowance::new(&repair::FDF_EMBEDDED_FILES, MAX_EMBEDDED_FILES),
             bytes: Allowance::new(&repair::FDF_EMBEDDED_BYTES, MAX_EMBEDDED_BYTES),
+            // not a repair: usize is at most 64 bits on every target this builds for, and the
+            // figure is 2^16 whatever it is.
+            fields: Counted::new(&repair::FDF_FIELDS, MAX_FIELDS as u64),
+            entries: Counted::new(&repair::FDF_FIELD_TREE_ENTRIES, MAX_FIELD_TREE_ENTRIES),
+            text: Counted::new(&repair::FDF_TEXT_BYTES, MAX_TEXT_BYTES),
+            pages: Counted::new(&repair::FDF_PAGES, MAX_PAGES),
+            templates: Counted::new(&repair::FDF_TEMPLATES, MAX_TEMPLATES),
+        }
+    }
+}
+
+/// One of a [`Budget`]'s allowances that a reading stops at: its first refusal is recorded on the
+/// file's channel and named on `owed` (trap 5), and every charge after it is refused, so a cut is
+/// said once and what follows it is not read piecemeal.
+struct Counted {
+    /// What is left.
+    allowance: Allowance,
+    /// Whether a charge has been refused.
+    cut: bool,
+}
+
+impl Counted {
+    /// A fresh allowance of `limit` units of `bound`.
+    const fn new(bound: &'static pdf_syntax::BoundClass, limit: u64) -> Self {
+        Self {
+            allowance: Allowance::new(bound, limit),
+            cut: false,
+        }
+    }
+
+    /// Charges `units` at `at`, and says whether they were admitted.
+    fn charge(
+        &mut self,
+        units: u64,
+        at: Site,
+        document: &Document,
+        owed: &mut Vec<&'static str>,
+    ) -> bool {
+        if self.cut {
+            return false;
+        }
+        match self.allowance.charge(units, at) {
+            Ok(()) => true,
+            Err(cut) => {
+                self.cut = true;
+                push_once(owed, cut.bound.not_read);
+                document.record_cut(cut);
+                false
+            }
         }
     }
 }
@@ -1329,113 +1408,145 @@ fn carry_dictionary(
 /// name is one field, and entering it again would list it twice. Each entry is charged before
 /// the field is resolved, a node with no `/T` included — review 2496's B02 was a tree of
 /// nameless nodes, free under a bound that counted only named fields, making 2^64 calls.
-fn read_fields(
-    document: &Document,
-    entry: &Object,
-    prefix: &str,
-    walk: &mut Walk,
-    encoding: &Encoding,
-    into: &mut Vec<FdfField>,
-) {
-    if into.len() >= MAX_FIELDS {
-        return;
-    }
-    let resolved = document.resolve(entry);
+fn read_fields(reading: &mut Reading<'_>, entry: &Object, prefix: &str, walk: &mut Walk) {
+    let resolved = reading.document.resolve(entry);
     let Some(items) = resolved.as_array() else {
         return;
     };
     for item in items {
-        if into.len() >= MAX_FIELDS || walk.is_cut() {
+        if walk.is_cut() || reading.budget.fields.cut || reading.budget.text.cut {
             return;
         }
         let _ = walk.enter(item.as_reference(), |walk| {
-            read_one_field(document, item, prefix, walk, encoding, into);
+            read_one_field(reading, item, prefix, walk);
         });
     }
 }
 
+/// What one FDF file's `/Fields` trees are read with: the file, its encoding, the outermost
+/// file's [`Budget`], and the file's own report, where a cut of the budget is named.
+///
+/// The fields, the walks' entries and the decoded names are charged to the budget of the whole
+/// file rather than to one tree, because templates and embedded files may name one `/Fields`
+/// array by reference as often as they like (review 2496, B03 and B04).
+struct Reading<'a> {
+    /// The FDF file.
+    document: &'a Document,
+    /// Its `/Encoding`, which §12.7.8.3.1 applies to names as to values.
+    encoding: &'a Encoding,
+    /// The outermost file's allowances.
+    budget: &'a mut Budget,
+    /// The file's own report.
+    owed: &'a mut Vec<&'static str>,
+    /// The fields of the tree being read, flattened.
+    fields: Vec<FdfField>,
+}
+
 /// One element of a `/Fields` or `/Kids` array, entered: its field, if it names one, and the
 /// fields beneath it.
-fn read_one_field(
-    document: &Document,
-    item: &Object,
-    prefix: &str,
-    walk: &mut Walk,
-    encoding: &Encoding,
-    into: &mut Vec<FdfField>,
-) {
+///
+/// A partial name is charged to the text allowance before it is decoded, and a qualified name
+/// twice before it is formed — once for the field that keeps it, once for the prefix its children
+/// are named under (review 2496, B04: each level's name copies its parent's). A node with no `/T`
+/// hands its parent's prefix down as it is, so a chain of them copies nothing.
+fn read_one_field(reading: &mut Reading<'_>, item: &Object, prefix: &str, walk: &mut Walk) {
+    let document = reading.document;
     let resolved = document.resolve(item);
     let Some(field) = resolved.as_dict() else {
         return;
     };
-    // §12.7.8.3.1 applies `/Encoding` to a "field name that is a string" exactly as it does
-    // to a value, so a name in a character set this program has no table for cannot be
-    // turned into the string a target document would be matched against. Such a field is
-    // still listed, under the bytes read as though they were `PDFDocEncoding` — it will
-    // match nothing, and saying *why* it matched nothing is what the entry on `owed` is for.
-    let (partial, name_owed) = match document.get_key(field, "T").as_string() {
-        None => (None, None),
-        Some(bytes) => match encoding.decode(bytes) {
-            Ok(text) => (Some(text).filter(|name| !name.is_empty()), None),
-            Err(refusal) => (Some(pdf_syntax::text_string(bytes)), Some(refusal)),
-        },
+    let at = item.as_reference().map_or(Site::WholeFile, Site::Object);
+    let qualified;
+    let name = match document.get_key(field, "T").as_string() {
+        None => prefix,
+        Some(bytes) => {
+            if !charge_text(reading, bytes.len(), at) {
+                return;
+            }
+            // §12.7.8.3.1 applies `/Encoding` to a "field name that is a string" exactly as it
+            // does to a value, so a name in a character set this program has no table for cannot
+            // be turned into the string a target document would be matched against. Such a field
+            // is still listed, under the bytes read as though they were `PDFDocEncoding` — it
+            // will match nothing, and saying *why* it matched nothing is what `owed` is for.
+            let (partial, name_owed) = match reading.encoding.decode(bytes) {
+                Ok(text) => (text, None),
+                Err(refusal) => (pdf_syntax::text_string(bytes), Some(refusal)),
+            };
+            if partial.is_empty() {
+                prefix
+            } else {
+                let separator = usize::from(!prefix.is_empty());
+                let length = prefix
+                    .len()
+                    .saturating_add(separator)
+                    .saturating_add(partial.len());
+                if !charge_text(reading, length.saturating_mul(2), at)
+                    || !reading.budget.fields.charge(1, at, document, reading.owed)
+                {
+                    return;
+                }
+                qualified = if prefix.is_empty() {
+                    partial
+                } else {
+                    format!("{prefix}.{partial}")
+                };
+                let read = read_field(reading, field, qualified.clone(), name_owed, at);
+                reading.fields.push(read);
+                &qualified
+            }
+        }
     };
-    let name = match (&partial, prefix.is_empty()) {
-        (None, _) => prefix.to_owned(),
-        (Some(partial), true) => partial.clone(),
-        (Some(partial), false) => format!("{prefix}.{partial}"),
-    };
-    if partial.is_some() {
-        into.push(read_field(
-            document,
-            field,
-            name.clone(),
-            encoding,
-            name_owed,
-        ));
-    }
-    read_fields(
-        document,
-        &document.get_key(field, "Kids"),
-        &name,
-        walk,
-        encoding,
-        into,
-    );
+    read_fields(reading, &document.get_key(field, "Kids"), name, walk);
 }
 
-/// Every field of one `/Fields` tree, flattened, under one walk: its cut, where it ran out, is
-/// recorded on the document and named on `owed`.
-fn read_field_tree(
-    document: &Document,
-    entry: &Object,
-    encoding: &Encoding,
-    owed: &mut Vec<&'static str>,
-) -> Vec<FdfField> {
+/// Charges `bytes` of text about to be decoded to the file's text allowance.
+fn charge_text(reading: &mut Reading<'_>, bytes: usize, at: Site) -> bool {
+    // not a repair: a usize past u64 does not exist on any target this builds for, and one that
+    // did would be refused by the allowance as the cut it is.
+    let units = u64::try_from(bytes).unwrap_or(u64::MAX);
+    reading
+        .budget
+        .text
+        .charge(units, at, reading.document, reading.owed)
+}
+
+/// Every field of one `/Fields` tree, flattened, under one walk handed the file's entry
+/// allowance: its cut, where it ran out, is recorded on the document and named on `owed`.
+fn read_field_tree(reading: &mut Reading<'_>, entry: &Object) -> Vec<FdfField> {
+    if reading.budget.entries.cut {
+        return Vec::new();
+    }
     let mut walk = Walk::new(
         Mode::Once,
-        Allowance::new(&repair::FDF_FIELD_TREE_ENTRIES, MAX_FIELD_TREE_ENTRIES),
+        reading.budget.entries.allowance,
         Depth {
             bound: &repair::FDF_FIELD_TREE_DEPTH,
             limit: MAX_FIELD_DEPTH,
         },
     );
-    let mut fields = Vec::new();
-    read_fields(document, entry, "", &mut walk, encoding, &mut fields);
-    if let Some(cut) = walk.end(document) {
-        push_once(owed, cut.bound.not_read);
+    let outer = std::mem::take(&mut reading.fields);
+    read_fields(reading, entry, "", &mut walk);
+    let fields = std::mem::replace(&mut reading.fields, outer);
+    reading.budget.entries.allowance = walk.allowance();
+    if let Some(cut) = walk.end(reading.document) {
+        if cut.bound.name == repair::FDF_FIELD_TREE_ENTRIES.name {
+            reading.budget.entries.cut = true;
+        }
+        push_once(reading.owed, cut.bound.not_read);
     }
     fields
 }
 
 /// Table 249's entries for one field, with the flag arithmetic and the refusals.
 fn read_field(
-    document: &Document,
+    reading: &mut Reading<'_>,
     field: &Dictionary,
     name: String,
-    encoding: &Encoding,
     name_owed: Option<Refusal>,
+    at: Site,
 ) -> FdfField {
+    let document = reading.document;
+    let encoding = reading.encoding;
     let mut owed = Vec::new();
     if let Some(refusal) = name_owed {
         owed.push(refusal.sentence(Entry::Name));
@@ -1534,7 +1645,7 @@ fn read_field(
         value,
         flags: FlagChange::read(document, field, ["Ff", "SetFf", "ClrFf"], &mut owed),
         annotation_flags: FlagChange::read(document, field, ["F", "SetF", "ClrF"], &mut owed),
-        options: options(document, field, encoding, &mut owed),
+        options: options(reading, field, at, &mut owed),
         icon_fit: document.get_key(field, "IF").as_dict().cloned(),
         appearance,
         appearance_reference,
@@ -1558,37 +1669,43 @@ const UNREADABLE_OPTION: &str =
 ///
 /// An element that is neither form, or whose text does not decode, is read as the empty option
 /// so the others keep their places, and `owed` says so (ADR 3621).
+///
+/// Each element's text is charged to the file's text allowance before it is decoded: an element
+/// may be a reference, so one string can stand for every element of every field's `/Opt`
+/// (review 2496, B04). An element past the allowance is read as the empty option too, so the
+/// places still hold, and the cut is named on the file's report.
 fn options(
-    document: &Document,
+    reading: &mut Reading<'_>,
     field: &Dictionary,
-    encoding: &Encoding,
+    at: Site,
     owed: &mut Vec<&'static str>,
 ) -> Option<Vec<String>> {
+    let document = reading.document;
     let stated = document.get_key(field, "Opt");
     let items = stated.as_array()?;
-    Some(
-        items
-            .iter()
-            .map(|item| {
-                let resolved = document.resolve(item);
-                // "A two-element array consisting of a text string representing one of the
-                // available options and a default appearance string" — the option is the first
-                // element, and a `/DA` for an item this program does not present is not read.
-                let text = match &resolved {
-                    Object::Array(pair) => {
-                        pair.first().and_then(Object::as_string).map(<[u8]>::to_vec)
-                    }
-                    other => other.as_string().map(<[u8]>::to_vec),
-                };
-                // not a repair: an element that does not read is said in `owed` here.
-                let decoded = text.and_then(|bytes| encoding.decode(&bytes).ok());
-                if decoded.is_none() {
-                    push_once(owed, UNREADABLE_OPTION);
-                }
-                decoded.unwrap_or_default()
-            })
-            .collect(),
-    )
+    let mut options = Vec::with_capacity(items.len());
+    for item in items {
+        let resolved = document.resolve(item);
+        // "A two-element array consisting of a text string representing one of the available
+        // options and a default appearance string" — the option is the first element, and a
+        // `/DA` for an item this program does not present is not read.
+        let text = match &resolved {
+            Object::Array(pair) => pair.first().and_then(Object::as_string),
+            other => other.as_string(),
+        };
+        let decoded = match text {
+            Some(bytes) if !charge_text(reading, bytes.len(), at) => Some(String::new()),
+            // not a repair: an element that does not decode is said in `owed` just below.
+            Some(bytes) => reading.encoding.decode(bytes).ok(),
+            None => None,
+        };
+        if decoded.is_none() {
+            push_once(owed, UNREADABLE_OPTION);
+        }
+        // not a repair: an element that does not read is said in `owed` just above.
+        options.push(decoded.unwrap_or_default());
+    }
+    Some(options)
 }
 
 /// Said where a page's `/Templates` is not the array Table 251 requires.
@@ -1598,62 +1715,69 @@ const TEMPLATES_NOT_AN_ARRAY: &str =
 /// Table 246's `/Pages`, and Tables 251, 252 and 253 under it.
 ///
 /// A `/Templates` absent or not an array is read as none, and `owed` says so (ADR 3621).
-fn read_pages(
-    document: &Document,
-    entry: &Object,
-    encoding: &Encoding,
-    owed: &mut Vec<&'static str>,
-) -> Vec<FdfPage> {
+///
+/// Pages and templates are each charged to the outermost file's [`Budget`]: every page may name
+/// one `/Templates` array by reference, so a figure per page multiplies (review 2496, B03).
+fn read_pages(reading: &mut Reading<'_>, entry: &Object) -> Vec<FdfPage> {
+    let document = reading.document;
     let resolved = document.resolve(entry);
     let Some(items) = resolved.as_array() else {
         return Vec::new();
     };
-    items
-        .iter()
-        .take(MAX_PAGES)
-        .filter_map(|item| {
-            let resolved = document.resolve(item);
-            let page = resolved.as_dict()?;
-            let templates = document.get_key(page, "Templates");
-            if templates.as_array().is_none() {
-                push_once(owed, TEMPLATES_NOT_AN_ARRAY);
+    let mut pages = Vec::new();
+    for item in items {
+        let at = item.as_reference().map_or(Site::WholeFile, Site::Object);
+        if !reading.budget.pages.charge(1, at, document, reading.owed) {
+            break;
+        }
+        let resolved = document.resolve(item);
+        let Some(page) = resolved.as_dict() else {
+            continue;
+        };
+        let stated = document.get_key(page, "Templates");
+        if stated.as_array().is_none() {
+            push_once(reading.owed, TEMPLATES_NOT_AN_ARRAY);
+        }
+        // not a repair: Table 251 requires `/Templates`, and one absent or of another type was
+        // said in `owed` just above.
+        let stated = stated.as_array().unwrap_or_default();
+        let mut templates = Vec::new();
+        for item in stated {
+            let at = item.as_reference().map_or(Site::WholeFile, Site::Object);
+            if !reading
+                .budget
+                .templates
+                .charge(1, at, document, reading.owed)
+            {
+                break;
             }
-            // not a repair: Table 251 requires `/Templates`, and one absent or of another type
-            // was said in `owed` just above.
-            let templates = templates.as_array().unwrap_or_default();
-            Some(FdfPage {
-                templates: templates
-                    .iter()
-                    .take(MAX_PAGES)
-                    .filter_map(|item| {
-                        let resolved = document.resolve(item);
-                        let template = resolved.as_dict()?;
-                        let target = document.get_key(template, "TRef");
-                        let reference =
-                            crate::named_page::Reference::read(document, target.as_dict()?)?;
-                        let fields = read_field_tree(
-                            document,
-                            &document.get_key(template, "Fields"),
-                            encoding,
-                            owed,
-                        );
-                        Some(FdfTemplate {
-                            reference,
-                            fields,
-                            // Table 252 states the default and it is `true`, which is the shape
-                            // this project's habits warn about: a parameter whose default is the
-                            // behaviour nobody implemented.
-                            rename: !matches!(
-                                document.get_key(template, "Rename"),
-                                Object::Boolean(false)
-                            ),
-                        })
-                    })
-                    .collect(),
-                has_info: !document.get_key(page, "Info").is_null(),
-            })
-        })
-        .collect()
+            if let Some(template) = read_template(reading, item) {
+                templates.push(template);
+            }
+        }
+        pages.push(FdfPage {
+            templates,
+            has_info: !document.get_key(page, "Info").is_null(),
+        });
+    }
+    pages
+}
+
+/// One Table 252 template, where it names the page Table 253's `/TRef` requires.
+fn read_template(reading: &mut Reading<'_>, item: &Object) -> Option<FdfTemplate> {
+    let document = reading.document;
+    let resolved = document.resolve(item);
+    let template = resolved.as_dict()?;
+    let target = document.get_key(template, "TRef");
+    let reference = crate::named_page::Reference::read(document, target.as_dict()?)?;
+    let fields = read_field_tree(reading, &document.get_key(template, "Fields"));
+    Some(FdfTemplate {
+        reference,
+        fields,
+        // Table 252 states the default and it is `true`, which is the shape this project's
+        // habits warn about: a parameter whose default is the behaviour nobody implemented.
+        rename: !matches!(document.get_key(template, "Rename"), Object::Boolean(false)),
+    })
 }
 
 /// Table 254's annotations, each with the page it says it belongs to and its dictionary carried.

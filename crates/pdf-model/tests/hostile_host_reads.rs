@@ -457,3 +457,35 @@ fn the_field_table_is_walked_once_per_document() {
         });
     outcome.assert_within_bounds();
 }
+
+/// Review 2497's D05, its last part: 65 536 page label ranges, each naming one range dictionary
+/// whose `/P` is one 64 KiB string. Each range decoded the prefix for itself — four gibibytes from
+/// a file under two megabytes, at open, before page one. Charged to one allowance of decoded text
+/// (ADR 4455), the read stops at 2^24 bytes, keeps every range, and records the cut.
+#[test]
+fn page_label_ranges_naming_one_long_prefix_are_cut_by_name() {
+    const RANGES: u32 = 1 << 16;
+    let outcome = hostile_shapes::in_a_child(counted(Duration::from_secs(20), 64 << 20), || {
+        let mut nums = String::new();
+        for first in 0..RANGES {
+            let _ = write!(nums, "{first} 4 0 R ");
+        }
+        let document = one_page(
+            &format!("/PageLabels << /Nums [{nums}] >>"),
+            "",
+            vec![
+                b"<< /S /D /P 5 0 R >>".to_vec(),
+                format!("({})", "p".repeat(64 << 10)).into_bytes(),
+            ],
+        )
+        .expect("the file opens");
+        let labels = pdf_model::page_label::PageLabels::read(&document);
+        assert!(labels.label(0).is_some(), "the first range is read");
+        assert!(
+            cut(&document, "model/displayed-text-bytes"),
+            "the prefixes' cut is recorded: {:?}",
+            document.cuts()
+        );
+    });
+    outcome.assert_within_bounds();
+}

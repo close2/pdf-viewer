@@ -11,6 +11,7 @@
     reason = "test code: a fixture's object numbers are small sums"
 )]
 
+use std::fmt::Write as _;
 use std::time::Duration;
 
 use crate::hostile_shapes::{self, Bounds};
@@ -359,5 +360,121 @@ fn the_print_verdict_names_each_field_of_the_deep_chain_by_one_link() {
         "B01 printed: peak {:?} bytes, {:?}",
         outcome.peak, outcome.processor
     );
+    outcome.assert_within_bounds();
+}
+
+/// The fields an FDF file may list in all (`forms_data::MAX_FIELDS`), over its `/Fields`, its
+/// templates' and its embedded files' together.
+const FDF_FIELDS: usize = 65536;
+
+/// `n` one-letter-or-more field dictionaries, written directly into one array.
+fn direct_fields(n: usize) -> String {
+    let mut array = String::from("[");
+    for index in 0..n {
+        let _ = write!(array, "<< /T (f{index}) >> ");
+    }
+    array.push(']');
+    array
+}
+
+/// Review 2496's B03: 64 pages each naming one `/Templates` array of 64 templates, each naming one
+/// `/Fields` array of 2^16 fields. Bounded per tree, that was 2^28 fields from a file of a few
+/// hundred kilobytes; bounded per file it is 2^16, the cut named on `owed` and on the channel.
+/// Planted at 64 x 64 rather than the audit's 4096 x 4096, which is the same defect at a size a
+/// shared machine's counted allocator refuses in seconds rather than after gibibytes.
+#[test]
+fn templates_naming_one_fields_array_share_the_files_field_allowance() {
+    let outcome = hostile_shapes::in_a_child(counted(), || {
+        let pages = hostile_shapes::references(3, 64);
+        let objects = vec![
+            format!("<< /FDF << /Pages [{pages}] >> >>").into_bytes(),
+            b"null".to_vec(),
+            b"<< /Templates 4 0 R >>".to_vec(),
+            format!("[{}]", hostile_shapes::references(5, 64)).into_bytes(),
+            b"<< /TRef << /Name (t) >> /Fields 6 0 R >>".to_vec(),
+            direct_fields(FDF_FIELDS).into_bytes(),
+        ];
+        let document = pdf_syntax::Document::open(hostile_shapes::file(&objects, 1, ""))
+            .expect("the file opens");
+        let data = pdf_model::forms_data::FormsData::read(&document).expect("an FDF file");
+        let listed: usize = data
+            .pages
+            .iter()
+            .flat_map(|page| &page.templates)
+            .map(|template| template.fields.len())
+            .sum();
+        assert_eq!(listed, FDF_FIELDS, "the file's fields, once");
+        assert!(
+            data.owed
+                .iter()
+                .any(|line| line.contains("fields past the allowance")),
+            "the cut is named: {:?}",
+            data.owed
+        );
+        let cuts: Vec<_> = document.cuts().iter().map(|cut| cut.bound.name).collect();
+        assert_eq!(cuts, ["model/fdf-fields"]);
+    });
+    outcome.assert_within_bounds();
+}
+
+/// B03's second half: an FDF file of one field more than the reader lists. The fields up to the
+/// allowance are read, and the one past it is said rather than dropped in silence.
+#[test]
+fn a_field_past_the_files_allowance_is_named() {
+    let objects = vec![
+        b"<< /FDF << /Fields 2 0 R >> >>".to_vec(),
+        direct_fields(FDF_FIELDS + 1).into_bytes(),
+    ];
+    let document =
+        pdf_syntax::Document::open(hostile_shapes::file(&objects, 1, "")).expect("the file opens");
+    let data = pdf_model::forms_data::FormsData::read(&document).expect("an FDF file");
+    assert_eq!(data.fields.len(), FDF_FIELDS);
+    assert!(
+        data.owed
+            .iter()
+            .any(|line| line.contains("fields past the allowance")),
+        "the cut is named: {:?}",
+        data.owed
+    );
+    let cuts: Vec<_> = document.cuts().iter().map(|cut| cut.bound.name).collect();
+    assert_eq!(cuts, ["model/fdf-fields"]);
+}
+
+/// Review 2496's B04: one field whose `/Opt` names one 1 MiB string 100 000 times. Decoded per
+/// element that was 100 GiB from a file under 3 MiB; charged to the file's text allowance before
+/// each decode, it stops at 16 MiB, keeps every element's place, and names the cut.
+#[test]
+fn options_naming_one_long_string_are_charged_before_they_are_decoded() {
+    const ELEMENTS: usize = 100_000;
+    let bounds = Bounds::new(Duration::from_secs(10), 64 << 20).counted_by(
+        crate::counting_allocator::count_from_here,
+        crate::counting_allocator::peak,
+    );
+    let outcome = hostile_shapes::in_a_child(bounds, || {
+        let string = format!("({})", "a".repeat(1 << 20));
+        let objects = vec![
+            b"<< /FDF << /Fields [2 0 R] >> >>".to_vec(),
+            format!(
+                "<< /T (choice) /Opt [{}] >>",
+                hostile_shapes::references(3, ELEMENTS)
+            )
+            .into_bytes(),
+            string.into_bytes(),
+        ];
+        let document = pdf_syntax::Document::open(hostile_shapes::file(&objects, 1, ""))
+            .expect("the file opens");
+        let data = pdf_model::forms_data::FormsData::read(&document).expect("an FDF file");
+        let options = data.fields[0].options.as_ref().expect("the /Opt is read");
+        assert_eq!(options.len(), ELEMENTS, "every element keeps its place");
+        assert!(
+            data.owed
+                .iter()
+                .any(|line| line.contains("/Opt entries past the allowance")),
+            "the cut is named: {:?}",
+            data.owed
+        );
+        let cuts: Vec<_> = document.cuts().iter().map(|cut| cut.bound.name).collect();
+        assert_eq!(cuts, ["model/fdf-text-bytes"]);
+    });
     outcome.assert_within_bounds();
 }

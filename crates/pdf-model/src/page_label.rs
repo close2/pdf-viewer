@@ -20,7 +20,9 @@
 //! destinations, and why it can be finished here while the panel that would show it does not
 //! exist.
 
-use pdf_syntax::{Dictionary, Document, Object, tree};
+use pdf_syntax::{Dictionary, Document, Object, Site, tree};
+
+use crate::displayed_text::DisplayedText;
 
 /// The most times the letters style repeats its letter; a larger value is numbered in decimal,
 /// and the bound is logged (ADR 3967).
@@ -264,6 +266,9 @@ impl PageLabels {
         if let Some(cut) = collected.cut {
             document.record_cut(cut);
         }
+        // One allowance of decoded text over every range's `/P`: a prefix may be a reference, so
+        // one long string named by every range was decoded once per range (review 2497, D05).
+        let mut prefixes = DisplayedText::new();
         let mut ranges: Vec<Range> = collected
             .pairs
             .into_iter()
@@ -275,7 +280,7 @@ impl PageLabels {
                         .get_key(dict, "S")
                         .as_name()
                         .and_then(|name| Style::read(name.as_bytes())),
-                    prefix: prefix(document, dict),
+                    prefix: prefix(document, dict, &mut prefixes),
                     // "shall be greater than or equal to 1. Default value: 1." A file writing
                     // zero, a negative value or no integer has said something the clause
                     // forbids, and the default is the only value it names.
@@ -287,12 +292,10 @@ impl PageLabels {
         // sorted here rather than refused, because the ranges' *order* is the only thing that
         // decides which one a page falls in and nothing else in the file states it.
         ranges.sort_by_key(|range| range.first);
+        let _ = prefixes.end(document);
         let labels = Self { ranges };
         if labels.passes_a_bound(document, &catalog) {
-            document.record_repair(
-                &crate::repair::PAGE_LABEL_PAST_A_BOUND,
-                pdf_syntax::Site::WholeFile,
-            );
+            document.record_repair(&crate::repair::PAGE_LABEL_PAST_A_BOUND, Site::WholeFile);
         }
         labels
     }
@@ -404,11 +407,6 @@ impl PageLabels {
     }
 }
 
-/// Table 161's `/P`, "\[t]he label prefix for page labels in this range".
-///
-/// A *text string*, so §7.9.2.2's three encodings apply and `pdf_syntax::text_string` is what
-/// decodes them — the same function §12.7.4.3's field values use, which is why a prefix in
-/// UTF-16BE works without anything here knowing that it is.
 /// Table 161's `/St`: "The value of the numeric portion for the first page label in the range.
 /// Subsequent pages shall be numbered sequentially from this value, which shall be greater than
 /// or equal to 1. Default value: 1."
@@ -423,18 +421,24 @@ fn start(document: &Document, dict: &Dictionary) -> u32 {
         .filter(|value| *value >= 1);
     usable.unwrap_or_else(|| {
         if !stated.is_null() {
-            document.record_repair(
-                &crate::repair::PAGE_LABEL_ENTRY_UNUSABLE,
-                pdf_syntax::Site::WholeFile,
-            );
+            document.record_repair(&crate::repair::PAGE_LABEL_ENTRY_UNUSABLE, Site::WholeFile);
         }
         1
     })
 }
 
-fn prefix(document: &Document, dict: &Dictionary) -> String {
+/// Table 161's `/P`, "\[t]he label prefix for page labels in this range", charged to the
+/// read's allowance of decoded text before it is decoded (ADR 4455): a range past it, and every
+/// one after it, is read with no prefix, and the cut is recorded once the read ends.
+///
+/// A *text string*, so §7.9.2.2's three encodings apply and `pdf_syntax::text_string` is what
+/// decodes them — the same function §12.7.4.3's field values use, which is why a prefix in
+/// UTF-16BE works without anything here knowing that it is.
+fn prefix(document: &Document, dict: &Dictionary, text: &mut DisplayedText) -> String {
     match document.get_key(dict, "P") {
-        Object::String(bytes) => document.text_string(&bytes, pdf_syntax::Site::WholeFile),
+        // not a repair: a prefix past the allowance is the read's cut, recorded by its end.
+        Object::String(bytes) if !text.admits(bytes.len(), Site::WholeFile) => String::new(),
+        Object::String(bytes) => document.text_string(&bytes, Site::WholeFile),
         _ => String::new(),
     }
 }

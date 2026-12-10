@@ -229,6 +229,13 @@ impl Walk {
         self.nodes.spent()
     }
 
+    /// The node allowance as it stands, spent included, for a reading that hands one allowance
+    /// from walk to walk — an FDF file's `/Fields` trees share one (review 2496, B03).
+    #[must_use]
+    pub const fn allowance(&self) -> Allowance {
+        self.nodes
+    }
+
     /// Ends the walk: records its cut, if it ran out, on `document`'s channel, and hands it back
     /// for the reader's own report.
     pub fn end(self, document: &Document) -> Option<Cut> {

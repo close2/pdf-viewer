@@ -407,14 +407,34 @@ classes! {
 // file may be valid, and a validator maps every one to "not fully read". The figures are each
 // reader's own and are argued beside it; ADR 4396 argues the walks'.
 pdf_syntax::bound_classes! {
-    /// Field dictionaries entered in one FDF file's §12.7.8.3.1 `/Fields` tree (review 2496,
-    /// B02).
+    /// Field dictionaries entered in an FDF file's §12.7.8.3.1 `/Fields` trees, its templates'
+    /// and its embedded files' included (review 2496, B02 and B03).
     FDF_FIELD_TREE_ENTRIES = "model/fdf-field-tree-entries",
-        "field dictionaries entered, per FDF file's /Fields tree",
-        "the field dictionaries of the /Fields tree past the allowance are not read";
+        "field dictionaries entered, per outermost FDF file",
+        "the field dictionaries of the /Fields trees past the allowance are not read";
+    /// Fields an FDF file yields, over its `/Fields`, its templates' and its embedded files'
+    /// (review 2496, B03).
+    FDF_FIELDS = "model/fdf-fields",
+        "fields listed, per outermost FDF file",
+        "the fields past the allowance are not listed, and their values are not imported";
+    /// Bytes of text decoded out of an FDF file's field names and `/Opt` entries, over every
+    /// field it lists (review 2496, B04).
+    FDF_TEXT_BYTES = "model/fdf-text-bytes",
+        "bytes of field names and /Opt text decoded, per outermost FDF file",
+        "the field names and /Opt entries past the allowance are not decoded: such a field is not \
+         listed, and such an option is read as empty";
+    /// Table 251 pages read out of an FDF file's `/Pages`, its embedded files' included.
+    FDF_PAGES = "model/fdf-pages",
+        "Table 251 pages read, per outermost FDF file",
+        "the /Pages entries past the allowance are not read";
+    /// Table 252 templates read out of an FDF file's pages, its embedded files' included
+    /// (review 2496, B03).
+    FDF_TEMPLATES = "model/fdf-templates",
+        "Table 252 templates read, per outermost FDF file",
+        "the templates past the allowance are not read";
     /// How deep one FDF file's `/Fields` tree nests.
     FDF_FIELD_TREE_DEPTH = "model/fdf-field-tree-depth",
-        "levels of /Kids nested, per FDF file's /Fields tree",
+        "levels of /Kids nested, per /Fields tree of an FDF file",
         "the fields nested deeper than the bound are not read";
     /// FDF files decoded out of one `/EmbeddedFDFs` nesting (Table 246).
     FDF_EMBEDDED_FILES = "model/fdf-embedded-files",
@@ -452,10 +472,11 @@ pdf_syntax::bound_classes! {
         "the structure elements deeper than the bound are not searched for the page";
     /// Stored bytes of the text strings one host-side read decodes for a person to read — one
     /// field's `/Opt` or `/V`, one outline's titles, one `/Threads` list's titles (the owner's
-    /// `doc/questions/A1743`, ADR 4455; review 2498, R12).
+    /// `doc/questions/A1743`, ADR 4455; review 2498, R12), and one document's page label
+    /// prefixes (review 2497, D05).
     DISPLAYED_TEXT_BYTES = "model/displayed-text-bytes",
         "stored bytes of text strings decoded for display, per read of one field's options or \
-         value, one outline or one thread list",
+         value, one outline, one thread list or one document's page labels",
         "the text string that would pass the allowance, and the entries after it, are not read";
     /// Bytes one interpretation keeps alive at once — its list, rasters, fonts, colour tables and
     /// saved states — against the account taken from the confined worker's ceiling (ADR 4485,
