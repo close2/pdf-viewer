@@ -11,12 +11,12 @@ impl Interpreter<'_> {
     ///
     /// "These operators shall occur in pairs": an `EX` with no `BX` open ends nothing, and the
     /// page says so.
-    pub(super) fn run_compatibility_op(&self, operator: Operator, machine: &mut Machine) {
+    pub(super) fn run_compatibility_op(&mut self, operator: Operator, machine: &mut Machine) {
         let Machine { compatibility, .. } = machine;
         match operator {
             Operator::BeginCompatibility => *compatibility = compatibility.saturating_add(1),
             Operator::EndCompatibility if *compatibility == 0 => {
-                self.record_repair(&crate::repair::COMPATIBILITY_SECTIONS_UNBALANCED);
+                self.say_repair(&crate::repair::COMPATIBILITY_SECTIONS_UNBALANCED);
             }
             Operator::EndCompatibility => *compatibility = compatibility.saturating_sub(1),
             // Only this family's operators are sent here, by `run_operator`.

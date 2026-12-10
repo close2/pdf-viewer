@@ -57,18 +57,24 @@
 use crate::allowance::Allowance;
 use crate::object::{Dictionary, Object};
 use crate::repair::{Cut, Site};
+use crate::walk::{Depth, Mode, Visit, WALK_ENTRIES};
 
 /// How deep a tree will be followed.
 ///
 /// A resource bound, and not a test of validity: §7.9.6's node forms admit an intermediate node
 /// with a single kid, so a valid tree can be as deep as it has entries, though a balanced tree
-/// over any collection a PDF can hold is far shallower than this. The visited set below catches
-/// a cycle directly, so for a cycle this is the second line of defence — the same arrangement
-/// `xref.rs` uses for the `/Prev` chain — and for a valid tree deeper than this it is a cut:
-/// [`lookup`] answers what lies below it as absent and the pair collectors return the entries
-/// above it, which no caller can tell from a tree that holds no more (ADR 2981, Annex C's
-/// informative limits being the standard's only word on any such bound).
+/// over any collection a PDF can hold is far shallower than this. The walk's record of what it has
+/// entered catches a cycle directly, so for a cycle this is the second line of defence — the same
+/// arrangement `xref.rs` uses for the `/Prev` chain — and for a valid tree deeper than this it is a
+/// cut, [`TREE_DEPTH`]: the pair collectors return the entries before it and name it in
+/// [`Collected::cut`], and [`lookup`] answers what lies past it as absent (ADR 2981, ADR 6214;
+/// Annex C's informative limits being the standard's only word on any such bound).
 const MAX_DEPTH: usize = 64;
+
+/// How deep the reference walk under a tree nests: each level of the tree is two entries of it,
+/// the node and its `/Kids` array, and a leaf's pairs array one more, so [`MAX_DEPTH`] levels
+/// below the root are this many (ADR 6214).
+const WALK_DEPTH: usize = 2 * MAX_DEPTH + 1;
 
 /// The most key-value pairs one whole-tree walk ([`number_pairs_within`] and its two siblings)
 /// collects.
@@ -87,6 +93,16 @@ pub const MAX_TREE_PAIRS: usize = 1 << 20;
 pub const MAX_TREE_KEY_BYTES: usize = 1 << 26;
 
 crate::bound_classes! {
+    /// Nodes, `/Kids` arrays and pairs arrays one walk of a name or number tree enters (ADR 6214).
+    TREE_OBJECTS = "syntax/tree-objects",
+        "nodes, /Kids arrays and pairs arrays entered, per walk of a name or number tree",
+        "the walk stops: a whole-tree walk keeps the pairs before the cut, and a lookup answers \
+         the key as absent";
+    /// Levels of `/Kids` one walk of a name or number tree descends: sixty-four (ADR 2981).
+    TREE_DEPTH = "syntax/tree-depth",
+        "levels of /Kids, per walk of a name or number tree",
+        "the walk stops: a whole-tree walk keeps the pairs before the cut, and a lookup answers \
+         the key as absent";
     /// Pairs one whole-tree walk of a name or number tree collects (§7.9.6, §7.9.7).
     TREE_PAIRS = "syntax/tree-pairs",
         "key-value pairs, per whole-tree walk of a name or number tree",
@@ -110,14 +126,30 @@ pub struct Collected<T> {
     pub cut: Option<Cut>,
 }
 
-/// What one walk may still collect: its pairs, its key bytes, and the leaf arrays it has read.
+/// The reference walk one read of a tree makes: review 2498's construction C2 (ADR 4395), in
+/// [`Mode::Once`], so that a node, a `/Kids` array or a pairs array named twice is entered once
+/// and every entry is charged before it is resolved (ADR 6214).
+///
+/// Once rather than once per path because §7.9.6 makes the structure a tree: a node two parents
+/// name holds its keys once, and its second naming adds nothing a reader can use. An array is
+/// entered as well as a node because nodes are not the only thing a file can share — `n` nodes
+/// naming one `/Kids` array of `n` kids were `n²` steps over a record of nodes alone (review 2497's
+/// D05, read together in review 2498's R01).
+fn objects() -> crate::walk::Walk {
+    crate::walk::Walk::new(
+        Mode::Once,
+        Allowance::new(&TREE_OBJECTS, WALK_ENTRIES),
+        Depth {
+            bound: &TREE_DEPTH,
+            limit: WALK_DEPTH,
+        },
+    )
+}
+
+/// What one walk may still collect: its pairs and its key bytes.
 struct Walk {
     pairs: Allowance,
     key_bytes: Allowance,
-    /// Each indirect `/Kids` node and each indirect leaf array already entered, by object number:
-    /// a node or an array named twice is read once, because a tree whose leaves share one array
-    /// holds its keys twice and §7.9.6 makes each key the tree's once.
-    visited: std::collections::BTreeSet<u32>,
     cut: Option<Cut>,
 }
 
@@ -131,7 +163,6 @@ impl Walk {
                 &TREE_KEY_BYTES,
                 u64::try_from(MAX_TREE_KEY_BYTES).unwrap_or(u64::MAX),
             ),
-            visited: std::collections::BTreeSet::new(),
             cut: None,
         }
     }
@@ -156,10 +187,11 @@ impl Walk {
         }
     }
 
-    fn finish<T>(self, pairs: Vec<T>) -> Collected<T> {
+    /// The pairs, and the first cut of either the collection's bounds or the reference walk's.
+    fn finish<T>(self, pairs: Vec<T>, objects: &crate::walk::Walk) -> Collected<T> {
         Collected {
             pairs,
-            cut: self.cut,
+            cut: self.cut.or_else(|| objects.cut().copied()),
         }
     }
 }
@@ -244,64 +276,78 @@ pub fn lookup_unresolved(
     key: &TreeKey<'_>,
     resolve: &dyn Fn(&Object) -> Object,
 ) -> Option<Object> {
-    let mut visited = std::collections::BTreeSet::new();
-    descend(root, key, resolve, 0, &mut visited)
+    descend(root, key, resolve, &mut objects())
 }
 
 /// One level of the walk; see [`lookup`]. Answers the value unresolved.
+///
+/// The pairs array, the `/Kids` array and each kid are entered through `objects`, once each: a
+/// pairs array or a kid met a second time held no key the first time, or the walk would have
+/// answered then (ADR 6214).
 fn descend(
     node: &Dictionary,
     key: &TreeKey<'_>,
     resolve: &dyn Fn(&Object) -> Object,
-    depth: usize,
-    visited: &mut std::collections::BTreeSet<u32>,
+    objects: &mut crate::walk::Walk,
 ) -> Option<Object> {
-    if depth > MAX_DEPTH {
-        return None;
-    }
-
     // A leaf's or the root's own pairs. The clause says a node has `/Kids` or the pairs entry
     // "but not both"; a file writing both is answered by whichever holds the key, which is
     // more than the clause promises and costs nothing.
-    // not a repair: an absent entry reads as Null so that the `let` below sees no array; the entry
+    // not a repair: an absent entry reads as Null so that the `if` below sees no array; the entry
     // is optional by node kind, not a value the file states.
-    if let Object::Array(pairs) = resolve(node.get(key.entries()).unwrap_or(&Object::Null)) {
-        // `[key1 value1 key2 value2 …]`, so the keys are the even positions.
-        for pair in pairs.as_chunks::<2>().0 {
-            let (Some(candidate), Some(value)) = (pair.first(), pair.get(1)) else {
-                continue;
+    let stated = node.get(key.entries()).unwrap_or(&Object::Null);
+    if !matches!(stated, Object::Null) {
+        let found = objects.enter(stated.as_reference(), |_| {
+            let Object::Array(pairs) = resolve(stated) else {
+                return None;
             };
-            if key.compare(&resolve(candidate)) == Some(std::cmp::Ordering::Equal) {
-                return Some(value.clone());
-            }
-        }
-    }
-
-    // not a repair: an absent entry reads as Null so that the `let` below sees no array; the entry
-    // is optional by node kind, not a value the file states.
-    let Object::Array(kids) = resolve(node.get("Kids").unwrap_or(&Object::Null)) else {
-        return None;
-    };
-    for kid in kids.iter() {
-        // A `/Kids` entry "shall be an array of indirect references", so a cycle is possible
-        // and is bounded here by object number rather than by depth alone.
-        if let Object::Reference(id) = kid
-            && !visited.insert(id.number)
-        {
-            continue;
-        }
-        let child = resolve(kid);
-        let Some(child) = child.as_dict() else {
-            continue;
-        };
-        if !admits(child, key, resolve) {
-            continue;
-        }
-        if let Some(found) = descend(child, key, resolve, depth.saturating_add(1), visited) {
+            // `[key1 value1 key2 value2 …]`, so the keys are the even positions.
+            pairs.as_chunks::<2>().0.iter().find_map(|pair| {
+                let (Some(candidate), Some(value)) = (pair.first(), pair.get(1)) else {
+                    return None;
+                };
+                (key.compare(&resolve(candidate)) == Some(std::cmp::Ordering::Equal))
+                    .then(|| value.clone())
+            })
+        });
+        if let Visit::Entered(Some(found)) = found {
             return Some(found);
         }
     }
-    None
+
+    // not a repair: an absent entry reads as Null so that the `if` below sees no array; the entry
+    // is optional by node kind, not a value the file states.
+    let kids = node.get("Kids").unwrap_or(&Object::Null);
+    if matches!(kids, Object::Null) {
+        return None;
+    }
+    let found = objects.enter(kids.as_reference(), |objects| {
+        let Object::Array(kids) = resolve(kids) else {
+            return None;
+        };
+        for kid in kids.iter() {
+            // A `/Kids` entry "shall be an array of indirect references", so a cycle is possible;
+            // the walk meets it as an object on its own path and does not enter it.
+            let found = objects.enter(kid.as_reference(), |objects| {
+                let child = resolve(kid);
+                let child = child.as_dict()?;
+                if !admits(child, key, resolve) {
+                    return None;
+                }
+                descend(child, key, resolve, objects)
+            });
+            match found {
+                Visit::Entered(Some(found)) => return Some(found),
+                Visit::Cut => return None,
+                _ => {}
+            }
+        }
+        None
+    });
+    match found {
+        Visit::Entered(found) => found,
+        _ => None,
+    }
 }
 
 /// Whether a node's `/Limits` allow the key to be inside it.
@@ -353,11 +399,12 @@ pub fn number_pairs_within(
 ) -> Collected<(i64, Object)> {
     let mut out = Vec::new();
     let mut walk = Walk::new(most);
+    let mut objects = objects();
     collect(
         root,
         "Nums",
         resolve,
-        0,
+        &mut objects,
         &mut walk,
         &mut |key, value, out: &mut Vec<(i64, Object)>| {
             if let Some(key) = key.as_integer() {
@@ -366,7 +413,7 @@ pub fn number_pairs_within(
         },
         &mut out,
     );
-    walk.finish(out)
+    walk.finish(out, &objects)
 }
 
 /// Every key-value pair in a *name* tree, in the order the tree holds them.
@@ -406,11 +453,12 @@ pub fn name_pairs_within(
 ) -> Collected<(Vec<u8>, Object)> {
     let mut out = Vec::new();
     let mut walk = Walk::new(most);
+    let mut objects = objects();
     collect(
         root,
         "Names",
         resolve,
-        0,
+        &mut objects,
         &mut walk,
         &mut |key, value, out: &mut Vec<(Vec<u8>, Object)>| {
             if let Object::String(bytes) = key {
@@ -419,7 +467,7 @@ pub fn name_pairs_within(
         },
         &mut out,
     );
-    walk.finish(out)
+    walk.finish(out, &objects)
 }
 
 /// The same walk as [`name_pairs`], keeping each value **as the leaf states it**.
@@ -449,11 +497,12 @@ pub fn name_entries_within(
 ) -> Collected<(Vec<u8>, Object)> {
     let mut out = Vec::new();
     let mut walk = Walk::new(most);
+    let mut objects = objects();
     collect(
         root,
         "Names",
         resolve,
-        0,
+        &mut objects,
         &mut walk,
         &mut |key, value, out: &mut Vec<(Vec<u8>, Object)>| {
             if let Object::String(bytes) = key {
@@ -462,7 +511,7 @@ pub fn name_entries_within(
         },
         &mut out,
     );
-    walk.finish(out)
+    walk.finish(out, &objects)
 }
 
 /// One level of the walk [`number_pairs`] and [`name_pairs`] share.
@@ -475,63 +524,68 @@ fn collect<T>(
     node: &Dictionary,
     entry: &str,
     resolve: &dyn Fn(&Object) -> Object,
-    depth: usize,
+    objects: &mut crate::walk::Walk,
     walk: &mut Walk,
     push: &mut dyn FnMut(Object, Object, &mut Vec<T>),
     out: &mut Vec<T>,
 ) {
-    if depth > MAX_DEPTH || walk.cut.is_some() {
+    if walk.cut.is_some() {
         return;
     }
-    // not a repair: an absent entry reads as Null so that the `let` below sees no array; the entry
+    // not a repair: an absent entry reads as Null so that the `if` below sees no array; the entry
     // is optional by node kind, not a value the file states.
     let stated = node.get(entry).unwrap_or(&Object::Null);
-    // A leaf array named by reference is read once a walk, as a `/Kids` node is (ADR 5689).
-    let fresh = match stated {
-        Object::Reference(id) => walk.visited.insert(id.number),
-        _ => true,
-    };
-    let at = stated.as_reference().map_or(Site::WholeFile, Site::Object);
-    if fresh && let Object::Array(pairs) = resolve(stated) {
-        for pair in pairs.as_chunks::<2>().0 {
-            let (Some(key), Some(value)) = (pair.first(), pair.get(1)) else {
-                continue;
+    if !matches!(stated, Object::Null) {
+        // A pairs array named by two leaves is entered once: §7.9.6 makes each key the tree's
+        // once, and a tree whose leaves share one array would otherwise hold its keys twice.
+        let at = stated.as_reference().map_or(Site::WholeFile, Site::Object);
+        let read = objects.enter(stated.as_reference(), |_| {
+            let Object::Array(pairs) = resolve(stated) else {
+                return;
             };
-            // The key is resolved and the value is not. A caller almost always wants the
-            // object a leaf names, and resolves it — but §12.7.7's named pages want the
-            // *reference*, because what identifies a page is its object identity, and a
-            // resolution here would throw that away before anybody could ask for it.
-            let key = resolve(key);
-            // Charged before the pair is kept, so the bound is on what the walk holds.
-            if !walk.admits(&key, at) {
+            for pair in pairs.as_chunks::<2>().0 {
+                let (Some(key), Some(value)) = (pair.first(), pair.get(1)) else {
+                    continue;
+                };
+                // The key is resolved and the value is not. A caller almost always wants the
+                // object a leaf names, and resolves it — but §12.7.7's named pages want the
+                // *reference*, because what identifies a page is its object identity, and a
+                // resolution here would throw that away before anybody could ask for it.
+                let key = resolve(key);
+                // Charged before the pair is kept, so the bound is on what the walk holds.
+                if !walk.admits(&key, at) {
+                    return;
+                }
+                push(key, value.clone(), out);
+            }
+        });
+        if matches!(read, Visit::Cut) {
+            return;
+        }
+    }
+    // not a repair: an absent entry reads as Null so that the `if` below sees no array; the entry
+    // is optional by node kind, not a value the file states.
+    let kids = node.get("Kids").unwrap_or(&Object::Null);
+    if matches!(kids, Object::Null) {
+        return;
+    }
+    // Whatever became of the `/Kids` array — read, met before, on the path, or past a bound the
+    // walk names in its cut — nothing more is read at this node.
+    let _ = objects.enter(kids.as_reference(), |objects| {
+        let Object::Array(kids) = resolve(kids) else {
+            return;
+        };
+        for kid in kids.iter() {
+            let read = objects.enter(kid.as_reference(), |objects| {
+                if let Some(child) = resolve(kid).as_dict() {
+                    collect(child, entry, resolve, objects, walk, push, out);
+                }
+            });
+            if matches!(read, Visit::Cut) || walk.cut.is_some() {
                 return;
             }
-            push(key, value.clone(), out);
         }
-    }
-    // not a repair: an absent entry reads as Null so that the `let` below sees no array; the entry
-    // is optional by node kind, not a value the file states.
-    let Object::Array(kids) = resolve(node.get("Kids").unwrap_or(&Object::Null)) else {
-        return;
-    };
-    for kid in kids.iter() {
-        if let Object::Reference(id) = kid
-            && !walk.visited.insert(id.number)
-        {
-            continue;
-        }
-        if let Some(child) = resolve(kid).as_dict() {
-            collect(
-                child,
-                entry,
-                resolve,
-                depth.saturating_add(1),
-                walk,
-                push,
-                out,
-            );
-        }
-    }
+    });
 }
 
 #[cfg(test)]
@@ -888,6 +942,52 @@ mod tests {
         let collected = super::number_pairs_within(&root, &resolve, 10);
         assert_eq!(collected.pairs.len(), 10);
         assert!(collected.cut.is_some(), "the caller's bound is a cut too");
+    }
+
+    /// `n` nodes each naming one `/Kids` array of `n` leaves by reference: review 2498's R01 over
+    /// review 2497's D05 (ADR 6214). With a record of the nodes alone, every node read the whole
+    /// array again — `n²` steps from a file of `2n` small objects — so the array is a thing the
+    /// walk enters, once, as a leaf array is. Counted as resolutions of the array.
+    #[test]
+    fn nodes_that_share_one_kids_array_read_it_once() {
+        use crate::object::ObjectId;
+        use std::cell::Cell;
+
+        const NODES: u32 = 1024;
+        const KIDS: u32 = 9999;
+        let references = |numbers: std::ops::RangeInclusive<u32>| {
+            Object::Array(
+                numbers
+                    .map(|number| Object::Reference(ObjectId::new(number, 0)))
+                    .collect::<Vec<_>>()
+                    .into(),
+            )
+        };
+        let root = node(&[("Kids", references(1..=NODES))]);
+        let reads = Cell::new(0_usize);
+        let resolve = |object: &Object| match object {
+            Object::Reference(id) if id.number == KIDS => {
+                reads.set(reads.get() + 1);
+                references(NODES + 1..=2 * NODES)
+            }
+            Object::Reference(id) if id.number <= NODES => {
+                Object::Dictionary(node(&[("Kids", Object::Reference(ObjectId::new(KIDS, 0)))]))
+            }
+            Object::Reference(_) => Object::Dictionary(node(&[])),
+            other => other.clone(),
+        };
+
+        let collected = super::number_pairs_within(&root, &resolve, super::MAX_TREE_PAIRS);
+        assert_eq!(collected.pairs, []);
+        assert_eq!(
+            reads.get(),
+            1,
+            "the number tree's walk reads the shared /Kids once"
+        );
+
+        reads.set(0);
+        assert_eq!(lookup(&root, &TreeKey::Name(b"absent"), &resolve), None);
+        assert_eq!(reads.get(), 1, "a lookup reads the shared /Kids once");
     }
 
     /// Keys a name tree hands back as owned bytes are bounded in bytes as well as in count: a 64

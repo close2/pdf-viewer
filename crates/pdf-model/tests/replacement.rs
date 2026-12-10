@@ -198,6 +198,7 @@ fn agree(replaced: &Interpretation, whole: &Interpretation, index: usize, at: Op
         display_list,
         view_dependent,
         unsupported,
+        repaired,
         presses_named,
         separation,
         text,
@@ -231,6 +232,7 @@ fn agree(replaced: &Interpretation, whole: &Interpretation, index: usize, at: Op
     assert_eq!(display_list, &whole.display_list, "display list, {where_}");
     assert_eq!(view_dependent, &whole.view_dependent, "NoZoom, {where_}");
     assert_eq!(unsupported, &whole.unsupported, "reports, {where_}");
+    assert_eq!(repaired, &whole.repaired, "repairs, {where_}");
     assert_eq!(
         presses_named, &whole.presses_named,
         "§11.7.2's presses, {where_}"

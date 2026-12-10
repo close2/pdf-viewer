@@ -35,7 +35,10 @@
 use crate::object::ObjectId;
 
 /// One kind of repair: what the file broke, and what this reader read instead.
-#[derive(Debug)]
+///
+/// Compared and ordered by its three sentences, so that a report holding the classes a reading
+/// made — the interpreter's own, which a viewer words — can keep each once (ADR 6213).
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RepairClass {
     /// The stable identifier, `crate/what-was-repaired`, which mappings and reports name.
     pub name: &'static str,

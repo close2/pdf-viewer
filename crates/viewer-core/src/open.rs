@@ -1395,6 +1395,12 @@ pub(crate) fn first_read(
         .unsupported
         .iter()
         .map(crate::report::describe)
+        .chain(
+            interpretation
+                .repaired
+                .iter()
+                .map(|class| crate::report::describe_repair(class)),
+        )
         .collect();
     Read {
         interpretation,
@@ -1472,6 +1478,12 @@ fn read(open: &Open, index: usize, view: &ViewState) -> Option<Read> {
         .unsupported
         .iter()
         .map(crate::report::describe)
+        .chain(
+            interpretation
+                .repaired
+                .iter()
+                .map(|class| crate::report::describe_repair(class)),
+        )
         .collect();
     Some(Read {
         interpretation,

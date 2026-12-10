@@ -807,6 +807,18 @@ pub struct Interpretation {
     pub view_dependent: bool,
     /// What could not be drawn. Empty means the page is complete.
     pub unsupported: Vec<Unsupported>,
+    /// The departures from a clause the interpreter read past, each the class of repair ADR
+    /// 3477's channel logs: everything was drawn, read in a way its producer did not write.
+    ///
+    /// Review 2194's T05 found these tolerances logged for the validator and silent to the person
+    /// reading — operands left over in front of an operator (§7.8.2), an `EMC`, `EX` or `BX`
+    /// balancing nothing (§7.8.2, Table 352), a `BDC` naming a property list the resources do not
+    /// hold (§14.6.2), an `ExtGState` entry of the wrong type or an unreadable transfer function
+    /// (§8.4.5), a form's `/Matrix` or `/BBox` not as Table 93 states them. **Kept apart from
+    /// [`Self::unsupported`]** because that list means a mark is missing — `is_complete` and every
+    /// consumer that refuses a page with something undrawn read it so — and a repair leaves
+    /// nothing undrawn (ADR 6213). Each class once, in order.
+    pub repaired: Vec<&'static pdf_syntax::RepairClass>,
     /// How many *distinct* presses this interpretation named, each charged
     /// [`crate::colour::PRESS_BYTES`] and what the profile it keeps can hold to the page's memory bound.
     ///
@@ -1719,6 +1731,8 @@ pub(super) struct Notes {
     /// The keywords already noted, each with the sentences it was noted under as
     /// [`KeywordNote::bit`]s — keyed by the bytes alone so that a lookup borrows them.
     keywords: std::collections::HashMap<Box<[u8]>, u8>,
+    /// The classes of repair the page's own report says ([`Interpretation::repaired`], ADR 6213).
+    repaired: std::collections::BTreeSet<&'static pdf_syntax::RepairClass>,
 }
 
 /// Which of a keyword's three sentences [`Notes::keyword_is_new`] is asked about.
@@ -1783,13 +1797,22 @@ impl Notes {
     /// are the same whichever piece met each first.
     pub(super) fn absorb(&mut self, other: Self) {
         self.items.extend(other.items);
+        self.repaired.extend(other.repaired);
         for (keyword, sentences) in other.keywords {
             *self.keywords.entry(keyword).or_insert(0) |= sentences;
         }
     }
 
-    /// The items, in order.
-    pub(super) fn into_items(self) -> impl Iterator<Item = Unsupported> {
-        self.items.into_iter()
+    /// Says the repair `class` in the page's report, once a page.
+    pub(super) fn repair(&mut self, class: &'static pdf_syntax::RepairClass) {
+        self.repaired.insert(class);
+    }
+
+    /// The items and the classes of repair, each in order.
+    pub(super) fn into_parts(self) -> (Vec<Unsupported>, Vec<&'static pdf_syntax::RepairClass>) {
+        (
+            self.items.into_iter().collect(),
+            self.repaired.into_iter().collect(),
+        )
     }
 }

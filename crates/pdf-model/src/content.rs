@@ -2750,7 +2750,7 @@ fn finished(document: &Document, mut interpreter: Interpreter<'_>) -> Interpreta
     // Each font's word gaps, read off every step the page showed (ADR 1515) — before anything
     // below reads a range of the text.
     interpreter.settle_word_gaps();
-    let mut unsupported: Vec<Unsupported> = interpreter.unsupported.into_items().collect();
+    let (mut unsupported, repaired) = interpreter.unsupported.into_parts();
     if interpreter.text_operations > 0 {
         unsupported.push(Unsupported::Text {
             operations: interpreter.text_operations,
@@ -2830,6 +2830,7 @@ fn finished(document: &Document, mut interpreter: Interpreter<'_>) -> Interpreta
         // page's marks a function of the magnification, which is the one question this answers.
         view_dependent: interpreter.view_dependent || interpreter.magnified_tiling,
         unsupported,
+        repaired,
         presses_named: interpreter.presses.named(),
         separation,
         text: interpreter.text,

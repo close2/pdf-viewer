@@ -311,7 +311,7 @@ impl Interpreter<'_> {
                 .operand_count()
                 .is_some_and(|takes| pending.len() > takes)
             {
-                self.record_repair(&crate::repair::OPERANDS_LEFT_OVER);
+                self.say_repair(&crate::repair::OPERANDS_LEFT_OVER);
             }
 
             self.run_operator(operator, operands, reader, resources, &mut machine);
@@ -651,10 +651,10 @@ impl Interpreter<'_> {
         // §7.8.2's `BX` and `EX` "shall occur in pairs": a stream that ends inside either was
         // read as if it had closed them.
         if !marked.is_empty() {
-            self.record_repair(&crate::repair::MARKED_CONTENT_UNBALANCED);
+            self.say_repair(&crate::repair::MARKED_CONTENT_UNBALANCED);
         }
         if compatibility > 0 {
-            self.record_repair(&crate::repair::COMPATIBILITY_SECTIONS_UNBALANCED);
+            self.say_repair(&crate::repair::COMPATIBILITY_SECTIONS_UNBALANCED);
         }
         let unclosed = marked.iter().filter(|section| section.hides).count();
         if unclosed > 0 {

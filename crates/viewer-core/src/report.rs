@@ -37,6 +37,16 @@ fn colour_space(name: &str, refusal: Option<&pdf_model::refusal::Refusal>) -> St
     format!("the colour space {name}: {what} {why}, and {instead}")
 }
 
+/// The sentence for a departure the interpreter read past (`Interpretation::repaired`): the file's,
+/// and nothing was left undrawn, so the class's clause and what was read in its place are the
+/// whole of what a person can act on (review 2194's T05, ADR 6213).
+pub(crate) fn describe_repair(class: &pdf_syntax::RepairClass) -> String {
+    format!(
+        "the page departs from {} and was read past: {}",
+        class.clause, class.read_instead
+    )
+}
+
 /// The sentence for a content stream drawn as far as it decoded: the bytes on the page are the
 /// producer's own and what is missing is everything past the damage (§7.8.2, ADR 0359) — or, where
 /// the filter reached its end-of-data, nothing is missing and the error is over what was drawn
@@ -287,7 +297,7 @@ fn colour_operands(stroking: bool, given: usize, takes: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::damaged_content_stream;
+    use super::{damaged_content_stream, describe_repair};
     use pdf_model::content::DamagedStream;
     use pdf_syntax::Damage;
 
@@ -313,5 +323,15 @@ mod tests {
             checked.contains("may not be what the producer wrote"),
             "{checked}"
         );
+    }
+
+    /// Review 2194's T05 (ADR 6213): a tolerance the interpreter read past is said with the clause
+    /// the page departs from and what was read in its place, from the class itself.
+    #[test]
+    fn a_repair_is_said_with_its_clause_and_what_was_read() {
+        let class = &pdf_model::repair::OPERANDS_LEFT_OVER;
+        let said = describe_repair(class);
+        assert!(said.contains(class.clause), "{said}");
+        assert!(said.contains(class.read_instead), "{said}");
     }
 }

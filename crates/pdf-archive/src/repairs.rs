@@ -398,7 +398,9 @@ pub static CUTS: &[&str] = &[
     "syntax/filter-chain-stages",
     "syntax/refused-decode-bytes",
     "syntax/revision-table-entries",
+    "syntax/tree-depth",
     "syntax/tree-key-bytes",
+    "syntax/tree-objects",
     "syntax/tree-pairs",
 ];
 

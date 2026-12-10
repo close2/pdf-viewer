@@ -78,6 +78,21 @@ fn has(document: &Document, class: &RepairClass, at: Site) {
     );
 }
 
+/// The page drawn, and whether its own report — the one the viewer words for the person reading
+/// — says the repair `class` (review 2194's T05, ADR 6213): a tolerance the validator hears of
+/// and the reader does not is the silence trap 5 names.
+fn said(document: &Document, class: &RepairClass) {
+    let pages = Pages::new(document);
+    let page = pages.get(0).expect("the page is read");
+    let interpretation = content::interpret(document, &page);
+    assert!(
+        interpretation.repaired.contains(&class),
+        "{} is said in the page's report, which holds {:?}",
+        class.name,
+        interpretation.repaired
+    );
+}
+
 /// A page stating every entry as Table 31 asks needs no repair.
 #[test]
 fn a_well_formed_page_logs_nothing() {
@@ -152,6 +167,7 @@ fn operands_left_over_are_logged_at_the_content() {
         &repair::OPERANDS_LEFT_OVER,
         Site::Content(Some(PAGE)),
     );
+    said(&page("5 0 0 m 1 1 l S", ""), &repair::OPERANDS_LEFT_OVER);
 }
 
 /// §7.8.2: `BX` and `EX` "shall occur in pairs" — an `EX` ending nothing, and a `BX` left open.
@@ -162,6 +178,10 @@ fn unbalanced_compatibility_sections_are_logged_at_the_content() {
             &page(operators, ""),
             &repair::COMPATIBILITY_SECTIONS_UNBALANCED,
             Site::Content(Some(PAGE)),
+        );
+        said(
+            &page(operators, ""),
+            &repair::COMPATIBILITY_SECTIONS_UNBALANCED,
         );
     }
     assert_eq!(logged(&page("BX 0 0 m 1 1 l S EX", "")), []);
@@ -177,6 +197,7 @@ fn unbalanced_marked_content_is_logged_at_the_content() {
             &repair::MARKED_CONTENT_UNBALANCED,
             Site::Content(Some(PAGE)),
         );
+        said(&page(operators, ""), &repair::MARKED_CONTENT_UNBALANCED);
     }
     assert_eq!(logged(&page("/Span BMC 0 0 m 1 1 l S EMC", "")), []);
 }
@@ -189,6 +210,10 @@ fn a_property_list_the_resources_do_not_hold_is_logged_at_the_content() {
         &page("/OC /Missing BDC 0 0 m 1 1 l S EMC", ""),
         &repair::PROPERTY_LIST_UNRESOLVED,
         Site::Content(Some(PAGE)),
+    );
+    said(
+        &page("/OC /Missing BDC 0 0 m 1 1 l S EMC", ""),
+        &repair::PROPERTY_LIST_UNRESOLVED,
     );
 }
 
@@ -221,6 +246,10 @@ fn graphics_state_entries_of_the_wrong_type_are_logged_at_the_content() {
         &repair::GRAPHICS_STATE_ENTRY_OF_THE_WRONG_TYPE,
         Site::Content(Some(PAGE)),
     );
+    said(
+        &page_with_resources("/GS0 gs 0 0 m 1 1 l S", "<< /LW /Thick >>", box_),
+        &repair::GRAPHICS_STATE_ENTRY_OF_THE_WRONG_TYPE,
+    );
     has(
         &page_with_resources("/GS0 gs 0 0 m 1 1 l S", "<< /SA 1 >>", box_),
         &repair::GRAPHICS_STATE_ENTRY_OF_THE_WRONG_TYPE,
@@ -230,6 +259,10 @@ fn graphics_state_entries_of_the_wrong_type_are_logged_at_the_content() {
         &page_with_resources("/GS0 gs 0 0 m 1 1 l S", "<< /TR /Inverted >>", box_),
         &repair::TRANSFER_FUNCTION_UNREADABLE,
         Site::Content(Some(PAGE)),
+    );
+    said(
+        &page_with_resources("/GS0 gs 0 0 m 1 1 l S", "<< /TR /Inverted >>", box_),
+        &repair::TRANSFER_FUNCTION_UNREADABLE,
     );
     assert_eq!(
         logged(&page_with_resources(
@@ -257,6 +290,8 @@ fn a_form_with_no_bbox_and_a_short_matrix_is_logged_at_the_content() {
         &repair::FORM_MATRIX_MALFORMED,
         Site::Content(Some(PAGE)),
     );
+    said(&document, &repair::FORM_BBOX_UNUSABLE);
+    said(&document, &repair::FORM_MATRIX_MALFORMED);
     assert_eq!(
         logged(&page_with_resources(
             "/Fm0 Do",

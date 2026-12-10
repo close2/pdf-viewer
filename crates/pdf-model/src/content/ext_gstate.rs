@@ -383,7 +383,7 @@ impl Interpreter<'_> {
     /// overridden". A present entry `read` cannot take is of a type Table 57 does not give it: it
     /// is ignored the same way, and the page says so.
     fn typed_entry<T>(
-        &self,
+        &mut self,
         dict: &Dictionary,
         key: &str,
         read: impl FnOnce(&Object) -> Option<T>,
@@ -391,7 +391,7 @@ impl Interpreter<'_> {
         let entry = self.document.get_key(dict, key);
         let value = read(&entry);
         if value.is_none() && !matches!(entry, Object::Null) {
-            self.record_repair(&crate::repair::GRAPHICS_STATE_ENTRY_OF_THE_WRONG_TYPE);
+            self.say_repair(&crate::repair::GRAPHICS_STATE_ENTRY_OF_THE_WRONG_TYPE);
         }
         value
     }
@@ -551,7 +551,7 @@ impl Interpreter<'_> {
                 // which leaves the transfer in force as it was: the file stated one.
                 Stated::Unsaid => {
                     if dict.get("TR").is_some() || dict.get("TR2").is_some() {
-                        self.record_repair(&crate::repair::TRANSFER_FUNCTION_UNREADABLE);
+                        self.say_repair(&crate::repair::TRANSFER_FUNCTION_UNREADABLE);
                     }
                 }
                 Stated::None => {

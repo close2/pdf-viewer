@@ -1623,11 +1623,11 @@ mod tests {
 
         let (rich, repairs) = noted("<p>a&nbsp;&amp;&#66;</p>");
         assert_eq!(rich.expect("well formed").text(), "a\u{a0}&B");
-        assert!(repairs.is_empty());
+        assert_eq!(repairs, Vec::<&pdf_syntax::RepairClass>::new());
 
         let (rich, repairs) = noted("<p><![CDATA[a &amp; b]]></p>");
         assert_eq!(rich.expect("well formed").text(), "a &amp; b");
-        assert!(repairs.is_empty());
+        assert_eq!(repairs, Vec::<&pdf_syntax::RepairClass>::new());
     }
 
     /// What the walk reads past is returned for the caller holding the document: markup that is

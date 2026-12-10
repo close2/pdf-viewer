@@ -363,7 +363,7 @@ impl Interpreter<'_> {
             return None;
         }
         let Some(items) = entry.as_array() else {
-            self.record_repair(&crate::repair::FORM_MATRIX_MALFORMED);
+            self.say_repair(&crate::repair::FORM_MATRIX_MALFORMED);
             return None;
         };
         let values: Vec<f32> = items
@@ -373,7 +373,7 @@ impl Interpreter<'_> {
             .map(narrow)
             .collect();
         if items.len() != 6 || values.len() != 6 {
-            self.record_repair(&crate::repair::FORM_MATRIX_MALFORMED);
+            self.say_repair(&crate::repair::FORM_MATRIX_MALFORMED);
         }
         (values.len() >= 6).then(|| {
             Transform::new(
@@ -416,7 +416,7 @@ impl Interpreter<'_> {
     pub(super) fn rectangle(&mut self, dict: &Dictionary, key: &str) -> Option<[f32; 4]> {
         let entry = self.document.get_key(dict, key);
         let Some(items) = entry.as_array() else {
-            self.record_repair(&crate::repair::FORM_BBOX_UNUSABLE);
+            self.say_repair(&crate::repair::FORM_BBOX_UNUSABLE);
             return None;
         };
         let values: Vec<f32> = items
@@ -426,7 +426,7 @@ impl Interpreter<'_> {
             .map(narrow)
             .collect();
         if items.len() != 4 || values.len() != 4 {
-            self.record_repair(&crate::repair::FORM_BBOX_UNUSABLE);
+            self.say_repair(&crate::repair::FORM_BBOX_UNUSABLE);
         }
         (values.len() >= 4).then(|| [values[0], values[1], values[2], values[3]])
     }

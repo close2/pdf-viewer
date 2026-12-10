@@ -22,6 +22,18 @@ impl Interpreter<'_> {
         self.document.record_repair(class, self.content_site());
     }
 
+    /// [`Interpreter::record_repair`], and the page's own report says it as well — for a
+    /// tolerance the report has no other entry for (review 2194's T05, ADR 6213).
+    ///
+    /// Said apart from what could not be drawn ([`crate::Interpretation::repaired`]), and not
+    /// counted by [`Interpreter::note`]: a repair draws what it draws, so it is no refusal for a
+    /// marked-content sequence to have enclosed, nor for a form read once to remember having
+    /// raised. The report is a set, so the page says each class once.
+    pub(in crate::content) fn say_repair(&mut self, class: &'static pdf_syntax::RepairClass) {
+        self.record_repair(class);
+        self.unsupported.repair(class);
+    }
+
     /// The content site [`Interpreter::record_repair`] logs at, for a reader that logs on the
     /// document itself.
     pub(in crate::content) fn content_site(&self) -> pdf_syntax::Site {

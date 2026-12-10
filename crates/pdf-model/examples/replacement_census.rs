@@ -138,6 +138,7 @@ fn differences(replaced: &Interpretation, whole: &Interpretation) -> Vec<&'stati
         display_list,
         view_dependent,
         unsupported,
+        repaired,
         presses_named,
         separation,
         text,
@@ -177,6 +178,7 @@ fn differences(replaced: &Interpretation, whole: &Interpretation) -> Vec<&'stati
     differs(display_list == &whole.display_list, "display list");
     differs(view_dependent == &whole.view_dependent, "view_dependent");
     differs(unsupported == &whole.unsupported, "reports");
+    differs(repaired == &whole.repaired, "repairs");
     differs(presses_named == &whole.presses_named, "presses named");
     differs(separation == &whole.separation, "§10.8.3's separation");
     differs(text == &whole.text, "readback");
