@@ -1076,6 +1076,7 @@ fn decide_every_failure(
     if let Ok(removals) = &prepared.actions {
         actions::met_by_the_removal(&mut conversion.decided, input, removals);
         actions::met_by_resetting_nothing(&mut conversion.decided, input, document);
+        actions::met_by_triggers_that_never_fire(&mut conversion.decided, removals);
     }
     // What the appended pages carry is the report's to say and the packet's to record, and both
     // are read off the one composition rather than recomputed: `doc/adr/1014` section 5's *a page

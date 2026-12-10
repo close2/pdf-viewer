@@ -19400,3 +19400,5 @@ fn the_report_names_the_writings_its_licence_did_not_judge() {
 mod reset_of_no_form;
 #[path = "archive/states_drawn_as_normal.rs"]
 mod states_drawn_as_normal;
+#[path = "archive/triggers_that_never_fire.rs"]
+mod triggers_that_never_fire;

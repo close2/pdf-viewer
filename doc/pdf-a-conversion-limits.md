@@ -407,6 +407,12 @@ never runs them. §6.6.3 permits `/AA` on widget annotations and restricts (with
   form the dictionary the catalog's `/AcroForm` names. With no such dictionary and no `/Fields` in
   the action, the action sets nothing, so its removal loses nothing and the row is mechanical. A
   `/Fields` entry, or a form, keeps the Ask.
+- **An `/AA` entry that names no trigger at its holder goes without asking** (ADR 6125). ISO
+  32000-2 §12.6.3's Tables 197 to 200 define the trigger keys of an annotation, a page, a field and
+  the catalog. A key outside its holder's table, such as a page's `/X` or a catalog's `/E`, names
+  no event, so no reader performs its action. Where every key the removal takes is such a key, the
+  removal loses nothing and the row is mechanical. One key that names a trigger, or an `/AA` that
+  is not a dictionary, keeps the Ask.
 
 ### 3.4 XFA forms
 

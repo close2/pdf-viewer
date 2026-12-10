@@ -200,6 +200,9 @@ pub(super) struct Removals {
     /// What only the annotations a subtype row removes perform: those holders, and the action
     /// objects their trees reach that no kept holder's tree reaches too.
     gone: BTreeSet<ObjectId>,
+    /// Whether an `/AA` entry the two entry rows took out named a trigger its holder's table
+    /// defines, or was a shape the tables do not read ([`fires_at`], ADR 6125).
+    took_a_trigger: bool,
 }
 
 impl Removals {
@@ -412,6 +415,72 @@ pub(super) fn met_by_resetting_nothing(
     }
 }
 
+/// The two rows whose answer is an `/AA` entry, or some of its keys, taken out.
+const ADDITIONAL_ACTION_ROWS: [&str; 2] = [ENTRY_ROWS[0], ENTRY_ROWS[1]];
+
+/// Whether a key of an additional-actions dictionary names a trigger event at this holder.
+///
+/// ISO 32000-2 §12.6.3 introduces the four tables of trigger keys, one per kind of holder:
+///
+/// > Selected types of annotations, page objects, or (beginning with PDF 1.3) interactive form
+/// > fields may include an entry named AA that specifies an additional-actions dictionary ( PDF
+/// > 1.2 ) that extends the set of events that can trigger the execution of an action.
+///
+/// Table 197 gives an annotation `E`, `X`, `D`, `U`, `PO`, `PC`, `PV` and `PI`, and `Fo` and `Bl`
+/// "widget annotations only"; Table 198 gives a page `O` and `C`; Table 199 gives a field `K`,
+/// `F`, `V` and `C`; Table 200 gives the catalog `WC`, `WS`, `DS`, `WP` and `DP`. §12.3.3's
+/// Table 151 gives an outline item no `/AA` at all. A widget is read with Table 199 as well,
+/// because §12.7.4.1 may merge a field into it and the holder does not say whether it did.
+fn fires_at(holder: ActionHolder, key: &[u8]) -> bool {
+    const ANNOTATION: [&[u8]; 8] = [b"E", b"X", b"D", b"U", b"PO", b"PC", b"PV", b"PI"];
+    const WIDGET_ONLY: [&[u8]; 2] = [b"Fo", b"Bl"];
+    const PAGE: [&[u8]; 2] = [b"O", b"C"];
+    const FIELD: [&[u8]; 4] = [b"K", b"F", b"V", b"C"];
+    const CATALOG: [&[u8]; 5] = [b"WC", b"WS", b"DS", b"WP", b"DP"];
+    match holder {
+        ActionHolder::Catalog => CATALOG.contains(&key),
+        ActionHolder::Page => PAGE.contains(&key),
+        ActionHolder::Annotation => ANNOTATION.contains(&key),
+        ActionHolder::Widget => {
+            ANNOTATION.contains(&key) || WIDGET_ONLY.contains(&key) || FIELD.contains(&key)
+        }
+        ActionHolder::Field => FIELD.contains(&key),
+        ActionHolder::OutlineItem => false,
+    }
+}
+
+/// **An additional action no reader can perform, removed at no cost** (ADR 6125).
+///
+/// Where every `/AA` key the two entry rows take out is one its holder's table in ISO 32000-2
+/// §12.6.3 does not define ([`fires_at`]), the entry names no event, so no conforming reader ever
+/// performs what it holds, and the rows are mechanical rather than
+/// [`super::decision::Loss::InteractiveBehaviour`]. The removal is the same either way, and the
+/// report still names each entry. **One key that names a trigger keeps the loss**, and so does an
+/// `/AA` that is not a dictionary, a shape this reading does not speak for. What is read is the
+/// walk's own record of what it took, because the walk visits every holder the validator does
+/// (`pdf_archive::action_sites`) and a catalog's place names the file rather than an object.
+pub(super) fn met_by_triggers_that_never_fire(decided: &mut [Decided], removals: &Removals) {
+    if removals.took_a_trigger || removals.places(Rewrite::AdditionalActionsRemoved) == 0 {
+        return;
+    }
+    for row in decided
+        .iter_mut()
+        .filter(|row| ADDITIONAL_ACTION_ROWS.contains(&row.requirement))
+    {
+        if let Decision::Unauthorised {
+            rewrite: Rewrite::AdditionalActionsRemoved,
+            ..
+        }
+        | Decision::Authorised {
+            rewrite: Rewrite::AdditionalActionsRemoved,
+            ..
+        } = row.decision
+        {
+            row.decision = Decision::Mechanical(Rewrite::AdditionalActionsRemoved);
+        }
+    }
+}
+
 /// What the action clauses ask of this document, read off the sites the validator walks.
 ///
 /// `removed` is the annotations the section 6.3.1 subtype rows take off their pages. Their
@@ -619,6 +688,11 @@ impl<'a> Walk<'a> {
             let at = site
                 .at
                 .ok_or(Because::NotBuiltYet(REMOVAL_FROM_A_DIRECT_HOLDER))?;
+            let names_a_trigger = self.document.resolve(stated).as_dict().is_none_or(|dict| {
+                dict.iter()
+                    .any(|(key, _)| fires_at(site.holder, key.as_bytes()))
+            });
+            self.out.took_a_trigger |= names_a_trigger;
             self.out.removed.push(RemovedAction {
                 page: site.page,
                 holder: RemovedAction::name_of(site.holder),
@@ -641,6 +715,7 @@ impl<'a> Walk<'a> {
         for (key, value) in dict.iter() {
             let name = String::from_utf8_lossy(key.as_bytes()).into_owned();
             if restrict && !annotation_trigger(&name) {
+                self.out.took_a_trigger |= fires_at(site.holder, key.as_bytes());
                 self.out.removed.push(RemovedAction {
                     page: site.page,
                     holder: RemovedAction::name_of(site.holder),
