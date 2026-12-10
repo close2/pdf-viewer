@@ -381,6 +381,69 @@ both are read off the machine with the commands below rather than remembered: `c
   changes what a todo file may call blocked**: "waits on the decoder's API" is a statement about
   effort, not about access.
 
+### The server VM: repository, GPU, processor and memory, storage
+
+Development moved from the owner's notebook to this VM on 2026-11-03, and `doc/environment.md`
+describes this VM: the agent user, the display, the walks, the locks, `sccache` and measuring. This
+section is the short form of its machine facts; where the two disagree about the machine, **this
+section is the machine**, and the disagreement is a defect in that file.
+
+- **Repository**: `github.com/close2/quorra`, checked out at `~/pdf-viewer`, user `quorra`. Push
+  is over the SSH deploy key `~/.ssh/id_ed25519`; GitHub rejects force-pushes on protected history.
+  Commits and tags are **unsigned** (`commit.gpgsign = false`) — never enable signing. CI:
+  `gh run list -R close2/quorra`, `gh run view <id> -R close2/quorra --log-failed`.
+- **The GPU is shared, and the code that uses it holds the lock — for the device work only.** A
+  physical AMD Radeon RX 580 (Polaris, RADV, `/dev/dri/renderD128`) is shared with a second agent
+  user (`spacescuffle`), serialised on an exclusive `flock` of `/run/lock/gpu.lock` behind a ticket
+  queue in `/run/lock/gpu.queue`: `with-gpu-lock` and the code's own lock (`gpu_lock.rs`, ADR 3093)
+  each write a ticket there and take the `flock` only once theirs is the earliest live one, so
+  waiters are served in arrival order — and a bare `flock` of the file jumps that queue, which is
+  why nothing here takes one. The device is
+  selected with `WGPU_BACKEND=vulkan VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/radeon_icd.json`, and
+  software Vulkan with `WGPU_BACKEND=vulkan VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`.
+  **Both halves are needed** (ADR 2663): an ICD path naming no file leaves Vulkan without a driver,
+  and wgpu then falls back to OpenGL on the hardware card without a word — so a "software" run
+  without `WGPU_BACKEND=vulkan` is a hardware run, and the adapter a gate prints is the record of
+  which device it drew on, never the environment it was given.
+  wgpu picks the hardware adapter when none is pinned, so an unpinned GPU run counts as hardware.
+  **Use the device, and hold it briefly.** Stated by the project owner on 2026-11-03: "please use
+  the GPU, do not try to avoid it! All other processes on this server need it maybe a few percent
+  of the time. Just give other processes a chance to get a short slot between you tasks. (I.e.
+  don't block the GPU for hours). the other processes do the same. So it is possible (but probably
+  even unlikely) that you might have to wait a few seconds for a GPU task, but do not avoid using
+  the GPU."
+  And, of rounds that held the lock for an hour and more around builds, gates and suites, on the same
+  day: "yes! fix this. the other process was starved and only locked the GPU when it really needed
+  it!" So **the code locks the device section**: `raster_gpu`'s section hook, which the tests and
+  the clock gates install (`tools/conformance/test-support/gpu_lock_hook.rs`), takes the lock for a
+  hardware device's life, from bring-up to drop — on this card another process's allocation while a
+  job is in flight corrupts the job and can reset the card, so a device's allocations are device work
+  too (ADR 2675) — and a clock gate holds it around a child's device section and
+  starts its clock inside it (ADR 2664); the file is `PDF_VIEWER_GPU_LOCK` in `tools/places.sh`.
+  **A shell never wraps a build, a gate or a suite** in `with-gpu-lock`; `with-gpu-lock <command>`
+  is for a one-off command that is itself only device work and holds no lock of its own (a
+  `vulkaninfo`, an example that brings the device up). A run that waited seconds for the lock is
+  still a reading, and nothing moves to the software adapter to avoid the device;
+  `PDF_VIEWER_GPU_LOCK_LOG=<file>` makes every hold a line, and `tools/gpu-holds.sh <file>` sums them.
+- **Processor and memory**: CPUs `0-31` of one EPYC socket, NUMA node 0, in slice
+  `user-1001.slice`; the slice itself is `Delegate=no`, and the delegation is the user manager's
+  (`user@1001.service`, `Delegate=yes` over the `cpu`, `memory` and `pids` controllers). Memory is
+  a hard `memory.max` of 70 GiB with no `memory.high` below it (`MemoryHigh=infinity`), and swap is
+  allowed up to 16 GiB (`memory.swap.max`) on a 32 GiB zram device — so a walk past the cap first
+  slows into compressed swap, which takes memory to hold, and is then killed. Read them, never
+  remember them: `systemctl show user-1001.slice -p Delegate -p MemoryHigh -p MemoryMax -p
+  MemorySwapMax`, `systemctl show user@1001.service -p Delegate -p DelegateControllers`,
+  `cat /proc/swaps` and `cat /sys/block/zram0/disksize`.
+- **Storage — hot builds on the fast disk, everything large and cold under `~/scratch`.** Both disks
+  carry a per-user quota (`quota -s` is the check; `df` shows the whole filesystem). `/` is NVMe, and
+  this user's share of it (350 GiB hard) holds the checkout, the worktrees and the build directories
+  (`tools/places.sh`'s `PDF_VIEWER_FAST`, default `~/fast`), and `sccache` (`~/.cache/sccache`, 50 GiB
+  cap): a build is many small random writes, which the slow disk serves worst. `~/scratch`
+  (`/scratch/quorra`, a single rotating SMR disk, 1.2 TiB hard) holds corpora and the corpus cache, fuzz
+  corpora, census and conversion outputs, logs, arms exports, the orchestration's files
+  (`~/scratch/agent`) and `~/scratch/handover`. A build directory past 100 GiB is pruned between rounds.
+  Linking is `clang` + `mold` (`~/.cargo/config.toml`).
+
 ## The specifications, and the one command a fresh clone needs
 
 **The specifications are a private submodule, and that was not engineering.** The ISO and PDF
