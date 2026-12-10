@@ -88,7 +88,7 @@ pub(super) fn draw(
         tiny_skia::FillRule::Winding,
         placement.to_device.placed(placement.mark),
         clip,
-    );
+    )?;
     Ok(())
 }
 

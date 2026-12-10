@@ -43,7 +43,11 @@
 //!
 //! So a path outside the range is **not given to the library's anti-aliased converter** rather
 //! than refused. A refusal would cost the page: `CpuRasterError` stops the whole raster, so one
-//! damaged path would take every mark after it, and this backend is the correctness oracle.
+//! damaged path would take every mark after it, and this backend is the correctness oracle. The
+//! aliased converter refuses one path only, one whose edges on the page's grid pass
+//! `aliased::MOST_EDGES`: nothing here draws that mark within the memory the bound allows, and a
+//! page drawn without it would be a plausible wrong image, which is `crate::composited`'s argument
+//! for its own bound (ADR 6285).
 //!
 //! **The range is the library's, and it withdraws the library's anti-aliasing only.** The
 //! closed form of a rectangle and [`crate::area`]'s integral state every coordinate against the
@@ -60,6 +64,8 @@
 //! it in every strip, band and window of that page, so each of them draws it as the page drawn
 //! whole does; the surface is asked as well, because it is the surface's coordinates the library
 //! is handed (ADR 2166).
+
+use crate::CpuRasterError;
 
 mod aliased;
 mod hairline_edge;
@@ -492,7 +498,7 @@ pub(crate) fn fill(
     fill_rule: tiny_skia::FillRule,
     at: tiny_skia::Transform,
     clip: Clip<'_>,
-) {
+) -> Result<(), CpuRasterError> {
     fill_as(
         pixmap,
         (path, &Exact::Unknown),
@@ -500,7 +506,7 @@ pub(crate) fn fill(
         fill_rule,
         Place::surface(at),
         clip,
-    );
+    )
 }
 
 /// [`fill`] of a mark `exact` says one of three things of — [`Exact::Unknown`]; a stroker's
@@ -521,7 +527,7 @@ pub(crate) fn fill_stated(
     fill_rule: tiny_skia::FillRule,
     placed: crate::surface::Placed,
     clip: Clip<'_>,
-) {
+) -> Result<(), CpuRasterError> {
     fill_as(
         pixmap,
         (path, exact),
@@ -529,7 +535,7 @@ pub(crate) fn fill_stated(
         fill_rule,
         Place::of(placed),
         clip,
-    );
+    )
 }
 
 /// [`fill_stated`] of a shape whose paint is positioned on the surface already — an unsmoothed
@@ -542,7 +548,7 @@ pub(crate) fn fill_positioned(
     fill_rule: tiny_skia::FillRule,
     placed: crate::surface::Placed,
     clip: Clip<'_>,
-) {
+) -> Result<(), CpuRasterError> {
     let place = Place {
         paint: tiny_skia::Transform::identity(),
         ..Place::of(placed)
@@ -554,7 +560,7 @@ pub(crate) fn fill_positioned(
         fill_rule,
         place,
         clip,
-    );
+    )
 }
 
 /// Where a mark's geometry lands: the matrix onto the surface, and the matrix onto the grid the
@@ -637,7 +643,7 @@ fn fill_as(
     fill_rule: tiny_skia::FillRule,
     place: Place,
     clip: Clip<'_>,
-) {
+) -> Result<(), CpuRasterError> {
     let mut paint = paint.clone();
     // The anti-aliasing the mark asked for goes to [`intersected`] wherever `crate::area` can
     // measure it, and the range withdraws it from the library's converter alone (ADR 2058): both
@@ -648,15 +654,15 @@ fn fill_as(
     // here is exactly [`intersected`]'s own first two declines for an [`Exact::Unknown`] mark, and
     // adding it costs 13 000 instructions on ISO 32000-2's page 101 rather than saving any. One
     // call frame per fill is below what a page of text can measure.
-    if intersected(pixmap, path, &paint, fill_rule, (place, exact), clip) {
-        return;
+    if intersected(pixmap, path, &paint, fill_rule, (place, exact), clip)? {
+        return Ok(());
     }
     paint.anti_alias = library;
     // Drawn aliased, because the range withdrew its anti-aliasing or because none was asked: on
     // the page's grid (ADRs 5767, 5797).
     if !library {
-        paint_aliased(pixmap, path, fill_rule, &paint, place, clip.mask());
-        return;
+        paint_aliased(pixmap, path, fill_rule, &paint, place, clip.mask())?;
+        return Ok(());
     }
     match place.for_library(path) {
         Library::Matrix => pixmap.fill_path(path, &paint, fill_rule, place.at, clip.mask()),
@@ -669,6 +675,7 @@ fn fill_as(
         // `fill_path` draws nothing for such a path either.
         Library::Nowhere => {}
     }
+    Ok(())
 }
 
 /// `path` under `fill_rule`, drawn aliased on the page's grid by [`aliased`] rather than by the
@@ -681,11 +688,12 @@ fn paint_aliased(
     paint: &tiny_skia::Paint<'_>,
     place: Place,
     mask: Option<&tiny_skia::Mask>,
-) {
+) -> Result<(), CpuRasterError> {
     let extent = (pixmap.width(), pixmap.height());
-    if let Some(runs) = aliased::runs(path, fill_rule, place.grid, place.corner, extent) {
+    if let Some(runs) = aliased::runs(path, fill_rule, place.grid, place.corner, extent)? {
         aliased::paint(pixmap, &runs, paint, place.paint, mask);
     }
+    Ok(())
 }
 
 /// [`fill`], for a mark `pdf_render::edge` says is axis-aligned rectangles on the device's own
@@ -786,7 +794,7 @@ pub(crate) fn fill_rectangles(
     paint: &tiny_skia::Paint<'_>,
     place: Place,
     clip: Clip<'_>,
-) {
+) -> Result<(), CpuRasterError> {
     let at = place.at;
     let mut paint = paint.clone();
     let asked = paint.anti_alias;
@@ -799,8 +807,8 @@ pub(crate) fn fill_rectangles(
         tiny_skia::FillRule::Winding,
         (place, exact),
         clip,
-    ) {
-        return;
+    )? {
+        return Ok(());
     }
     paint.anti_alias = library;
     // Drawn aliased, because the range withdrew its anti-aliasing or because none was asked: on
@@ -813,12 +821,12 @@ pub(crate) fn fill_rectangles(
             &paint,
             place,
             clip.mask(),
-        );
-        return;
+        )?;
+        return Ok(());
     }
     if !paint.anti_alias || exact.portions_share_a_pixel() {
         pixmap.fill_path(path, &paint, tiny_skia::FillRule::Winding, at, clip.mask());
-        return;
+        return Ok(());
     }
     // The paint carries the transform the library would have applied to it. `fill_rect` reaches
     // its own scan converter only for an identity transform — with any other it builds a path and
@@ -829,6 +837,7 @@ pub(crate) fn fill_rectangles(
     for rect in exact.iter() {
         surface_edge::fill_rect(pixmap, rect, &paint, clip.mask());
     }
+    Ok(())
 }
 
 /// Draws `path` through a coverage buffer of this backend's own, ISO 32000-2 §10.7.4 and §11.6.2.
@@ -915,10 +924,10 @@ fn intersected(
     fill_rule: tiny_skia::FillRule,
     (place, exact): (Place, &Exact),
     clip: Clip<'_>,
-) -> bool {
+) -> Result<bool, CpuRasterError> {
     let at = place.at;
     if !crate::compose::carries_coverage_as_alpha(paint.anti_alias, paint.blend_mode) {
-        return false;
+        return Ok(false);
     }
     let portions = exact.portions_share_a_pixel();
     let (admitted, value) = clip.factors();
@@ -944,26 +953,26 @@ fn intersected(
     // pixel, and its own coverage is one the library already states exactly. A soft mask alone is
     // in here, and correctly — §11.3.7.2 asks for the product the library already applies.
     if admitted.is_none() && !portions && !exactly {
-        return false;
+        return Ok(false);
     }
     // `tiny-skia` draws nothing at all through a mask of another size, so a mismatch is left to
     // the ordinary call, which answers it the same way it does today.
     if admitted.is_some_and(|admitted| {
         admitted.width() != pixmap.width() || admitted.height() != pixmap.height()
     }) {
-        return false;
+        return Ok(false);
     }
     // A soft mask's rows are laid out over the surface's, so a length that disagrees is a
     // pairing this cannot make; declining draws the mark the way it was drawn before.
     let samples = (pixmap.width() as usize).saturating_mul(pixmap.height() as usize);
     if value.is_some_and(|value| value.len() != samples) {
-        return false;
+        return Ok(false);
     }
     let Some(reach) = reached_pixels(path, at, pixmap.width(), pixmap.height()) else {
-        return false;
+        return Ok(false);
     };
     if reach.rect().is_none() {
-        return false;
+        return Ok(false);
     }
     // The pixels the mark can reach, as bands of rows each held to the path's own columns there:
     // what is cleared, composed and drawn below is these, never the whole box (ADR 5229).
@@ -980,18 +989,18 @@ fn intersected(
                 .all(|&band| is_a_set(admitted, value, band, pixmap.width()))
         })
     {
-        return false;
+        return Ok(false);
     }
     let scratch = clip.scratch();
     let Ok(mut cells) = scratch.cells.try_borrow_mut() else {
         // A fill cannot nest inside another fill, so this is unreachable; declining is the
         // answer that draws the mark anyway if it ever stops being.
-        return false;
+        return Ok(false);
     };
     let Ok(mut held) = scratch.coverage.try_borrow_mut() else {
         // A fill cannot nest inside another fill, so this is unreachable; declining is the
         // answer that draws the mark anyway if it ever stops being.
-        return false;
+        return Ok(false);
     };
     // A buffer **per surface size**, and that is a measurement rather than tidiness. One buffer
     // was enough while this construction answered a clip alone; once §10.7.4's reason brought
@@ -1003,7 +1012,7 @@ fn intersected(
     // removing it. [`COVERAGE_BUFFERS`] is what removes it. ADR 1082.
     let extent = (pixmap.width(), pixmap.height());
     let Some(coverage) = buffer_for(&mut held, extent) else {
-        return false;
+        return Ok(false);
     };
     let stride = pixmap.width() as usize;
     // Only what this mark can reach is cleared and composed. The rest of the buffer holds the
@@ -1024,7 +1033,7 @@ fn intersected(
         fill_rule,
         paint.anti_alias,
         (place, exact),
-    );
+    )?;
     for &band in bands {
         compose(
             coverage,
@@ -1051,7 +1060,7 @@ fn intersected(
             Some(coverage),
         );
     }
-    true
+    Ok(true)
 }
 
 /// Meets the mark's own coverage with §10.7.4's set by `min` and §11.6.5's value by a product —
@@ -1601,7 +1610,7 @@ pub(crate) fn stroke(
     style: &tiny_skia::Stroke,
     placed: crate::surface::Placed,
     clip: Clip<'_>,
-) {
+) -> Result<(), CpuRasterError> {
     let mut paint = paint.clone();
     let outset = style.width * style.miter_limit.max(1.0);
     // The library's stroker keeps the surface's matrix (ADR 2149); its range is the page's
@@ -1611,7 +1620,7 @@ pub(crate) fn stroke(
     // A hairline is drawn on the page's grid and clear of the surface's edges, where the library's
     // blitters would move it into the surface (ADR 5565).
     if hairline_edge::stroke(pixmap, path, &paint, style, place, clip.mask()) {
-        return;
+        return Ok(());
     }
     // Drawn aliased, because the range withdrew its anti-aliasing or because none was asked: the
     // library's own outline, converted on the page's grid (ADRs 5767, 5797). A width of zero is the
@@ -1631,11 +1640,12 @@ pub(crate) fn stroke(
                 &paint,
                 place,
                 clip.mask(),
-            );
+            )?;
         }
-        return;
+        return Ok(());
     }
     pixmap.stroke_path(path, &paint, style, place.at, clip.mask());
+    Ok(())
 }
 
 /// [`tiny_skia::Mask::fill_path`], with the range applied to `anti_alias`.
@@ -1710,7 +1720,7 @@ pub(crate) fn mask_fill(
     fill_rule: tiny_skia::FillRule,
     anti_alias: bool,
     (place, exact): (Place, &Exact),
-) {
+) -> Result<(), CpuRasterError> {
     let at = place.at;
     let library = keep_anti_alias(anti_alias, library_reaches(path, place, 0.0));
     if library && exact.usable_on(place.corner) {
@@ -1723,7 +1733,7 @@ pub(crate) fn mask_fill(
                 }
             }
         }
-        return;
+        return Ok(());
     }
     // Everything that is not rectangles — a glyph, a curve, a diagonal, a stroke's outline — is
     // measured as area rather than supersampled, which is ADR 1082 and §10.7.4's "not rounded to
@@ -1748,7 +1758,7 @@ pub(crate) fn mask_fill(
                 path,
                 place.grid,
             ) {
-                Ok(()) => return,
+                Ok(()) => return Ok(()),
                 Err(declined) => cells.keep(declined),
             }
         }
@@ -1763,15 +1773,15 @@ pub(crate) fn mask_fill(
             place.grid,
         )
     {
-        return;
+        return Ok(());
     }
     // A region drawn aliased, because the range withdrew its anti-aliasing or because none was
     // asked, is a fill's region there, on the page's grid (ADRs 5767, 5797).
     if !library {
-        if let Some(runs) = aliased::runs(path, fill_rule, place.grid, place.corner, extent) {
+        if let Some(runs) = aliased::runs(path, fill_rule, place.grid, place.corner, extent)? {
             aliased::cover(mask, &runs);
         }
-        return;
+        return Ok(());
     }
     match place.for_library(path) {
         Library::Matrix => mask.fill_path(path, fill_rule, library, at),
@@ -1786,6 +1796,7 @@ pub(crate) fn mask_fill(
         // `Mask::fill_path` draws nothing for such a path either.
         Library::Nowhere => {}
     }
+    Ok(())
 }
 
 /// Writes the coverage of portions two of which fall in one device pixel — ISO 32000-2 §11.6.2
@@ -2097,7 +2108,7 @@ pub(crate) fn mask_union(
     marks: &tiny_skia::Path,
     anti_alias: bool,
     place: Place,
-) {
+) -> Result<(), CpuRasterError> {
     scratch.clear();
     mask_fill(
         scratch,
@@ -2106,10 +2117,11 @@ pub(crate) fn mask_union(
         tiny_skia::FillRule::Winding,
         anti_alias,
         (place, &Exact::Unknown),
-    );
+    )?;
     for (kept, &added) in mask.data_mut().iter_mut().zip(scratch.data()) {
         *kept = (*kept).saturating_add(added);
     }
+    Ok(())
 }
 
 pub(crate) fn mask_intersect(
@@ -2120,19 +2132,20 @@ pub(crate) fn mask_intersect(
     anti_alias: bool,
     (place, exact): (Place, &Exact),
     union: Option<(&tiny_skia::Path, &mut tiny_skia::Mask)>,
-) {
+) -> Result<(), CpuRasterError> {
     scratch.clear();
-    mask_fill(scratch, cells, path, fill_rule, anti_alias, (place, exact));
+    mask_fill(scratch, cells, path, fill_rule, anti_alias, (place, exact))?;
     // §10.7.4's region for this step is the union of two fills, composed before it is
     // intersected with the chain above it: "Subsequent painting operations shall affect a region
     // that is the intersection of the set of pixels defined by the clipping region with the set
     // of pixels for the region to be painted", and the clipping region is the whole union.
     if let Some((marks, second)) = union {
-        mask_union(scratch, (second, cells), marks, anti_alias, place);
+        mask_union(scratch, (second, cells), marks, anti_alias, place)?;
     }
     for (kept, &added) in mask.data_mut().iter_mut().zip(scratch.data()) {
         *kept = (*kept).min(added);
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2276,7 +2289,8 @@ mod tests {
                 super::Place::surface(tiny_skia::Transform::identity()),
                 &Exact::Unknown,
             ),
-        );
+        )
+        .expect("a test path is within the bound on a path's edges");
         for edge in nested {
             super::mask_intersect(
                 &mut mask,
@@ -2289,7 +2303,8 @@ mod tests {
                     &Exact::Unknown,
                 ),
                 None,
-            );
+            )
+            .expect("a test path is within the bound on a path's edges");
         }
         mask.data().to_vec()
     }
@@ -2315,7 +2330,8 @@ mod tests {
                 super::Place::surface(tiny_skia::Transform::identity()),
                 &shape.1,
             ),
-        );
+        )
+        .expect("a test path is within the bound on a path's edges");
         mask.data().to_vec()
     }
 
@@ -2362,7 +2378,8 @@ mod tests {
                     super::Place::surface(tiny_skia::Transform::identity()),
                     &huge.1,
                 ),
-            );
+            )
+            .expect("a test path is within the bound on a path's edges");
             assert!(
                 mask.data().iter().all(|&level| level == u8::MAX),
                 "with anti_alias={anti_alias} a rectangle containing the mask left a pixel below                  the last level: {:?}",
@@ -2457,7 +2474,8 @@ mod tests {
                 super::Place::surface(tiny_skia::Transform::identity()),
                 &Exact::Shared(std::mem::take(&mut exact)),
             ),
-        );
+        )
+        .expect("a test path is within the bound on a path's edges");
         mask.data().to_vec()
     }
 
@@ -2527,7 +2545,8 @@ mod tests {
             &paint,
             super::Place::surface(tiny_skia::Transform::identity()),
             clip,
-        );
+        )
+        .expect("a test path is within the bound on a path's edges");
         pixmap
             .pixels()
             .iter()
@@ -2581,7 +2600,8 @@ mod tests {
                 super::Place::surface(tiny_skia::Transform::identity()),
                 &Exact::Unknown,
             ),
-        );
+        )
+        .expect("a test path is within the bound on a path's edges");
         mask
     }
 
@@ -2608,7 +2628,8 @@ mod tests {
             tiny_skia::FillRule::Winding,
             tiny_skia::Transform::identity(),
             clip(&region, &scratch),
-        );
+        )
+        .expect("a test path is within the bound on a path's edges");
         pixmap
             .pixels()
             .iter()
@@ -2698,7 +2719,8 @@ mod tests {
             tiny_skia::FillRule::Winding,
             tiny_skia::Transform::identity(),
             clip,
-        );
+        )
+        .expect("a test path is within the bound on a path's edges");
         pixmap
             .pixels()
             .iter()
@@ -2874,7 +2896,8 @@ mod tests {
                 mask: &region,
                 scratch: &super::Scratch::default(),
             },
-        );
+        )
+        .expect("a test path is within the bound on a path's edges");
         let mut ordinary = tiny_skia::Pixmap::new(8, 4).expect("a pixmap");
         ordinary.as_mut().fill_path(
             &mark,
@@ -2953,7 +2976,8 @@ mod tests {
             super::Clip::Unclipped {
                 scratch: &super::Scratch::default(),
             },
-        );
+        )
+        .expect("a test path is within the bound on a path's edges");
         assert!(
             pixmap.data().iter().any(|&byte| byte != 0),
             "the visible part of the spike is still drawn"

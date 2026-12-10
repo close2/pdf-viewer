@@ -28,6 +28,7 @@
 
 use pdf_render::{Color, Point, Ramp, Shading, ShadingKind, Transform};
 
+use crate::CpuRasterError;
 use crate::surface::Placed;
 
 /// Builds a shader for a shading, or `None` for kinds the caller must draw itself.
@@ -708,7 +709,7 @@ pub(crate) fn fill_mesh(
     clip: crate::scan::Clip<'_>,
     blend: tiny_skia::BlendMode,
     anti_alias: bool,
-) {
+) -> Result<(), CpuRasterError> {
     // Evaluated at the page's own pixel centres over the surface's part of the page, the triangles
     // mapped at the page's magnitude, so a window's or a strip's raster is the page's there; the
     // shape's edge is the page's as well (ADRs 2148, 2167).
@@ -718,7 +719,7 @@ pub(crate) fn fill_mesh(
         left.checked_add(pixmap.width()),
         top.checked_add(pixmap.height()),
     ) else {
-        return;
+        return Ok(());
     };
     let Some(raster) = pdf_render::MeshRaster::build_within(
         triangles,
@@ -727,7 +728,7 @@ pub(crate) fn fill_mesh(
         grid.matrix,
         (left, top, right, bottom),
     ) else {
-        return;
+        return Ok(());
     };
     fill_with_raster(
         pixmap,
@@ -738,7 +739,7 @@ pub(crate) fn fill_mesh(
         clip,
         blend,
         anti_alias,
-    );
+    )
 }
 
 /// Draws a shading washed with ISO 32000-2 §8.7.4.3 Table 77's `/Background`, clipped to a path.
@@ -769,7 +770,7 @@ pub(crate) fn fill_with_background(
     clip: crate::scan::Clip<'_>,
     blend: tiny_skia::BlendMode,
     anti_alias: bool,
-) {
+) -> Result<(), CpuRasterError> {
     let target = (pixmap.width(), pixmap.height());
     // A sampled shading's colours are a grid of cells `Shading::sampled_at` crops to the target
     // it is handed, and on the page's grid that target would be every pixel above and left of the
@@ -781,11 +782,11 @@ pub(crate) fn fill_with_background(
         OnSurface::page(page_to_device)
     };
     let Some(within) = grid.bounds(path, shape, target) else {
-        return;
+        return Ok(());
     };
     let Some(raster) = pdf_render::ShadingRaster::build(shading, grid.matrix, within, target)
     else {
-        return;
+        return Ok(());
     };
     fill_with_raster(
         pixmap,
@@ -796,7 +797,7 @@ pub(crate) fn fill_with_background(
         clip,
         blend,
         anti_alias,
-    );
+    )
 }
 
 /// The grid a shading's raster is evaluated on, and where the surface lies on it.
@@ -964,14 +965,14 @@ pub(crate) fn fill_radial(
     clip: crate::scan::Clip<'_>,
     blend: tiny_skia::BlendMode,
     anti_alias: bool,
-) -> bool {
+) -> Result<bool, CpuRasterError> {
     // Evaluated at the page's own pixel centres over the surface's part of the page (ADR 2148).
     let grid = OnSurface::page(to_device);
     let Some(within) = grid.bounds(path, shape, (pixmap.width(), pixmap.height())) else {
-        return false;
+        return Ok(false);
     };
     let Some(raster) = pdf_render::RadialRaster::build(radial, grid.matrix, within) else {
-        return false;
+        return Ok(false);
     };
     fill_with_raster(
         pixmap,
@@ -982,8 +983,8 @@ pub(crate) fn fill_radial(
         clip,
         blend,
         anti_alias,
-    );
-    true
+    )?;
+    Ok(true)
 }
 
 /// `image` as a `tiny-skia` pixmap: those are premultiplied and `Image` is straight alpha, the same
@@ -1027,9 +1028,9 @@ fn fill_with_raster(
     clip: crate::scan::Clip<'_>,
     blend: tiny_skia::BlendMode,
     anti_alias: bool,
-) {
+) -> Result<(), CpuRasterError> {
     let Some(samples) = premultiplied(image) else {
-        return;
+        return Ok(());
     };
 
     let paint = tiny_skia::Paint {
@@ -1068,7 +1069,7 @@ fn fill_with_raster(
     // which is what a paint is read in — see `shader` above, and trap 2 — so it is moved by no
     // matrix, and the shape is measured on the page's grid and written at the surface's corner
     // (ADR 2148).
-    crate::scan::fill_positioned(pixmap, path, &paint, fill_rule, shape, clip);
+    crate::scan::fill_positioned(pixmap, path, &paint, fill_rule, shape, clip)
 }
 
 #[cfg(test)]

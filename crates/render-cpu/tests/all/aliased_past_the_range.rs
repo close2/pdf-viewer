@@ -36,7 +36,7 @@ use pdf_render::{
     BlendMode, Clip, Color, Command, DisplayList, FillRule, LineCap, LineJoin, Paint, Path,
     PathCommand, Point, Raster, Rasterizer as _, Size, Stroke, TargetSpec, Transform,
 };
-use render_cpu::{CpuRasterizer, Shown};
+use render_cpu::{CpuRasterError, CpuRasterizer, Shown};
 
 /// The page's width in pixels: past the measured range of 32 767.
 const WIDE: u32 = 40_000;
@@ -387,4 +387,87 @@ fn windows_moved(wide: u32, anti_alias: bool, spans: [(u32, u32); 3]) -> Vec<Str
         }
     }
     moved
+}
+
+/// A closed path of `curves` cubics along the page, each of whose two control points stands twenty
+/// million pixels off it, so that each curve is flattened into the most chords one curve may take.
+fn far_curves(curves: usize) -> Arc<Path> {
+    let mut path = Path::new();
+    path.push(PathCommand::MoveTo(Point::new(1.0, 24.0)));
+    for k in 1..=curves {
+        let x = 1.0 + 30.0 * k as f32;
+        path.push(PathCommand::CurveTo(
+            Point::new(x - 20.0, 2.0e7),
+            Point::new(x - 10.0, -2.0e7),
+            Point::new(x, 24.0),
+        ));
+    }
+    path.push(PathCommand::Close);
+    Arc::new(path)
+}
+
+/// What drawing `list` on the wide page answers, the raster left out.
+fn refusal(list: &DisplayList) -> Option<CpuRasterError> {
+    rasterizer(true).rasterize(list, target(WIDE)).err()
+}
+
+/// The colour the refusal tests paint in; what is drawn does not matter to them.
+const INK: Color = Color {
+    r: 0.2,
+    g: 0.4,
+    b: 0.6,
+    a: 1.0,
+};
+
+/// 1 025 curves of 4 096 chords, the closing segment and the fill's own closing of the subpath at
+/// the path's end — a point, counted as stated and dropped as horizontal — are 4 198 402 edges, past
+/// the 4 194 304 one path may be flattened into: the fill is refused by name rather than drawn
+/// without it (ADR 6285).
+#[test]
+fn a_fill_flattened_past_the_bound_on_a_path_s_edges_is_refused() {
+    let mut list = DisplayList::new(Size::new(WIDE as f32, TALL as f32));
+    list.push(fill(far_curves(1_025), FillRule::NonZero, INK, None));
+    assert_eq!(
+        refusal(&list),
+        Some(CpuRasterError::PathEdges {
+            edges: 4_198_402,
+            limit: 4_194_304,
+        })
+    );
+}
+
+/// A clip is converted as a fill's region is (`scan::mask_fill`), and is bounded the same way.
+#[test]
+fn a_clip_flattened_past_the_bound_on_a_path_s_edges_is_refused() {
+    let mut list = DisplayList::new(Size::new(WIDE as f32, TALL as f32));
+    let clip = list
+        .add_clip(Clip {
+            path: Arc::unwrap_or_clone(far_curves(1_025)),
+            transform: Transform::IDENTITY,
+            fill_rule: FillRule::NonZero,
+            parent: None,
+        })
+        .expect("the clip is added");
+    list.push(fill(
+        polygon(&[(0.0, 0.0), (900.0, 0.0), (900.0, 48.0)], true),
+        FillRule::NonZero,
+        INK,
+        Some(clip),
+    ));
+    assert!(
+        matches!(
+            refusal(&list),
+            Some(CpuRasterError::PathEdges { edges, limit }) if edges > limit
+        ),
+        "{:?}",
+        refusal(&list)
+    );
+}
+
+/// The same curves a thousand fewer are drawn: the bound is on the count, not on the shape.
+#[test]
+fn a_path_flattened_inside_the_bound_on_its_edges_is_drawn() {
+    let mut list = DisplayList::new(Size::new(WIDE as f32, TALL as f32));
+    list.push(fill(far_curves(25), FillRule::NonZero, INK, None));
+    assert_eq!(refusal(&list), None);
 }

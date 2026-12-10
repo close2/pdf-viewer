@@ -173,7 +173,7 @@ impl CpuRasterizer {
             tiny_skia::FillRule::Winding,
             convert::transform(placement),
             clip,
-        );
+        )?;
         Ok(())
     }
 }

@@ -407,8 +407,8 @@ impl CpuRasterizer {
             // grid after dashing in the path's space, with no join to mitre.
             if stroke.strokes_in_device_space(at) {
                 style.width = 0.0;
-                scan::stroke(pixmap, &converted, rest_brush, &style, placed, clip);
-                Self::draw_dots(pixmap, marks, placed, dot_brush, clip);
+                scan::stroke(pixmap, &converted, rest_brush, &style, placed, clip)?;
+                Self::draw_dots(pixmap, marks, placed, dot_brush, clip)?;
                 return Ok(());
             }
             let outline = SolidOutline::of(&converted, &style, at);
@@ -420,19 +420,19 @@ impl CpuRasterizer {
                 (placed, &outline),
                 rest_brush,
                 clip,
-            ) && !draw_long_mitres(
+            )? && !draw_long_mitres(
                 pixmap,
                 (geometry, &converted),
                 (stroke, &style),
                 placed,
                 rest_brush,
                 clip,
-            ) && !draw_stroked_outline(pixmap, outlined, &style, site, rest_brush, clip)
+            )? && !draw_stroked_outline(pixmap, outlined, &style, site, rest_brush, clip)?
             {
-                scan::stroke(pixmap, &converted, rest_brush, &style, placed, clip);
+                scan::stroke(pixmap, &converted, rest_brush, &style, placed, clip)?;
             }
         }
-        Self::draw_dots(pixmap, marks, placed, dot_brush, clip);
+        Self::draw_dots(pixmap, marks, placed, dot_brush, clip)?;
         Ok(())
     }
 
@@ -443,7 +443,7 @@ impl CpuRasterizer {
         placed: Placed,
         dot_brush: &tiny_skia::Paint<'_>,
         clip: scan::Clip<'_>,
-    ) {
+    ) -> Result<(), CpuRasterError> {
         // The marks are *filled*, not stroked: §8.5.3.2 asks for "a filled circle
         // centred at the single point", and the stroking paint is what fills it.
         if let Some(converted) = &marks.dots {
@@ -456,8 +456,9 @@ impl CpuRasterizer {
                 tiny_skia::FillRule::Winding,
                 placed,
                 clip,
-            );
+            )?;
         }
+        Ok(())
     }
 
     /// The brush one of a stroke's marks is painted with: a filtered shading's raster where
@@ -713,14 +714,14 @@ fn draw_stroked_outline(
     (transform, to_device): (Transform, ToDevice),
     brush: &tiny_skia::Paint<'_>,
     clip: scan::Clip<'_>,
-) -> bool {
+) -> Result<bool, CpuRasterError> {
     let placed = to_device.placed(transform);
     let at = placed.at;
     // ISO 32000-2 §10.7.4's substitutions own a stroke only where the raster cannot state its
     // coverage at all, which is one level of 255 and not one device pixel (ADR 1102). Everything
     // above that is a shape this backend can measure, and its outline is what it measures.
     if pdf_render::unmeasurable_width(at).is_some_and(|floor| style.width <= floor) {
-        return false;
+        return Ok(false);
     }
     let scale = solid_outline.scale;
     let solid = &solid_outline.solid;
@@ -731,7 +732,7 @@ fn draw_stroked_outline(
         None => path,
         Some(dash) => {
             let Some(cut) = path.dash(dash, scale) else {
-                return false;
+                return Ok(false);
             };
             dashed = cut;
             &dashed
@@ -749,8 +750,8 @@ fn draw_stroked_outline(
             tiny_skia::FillRule::Winding,
             placed,
             clip,
-        );
-        return true;
+        )?;
+        return Ok(true);
     }
     // An undashed path's outline is the one [`draw_rule_as_bands`] may already have built.
     let built;
@@ -761,7 +762,7 @@ fn draw_stroked_outline(
         built.as_ref()
     };
     let Some(outline) = outline else {
-        return false;
+        return Ok(false);
     };
     // On the page's grid and moved by the surface's corner, as a fill's rectangles are (ADR 2133).
     if outline.len() <= RECTANGULAR_OUTLINE_VERBS
@@ -775,8 +776,8 @@ fn draw_stroked_outline(
             brush,
             scan::Place::of(placed),
             clip,
-        );
-        return true;
+        )?;
+        return Ok(true);
     }
     // The outline of one straight segment is a rectangle with a cap at each end, which covers no
     // point twice; every other outline may — at a join, where the inner offsets cross, or where two
@@ -795,8 +796,8 @@ fn draw_stroked_outline(
         tiny_skia::FillRule::Winding,
         placed,
         clip,
-    );
-    true
+    )?;
+    Ok(true)
 }
 
 /// Whether `path` is a single open subpath of one straight segment, whose stroked outline cannot
@@ -861,19 +862,19 @@ fn draw_long_mitres(
     placed: Placed,
     brush: &tiny_skia::Paint<'_>,
     clip: scan::Clip<'_>,
-) -> bool {
+) -> Result<bool, CpuRasterError> {
     let at = placed.at;
     // Asked first, and it answers a stroke whose stated limit cannot admit such a join without
     // walking or dashing the path — which is every stroke in the corpus bar eight: a join sharper
     // than the stroker's own boundary is only drawn where the file's limit admits it.
     if stroke.join != pdf_render::LineJoin::Miter || stroke.miter_limit <= BEVELLED_BY_THE_STROKER {
-        return false;
+        return Ok(false);
     }
     // The same boundary [`draw_stroked_outline`] takes: under one level of the raster the mark is
     // §10.7.4's substitution and has no joins to draw, and above it the stroker builds the same
     // joins for a sub-pixel stroke as for any other (ADR 1102).
     if pdf_render::unmeasurable_width(at).is_some_and(|floor| style.width <= floor) {
-        return false;
+        return Ok(false);
     }
     // §8.4.3.6: "corners within dashes shall be treated with the current line join style", and a
     // corner no dash contains is not painted. So under a pattern the joins are the dashes' own: the
@@ -887,7 +888,7 @@ fn draw_long_mitres(
         None => (std::borrow::Cow::Borrowed(geometry.0), geometry.1),
         Some(dash) => {
             let Some(dashes) = geometry.1.dash(dash, scale) else {
-                return false;
+                return Ok(false);
             };
             cut = dashes;
             (std::borrow::Cow::Owned(convert::from_skia_path(&cut)), &cut)
@@ -903,27 +904,27 @@ fn draw_long_mitres(
     let Some(wedges) =
         pdf_render::mitre_wedges(&walked, &spent, style.width / 2.0, BEVELLED_BY_THE_STROKER)
     else {
-        return false;
+        return Ok(false);
     };
     // A curve bending more tightly than the half-width is [`draw_stroked_outline`]'s, whose
     // pieces state §8.4.3.5's mitre themselves and have no stroker's bevel to make good.
     if curves_may_fold(source, style.width / 2.0) {
-        return false;
+        return Ok(false);
     }
     let Some(wedges) = convert::path(&wedges) else {
-        return false;
+        return Ok(false);
     };
     let mut bevelled = style.clone();
     bevelled.line_join = tiny_skia::LineJoin::Bevel;
     bevelled.dash = None;
     let Some(outline) = source.stroke(&bevelled, scale) else {
-        return false;
+        return Ok(false);
     };
     let mut builder = tiny_skia::PathBuilder::new();
     builder.push_path(&outline);
     builder.push_path(&wedges);
     let Some(combined) = builder.finish() else {
-        return false;
+        return Ok(false);
     };
     // On the page's grid, as the outline it replaces is (ADR 2148).
     scan::fill_stated(
@@ -933,8 +934,8 @@ fn draw_long_mitres(
         tiny_skia::FillRule::Winding,
         placed,
         clip,
-    );
-    true
+    )?;
+    Ok(true)
 }
 
 /// Whether a curved stroke reaches [`area`] as one outline, the stroker's, rather than as ADR 1348's

@@ -7,7 +7,7 @@ use pdf_render::Path;
 use crate::compose::carries_coverage_as_alpha;
 use crate::stroke::SolidOutline;
 use crate::surface::Placed;
-use crate::{convert, scan};
+use crate::{CpuRasterError, convert, scan};
 
 /// Draws a stroke the raster cannot state the coverage of, ISO 32000-2 §10.7.4, and reports
 /// whether it did.
@@ -70,15 +70,15 @@ pub(crate) fn draw_sub_pixel_rule(
     (placed, outline): (Placed, &SolidOutline<'_>),
     brush: &tiny_skia::Paint<'_>,
     clip: scan::Clip<'_>,
-) -> bool {
+) -> Result<bool, CpuRasterError> {
     let at = placed.at;
     let Some(one_pixel) = pdf_render::thinnest_line(at) else {
-        return false;
+        return Ok(false);
     };
     if !at_or_under_the_quantum(style.width, one_pixel)
         || !carries_coverage_as_alpha(brush.anti_alias, brush.blend_mode)
     {
-        return false;
+        return Ok(false);
     }
     // The resolution scale bounds how finely a curve is measured while it is offset, and is what
     // `stroke_path` would have used had the hairline test not fired.
@@ -96,9 +96,9 @@ pub(crate) fn draw_sub_pixel_rule(
         && style.dash.is_none()
         && at.preserves_axes()
         && pdf_render::only_flat_subpaths(geometry.0)
-        && draw_rule_as_bands(pixmap, outline, placed, brush, clip)
+        && draw_rule_as_bands(pixmap, outline, placed, brush, clip)?
     {
-        return true;
+        return Ok(true);
     }
     // **The widened band is the last resort and not the general answer, which is what ADR 1102
     // moved.** A mark whose coverage the raster can state is drawn as the shape the document
@@ -107,7 +107,7 @@ pub(crate) fn draw_sub_pixel_rule(
     // `pdf_render::unmeasurable_width` is there no coverage left to state, and there the alpha is
     // the one place the mark can go.
     if !pdf_render::unmeasurable_width(at).is_some_and(|floor| style.width <= floor) {
-        return false;
+        return Ok(false);
     }
     draw_rule_at_one_pixel(pixmap, (geometry, cap), style, placed, scale, brush, clip)
 }
@@ -160,9 +160,9 @@ fn draw_rule_as_bands(
     placed: Placed,
     brush: &tiny_skia::Paint<'_>,
     clip: scan::Clip<'_>,
-) -> bool {
+) -> Result<bool, CpuRasterError> {
     let Some(outline) = outline.get() else {
-        return false;
+        return Ok(false);
     };
     // The pixel lines are the page's, decided under its own matrix, and each band is measured on
     // its grid and written at the surface's corner: so a window's or a strip's bands are the
@@ -172,7 +172,7 @@ fn draw_rule_as_bands(
         placed.page,
         pdf_render::FillRule::NonZero,
     ) else {
-        return false;
+        return Ok(false);
     };
     // Converted before anything is drawn, so a shape the rasteriser rejects leaves the whole rule
     // to the construction below rather than drawing half of it twice.
@@ -181,7 +181,7 @@ fn draw_rule_as_bands(
         .map(|band| Some((convert::path(&band.shape)?, band.coverage)))
         .collect::<Option<Vec<_>>>()
     else {
-        return false;
+        return Ok(false);
     };
     for (shape, coverage) in &shapes {
         let mut faint = brush.clone();
@@ -193,9 +193,9 @@ fn draw_rule_as_bands(
             tiny_skia::FillRule::Winding,
             placed,
             clip,
-        );
+        )?;
     }
-    true
+    Ok(true)
 }
 
 /// ADR 0268's general construction: the rule stroked one device pixel wide, at the alpha its own
@@ -228,9 +228,9 @@ fn draw_rule_at_one_pixel(
     scale: f32,
     brush: &tiny_skia::Paint<'_>,
     clip: scan::Clip<'_>,
-) -> bool {
+) -> Result<bool, CpuRasterError> {
     let Some(width) = pdf_render::band_substitute_width(geometry.0, placed.at) else {
-        return false;
+        return Ok(false);
     };
     // A width above the substitute's is not this rule's business: `draw_sub_pixel_rule` has
     // already established that the stroke is at or under one device pixel by §8.4.3.2's reading.
@@ -239,7 +239,7 @@ fn draw_rule_at_one_pixel(
     // one — so that the test guarding the widening below is the widening's own rather than a
     // property of a caller.
     if !at_or_under_the_quantum(style.width, width) {
-        return false;
+        return Ok(false);
     }
     let dashed;
     // The caps are stated from the *path's* own commands, and where the dasher has cut new ends
@@ -250,7 +250,7 @@ fn draw_rule_at_one_pixel(
         None => geometry.1,
         Some(dash) => {
             let Some(cut) = geometry.1.dash(dash, scale) else {
-                return false;
+                return Ok(false);
             };
             dashed = cut;
             if cap != pdf_render::LineCap::Butt {
@@ -274,7 +274,7 @@ fn draw_rule_at_one_pixel(
         widened.line_cap = tiny_skia::LineCap::Butt;
     }
     let Some(outline) = path.stroke(&widened, scale) else {
-        return false;
+        return Ok(false);
     };
     let mut faint = brush.clone();
     // `width` is stated in the path's own space and is finite and above zero. The floor is
@@ -291,7 +291,7 @@ fn draw_rule_at_one_pixel(
         tiny_skia::FillRule::Winding,
         placed,
         clip,
-    );
+    )?;
     // A butt cap projects nothing, which is the overwhelmingly common case and the one that must
     // not pay for a path conversion to be told so.
     if widening
@@ -310,7 +310,7 @@ fn draw_rule_at_one_pixel(
             tiny_skia::FillRule::Winding,
             placed,
             clip,
-        );
+        )?;
     }
-    true
+    Ok(true)
 }

@@ -42,9 +42,9 @@ impl CpuRasterizer {
         (paint, blend): (&Paint, tiny_skia::BlendMode),
         to_device: ToDevice,
         (transform, clip): (Transform, scan::Clip<'_>),
-    ) -> bool {
+    ) -> Result<bool, CpuRasterError> {
         let Paint::Shading(shading) = paint else {
-            return false;
+            return Ok(false);
         };
         // The shape's edge is measured on the page's grid and written at the surface's corner,
         // as every other fill's is (ADR 2148).
@@ -62,16 +62,16 @@ impl CpuRasterizer {
                 clip,
                 blend,
                 self.anti_alias,
-            );
+            )?;
             // Answered whether or not a raster came back: an empty one is a shape covering no
             // device pixel, and falling through to a shader that has refused this paint (see
             // `shading::shader`) would turn that into an error on the page.
-            return true;
+            return Ok(true);
         }
         // Table 79's coincident axis and Table 80's two zero radii paint nothing, and a gradient
         // library handed either draws a solid colour or refuses it.
         if shading.paints_nothing() {
-            return true;
+            return Ok(true);
         }
         match shading.kind.as_ref() {
             pdf_render::ShadingKind::Mesh {
@@ -91,8 +91,8 @@ impl CpuRasterizer {
                     clip,
                     blend,
                     self.anti_alias,
-                );
-                true
+                )?;
+                Ok(true)
             }
             pdf_render::ShadingKind::Radial {
                 start,
@@ -101,28 +101,26 @@ impl CpuRasterizer {
                 end_radius,
                 ramp,
                 extend,
-            } => {
-                shading::is_a_cone(*start, *start_radius, *end, *end_radius)
-                    && shading::fill_radial(
-                        pixmap,
-                        path,
-                        pdf_render::Radial {
-                            start: *start,
-                            start_radius: *start_radius,
-                            end: *end,
-                            end_radius: *end_radius,
-                            ramp,
-                            extend: *extend,
-                        },
-                        to_device.placed(shading.transform),
-                        convert::fill_rule(fill_rule),
-                        at,
-                        clip,
-                        blend,
-                        self.anti_alias,
-                    )
-            }
-            _ => false,
+            } => Ok(shading::is_a_cone(*start, *start_radius, *end, *end_radius)
+                && shading::fill_radial(
+                    pixmap,
+                    path,
+                    pdf_render::Radial {
+                        start: *start,
+                        start_radius: *start_radius,
+                        end: *end,
+                        end_radius: *end_radius,
+                        ramp,
+                        extend: *extend,
+                    },
+                    to_device.placed(shading.transform),
+                    convert::fill_rule(fill_rule),
+                    at,
+                    clip,
+                    blend,
+                    self.anti_alias,
+                )?),
+            _ => Ok(false),
         }
     }
 
@@ -172,7 +170,7 @@ impl CpuRasterizer {
             (paint, blend),
             to_device,
             (transform, clip),
-        ) {
+        )? {
             return Ok(());
         }
 
@@ -218,7 +216,7 @@ impl CpuRasterizer {
                 tiny_skia::FillRule::Winding,
                 placed,
                 clip,
-            );
+            )?;
         }
         let remaining = match &split {
             // Every subpath collapsed, so the marks are the whole of the drawing.
@@ -241,7 +239,7 @@ impl CpuRasterizer {
                     tiny_skia::FillRule::Winding,
                     placed,
                     clip,
-                );
+                )?;
             }
             return Ok(());
         }
@@ -265,7 +263,7 @@ impl CpuRasterizer {
                 &brush,
                 scan::Place::of(placed),
                 clip,
-            );
+            )?;
             return Ok(());
         }
         // Its vertices on the page's grid, so a strip or a window draws the page's pixels (ADR
@@ -277,7 +275,7 @@ impl CpuRasterizer {
             convert::fill_rule(fill_rule),
             placed,
             clip,
-        );
+        )?;
         Ok(())
     }
 }

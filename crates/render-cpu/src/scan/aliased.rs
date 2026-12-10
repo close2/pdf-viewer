@@ -23,6 +23,19 @@
 //! A curve is flattened into a number of chords fixed by its control polygon on the page, so its
 //! chords are the same on every surface; the number is held to [`MOST_CHORDS`], which a curve whose
 //! control points are a damaged stream's 10^25 reaches without its chords costing more than that.
+//!
+//! # A path's edges are bounded as one curve's chords are
+//!
+//! [`MOST_CHORDS`] bounds one curve, and nothing bounded their sum over a path: a stroke whose width
+//! on the page is millions of pixels states its outline's joins and caps as curves of that size,
+//! each flattened into the most chords a curve may take, and the edges of one such outline on the
+//! first page of `PDFBOX-4778-0.pdf` grew past 3.2 GB before the allocation failed. So a path's
+//! edges are counted from its segments before one is built — one for each straight segment and
+//! each subpath's closing segment, [`chords`] for each curve — and a path stating more than
+//! [`MOST_EDGES`] is refused by name (`CpuRasterError::PathEdges`) rather than drawn without it: a
+//! page missing the mark would be a plausible wrong image. ADR 6285.
+
+use crate::CpuRasterError;
 
 /// The flattening tolerance, in device pixels: a chord leaves its curve by at most about this much,
 /// well under the half pixel a centre sample resolves.
@@ -30,6 +43,18 @@ const TOLERANCE: f64 = 0.125;
 
 /// The most chords one curve is flattened into.
 const MOST_CHORDS: u32 = 4096;
+
+/// The most edges one path is flattened into: 2^22, which is 160 MiB of [`Edge`]s.
+///
+/// # Where the number comes from
+///
+/// ISO 32000-2 §C.1 is informative and describes the situation: "a particular PDF processor running
+/// on a particular device and in a particular operating environment will always have practical
+/// limits". The number is therefore this project's and the bound is principle 3's, as
+/// `crate::composited`'s is: the pages that made it necessary state 6.5 M and 60.9 M edges, and each
+/// strip and window of a page converts a path again. A power of two, so that a reader can see no
+/// measurement was fitted to (ADR 6285).
+pub(crate) const MOST_EDGES: u64 = 1 << 22;
 
 /// A rectangle of a surface, in whole pixels, as `[left, right) × [top, bottom)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,47 +164,43 @@ fn on_curve(points: &[(f64, f64)], t: f64) -> (f64, f64) {
     level.first().copied().unwrap_or_default()
 }
 
-/// The edges of `path` mapped by `grid`, every subpath closed as a fill closes it; `None` where a
+/// Hands `each` the pieces of `path` mapped by `grid`, every subpath closed as a fill closes it: a
+/// straight segment as its two ends, a curve as its control points from its start. `None` where a
 /// vertex maps to no finite point, which the library would draw nothing for either.
-fn edges(path: &tiny_skia::Path, grid: tiny_skia::Transform) -> Option<Vec<Edge>> {
-    // One edge a stated point, which a path of straight segments needs exactly and a curve's chords
-    // grow past: sized from the path rather than grown from empty, which ADR 5797 measured.
-    let mut edges = Vec::with_capacity(path.points().len());
+fn walk(
+    path: &tiny_skia::Path,
+    grid: tiny_skia::Transform,
+    mut each: impl FnMut(&[(f64, f64)]),
+) -> Option<()> {
     let mut start: Option<(f64, f64)> = None;
     let mut at = (0.0, 0.0);
-    let line = |edges: &mut Vec<Edge>, from: (f64, f64), to: (f64, f64)| {
-        edges.extend(Edge::between(from, to));
-    };
     for segment in path.segments() {
         match segment {
             tiny_skia::PathSegment::MoveTo(point) => {
                 if let Some(first) = start {
-                    line(&mut edges, at, first);
+                    each(&[at, first]);
                 }
                 at = mapped(grid, point);
                 start = Some(at);
             }
             tiny_skia::PathSegment::LineTo(point) => {
                 let to = mapped(grid, point);
-                line(&mut edges, at, to);
+                each(&[at, to]);
                 at = to;
             }
             tiny_skia::PathSegment::QuadTo(control, point) => {
-                let points = [at, mapped(grid, control), mapped(grid, point)];
-                at = flatten(&mut edges, &points);
+                let end = mapped(grid, point);
+                each(&[at, mapped(grid, control), end]);
+                at = end;
             }
             tiny_skia::PathSegment::CubicTo(first, second, point) => {
-                let points = [
-                    at,
-                    mapped(grid, first),
-                    mapped(grid, second),
-                    mapped(grid, point),
-                ];
-                at = flatten(&mut edges, &points);
+                let end = mapped(grid, point);
+                each(&[at, mapped(grid, first), mapped(grid, second), end]);
+                at = end;
             }
             tiny_skia::PathSegment::Close => {
                 if let Some(first) = start {
-                    line(&mut edges, at, first);
+                    each(&[at, first]);
                     at = first;
                 }
             }
@@ -189,13 +210,66 @@ fn edges(path: &tiny_skia::Path, grid: tiny_skia::Transform) -> Option<Vec<Edge>
         }
     }
     if let Some(first) = start {
-        line(&mut edges, at, first);
+        each(&[at, first]);
     }
+    Some(())
+}
+
+/// The edges [`edges`] states for `path` under `grid`, a horizontal one included: one for each
+/// straight segment and each closing segment, and [`chords`] for each curve. Counted without
+/// building one, so that a path past [`MOST_EDGES`] costs nothing to refuse.
+fn stated_edges(path: &tiny_skia::Path, grid: tiny_skia::Transform) -> Option<u64> {
+    let mut count: u64 = 0;
+    walk(path, grid, |piece| {
+        let stated = match piece {
+            [_, _] => 1,
+            curve => u64::from(chords(curve)),
+        };
+        count = count.saturating_add(stated);
+    })?;
+    Some(count)
+}
+
+/// The edges of `path` mapped by `grid`, of which [`stated_edges`] counted `stated`; `None` where a
+/// vertex maps to no finite point.
+fn edges(path: &tiny_skia::Path, grid: tiny_skia::Transform, stated: usize) -> Option<Vec<Edge>> {
+    let mut edges = Vec::with_capacity(stated);
+    walk(path, grid, |piece| match *piece {
+        [from, to] => edges.extend(Edge::between(from, to)),
+        _ => flatten(&mut edges, piece),
+    })?;
     Some(edges)
 }
 
-/// Appends the chords of the curve on `points` to `edges`, and returns its end.
-fn flatten(edges: &mut Vec<Edge>, points: &[(f64, f64)]) -> (f64, f64) {
+/// The edges of `path` mapped by `grid`, counted by [`stated_edges`] before one is built; `None`
+/// where a vertex maps to no finite point.
+///
+/// # Errors
+///
+/// [`CpuRasterError::PathEdges`] where the path states more than [`MOST_EDGES`].
+fn bounded_edges(
+    path: &tiny_skia::Path,
+    grid: tiny_skia::Transform,
+) -> Result<Option<Vec<Edge>>, CpuRasterError> {
+    let Some(stated) = stated_edges(path, grid) else {
+        return Ok(None);
+    };
+    if stated > MOST_EDGES {
+        return Err(CpuRasterError::PathEdges {
+            edges: stated,
+            limit: MOST_EDGES,
+        });
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "at most MOST_EDGES, 2^22, checked just above"
+    )]
+    let stated = stated as usize;
+    Ok(edges(path, grid, stated))
+}
+
+/// Appends the chords of the curve on `points` to `edges`.
+fn flatten(edges: &mut Vec<Edge>, points: &[(f64, f64)]) {
     let count = chords(points);
     let mut from = points[0];
     for k in 1..=count {
@@ -207,7 +281,6 @@ fn flatten(edges: &mut Vec<Edge>, points: &[(f64, f64)]) -> (f64, f64) {
         edges.extend(Edge::between(from, to));
         from = to;
     }
-    from
 }
 
 /// The first whole number `i` whose centre `i + ½` is at or past `x`, held to `[low, high]`.
@@ -231,14 +304,21 @@ fn first_centre_at_or_past(x: f64, low: i64, high: i64) -> i64 {
 /// The runs of pixels of a `width` × `height` surface whose first column and row on the page's grid
 /// are `corner`, whose centres lie inside `path` mapped by `grid` under `fill_rule`; `None` where a
 /// vertex maps to no finite point. Vertically adjacent rows with the same pixels are one run.
+///
+/// # Errors
+///
+/// [`CpuRasterError::PathEdges`] where `path` states more edges than [`MOST_EDGES`] (see
+/// [`bounded_edges`]).
 pub(super) fn runs(
     path: &tiny_skia::Path,
     fill_rule: tiny_skia::FillRule,
     grid: tiny_skia::Transform,
     corner: (u32, u32),
     (width, height): (u32, u32),
-) -> Option<Vec<Run>> {
-    let mut edges = edges(path, grid)?;
+) -> Result<Option<Vec<Run>>, CpuRasterError> {
+    let Some(mut edges) = bounded_edges(path, grid)? else {
+        return Ok(None);
+    };
     // Edges with one top are taken in the same row whatever their order, and each row's crossings
     // are sorted below, so the order among them decides nothing that a stable sort would keep.
     edges.sort_unstable_by(|a, b| a.top.1.total_cmp(&b.top.1));
@@ -330,7 +410,7 @@ pub(super) fn runs(
             std::mem::swap(&mut previous, &mut spans);
         }
     }
-    Some(runs)
+    Ok(Some(runs))
 }
 
 /// Whether a winding number is inside under `fill_rule` — §8.5.3.3.2 and §8.5.3.3.3.

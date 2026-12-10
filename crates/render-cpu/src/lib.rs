@@ -838,6 +838,22 @@ pub enum CpuRasterError {
         /// The most one draw may composite.
         limit: u64,
     },
+    /// A path drawn aliased on the page's grid would be flattened into more edges than this
+    /// backend converts for one path.
+    ///
+    /// Said rather than drawn without: a page missing the mark would be a plausible wrong image.
+    /// What is counted, the bound and the pages that made it necessary are in `scan::aliased`'s
+    /// module (ADR 6285).
+    #[error(
+        "a path would be flattened into {edges} edges, past this backend's bound of {limit} for one path"
+    )]
+    PathEdges {
+        /// The edges the path states on the page's grid: one for each straight segment and each
+        /// subpath's closing segment, and each curve's chords.
+        edges: u64,
+        /// The most edges one path may be flattened into.
+        limit: u64,
+    },
     /// A failure originating in the shared backend layer.
     #[error(transparent)]
     Target(#[from] BackendError),

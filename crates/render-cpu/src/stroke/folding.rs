@@ -1462,7 +1462,8 @@ mod tests {
                 tiny_skia::FillRule::Winding,
                 true,
                 (crate::scan::Place::surface(at), &crate::scan::Exact::Pieces),
-            );
+            )
+            .expect("a test path is within the bound on a path's edges");
             mask
         };
         // The paperclip test's `AT_TEN`, to the bit.
@@ -1544,7 +1545,8 @@ mod tests {
                 tiny_skia::FillRule::Winding,
                 true,
                 (crate::scan::Place::surface(at), &crate::scan::Exact::Pieces),
-            );
+            )
+            .expect("a test path is within the bound on a path's edges");
             mask
         };
         let page = drawn((400, 400), tiny_skia::Transform::from_scale(SCALE, SCALE));

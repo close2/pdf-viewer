@@ -1111,7 +1111,7 @@ impl MaskCache {
             root.fill_rule,
             self.anti_alias,
             (scan::Place::of(root.placed), &root.mark),
-        );
+        )?;
         if let (Some(marks), Some(scratch)) = (root.union_marks.as_ref(), scratch.as_mut()) {
             scan::mask_union(
                 mask,
@@ -1119,7 +1119,7 @@ impl MaskCache {
                 marks,
                 self.anti_alias,
                 scan::Place::of(root.placed),
-            );
+            )?;
         }
         let Some(scratch) = scratch.as_mut() else {
             self.declined.extend(cells.take_declined());
@@ -1139,7 +1139,7 @@ impl MaskCache {
                 self.anti_alias,
                 (scan::Place::of(shape.placed), &shape.mark),
                 union,
-            );
+            )?;
         }
         self.declined.extend(cells.take_declined());
         Ok(())
