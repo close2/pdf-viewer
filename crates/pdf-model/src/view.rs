@@ -132,6 +132,13 @@ pub struct ViewState {
     ///
     /// In the order the FDF file's `/Pages` array states.
     appended: Vec<AppendedPage>,
+    /// The templates of this document each page of [`Self::appended`] is made of, one list per
+    /// page and in the same order, with the Table 252 `/Rename` each was imported under.
+    ///
+    /// What the save needs to carry a template's widgets under the names §12.7.8.3.3 decides
+    /// (ADR 6157), and nothing the display asks: empty for a page copied from a second file,
+    /// whose annotations do not cross (ADR 1239).
+    served: Vec<Vec<ServedTemplate>>,
     /// §12.7.8's named pages whose Table 253 `/F` puts them in a **second file**, waiting for it.
     ///
     /// The entry is "\[t]he file containing the named page", and §12.7.6.4 makes a file a
@@ -871,6 +878,17 @@ pub enum AppendedPage {
     Carried(Dictionary),
 }
 
+/// One §12.7.7 template of this document serving on a page an import appended.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ServedTemplate {
+    /// The template page, an object of this document.
+    pub(crate) page: ObjectId,
+    /// Table 253's `/Name`, which the renaming prepends (ADR 6157).
+    pub(crate) name: String,
+    /// Table 252's `/Rename`, default `true`.
+    pub(crate) rename: bool,
+}
+
 /// One §12.7.8 named page that Table 253's `/F` puts in a second file.
 ///
 /// > The file containing the named page. If this entry is absent, it shall be assumed that the
@@ -1192,6 +1210,7 @@ impl ViewState {
             edited: BTreeMap::new(),
             chosen: BTreeMap::new(),
             appended: Vec::new(),
+            served: Vec::new(),
             awaiting: Vec::new(),
             supplied: 0,
             pointer: None,
@@ -1389,9 +1408,10 @@ pub struct Written {
     /// this counts those. Zero for every save no template import came before.
     pub unwritten_pages: usize,
     /// What each §12.7.8.3.3 template page the save wrote was written without, one sentence each,
-    /// under the page number it took: a template's annotations — its widgets are fields Table
-    /// 252's `/Rename` decides the names of — and the `/StructParents` and `/B` that name the page
-    /// it came from (ADR 6110). Empty where no template page was written.
+    /// under the page number it took: the page's `/StructParents` and `/B` and an annotation's
+    /// `/StructParent`, which name structures and beads of the page they came from (ADR 6110).
+    /// The template's annotations are carried, its widgets' fields under the names Table 252's
+    /// `/Rename` decides (ADR 6157). Empty where no template page was written.
     pub appended_without: Vec<String>,
     /// §12.7.4.2's qualified name of every field whose value this save wrote to `/V` and could
     /// not write to the XFA `datasets` packet, with the sentence saying why.

@@ -8,7 +8,7 @@ use pdf_syntax::{Dictionary, Document, Name, Object, ObjectId};
 use crate::forms_data::Import;
 
 use super::field_tree::widgets_by_field_name;
-use super::{AppendedPage, AwaitedPage, Imported, ViewState, WantedPage};
+use super::{AppendedPage, AwaitedPage, Imported, ServedTemplate, ViewState, WantedPage};
 
 impl ViewState {
     /// Adds §12.7.8.3.3's template pages, resolved through §12.7.7's name trees.
@@ -29,10 +29,11 @@ impl ViewState {
     /// may is `/Rename`, because a template added by reference to a page this document already
     /// holds makes every one of its names a conflict with an existing field: `false` says "all
     /// fields with that name shall be updated", which is what an import already does, and `true`
-    /// asks for new fields under new names, which [`ViewState::save`] does not write: it writes
-    /// the page and names the template's widgets it leaves out (ADR 6110). A `true` is therefore
-    /// refused by name; applying it as though it were a `false`
-    /// would put the template's values on the fields the flag exists to leave alone.
+    /// asks for new fields under new names, which [`ViewState::save`] writes as copies of the
+    /// template's fields on the page it writes (ADR 6157) and which this state does not hold
+    /// before then. The values a `true` states are therefore refused by name; applying them as
+    /// though the flag were `false` would put the template's values on the fields the flag
+    /// exists to leave alone.
     ///
     /// Two refusals, each named rather than dropped, and one question. A `/TRef` naming no page
     /// in either tree is a file asking for something the document does not contain, which is the
@@ -65,6 +66,7 @@ impl ViewState {
             // pages that serve as templates on the page" — so the templates this document holds
             // make one page between them, however many there are (ADR 2816).
             let mut serving: Vec<ObjectId> = Vec::new();
+            let mut served: Vec<ServedTemplate> = Vec::new();
             for template in &page.templates {
                 let reference = &template.reference;
                 if let Some(file) = &reference.file {
@@ -94,14 +96,20 @@ impl ViewState {
                     continue;
                 };
                 serving.push(id);
+                served.push(ServedTemplate {
+                    page: id,
+                    name: reference.name.clone(),
+                    rename: template.rename,
+                });
                 if template.fields.is_empty() {
                     continue;
                 }
                 if template.rename {
                     outcome.refused.push(format!(
-                        "the template {}'s Table 252 /Rename is true, which asks that its fields \
-                         be renamed to names this document has not got; the document is \
-                         immutable here, so its {} field(s) are not imported",
+                        "the template {}'s Table 252 /Rename is true, so its fields are saved \
+                         under new names where theirs conflict; the values this file states \
+                         for them are not applied to the renamed copies, so its {} field(s) \
+                         are not imported",
                         reference.name,
                         template.fields.len()
                     ));
@@ -130,6 +138,7 @@ impl ViewState {
             match added {
                 Some(added) => {
                     self.appended.push(added);
+                    self.served.push(served);
                     outcome.pages = outcome.pages.saturating_add(1);
                 }
                 None if serving.len() > 1 => outcome.refused.push(format!(
@@ -240,6 +249,7 @@ impl ViewState {
                         ));
                     }
                     self.appended.push(AppendedPage::Carried(page));
+                    self.served.push(Vec::new());
                     outcome.pages = outcome.pages.saturating_add(1);
                     let matched_before = outcome.widgets;
                     self.template_fields(
@@ -319,9 +329,9 @@ impl ViewState {
         }
         if rename {
             outcome.refused.push(format!(
-                "the template {name}'s Table 252 /Rename is true, which asks that its fields be \
-                 renamed to names this document has not got; the document is immutable here, so \
-                 its {} field(s) are not imported",
+                "the template {name}'s Table 252 /Rename is true, so its fields are saved under \
+                 new names where theirs conflict; the values this file states for them are not \
+                 applied to the renamed copies, so its {} field(s) are not imported",
                 fields.len()
             ));
             return;

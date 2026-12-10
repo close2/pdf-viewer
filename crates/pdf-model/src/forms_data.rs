@@ -75,7 +75,8 @@
 //!
 //! - **Table 252's `/Rename`** decides which fully qualified name a template's fields answer to
 //!   afterwards, and the clause says outright that the flag "does not define a renaming
-//!   algorithm". It is read, and nothing here merges field trees for it to matter to.
+//!   algorithm". It is read here; the save renames the fields it carries onto a template page
+//!   by a rule of this program's (ADR 6157), and the values a `true` states are not applied.
 //! - **`/JavaScript`** (Table 248) is read into [`FormsData::scripts`] and is not on this list:
 //!   its scripts reach this document's fields and this viewer's state, which is the side of
 //!   `CLAUDE.md`'s script exclusion that is in scope, so `crate::view::ViewState::import` runs
