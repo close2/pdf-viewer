@@ -280,6 +280,8 @@ pub(super) struct SampleMemo<V = pdf_render::Color> {
     keys: Vec<u64>,
     /// What that tuple converted to.
     values: Vec<V>,
+    /// Whether a tuple's slot is the tuple itself ([`Self::exact`]) rather than its hash.
+    exact: bool,
 }
 
 impl<V: Copy> SampleMemo<V> {
@@ -307,6 +309,27 @@ impl<V: Copy> SampleMemo<V> {
         Self {
             keys: vec![0; slots],
             values: vec![empty; slots],
+            exact: false,
+        }
+    }
+
+    /// The most bits a tuple [`Self::exact`] tabulates may pack into: a table of 2^16 entries,
+    /// 1.5 MB of keys and colours.
+    pub(super) const EXACT_KEY_BITS: usize = 16;
+
+    /// A table with one slot for every tuple of `key_bits` bits, at most [`Self::EXACT_KEY_BITS`],
+    /// so no two tuples share one and each is converted at most once.
+    ///
+    /// The hashed table above is a cache: two tuples that share a slot evict each other, and an
+    /// image whose tuples alternate between them converts at every pixel. Where every tuple has a
+    /// slot of its own the conversions are bounded by the tuples a sample can spell, whatever the
+    /// pixel count or the order the samples come in (review 2493's Y02, ADR 5656).
+    pub(super) fn exact(key_bits: usize, empty: V) -> Self {
+        let slots = 1usize << key_bits.min(Self::EXACT_KEY_BITS);
+        Self {
+            keys: vec![0; slots],
+            values: vec![empty; slots],
+            exact: true,
         }
     }
 
@@ -315,6 +338,11 @@ impl<V: Copy> SampleMemo<V> {
     /// Knuth's multiplicative hash on the packed tuple: the samples of one pixel are
     /// adjacent bytes, so the low bits alone would put every shade of one hue in one slot.
     fn slot(&self, key: u64) -> usize {
+        if self.exact {
+            // The packed tuple sits in the low 32 bits under the occupancy tag; it is the index.
+            // not a repair: an index into this reader's own table, not a value the file states.
+            return usize::try_from(key & u64::from(u32::MAX)).unwrap_or(usize::MAX);
+        }
         let mixed = key.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         // Shifted down to 24 bits before the mask, so a table smaller than 2^24 entries is
         // indexed by mixed bits rather than by the tuple's own low bytes.

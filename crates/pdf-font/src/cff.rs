@@ -29,7 +29,8 @@
 //! What is left here is the PDF-specific part: deciding *which* route applies, and putting
 //! the results in a form the loader can use.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
 use skrifa::GlyphId;
 use skrifa::outline::OutlinePen;
@@ -38,7 +39,7 @@ use skrifa::raw::ps::cff::CffFontRef;
 use skrifa::raw::ps::cff::charset::CharsetKind;
 use skrifa::raw::ps::cff::dict;
 use skrifa::raw::ps::cs::CommandSink;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::embed::reach::CleanSubrs;
 use skrifa::raw::ps::transform::Transform;
@@ -76,7 +77,28 @@ pub enum CffError {
     /// silent-wrong-glyph failure this module exists to prevent.
     #[error("the CFF font program has no charset, so its glyphs cannot be identified")]
     NoCharset,
+    /// A glyph's name is longer than [`MAX_GLYPH_NAME_BYTES`].
+    ///
+    /// A name that long is no name a document can usefully address, and holding it once per
+    /// code it answers is what a hostile program asks for (review 2492's U03, ADR 5653).
+    #[error(
+        "glyph {glyph}'s name is {bytes} bytes, past the {MAX_GLYPH_NAME_BYTES} a glyph name may hold here"
+    )]
+    GlyphNameTooLong {
+        /// Which glyph.
+        glyph: u16,
+        /// How long its name is.
+        bytes: usize,
+    },
 }
+
+/// The longest glyph name a bare CFF's charset may give a glyph, in bytes.
+///
+/// A choice, not a figure the standard states: ISO 32000-1 Annex C recommended 127 bytes for a
+/// name object, and ISO 32000-2 Annex C keeps that only as history, so no clause in reach bounds a
+/// glyph name. Eight times that recommendation admits every name a font has been seen to carry,
+/// and bounds what the 256 codes of a built-in encoding can copy at 256 KiB (ADR 5653).
+pub const MAX_GLYPH_NAME_BYTES: usize = 1024;
 
 /// The character-code mapping a bare CFF carries in place of a `cmap` table.
 ///
@@ -120,7 +142,11 @@ impl CodeToGlyph {
             return Ok(Self::Keyed { by_cid });
         }
 
-        let mut by_glyph = BTreeMap::new();
+        let mut by_glyph: BTreeMap<u16, Arc<str>> = BTreeMap::new();
+        // One name per string identifier, shared by every glyph the charset gives it: a charset
+        // may give one identifier to every glyph, and a copy per glyph would multiply the
+        // string's length by the glyph count (review 2492's U03, ADR 5653).
+        let mut by_string: BTreeMap<u16, Arc<str>> = BTreeMap::new();
         // The charset inverted once, for the predefined encodings below: `read-fonts`'
         // `Charset::glyph_id` walks a custom charset from its start on every call, which is the
         // glyph count once per code (ADR 1596). A predefined encoding names only standard
@@ -133,12 +159,24 @@ impl CodeToGlyph {
             if let Some(slot @ None) = by_sid.get_mut(usize::from(sid.to_u16())) {
                 *slot = Some(glyph);
             }
-            let Some(name) = font.string(sid) else {
-                continue;
+            let name = if let Some(name) = by_string.get(&sid.to_u16()) {
+                Arc::clone(name)
+            } else {
+                let Some(name) = font.string(sid) else {
+                    continue;
+                };
+                if name.len() > MAX_GLYPH_NAME_BYTES {
+                    return Err(CffError::GlyphNameTooLong {
+                        glyph,
+                        bytes: name.len(),
+                    });
+                }
+                // Glyph names are ASCII by specification; a font that breaks that is
+                // malformed, not a reason to give up on the glyphs that are well formed.
+                let name: Arc<str> = Arc::from(String::from_utf8_lossy(name));
+                by_string.insert(sid.to_u16(), Arc::clone(&name));
+                name
             };
-            // Glyph names are ASCII by specification; a font that breaks that is
-            // malformed, not a reason to give up on the glyphs that are well formed.
-            let name = String::from_utf8_lossy(name).into_owned().into_boxed_str();
             by_glyph.entry(glyph).or_insert(name);
         }
 
@@ -1621,29 +1659,39 @@ fn misstated_entry(data: &[u8], top: &[(Vec<u8>, u16)]) -> Option<Misstated> {
     if held > data.len() {
         return Some(Misstated::Overlapping);
     }
+    let mut subrs_read = HashSet::new();
     privates.iter().find_map(|(at, size)| {
         // `private_of` kept only a range the program holds, so the slice is there.
         let Some(entries) = dict_entries(data.get(*at..at.saturating_add(*size))?) else {
             return Some(Misstated::Untokenised { dict: "Private" });
         };
         misstated_in(&entries, "Private", private_dict_entry)
-            .or_else(|| subrs_unread(data, *at, &entries))
+            .or_else(|| subrs_unread(data, *at, &entries, &mut subrs_read))
     })
 }
 
 /// [`Misstated::SubrsUnread`] where the Private DICT at `at`, whose entries are `entries`, states
 /// a `Subrs` (an offset from the DICT's own start, Adobe Technical Note #5176 Table 23) whose
 /// INDEX the program does not hold whole.
-fn subrs_unread(data: &[u8], at: usize, entries: &[(Vec<u8>, u16)]) -> Option<Misstated> {
+///
+/// `read` holds the INDEXes found whole already: many Private DICTs may locate one INDEX, and each
+/// is read once (review 2492's U04, ADR 5654).
+fn subrs_unread(
+    data: &[u8],
+    at: usize,
+    entries: &[(Vec<u8>, u16)],
+    read: &mut HashSet<usize>,
+) -> Option<Misstated> {
     let relative = entries
         .iter()
         .find(|(_, op)| *op == OP_SUBRS)
         .and_then(|(operands, _)| dict_int(operands))?;
-    let held = usize::try_from(relative)
+    let index = usize::try_from(relative)
         .ok()
-        .and_then(|relative| at.checked_add(relative))
-        .and_then(|index| index_items(data, index))
-        .is_some();
+        .and_then(|relative| at.checked_add(relative));
+    let held = index.is_some_and(|index| {
+        read.contains(&index) || (index_items(data, index).is_some() && read.insert(index))
+    });
     (!held).then_some(Misstated::SubrsUnread)
 }
 
@@ -2665,30 +2713,90 @@ fn global_subroutines(data: &[u8]) -> Vec<Vec<u8>> {
     read().unwrap_or_default()
 }
 
-/// The Local Subr INDEX a Private DICT names, whose offset the DICT states relative to itself.
-fn local_subroutines(data: &[u8], dict: &[u8]) -> Vec<Vec<u8>> {
+/// The (size, offset) a DICT's `Private` entry states for its Private DICT.
+fn private_located(dict: &[u8]) -> Option<(usize, usize)> {
+    let (size, at) = dict_entries(dict)?
+        .iter()
+        .find(|(_, op)| *op == OP_PRIVATE)
+        .and_then(|(operands, _)| dict_two_ints(operands))?;
+    Some((usize::try_from(size).ok()?, usize::try_from(at).ok()?))
+}
+
+/// Where the Local Subr INDEX a Private DICT at `at` names begins: its `Subrs` offset is
+/// relative to the Private DICT's own start.
+fn local_subrs_at(private: &[u8], at: usize) -> Option<usize> {
+    let relative = dict_entries(private)?
+        .iter()
+        .find(|(_, op)| *op == OP_SUBRS)
+        .and_then(|(operands, _)| dict_int(operands))?;
+    at.checked_add(usize::try_from(relative).ok()?)
+}
+
+/// The items of the INDEX at `at`, copied, or none where it does not read.
+fn index_copied(data: &[u8], at: usize) -> Vec<Vec<u8>> {
     // not a repair: Adobe Technical Note #5176 makes a Private DICT's `Subrs` optional, so a
     // program that states none has none; this is the writer's re-reading of a program the loader
     // already read, off the reader's path (ISO 32000-2 §9.9).
-    let read = || -> Option<Vec<Vec<u8>>> {
-        let (size, at) = dict_entries(dict)?
-            .iter()
-            .find(|(_, op)| *op == OP_PRIVATE)
-            .and_then(|(operands, _)| dict_two_ints(operands))?;
-        let at = usize::try_from(at).ok()?;
-        let private = data.get(at..at.checked_add(usize::try_from(size).ok()?)?)?;
-        let relative = dict_entries(private)?
-            .iter()
-            .find(|(_, op)| *op == OP_SUBRS)
-            .and_then(|(operands, _)| dict_int(operands))?;
-        Some(
-            index_items(data, at.checked_add(usize::try_from(relative).ok()?)?)?
-                .into_iter()
-                .map(<[u8]>::to_vec)
-                .collect(),
-        )
-    };
-    read().unwrap_or_default()
+    index_items(data, at)
+        .unwrap_or_default()
+        .into_iter()
+        .map(<[u8]>::to_vec)
+        .collect()
+}
+
+/// The Local Subr INDEX a Private DICT names, whose offset the DICT states relative to itself.
+fn local_subroutines(data: &[u8], dict: &[u8]) -> Vec<Vec<u8>> {
+    // not a repair: a DICT naming no readable Private DICT names no subroutines, as above.
+    let at = private_located(dict)
+        .and_then(|(size, at)| local_subrs_at(data.get(at..at.checked_add(size)?)?, at));
+    at.map_or_default(|at| index_copied(data, at))
+}
+
+/// A Private DICT's bytes and the Local Subr INDEX it names, each copied once and shared.
+type SharedPrivate = (Rc<[u8]>, Rc<Vec<Vec<u8>>>);
+
+/// Each DICT's Private DICT bytes and Local Subr INDEX, copied once for each place in the program
+/// they are read from and shared by every DICT that names the same one.
+///
+/// An `FDArray` may hold 65 535 Font DICTs naming one Private DICT whose Subr INDEX holds 65 535
+/// items, in under a megabyte; copied per Font DICT, the writers' work and memory were the
+/// product of the two counts (review 2492's U04, ADR 5654).
+fn privates_shared<'d>(
+    data: &[u8],
+    dicts: impl IntoIterator<Item = &'d [u8]>,
+) -> Vec<SharedPrivate> {
+    let mut privates: HashMap<(usize, usize), Rc<[u8]>> = HashMap::new();
+    let mut locals: HashMap<usize, Rc<Vec<Vec<u8>>>> = HashMap::new();
+    let no_private: Rc<[u8]> = Rc::from([]);
+    let no_locals = Rc::new(Vec::new());
+    dicts
+        .into_iter()
+        .map(|dict| {
+            let Some((size, at)) = private_located(dict) else {
+                return (Rc::clone(&no_private), Rc::clone(&no_locals));
+            };
+            // not a repair: a Private DICT outside the program is read as empty, as
+            // `private_dict` reads it, and names no subroutines.
+            let bytes = at
+                .checked_add(size)
+                .and_then(|end| data.get(at..end))
+                .unwrap_or_default();
+            let private = Rc::clone(
+                privates
+                    .entry((size, at))
+                    .or_insert_with(|| Rc::from(bytes)),
+            );
+            let local = match local_subrs_at(bytes, at) {
+                Some(index) => Rc::clone(
+                    locals
+                        .entry(index)
+                        .or_insert_with(|| Rc::new(index_copied(data, index))),
+                ),
+                None => Rc::clone(&no_locals),
+            };
+            (private, local)
+        })
+        .collect()
 }
 
 /// Every `nominalWidthX` the program states, by Font DICT index, and the one a glyph uses.
@@ -2771,9 +2879,9 @@ pub fn with_advances(data: &[u8], advances: &BTreeMap<u16, i64>) -> Result<Vec<u
                 .to_vec(),
         ]
     };
-    let locals: Vec<Vec<Vec<u8>>> = dicts
-        .iter()
-        .map(|dict| local_subroutines(data, dict))
+    let locals: Vec<Rc<Vec<Vec<u8>>>> = privates_shared(data, dicts.iter().map(Vec::as_slice))
+        .into_iter()
+        .map(|(_, local)| local)
         .collect();
     let subfont_of = |glyph: u16| {
         if cid_keyed {
@@ -2786,7 +2894,7 @@ pub fn with_advances(data: &[u8], advances: &BTreeMap<u16, i64>) -> Result<Vec<u
         global: &global,
         local: locals
             .get(usize::from(subfont_of(glyph)))
-            .map_or(&[][..], Vec::as_slice),
+            .map_or(&[][..], |local| local.as_slice()),
     };
     if !advances.is_empty()
         && let Some(glyph) = first_reserved_seac(&charstrings, subrs_of)
@@ -3262,10 +3370,28 @@ pub(crate) struct Parts<'a> {
 pub(crate) struct FontDictParts<'a> {
     /// The Font DICT's own entries; empty for a name-keyed program's one.
     pub(crate) entries: Vec<(Vec<u8>, u16)>,
-    /// The Private DICT's entries.
-    pub(crate) private: Vec<(Vec<u8>, u16)>,
-    /// The Local Subr INDEX's items, which the Private DICT's `Subrs` locates.
-    pub(crate) subrs: Vec<&'a [u8]>,
+    /// The Private DICT's entries, shared by every Font DICT that names the same Private DICT.
+    pub(crate) private: PrivateEntries,
+    /// The Local Subr INDEX's items, which the Private DICT's `Subrs` locates, shared by every
+    /// Private DICT that locates the same INDEX.
+    pub(crate) subrs: Rc<[&'a [u8]]>,
+}
+
+/// A Private DICT's entries, as (operand bytes, operator), shared between the Font DICTs naming it.
+pub(crate) type PrivateEntries = Rc<[(Vec<u8>, u16)]>;
+
+/// The Private DICTs and Local Subr INDEXes a program's Font DICTs have located, each read once.
+///
+/// An `FDArray` may hold 65 535 Font DICTs that all name one Private DICT, or as many Private
+/// DICTs that all locate one Subr INDEX of 65 535 items, in under a megabyte; reading each once
+/// per Font DICT made the reader's work and memory the product of the two counts (review 2492's
+/// U04, ADR 5654). Read once by where it is, each costs what its own bytes cost.
+#[derive(Default)]
+struct PrivatesRead<'a> {
+    /// Private DICT entries by the (size, offset) a `Private` entry states.
+    privates: HashMap<(usize, usize), PrivateEntries>,
+    /// Local Subr INDEX items by the INDEX's offset in the program.
+    subrs: HashMap<usize, Rc<[&'a [u8]]>>,
 }
 
 impl<'a> Parts<'a> {
@@ -3292,13 +3418,14 @@ impl<'a> Parts<'a> {
         let charstrings = index_items(data, offset(OP_CHARSTRINGS)?)?;
         let font = open(data).ok()?;
         let cid_keyed = font.is_cid();
+        let mut read = PrivatesRead::default();
         let font_dicts = if cid_keyed {
             index_items(data, offset(OP_FD_ARRAY)?)?
                 .into_iter()
-                .map(|dict| FontDictParts::read(data, dict, true))
+                .map(|dict| FontDictParts::read(data, dict, true, &mut read))
                 .collect::<Option<Vec<_>>>()?
         } else {
-            vec![FontDictParts::read(data, top_bytes, false)?]
+            vec![FontDictParts::read(data, top_bytes, false, &mut read)?]
         };
         Some(Self {
             name,
@@ -3335,7 +3462,10 @@ impl<'a> Parts<'a> {
 impl<'a> FontDictParts<'a> {
     /// A DICT's `Private` entry followed to its Private DICT and that DICT's `Subrs`, the
     /// DICT's own entries kept where `own` (a Font DICT) and not where it is a Top DICT.
-    fn read(data: &'a [u8], dict: &[u8], own: bool) -> Option<Self> {
+    ///
+    /// A Private DICT and a Local Subr INDEX another Font DICT has located already are shared
+    /// from `read`, never read again ([`PrivatesRead`]).
+    fn read(data: &'a [u8], dict: &[u8], own: bool, read: &mut PrivatesRead<'a>) -> Option<Self> {
         let entries = dict_entries(dict)?;
         let located = entries
             .iter()
@@ -3344,21 +3474,35 @@ impl<'a> FontDictParts<'a> {
         let (private, subrs) = match located {
             Some((size, at)) => {
                 let at = usize::try_from(at).ok()?;
-                let bytes = data.get(at..at.checked_add(usize::try_from(size).ok()?)?)?;
-                let private = dict_entries(bytes)?;
+                let size = usize::try_from(size).ok()?;
+                let private = if let Some(private) = read.privates.get(&(size, at)) {
+                    Rc::clone(private)
+                } else {
+                    let bytes = data.get(at..at.checked_add(size)?)?;
+                    let private: PrivateEntries = dict_entries(bytes)?.into();
+                    read.privates.insert((size, at), Rc::clone(&private));
+                    private
+                };
                 let relative = private
                     .iter()
                     .find(|(_, op)| *op == OP_SUBRS)
                     .and_then(|(operands, _)| dict_int(operands));
                 let subrs = match relative {
                     Some(relative) => {
-                        index_items(data, at.checked_add(usize::try_from(relative).ok()?)?)?
+                        let index = at.checked_add(usize::try_from(relative).ok()?)?;
+                        if let Some(subrs) = read.subrs.get(&index) {
+                            Rc::clone(subrs)
+                        } else {
+                            let subrs: Rc<[&'a [u8]]> = index_items(data, index)?.into();
+                            read.subrs.insert(index, Rc::clone(&subrs));
+                            subrs
+                        }
                     }
-                    None => Vec::new(),
+                    None => Rc::from([]),
                 };
                 (private, subrs)
             }
-            None => (Vec::new(), Vec::new()),
+            None => (Rc::from([]), Rc::from([])),
         };
         Some(Self {
             entries: if own { entries } else { Vec::new() },

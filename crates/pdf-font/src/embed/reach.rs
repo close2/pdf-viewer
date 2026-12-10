@@ -81,6 +81,15 @@ impl SubrIndex for Vec<&[u8]> {
     }
 }
 
+impl SubrIndex for std::rc::Rc<[&[u8]]> {
+    fn count(&self) -> usize {
+        self.len()
+    }
+    fn item(&self, index: usize) -> Option<&[u8]> {
+        self.get(index).copied()
+    }
+}
+
 impl SubrIndex for skrifa::raw::ps::cff::index::Index<'_> {
     fn count(&self) -> usize {
         // not a repair: a count past the address space names no item either way.

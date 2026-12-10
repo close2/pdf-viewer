@@ -33,9 +33,13 @@ use skrifa::raw::ps::string::Sid;
 
 use super::{
     CffError, ESCAPE, Layout, NOTDEF_NOT_RESTATED, OP_CHARSTRINGS, OP_FD_ARRAY, OP_FD_SELECT,
-    Subroutines, charstring_with_advance, dict_ints, global_subroutines, index_item, index_items,
-    int5, local_subroutines, nominal_widths, offsets_stated_once, open, private_dict,
+    SharedPrivate, Subroutines, charstring_with_advance, dict_ints, global_subroutines, index_item,
+    index_items, int5, local_subroutines, nominal_widths, offsets_stated_once, open,
+    privates_shared,
 };
+
+use std::collections::HashSet;
+use std::rc::Rc;
 
 /// One CID for [`with_cids_given`] to give a glyph: the glyph is a copy of glyph 0's outline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,7 +73,7 @@ struct Expected<'a> {
     /// Every glyph's Font DICT.
     font_dicts: &'a [u8],
     /// Each Font DICT's Private DICT and local subroutines, as the source states them.
-    privates: &'a [(Vec<u8>, Vec<Vec<u8>>)],
+    privates: &'a [SharedPrivate],
     /// The source's global subroutines.
     global: &'a [Vec<u8>],
     /// The least `CIDCount` the rebuilt Top DICT may state.
@@ -140,19 +144,9 @@ fn given_with(
     let notdefs_dict = *glyphs.font_dicts.first().unwrap_or(&0);
     let font_dict_bytes = index_items(data, stated.fd_array_at)
         .ok_or_else(|| malformed("the FDArray could not be read"))?;
-    let privates: Vec<(Vec<u8>, Vec<Vec<u8>>)> = font_dict_bytes
-        .iter()
-        .map(|dict| {
-            (
-                // not a repair: this builds the expectation `read_back` compares the rebuilt
-                // program against; the program's own Private DICT bytes are copied, and nothing is
-                // written from this default, so a Font DICT naming no Private DICT is compared as
-                // it was found.
-                private_dict(data, dict).unwrap_or_default().to_vec(),
-                local_subroutines(data, dict),
-            )
-        })
-        .collect();
+    // Each Private DICT and Subr INDEX once, however many Font DICTs share it (review 2492's U04,
+    // ADR 5654). A Font DICT naming no Private DICT is compared as it was found: empty.
+    let privates = privates_shared(data, font_dict_bytes.iter().copied());
     if glyphs
         .font_dicts
         .iter()
@@ -497,13 +491,21 @@ fn read_back(rebuilt: &[u8], expected: &Expected<'_>) -> Result<(), CffError> {
     if dicts.len() != expected.privates.len() || font.num_subfonts() as usize != dicts.len() {
         return Err(differs());
     }
-    for (dict, (private, local)) in dicts.iter().zip(expected.privates) {
-        // not a repair: the comparison with `private`, built by the same default at its own site; a
-        // Private DICT missing from the rebuilt program is read as empty and differs from any
-        // non-empty one, and `differs` is returned.
-        if private_dict(rebuilt, dict).unwrap_or_default() != private.as_slice()
-            || local_subroutines(rebuilt, dict) != *local
-        {
+    // A Private DICT missing from the rebuilt program is read as empty and differs from any
+    // non-empty one. Each pair of shared reads is compared once, however many Font DICTs name it
+    // (review 2492's U04, ADR 5654).
+    let rebuilt_privates = privates_shared(rebuilt, dicts.iter().copied());
+    let mut compared = HashSet::new();
+    for ((private, local), (rebuilt_private, rebuilt_local)) in
+        expected.privates.iter().zip(&rebuilt_privates)
+    {
+        let pair = (
+            Rc::as_ptr(private).cast::<u8>(),
+            Rc::as_ptr(rebuilt_private).cast::<u8>(),
+            Rc::as_ptr(local),
+            Rc::as_ptr(rebuilt_local),
+        );
+        if compared.insert(pair) && (private != rebuilt_private || local != rebuilt_local) {
             return Err(differs());
         }
     }

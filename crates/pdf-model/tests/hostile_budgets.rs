@@ -2631,6 +2631,30 @@ fn a_text_clip_under_construction_is_asked_of_the_list_bound_as_it_grows() {
     );
 }
 
+/// 2491-Q02's text clip, witnessed: the same clip under construction, in a text object that never
+/// reaches `ET`.
+///
+/// §9.3.6 Table 104's mode 7 makes the accumulated glyph outlines a clip only at the text object's
+/// end, and a stream that ends inside `BT` never gets there (§9.4.1: a text object "shall" end with
+/// `ET`, and this one does not). So the clip is never charged as a clip, and only the check that
+/// asks the clip under construction as bytes about to be added sees what it holds (ADR 5607). The
+/// case above reaches `ET`, where the finished clip is charged anyway, so it passes without that check.
+#[test]
+fn a_text_clip_that_never_reaches_et_is_asked_of_the_list_bound() {
+    let text = format!("BT /F1 12 Tf 7 Tr 0 0 Td ({}) Tj\n", "a".repeat(1 << 16));
+    let document = page(
+        &text,
+        "<< /Font << /F1 5 0 R >> >>",
+        "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+    );
+    let interpretation = interpreted_under_a_lowered_bound(&document);
+    assert!(
+        refused_by_the_list(&interpretation),
+        "the clip under construction passes the bound and is refused by name: {:?}",
+        interpretation.unsupported
+    );
+}
+
 /// 2491-Q03: a group's elements are charged whether or not a check fell while they were drawn.
 ///
 /// A transparency group (§11.6.6) is drawn into the list and then wrapped into one command, and

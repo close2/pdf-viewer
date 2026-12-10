@@ -44,8 +44,8 @@ use super::stack_clearing::{
 };
 use super::{
     CALL_GLOBAL, CALL_LOCAL, CHARSTRING_OPERATIONS, CffError, ESCAPE_BYTE, Layout, OP_CHARSTRINGS,
-    RETURN, Subroutines, bias, dict_int, global_subroutines, index_item, index_items,
-    local_subroutines, open,
+    RETURN, Subroutines, bias, dict_int, global_subroutines, index_item, index_items, open,
+    privates_shared,
 };
 
 /// `rlineto`.
@@ -140,10 +140,12 @@ pub fn with_outlines_scaled(data: &[u8], scale: f64) -> Result<Vec<u8>, CffError
                 .to_vec(),
         ]
     };
-    let locals: Vec<Vec<Vec<u8>>> = dicts
-        .iter()
-        .map(|dict| local_subroutines(data, dict))
-        .collect();
+    // One copy of each Subr INDEX however many Font DICTs share it (review 2492's U04, ADR 5654).
+    let locals: Vec<std::rc::Rc<Vec<Vec<u8>>>> =
+        privates_shared(data, dicts.iter().map(Vec::as_slice))
+            .into_iter()
+            .map(|(_, local)| local)
+            .collect();
     let mut scaled = Vec::with_capacity(charstrings.len());
     for (index, charstring) in charstrings.iter().enumerate() {
         let glyph = u16::try_from(index).map_err(|_| CffError::Malformed {
@@ -159,7 +161,7 @@ pub fn with_outlines_scaled(data: &[u8], scale: f64) -> Result<Vec<u8>, CffError
             global: &global,
             local: locals
                 .get(usize::from(subfont))
-                .map_or(&[][..], Vec::as_slice),
+                .map_or(&[][..], |local| local.as_slice()),
         };
         let restated = Restatement::new(&subrs, scale)
             .run_glyph(charstring)

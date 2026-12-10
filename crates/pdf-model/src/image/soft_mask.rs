@@ -834,7 +834,8 @@ pub(super) struct Softened {
     pub(super) image: Image,
     pub(super) shortfall: Option<String>,
     pub(super) applied: bool,
-    /// A stencil's mask, kept apart from it rather than multiplied in; see [`apply_soft_mask`].
+    /// A stencil's mask, or a mask whose grid and the image's are past the combined ceiling, kept
+    /// apart from the image rather than multiplied in; see [`apply_soft_mask`].
     pub(super) apart: Option<SoftMaskAtDeviceScale>,
 }
 
@@ -910,6 +911,22 @@ pub(super) fn apply_soft_mask(
             shortfall: mask.shortfall,
             applied: true,
             apart: None,
+        };
+    }
+    // `soft_mask_entry` asked the ceiling of the grids the dictionaries state, and a codec states
+    // its own (§7.4.8: a JPEG's dimensions are in its data), so it is asked again of the grids the
+    // two rasters are on. A pair past it goes to the device apart, as a stencil's does, rather
+    // than onto a grid neither dictionary stated (review 2493's Y01, ADR 5655).
+    if combined_grid(image.width, image.height, mask.width, mask.height).is_err() {
+        return Softened {
+            image,
+            shortfall: mask.shortfall,
+            applied: true,
+            apart: Some(SoftMaskAtDeviceScale::grey_plane(
+                mask.width,
+                mask.height,
+                mask.opacity,
+            )),
         };
     }
     let masked = combine_on_the_finer_grid(&image, mask.samples(), |colour, sample| {

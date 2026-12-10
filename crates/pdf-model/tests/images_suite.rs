@@ -15,6 +15,13 @@
 //! Under `cargo test` the modules share one process (nextest gives each test a process of its own
 //! either way), so a module sets no environment variable and changes no working directory.
 
+// Review 2498's harness C8 (ADR 4325): the counting allocator is this binary's, and every test
+// in it pays one relaxed load an allocation until a hostile-shape test starts counting in a child.
+#[path = "../../../tools/conformance/test-support/counting_allocator.rs"]
+mod counting_allocator;
+#[path = "../../../tools/conformance/test-support/hostile_shapes.rs"]
+mod hostile_shapes;
+
 mod alternate_images_audit;
 mod banded_decodes;
 mod bit_depths;
@@ -26,6 +33,7 @@ mod dct_components;
 mod decode_ahead;
 mod decode_arrays;
 mod decode_element_types_audit;
+mod hostile_images;
 mod image_coordinates_audit;
 mod image_dictionary_consistency_audit;
 mod image_dimensions;

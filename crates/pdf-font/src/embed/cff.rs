@@ -321,9 +321,17 @@ impl Closure {
         closure.cids = closure.glyphs.iter().map(|(glyph, _)| *glyph).collect();
         if everything {
             // A number the walk could not know may name any subroutine, so all are kept.
+            // Only the Font DICTs a kept glyph uses are written, so only theirs are filled: every
+            // Font DICT's would be the `FDArray`'s count times its Subr INDEX's (review 2492's
+            // U04, ADR 5654).
             closure.global = (0..parts.global_subrs.len()).collect();
-            for (local, dict) in closure.local.iter_mut().zip(&parts.font_dicts) {
-                *local = (0..dict.subrs.len()).collect();
+            let used: BTreeSet<usize> = closure.glyphs.iter().map(|(_, dict)| *dict).collect();
+            for dict in used {
+                if let (Some(local), Some(parts)) =
+                    (closure.local.get_mut(dict), parts.font_dicts.get(dict))
+                {
+                    *local = (0..parts.subrs.len()).collect();
+                }
             }
         }
         Ok(Some(closure))
@@ -624,7 +632,7 @@ pub(super) fn private_with_subrs(
     const MALFORMED: Refusal = Refusal::Malformed("CFF ");
     let subrs = stubbed(&dict.subrs, reached);
     let mut private = Vec::new();
-    for (operands, op) in &dict.private {
+    for (operands, op) in dict.private.iter() {
         if *op != OP_SUBRS {
             private.extend_from_slice(operands);
             push_operator(&mut private, *op);

@@ -187,7 +187,7 @@ impl Program {
             };
             by_glyph
                 .entry(glyph)
-                .or_insert_with(|| name.to_owned().into_boxed_str());
+                .or_insert_with(|| std::sync::Arc::from(name));
         }
         if by_glyph.is_empty() {
             return Err(Type1Error::NoNames);

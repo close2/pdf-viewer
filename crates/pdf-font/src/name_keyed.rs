@@ -14,6 +14,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use pdf_syntax::{Dictionary, Document};
 
@@ -24,7 +25,7 @@ use crate::loading::{CodeTable, FontError};
 #[derive(Debug)]
 pub struct NameKeyed {
     /// Glyph index by glyph name, taken from the program's charset.
-    pub by_name: BTreeMap<Box<str>, u16>,
+    pub by_name: BTreeMap<Arc<str>, u16>,
     /// Glyph index by character code, taken from the encoding the program itself carries.
     ///
     /// §9.6.5.1's Table 112 makes this the *base* encoding whenever the font program is
@@ -39,7 +40,7 @@ pub struct NameKeyed {
     /// glyph directly — but a code's glyph name is what a document with no `/ToUnicode`
     /// means by that code, so text extraction and [`crate::LoadedFont::code_for`] would
     /// otherwise lose every code the PDF encoding left to the program.
-    pub builtin_names: Box<[Option<Box<str>>; 256]>,
+    pub builtin_names: Box<[Option<Arc<str>>; 256]>,
 }
 
 impl NameKeyed {
@@ -49,12 +50,13 @@ impl NameKeyed {
     /// rather than in each reader is what keeps the tie-break in one place — a name two
     /// glyphs share resolves to the *lower* glyph, matching the order a charset assigns
     /// them, and a `BTreeMap`'s iteration order is what makes that true rather than a
-    /// comment claiming it.
+    /// comment claiming it. A name is shared, never copied, so a name many glyphs or codes
+    /// answer is held once (ADR 5653).
     #[must_use]
-    pub fn new(by_glyph: &BTreeMap<u16, Box<str>>, builtin: Box<[Option<u16>; 256]>) -> Self {
+    pub fn new(by_glyph: &BTreeMap<u16, Arc<str>>, builtin: Box<[Option<u16>; 256]>) -> Self {
         let mut by_name = BTreeMap::new();
         for (glyph, name) in by_glyph {
-            by_name.entry(name.clone()).or_insert(*glyph);
+            by_name.entry(Arc::clone(name)).or_insert(*glyph);
         }
         let builtin_names = Box::new(std::array::from_fn(|code| {
             builtin
@@ -181,6 +183,7 @@ pub(crate) fn simple_code_table(
 mod cff_encoding_tests {
     use std::borrow::Cow;
     use std::collections::BTreeMap;
+    use std::sync::Arc;
 
     use super::{NameKeyed, simple_code_table};
     use crate::fixture::font_dictionary;
@@ -198,7 +201,7 @@ mod cff_encoding_tests {
     /// the two bases, and in opposite ways: one would draw the wrong glyph and the other
     /// would draw nothing.
     fn fixture() -> NameKeyed {
-        let by_name: BTreeMap<Box<str>, u16> = [
+        let by_name: BTreeMap<Arc<str>, u16> = [
             ("alpha".into(), ALPHA),
             ("beta".into(), BETA),
             ("A".into(), LATIN_A),

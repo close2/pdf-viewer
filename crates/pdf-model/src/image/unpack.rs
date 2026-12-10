@@ -214,16 +214,24 @@ pub(super) fn unpack(
     let palette = table_of_levels(data, (width_usize, height_usize), row_bytes, samples);
 
     // Only the arm that converts per sample needs one, and only where a tuple fits a key.
-    // The memo's key packs eight bits per component, so it is exact only at or below that
-    // depth; see `resolved_sample`.
+    // The memo's key packs each component in at least eight bits and at most 32 in all; see
+    // `resolved_sample`. Where a tuple packs into 16 bits or fewer and the image has at least as
+    // many pixels as a tuple can spell, every tuple gets a slot of its own: a sixteen-bit
+    // one-component image then converts at most 65 536 times whatever its size, where a cache
+    // that evicts converted once a pixel (review 2493's Y02, ADR 5656).
+    let key_bits = components.saturating_mul((bits as usize).max(8));
+    let pixels = width_usize.saturating_mul(height_usize);
     let mut cache = matches!(space, ColourSpace::Resolved(_))
-        .then(|| palette.is_none() && components <= 4 && bits <= 8 && matte.is_none())
+        .then(|| palette.is_none() && key_bits <= 32 && matte.is_none())
         .filter(|fits| *fits)
         .map(|_| {
-            SampleMemo::for_pixels(
-                width_usize.saturating_mul(height_usize),
-                pdf_render::Color::BLACK,
-            )
+            if key_bits <= SampleMemo::<pdf_render::Color>::EXACT_KEY_BITS
+                && pixels >= 1usize << key_bits
+            {
+                SampleMemo::exact(key_bits, pdf_render::Color::BLACK)
+            } else {
+                SampleMemo::for_pixels(pixels, pdf_render::Color::BLACK)
+            }
         });
 
     if let Some(tables) = matted_eight_bit_device_tables(samples, width_usize, height_usize) {
@@ -987,10 +995,10 @@ fn resolved_sample(
     let count = space.components();
     let at = x.saturating_mul(count);
     // The raw samples, before `/Decode`, which is what makes them a key: the map from a
-    // tuple of samples to a colour is fixed for the whole image. Eight bits per component
-    // and at most four components is 32 bits, which the tag then sits above — so at sixteen
-    // bits per component the key cannot hold the samples and the caller supplies no cache at
-    // all rather than a lossy one.
+    // tuple of samples to a colour is fixed for the whole image. Each component packs into
+    // eight bits, or sixteen at that depth, and the caller supplies a memo only where the whole
+    // tuple is at most 32 bits, which the tag then sits above; past that the key cannot hold the
+    // samples and there is no cache at all rather than a lossy one.
     //
     // **The tag is not decoration** (ADR 0220). A key seeded with the tag and then shifted
     // left eight bits per component would push it out of the word at four components, and an
@@ -999,6 +1007,7 @@ fn resolved_sample(
     // such pixel would come back `Color::BLACK`: a `DeviceN` of four colourants at no tint, or
     // a `DeviceCMYK` image inside a `/Luminosity` mask group, where zero ink is white. So the
     // bytes are packed into the low half and the tag stays in the high one.
+    let width = bits.max(8);
     let mut packed = 0u32;
     let values: Vec<f32> = (0..count)
         .map(|component| {
@@ -1007,10 +1016,10 @@ fn resolved_sample(
             let raw = index_of(row, at.saturating_add(component), bits);
             #[expect(
                 clippy::cast_possible_truncation,
-                reason = "masked to one byte before the cast"
+                reason = "masked to at most sixteen bits before the cast"
             )]
             {
-                packed = (packed << 8) | ((raw & 0xFF) as u32);
+                packed = (packed << width) | ((raw & 0xFFFF) as u32);
             }
             decode.value(component, raw)
         })
