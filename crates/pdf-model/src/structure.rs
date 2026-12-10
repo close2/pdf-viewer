@@ -3897,7 +3897,7 @@ pub fn language_runs(
 /// predates the grammar.
 ///
 /// **Public because other readers need the same test and may not have a second grammar.**
-/// `crates/pdf-transform`'s archive conversion and the PDF/UA-2 check judge a `/Lang` against
+/// `crates/pdf-archive-convert`'s conversion and the PDF/UA-2 check judge a `/Lang` against
 /// §14.9.2.2, and duplicating ninety lines of RFC 5646 ABNF and the grandfathered list into
 /// another crate would give this project two grammars to keep in step. A reader held to ISO
 /// 32000-1:2008 asks [`rfc_3066_language_tag`] instead.

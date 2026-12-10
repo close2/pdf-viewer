@@ -207,7 +207,7 @@ fn a_bounding_box_away_from_the_origin_is_brought_back_to_the_rectangle() {
 /// `/Matrix` with the CTM — so the operand of a `cm` before the `Do` is `A`, and a `cm` of `AA`
 /// would apply the `/Matrix` twice. Here the `/Matrix` moves the `/BBox` from (100, 200) to
 /// (10, 10) and `A` doubles it onto `/Rect`; the same stream invoked from the page's own content,
-/// which is how `pdf_transform`'s archive conversion keeps a removed annotation's marks
+/// which is how `pdf_archive_convert`'s conversion keeps a removed annotation's marks
 /// (`doc/adr/1123`), must come out pixel for pixel where the annotation path put it. ADR 2091.
 #[test]
 fn an_appearance_invoked_under_its_placement_draws_what_the_annotation_draws() {

@@ -257,13 +257,13 @@ pub enum Command {
     ///
     /// **A command for [`Self::Print`]'s reason**: the conversion is a whole new file made of the
     /// document's own pages, which is Table 22's bit 11 — "\[a]ssemble the document (insert,
-    /// rotate, or delete pages …)" — the operation `pdf_transform`'s `archive` verb asks too, so it
-    /// has to be refusable, askable and warnable at the reader's level and a [`crate::Query`]
+    /// rotate, or delete pages …)" — the operation `pdf_archive_convert`'s conversion asks too, so
+    /// it has to be refusable, askable and warnable at the reader's level and a [`crate::Query`]
     /// could carry none of them.
     ///
-    /// **And a grant rather than the conversion**, because the converter is `pdf_transform`'s and
-    /// that crate depends on this one: what comes back is [`crate::Event::Archiving`] carrying
-    /// the file, and the host runs the verb through the one shared executor `doc/questions/A54`
+    /// **And a grant rather than the conversion**, because the converter is
+    /// `pdf_archive_convert`'s, a crate the host links and this one does not: what comes back is
+    /// [`crate::Event::Archiving`] carrying the file, and the host runs the verb through the one shared executor `doc/questions/A54`
     /// settled, writes the file and says the report's lines (`viewer_host::archiving`). A profile
     /// is named rather than typed for the same reason: the list is `pdf_archive_convert::profiles`'s,
     /// compiled in once, and the host that runs the conversion is the one that can refuse a name

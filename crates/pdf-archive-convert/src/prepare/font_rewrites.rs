@@ -46,10 +46,11 @@ pub(super) fn unicode_fonts(input: &pdf_archive::Report) -> Result<Vec<ObjectId>
     Ok(out)
 }
 
-/// The two requirements a derived `/ToUnicode` `CMap` answers.
-const UNICODE_REQUIREMENTS: [&str; 2] = [
+/// The three requirements a derived `/ToUnicode` `CMap` answers.
+const UNICODE_REQUIREMENTS: [&str; 3] = [
     "fonts/to-unicode-present",
     "fonts/to-unicode-values-are-usable",
+    "fonts/to-unicode-maps-every-shown-code",
 ];
 
 /// How many substituted fonts the `xmpMM:History` entry names before it stops listing them.

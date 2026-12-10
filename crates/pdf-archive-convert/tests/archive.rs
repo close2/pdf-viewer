@@ -916,6 +916,31 @@ fn a_type_only_pdf_two_defines_is_read_alike_through_the_documents_own_maps() {
 }
 
 #[test]
+fn a_type_only_pdf_two_defines_and_nobody_mapped_stays_refused_at_part_two() {
+    // ISO 19005-2 section 6.7.3.4 names ISO 32000-1's 14.8.4 as its list of standard types, and
+    // `Artifact` is in none of its tables (ADR 5857). No clause, Annex M of ISO 32000-2 nor ISO/TS
+    // 32005 names the ISO 32000-1 type it is nearest to, so with no map the producer wrote and no
+    // operator's `role-map` the row stays the refusal that asks for one; a default is
+    // `doc/questions/Q2218`'s (ADR 5946).
+    let source = namespaced("Artifact", "", "").build();
+    let target = Target::Two(Level::A);
+    let row = "logical-structure/role-map-terminates-at-a-standard-type";
+    assert!(
+        holds(&source, target)
+            .failures()
+            .any(|failed| failed.id == row),
+        "the type is not standard at part 2 before anything is converted"
+    );
+    let (report, output) = convert(&source, target, Authorisations::default());
+    let decided = decision(&report, row);
+    let Decision::Refused(Because::NotBuiltYet(why)) = &decided else {
+        panic!("the row is refused as a question for the owner: {decided:?}");
+    };
+    assert!(why.contains("role-map table"), "{why}");
+    assert!(output.is_none(), "and no file is written");
+}
+
+#[test]
 fn a_mapping_the_namespace_alone_states_is_written_into_the_role_map() {
     // ISO 32000-2 §14.8.6.2: an element stating a namespace is read through that namespace's
     // `/RoleMapNS`, one stating none through `/RoleMap`, and a PDF 1.7 reader knows only the
@@ -2023,6 +2048,75 @@ fn a_container_field_spelled_with_another_prefix_is_respelled_and_nothing_else_m
             && written.contains("the machine's serial"),
         "the prefixes this schema declares for its *own* namespaces are values rather than \
          spellings, and nothing touches them"
+    );
+}
+
+#[test]
+fn a_container_stated_as_a_sequence_is_restated_as_a_bag_and_keeps_every_description() {
+    // ISO 19005-2 section 6.6.2.3.2 types `pdfaExtension:schemas` `Bag Schema`. A container
+    // written as an `rdf:Seq` holds the producer's own descriptions under one claim the type does
+    // not admit, that their order means something; restating it as a bag keeps every item and
+    // drops only that claim, so nothing is authorised and nothing is removed (doc/adr/5941). An
+    // `rdf:Alt` says its items are alternatives, which is more than an order, and stays the
+    // container's discard at `metadata-property`.
+    let whole = container_packet("pdfaSchema", "pdfaProperty", "pdfaType", "pdfaField");
+    let target = Target::Two(Level::B);
+    let stated = |kind: &str| {
+        whole
+            .replace(
+                "<pdfaExtension:schemas><rdf:Bag>",
+                &format!("<pdfaExtension:schemas><rdf:{kind}>"),
+            )
+            .replace(
+                "</rdf:Bag></pdfaExtension:schemas>",
+                &format!("</rdf:{kind}></pdfaExtension:schemas>"),
+            )
+    };
+    let source = Conforming {
+        metadata: Packet::Stated(stated("Seq")),
+        ..Conforming::part_two()
+    }
+    .build();
+    let failed: Vec<&str> = holds(&source, target).failures().map(|f| f.id).collect();
+    assert!(
+        failed.contains(&"metadata/extension-schema-container-fields"),
+        "the sequence fails the container row: {failed:?}"
+    );
+    let (report, output) = convert(&source, target, Authorisations::default());
+    assert_eq!(
+        decision(&report, "metadata/extension-schema-container-fields"),
+        Decision::Mechanical(Rewrite::ExtensionSchemaSpellings)
+    );
+    let output = output.expect("nothing is lost, so it converts with nothing authorised");
+    let held = holds(&output, target);
+    assert_eq!(held.verdict(), Verdict::Conforms, "{}", held.render());
+    if let Some(directory) = std::env::var_os("PDF_ARCHIVE_ARTIFACTS") {
+        let path = std::path::Path::new(&directory).join("container-seq-as-bag.pdf");
+        std::fs::write(path, &output).expect("the artifact is written");
+    }
+    let written = String::from_utf8_lossy(&output);
+    assert!(
+        written.contains("<pdfaExtension:schemas><rdf:Bag>")
+            && written.contains("</rdf:Bag></pdfaExtension:schemas>"),
+        "the container is a bag: {written}"
+    );
+    assert!(
+        written.contains("<pdfaSchema:schema>Machines</pdfaSchema:schema>")
+            && written.contains("<pdfaProperty:name>Serial</pdfaProperty:name>")
+            && written.contains("<pdfaSchema:property><rdf:Seq>"),
+        "every description stays, and the sequences inside it are their own fields' types: \
+         {written}"
+    );
+
+    let source = Conforming {
+        metadata: Packet::Stated(stated("Alt")),
+        ..Conforming::part_two()
+    }
+    .build();
+    let (_, output) = convert(&source, target, Authorisations::default());
+    assert!(
+        output.is_none(),
+        "an alternative array is not restated, and its discard loses what nobody authorised"
     );
 }
 
@@ -4446,6 +4540,145 @@ fn at_part_four_a_placeholder_nothing_derives_is_taken_out_of_the_producers_cmap
         !restated.contains("<41> <0000>") && restated.contains("begincodespacerange"),
         "the placeholder's statement is gone and the producer's codespace kept: {restated}"
     );
+}
+
+/// A PDF/A-2 fixture whose embedded `Type1` font shows codes 0x41 and 0x42, the second selecting
+/// a glyph called `name`, under a `/ToUnicode` `CMap` that states only the first.
+///
+/// The program is Foxit Serif's bare CFF with its one custom string, `Euro`, respelled `name`:
+/// the String INDEX follows the header, the Name INDEX and the Top DICT INDEX (Adobe TN 5176
+/// section 2), and the four bytes occur once, so `name` must be four bytes too and no offset
+/// moves. A name in
+/// neither list ISO 19005-2 section 6.2.11.7.2's second exemption names is what makes the font owe
+/// a complete map, and the `/Differences` sit on the program's built-in encoding rather than on a
+/// `/BaseEncoding`, because a predefined one is the clause's third exemption. Both glyphs advance
+/// 722 units.
+fn a_type1_font_mapping_one_of_two_codes_with(name: &str) -> Vec<u8> {
+    assert_eq!(
+        name.len(),
+        4,
+        "the respelling keeps every CFF offset where it was"
+    );
+    let at = FOXIT_SERIF
+        .windows(4)
+        .position(|window| window == b"Euro")
+        .expect("Foxit Serif's custom string");
+    let mut program = FOXIT_SERIF.to_vec();
+    program
+        .get_mut(at..)
+        .and_then(|rest| rest.get_mut(..4))
+        .expect("the string's four bytes")
+        .copy_from_slice(name.as_bytes());
+    let cmap = "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
+         /CMapName /Test def\n/CMapType 2 def\n\
+         1 begincodespacerange\n<00> <FF>\nendcodespacerange\n\
+         1 beginbfchar\n<41> <0041>\nendbfchar\n\
+         endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n";
+    Conforming {
+        resources: "/Font << /F1 6 0 R >> /ColorSpace << /CS0 [/CalGray << /WhitePoint \
+                    [0.9505 1.0 1.089] >>] >>"
+            .to_owned(),
+        contents: Some((
+            String::new(),
+            b"/CS0 cs 0 sc BT /F1 12 Tf 10 100 Td (AB) Tj ET".to_vec(),
+        )),
+        objects: vec![
+            format!(
+                "<< /Type /Font /Subtype /Type1 /BaseFont /FoxitSerif /FirstChar 65 \
+                 /LastChar 66 /Widths [722 722] /FontDescriptor 7 0 R /Encoding << /Type \
+                 /Encoding /Differences [66 /{name}] >> \
+                 /ToUnicode 8 0 R >>"
+            ),
+            "<< /Type /FontDescriptor /FontName /FoxitSerif /Flags 34 \
+             /FontBBox [-543 -303 1300 980] /ItalicAngle 0 /Ascent 905 /Descent -212 \
+             /CapHeight 716 /StemV 80 /FontFile3 9 0 R >>"
+                .to_owned(),
+        ],
+        binary_objects: vec![
+            stream(&format!("/Length {}", cmap.len()), cmap.as_bytes()),
+            stream(
+                &format!("/Subtype /Type1C /Length {}", program.len()),
+                &program,
+            ),
+        ],
+        ..Conforming::part_two()
+    }
+    .build()
+}
+
+#[test]
+fn a_shown_code_the_producers_cmap_leaves_out_is_derived_and_the_producers_value_kept() {
+    // ISO 19005-2 section 6.2.11.7.2: the CMap maps "the character codes to Unicode values" of
+    // "at least all referenced glyphs". `A.sc` is in neither list, so no exemption holds and the
+    // producer's map, which states 0x41 only, leaves a shown code out. The Adobe Glyph List
+    // Specification's algorithm drops the suffix and reads `A`, so §9.10.2's second method derives
+    // U+0041 for 0x42, and the producer's own value for 0x41 is carried across (ADR 5944).
+    let source = a_type1_font_mapping_one_of_two_codes_with("A.sc");
+    let row = "fonts/to-unicode-maps-every-shown-code";
+    assert!(
+        holds(&source, Target::Two(Level::U))
+            .failures()
+            .any(|failed| failed.id == row),
+        "the map leaves a shown code out before anything is converted"
+    );
+    let (report, output) = convert(&source, Target::Two(Level::U), Authorisations::default());
+    let decided = decision(&report, row);
+    assert_eq!(decided.rewrite(), Some(Rewrite::ToUnicode), "{decided:?}");
+    let output = output.expect("the document converts");
+    assert_eq!(
+        holds(&output, Target::Two(Level::U)).verdict(),
+        Verdict::Conforms,
+        "and what was written is held to the target again"
+    );
+    // For veraPDF, the second reader of every archive fixture's output.
+    if let Some(directory) = std::env::var_os("PDF_ARCHIVE_ARTIFACTS") {
+        let path = std::path::Path::new(&directory).join("every-shown-code-mapped.pdf");
+        std::fs::write(path, &output).expect("the artifact is written");
+    }
+    let derived = derived_cmap(&output);
+    assert!(
+        derived.contains("<41> <0041>") && derived.contains("<42> <0041>"),
+        "both shown codes are mapped: {derived}"
+    );
+}
+
+#[test]
+fn a_shown_code_nothing_in_the_file_maps_refuses_the_row_by_name() {
+    // `doc/pdf-a-conversion-limits.md` section 4.3: a code whose meaning is not derivable is a
+    // refusal rather than an invention. `g471` is a subsetter's label the Adobe Glyph List's
+    // algorithm reads nothing from, and the producer's map is silent on it (ADR 5944).
+    let source = a_type1_font_mapping_one_of_two_codes_with("g471");
+    let (report, output) = convert(&source, Target::Two(Level::U), Authorisations::default());
+    let decided = decision(&report, "fonts/to-unicode-maps-every-shown-code");
+    let Decision::Refused(Because::NotBuiltYet(why)) = &decided else {
+        panic!("a private glyph name derives nothing: {decided:?}");
+    };
+    assert!(why.contains("neither the Adobe Glyph List"), "{why}");
+    assert!(output.is_none(), "and no file is written");
+}
+
+#[test]
+fn a_private_use_character_no_actual_text_covers_is_refused_at_the_content_stream_fence() {
+    // ISO 19005-2 section 6.2.11.7.3: at Level A a character the `/ToUnicode` maps into the
+    // Private Use Area needs an `/ActualText`, which covers a span of the producer's content
+    // stream and states what the character was for. Neither is in the file, so the row is a
+    // refusal that names the fence rather than a value this converter would have to invent
+    // (ADR 5858's row, ADR 5945).
+    let source = a_font_whose_cmap_states("/WinAnsiEncoding", "<41> <E000>");
+    let row = "fonts/actual-text-covers-private-use-characters";
+    assert!(
+        holds(&source, Target::Two(Level::A))
+            .failures()
+            .any(|failed| failed.id == row),
+        "the showing no replacement text covers fails the row before anything is converted"
+    );
+    let (report, output) = convert(&source, Target::Two(Level::A), Authorisations::default());
+    let decided = decision(&report, row);
+    let Decision::Refused(Because::TheFence(why)) = &decided else {
+        panic!("the row is refused at the fence: {decided:?}");
+    };
+    assert!(why.contains("Private Use Area"), "{why}");
+    assert!(output.is_none(), "and no file is written");
 }
 
 /// A PDF/A-2 fixture whose one font is a Type 3 calling its single glyph `name`.
@@ -10011,6 +10244,74 @@ fn a_schema_the_producers_own_container_leaves_out_is_described_inside_it() {
     assert!(
         written.contains("<pdfaSchema:namespaceURI>http://other.example/ns/"),
         "and the producer's own description stays"
+    );
+}
+
+#[test]
+fn a_property_its_schemas_description_leaves_out_is_listed_in_that_description() {
+    // ISO 19005-2 sections 6.6.2.3.1 and 6.6.2.3.2: a property is described by its schema's
+    // description, and the producer's description of `acme` lists `Grade` and not the
+    // `BatchNumber` the packet states. A second description of the same namespace would list it
+    // too, and the clause says nothing of how many one namespace may have; the property is
+    // appended to the description already there, which is one description under every reading
+    // (doc/adr/5942).
+    let container = "<pdfaExtension:schemas \
+         xmlns:pdfaExtension=\"http://www.aiim.org/pdfa/ns/extension/\" \
+         xmlns:pdfaSchema=\"http://www.aiim.org/pdfa/ns/schema#\" \
+         xmlns:pdfaProperty=\"http://www.aiim.org/pdfa/ns/property#\">\n<rdf:Bag>\n\
+         <rdf:li rdf:parseType=\"Resource\">\n\
+         <pdfaSchema:schema>Acme batches</pdfaSchema:schema>\n\
+         <pdfaSchema:namespaceURI>http://acme.example/ns/1.0/</pdfaSchema:namespaceURI>\n\
+         <pdfaSchema:prefix>acme</pdfaSchema:prefix>\n\
+         <pdfaSchema:property><rdf:Seq>\n<rdf:li rdf:parseType=\"Resource\">\n\
+         <pdfaProperty:name>Grade</pdfaProperty:name>\n\
+         <pdfaProperty:valueType>Text</pdfaProperty:valueType>\n\
+         <pdfaProperty:category>external</pdfaProperty:category>\n\
+         <pdfaProperty:description>the batch's grade</pdfaProperty:description>\n\
+         </rdf:li>\n</rdf:Seq></pdfaSchema:property>\n</rdf:li>\n</rdf:Bag>\n\
+         </pdfaExtension:schemas>\n";
+    let source = a_document_carrying(
+        a_packet_using_an_undescribed_schema(container),
+        String::new(),
+    );
+    let target = Target::Two(Level::B);
+    let failed: Vec<&str> = holds(&source, target).failures().map(|f| f.id).collect();
+    assert!(
+        failed.contains(&"metadata/extension-schemas-embedded"),
+        "the unlisted property fails the row: {failed:?}"
+    );
+    let (report, output) = convert(&source, target, Authorisations::default());
+    assert!(matches!(
+        decision(&report, "metadata/extension-schemas-embedded"),
+        Decision::Stated { .. }
+    ));
+    let output = output.expect("it converts");
+    let held = holds(&output, target);
+    assert_eq!(held.verdict(), Verdict::Conforms, "{}", held.render());
+    if let Some(directory) = std::env::var_os("PDF_ARCHIVE_ARTIFACTS") {
+        let path = std::path::Path::new(&directory).join("property-merged-into-description.pdf");
+        std::fs::write(path, &output).expect("the artifact is written");
+    }
+    let written = String::from_utf8_lossy(&output);
+    assert_eq!(
+        written
+            .matches("<pdfaSchema:namespaceURI>http://acme.example/ns/1.0/")
+            .count(),
+        1,
+        "one description of the namespace: {written}"
+    );
+    let grade = written
+        .find("<pdfaProperty:name>Grade<")
+        .expect("the producer's property");
+    let batch = written
+        .find("<pdfaProperty:name>BatchNumber<")
+        .expect("the unlisted property is listed");
+    let seq_ends = written[grade..]
+        .find("</rdf:Seq></pdfaSchema:property>")
+        .map(|at| grade + at);
+    assert!(
+        seq_ends.is_some_and(|ends| grade < batch && batch < ends),
+        "after the producer's own item, in the same sequence: {written}"
     );
 }
 

@@ -1,7 +1,7 @@
 //! `Command::Archive` across the boundary: Table 22's bit 11 asked at the reader's level, and the
 //! grant carrying the file as it was opened.
 //!
-//! The conversion itself is `pdf_transform`'s and the host's to run (`viewer_host::archiving`);
+//! The conversion itself is `pdf_archive_convert`'s and the host's to run (`viewer_host::archiving`);
 //! what this crate owns is the one place the level for assembling a document into a new one is
 //! asked, and the grant. §7.6.4.2's Table 22 states the bit:
 //!

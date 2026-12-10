@@ -42,6 +42,67 @@ fn index(items: &[&[u8]]) -> Vec<u8> {
     out
 }
 
+/// `ROS`, the two-byte operator `12 30` (Technical Note #5176, Table 10).
+const ROS: u16 = 0x0c1e;
+
+/// The INDEX at `at`: its items' extents and where it ends (Technical Note #5176 section 5).
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "a reader of a program this test wrote: every offset is a few thousand bytes"
+)]
+fn index_items(cff: &[u8], at: usize) -> Option<(Vec<std::ops::Range<usize>>, usize)> {
+    let count = usize::from(u16::from_be_bytes([*cff.get(at)?, *cff.get(at + 1)?]));
+    if count == 0 {
+        return Some((Vec::new(), at + 2));
+    }
+    let size = usize::from(*cff.get(at + 2)?);
+    let offset = |n: usize| -> Option<usize> {
+        let start = at + 3 + n * size;
+        cff.get(start..start + size)?
+            .iter()
+            .try_fold(0usize, |sum, byte| {
+                sum.checked_mul(256).map(|v| v + usize::from(*byte))
+            })
+    };
+    let data = at + 3 + (count + 1) * size - 1;
+    let items = (0..count)
+        .map(|n| Some(data + offset(n)?..data + offset(n + 1)?))
+        .collect::<Option<Vec<_>>>()?;
+    let end = data + offset(count)?;
+    Some((items, end))
+}
+
+/// The first operator of the CFF's Top DICT, a two-byte one as `12 << 8 | b1`, read past its
+/// operands as Technical Note #5176 section 4 encodes them.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "a reader of a program this test wrote: every offset is a few thousand bytes"
+)]
+fn first_top_dict_operator(cff: &[u8]) -> Option<u16> {
+    let (_, after_names) = index_items(cff, usize::from(*cff.get(2)?))?;
+    let (tops, _) = index_items(cff, after_names)?;
+    let top = cff.get(tops.first()?.clone())?;
+    let mut at = 0;
+    loop {
+        let byte = *top.get(at)?;
+        at += match byte {
+            12 => return Some(u16::from_be_bytes([12, *top.get(at + 1)?])),
+            0..=21 => return Some(u16::from(byte)),
+            28 => 3,
+            29 => 5,
+            30 => {
+                let end = top[at + 1..]
+                    .iter()
+                    .position(|nibbles| nibbles & 0x0f == 0x0f || nibbles >> 4 == 0x0f)?;
+                end + 2
+            }
+            32..=246 => 1,
+            247..=254 => 2,
+            _ => return None,
+        };
+    }
+}
+
 /// A DICT integer in the five-byte form (Adobe Technical Note #5176, Table 3).
 fn int5(value: usize) -> Vec<u8> {
     let mut out = vec![29];
@@ -221,6 +282,14 @@ fn a_name_keyed_program_drawn_through_a_map_is_written_cid_keyed_drawing_what_th
                 .map(|name| name.as_bytes().to_vec()),
             Some(b"CIDFontType0C".to_vec()),
             "Table 124's subtype for a CID-keyed CFF"
+        );
+        let program = written
+            .decoded_stream_data(&file)
+            .expect("the program decodes");
+        assert_eq!(
+            first_top_dict_operator(&program),
+            Some(ROS),
+            "Technical Note #5176 section 18 puts ROS first in a CIDFont's Top DICT"
         );
         for (code, cid) in [(one, 1), (two, 2)] {
             assert_ne!(outline(&before, code), [] as [pdf_render::PathCommand; 0]);

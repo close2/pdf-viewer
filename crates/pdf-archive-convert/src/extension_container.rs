@@ -65,6 +65,32 @@ const NOT_CUT: &str = "this packet's extension schema container leaves out a fie
 const STILL_THERE: &str = "the extension schema container was cut from this packet and the \
      packet read back still leaves out a container field ISO 19005-2 section 6.6.2.3.3 requires";
 
+/// Why a container stated as an ordered array could not be restated as the bag its type is.
+const NOT_RESTATED: &str = "this packet's extension schema container is an ordered array where \
+     ISO 19005-2 section 6.6.2.3.2 gives it the type of a bag, and the packet could not be read or \
+     edited to restate it as one";
+
+/// The packet with its container restated as the bag ISO 19005-2 section 6.6.2.3.2's type
+/// `Bag Schema` names, where the packet states it as an `rdf:Seq`; `None` where it does not.
+///
+/// **A restatement rather than a cut** (`doc/adr/5941`). The items are the producer's own schema
+/// descriptions and every one of them stays; the one thing an `rdf:Seq` says that a bag does not
+/// is that their order means something, and no clause gives an order of schema descriptions a
+/// meaning. An `rdf:Alt` is left for the cut: alternatives are a claim about what the items mean.
+///
+/// # Errors
+///
+/// [`Because::NotBuiltYet`] where the writer refuses the packet.
+pub(super) fn restated_as_bag(bytes: &[u8]) -> Result<Option<Vec<u8>>, Because> {
+    let container = XmpName {
+        namespace: CONTAINER.0.to_owned(),
+        local: CONTAINER.1.to_owned(),
+    };
+    let restated =
+        xmp::seq_as_bag(bytes, &container).map_err(|_| Because::NotBuiltYet(NOT_RESTATED))?;
+    Ok((restated != bytes).then_some(restated))
+}
+
 /// The packet without its container and the properties in the namespaces it described, and those
 /// properties named as a report names a removal.
 ///

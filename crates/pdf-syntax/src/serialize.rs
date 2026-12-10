@@ -2213,8 +2213,8 @@ fn parms_objects(dict: &Dictionary, filters: usize) -> Option<Vec<Object>> {
 
 /// §7.4.4.1's `FlateDecode`, on the way out: zlib's own container, at `level`.
 ///
-/// **Public because a caller may have to state the filter itself.** `pdf-transform`'s `archive`
-/// verb re-encodes a stream ISO 19005 forbids the filter of — its `LZWDecode` rewrite — and it
+/// **Public because a caller may have to state the filter itself.** `pdf-archive-convert`'s
+/// conversion re-encodes a stream ISO 19005 forbids the filter of — its `LZWDecode` rewrite — and it
 /// has to do so whether or not the result is smaller, which is the one thing [`Streams`]'
 /// recompression will not do. A second encoder there would be a second set of zlib settings for
 /// one file format, so the writer's own is what it asks.

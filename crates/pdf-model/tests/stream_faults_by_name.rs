@@ -1,6 +1,6 @@
 //! A fault of a content stream's own bytes is reported as the stream's, by name.
 //!
-//! The archive's photograph (`pdf-transform`'s `archive/fonts/photographed.rs`, ADRs 2516 and 2618)
+//! The archive's photograph (`pdf-archive-convert`'s `fonts/photographed.rs`, ADRs 2516 and 2618)
 //! bakes in what the window drew of a page whose stream is malformed, and keeps refused a page
 //! the window left short of what a well-formed document asked for. That line is drawn on these
 //! reports, so each one below is asserted as the kind the clause makes it: a fault the file wrote,

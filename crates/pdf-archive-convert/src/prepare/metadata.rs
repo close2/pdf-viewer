@@ -558,10 +558,35 @@ const SCHEMA_STILL_UNDESCRIBED: &str = "an extension schema this conversion desc
      and a half-edited packet is not written at all, which is the rule the property removal \
      states";
 
-/// `bytes` with `schemas` described: in a container of its own where the packet states none, and
-/// as items of the producer's own where it states one, which a second container beside it would
-/// make a property the packet states twice — the XMP data model forbids it (ADR 3339).
+/// Why a namespace the packet describes more than once, or in a form no item can be added to,
+/// gains no property.
+const DESCRIPTION_NOT_EXTENDED: &str = "this packet uses a property its schema's description does \
+     not list, and the namespace is described more than once or in a form this conversion cannot \
+     add an item to; a further description beside it would describe one namespace twice, so the \
+     file is refused rather than made ambiguous";
+
+/// `bytes` with `schemas` described: a namespace the packet describes already gains the
+/// properties in that description (ADR 5942), and every other one is described in a container of
+/// its own where the packet states none, and as items of the producer's own where it states one,
+/// which a second container beside it would make a property the packet states twice — the XMP
+/// data model forbids it (ADR 3339).
 fn described(bytes: &[u8], schemas: &[xmp::SchemaDescription<'_>]) -> Result<Vec<u8>, Because> {
+    let mut bytes = bytes.to_vec();
+    let mut new = Vec::new();
+    for schema in schemas {
+        match xmp::describe_properties(&bytes, schema.namespace, schema.properties) {
+            Ok(written) => bytes = written,
+            Err(xmp::WriteError::NoPlaceForAProperty { found: 0, .. }) => new.push(schema.clone()),
+            Err(xmp::WriteError::NoPlaceForAProperty { .. }) => {
+                return Err(Because::NotBuiltYet(DESCRIPTION_NOT_EXTENDED));
+            }
+            Err(_) => return Err(Because::NotBuiltYet(CONTAINER_NOT_WRITTEN)),
+        }
+    }
+    if new.is_empty() {
+        return Ok(bytes);
+    }
+    let (bytes, schemas) = (bytes.as_slice(), new.as_slice());
     if states_a_container(bytes) {
         xmp::describe_into_container(bytes, schemas).map_err(|error| match error {
             xmp::WriteError::NoPlaceForASchema { .. } => {
@@ -1578,7 +1603,21 @@ pub(super) fn prepare_respellings(
             .and_then(|cleaned| cleaned.packets.get(&at).cloned())
             .or_else(|| headers.and_then(|headers| headers.packet(at).cloned()))
             .unwrap_or_else(|| bytes.to_vec());
+        // A container stated as an ordered array holds the producer's descriptions, so it is
+        // restated as the bag its type is before anything is cut (`doc/adr/5941`), and the
+        // reading is asked again of what the restatement wrote.
+        let (bytes, restated) = match super::super::extension_container::restated_as_bag(&bytes)? {
+            Some(restated) => (restated, true),
+            None => (bytes, false),
+        };
         let faults = pdf_archive::extension_container_fields(&bytes);
+        if restated {
+            fields = fields.saturating_add(1);
+            if faults.is_empty() {
+                packets.insert(at, bytes);
+                continue;
+            }
+        }
         if faults.is_empty() {
             continue;
         }

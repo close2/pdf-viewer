@@ -112,6 +112,14 @@ pub(super) const REMEDIES: &[Remedy] = &[
         requirement: "fonts/to-unicode-values-are-usable",
         answer: Answer::Mechanical(Rewrite::ToUnicode),
     },
+    // The same subclause's "at least all referenced glyphs": a map the producer wrote that
+    // leaves a shown code out is answered by the same derivation, which keeps every usable value
+    // the producer stated and supplies the codes the table never held — or refuses the font by
+    // name where one of them derives nothing (ADR 5855's row, ADR 5944).
+    Remedy {
+        requirement: "fonts/to-unicode-maps-every-shown-code",
+        answer: Answer::Mechanical(Rewrite::ToUnicode),
+    },
     // ISO 19005-2 section 6.2.11.4.1, ISO 19005-4 section 6.2.10.4.1, the same sentence's "as
     // defined in" section 9.9: Table 124 files a program's format under a key and a name, and the
     // bytes settle the format, so the program is refiled and carried (ADR 2307).

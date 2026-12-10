@@ -698,6 +698,20 @@ pub enum WriteError {
         /// How many descriptions of it this writer could extend.
         found: usize,
     },
+    /// [`describe_properties`] found no one description of the namespace it could add a property
+    /// to: none, more than one, or one it cannot extend (self-closing, or stating
+    /// `pdfaSchema:property` more than once or not as a sequence). `found` counts every
+    /// description of the namespace, so a caller tells "none" from "not one it can extend".
+    #[error(
+        "the packet states {found} descriptions of the schema {namespace} this writer can add a \
+         property to, and it needs exactly one"
+    )]
+    NoPlaceForAProperty {
+        /// The `pdfaSchema:namespaceURI` the property was to be added to.
+        namespace: String,
+        /// How many descriptions of it the packet states.
+        found: usize,
+    },
     /// The packet does not state the extension schema container in a form
     /// [`describe_into_container`] can extend.
     ///
@@ -969,10 +983,62 @@ pub fn one_item_bag_as_seq(bytes: &[u8], property: &Name) -> Result<Vec<u8>, Wri
             positions: &[],
         },
     )?;
-    let mut renames: Vec<usize> = edit
-        .arrays
+    Ok(renamed(
+        text,
+        &edit.arrays,
+        |array| array.local == "Bag" && array.items == 1,
+        "Seq",
+    ))
+}
+
+/// `bytes` with the value of `property` written as an unordered array where the packet states it
+/// as an ordered one, and every other byte of the packet unchanged.
+///
+/// [`one_item_bag_as_seq`]'s rename the other way, for a property whose value type a clause fixes
+/// as a bag: ISO 19005-2 section 6.6.2.3.2 gives `pdfaExtension:schemas` the type `Bag Schema`,
+/// so an `rdf:Seq` there states the same items under the one claim the type does not admit, that
+/// their order means something. The items, their order in the packet and their content stay; the
+/// array's element is renamed in its start and its close tag. An `rdf:Alt` is not touched: it
+/// states its items are alternatives to one another, which is a claim about what they mean rather
+/// than about their order, and dropping it is not a rename. The property is found as
+/// [`remove_items`] finds one.
+///
+/// # Errors
+///
+/// [`WriteError`], every variant of which leaves the packet untouched. A property that is absent,
+/// stated as an attribute, or holds anything but an `rdf:Seq` with a close tag of its own comes
+/// back unchanged; the caller reads the result back.
+pub fn seq_as_bag(bytes: &[u8], property: &Name) -> Result<Vec<u8>, WriteError> {
+    if bytes.len() > MAX_BYTES {
+        return Err(WriteError::TooLarge { bytes: bytes.len() });
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| WriteError::NotUtf8)?;
+    let edit = Editor::run(
+        text,
+        Cut::Items {
+            property,
+            positions: &[],
+        },
+    )?;
+    Ok(renamed(
+        text,
+        &edit.arrays,
+        |array| array.local == "Seq",
+        "Bag",
+    ))
+}
+
+/// `text` with the local name of each array `chosen` picks spelled `to`, in its start and its
+/// close tag; `to` has the three letters every array's local name has (`Bag`, `Seq`, `Alt`).
+fn renamed(
+    text: &str,
+    arrays: &[ArraySpan],
+    chosen: impl Fn(&ArraySpan) -> bool,
+    to: &str,
+) -> Vec<u8> {
+    let mut renames: Vec<usize> = arrays
         .iter()
-        .filter(|array| array.local == "Bag" && array.items == 1)
+        .filter(|array| chosen(array))
         .flat_map(|array| [array.at.0, array.at.1])
         .collect();
     renames.sort_unstable();
@@ -982,11 +1048,11 @@ pub fn one_item_bag_as_seq(bytes: &[u8], property: &Name) -> Result<Vec<u8>, Wri
         // not a repair: a slice bound of a position this program found in the text, not a value
         // the file states.
         out.push_str(text.get(copied..at).unwrap_or_default());
-        out.push_str("Seq");
-        copied = at.saturating_add("Bag".len());
+        out.push_str(to);
+        copied = at.saturating_add(to.len());
     }
     out.push_str(text.get(copied..).unwrap_or_default());
-    Ok(out.into_bytes())
+    out.into_bytes()
 }
 
 /// `bytes` with the simple value of `property` replaced by what `restate` returns for it, wherever
@@ -1896,7 +1962,7 @@ pub fn describe_fields(
         return Err(WriteError::TooLarge { bytes: bytes.len() });
     }
     let text = std::str::from_utf8(bytes).map_err(|_| WriteError::NotUtf8)?;
-    let sites = TypeSites::run(text)?;
+    let sites = DescriptionSites::run(text, &VALUE_TYPE)?;
     let mut insertions: Vec<(usize, String)> = Vec::new();
     let mut done: Vec<(&str, &str)> = Vec::new();
     for wanted in fields {
@@ -1909,12 +1975,12 @@ pub fn describe_fields(
             .iter()
             .filter(|other| (other.type_name, other.type_namespace) == kind)
             .collect();
-        let found: Vec<&TypeSite> = sites
+        let found: Vec<&DescriptionSite> = sites
             .iter()
             .filter(|site| site.name == wanted.type_name && site.namespace == wanted.type_namespace)
             .collect();
         let place = match found.as_slice() {
-            [site] => match (site.content_ends, site.fields_stated, site.field_seq_ends) {
+            [site] => match (site.content_ends, site.lists_stated, site.list_seq_ends) {
                 (Some(at), 0, _) => Some((at, true)),
                 (Some(_), 1, Some(at)) => Some((at, false)),
                 _ => None,
@@ -1961,6 +2027,71 @@ pub fn describe_fields(
     Ok(out.into_bytes())
 }
 
+/// `bytes` with each of `properties` described in the producer's own description of the schema
+/// whose `pdfaSchema:namespaceURI` is `namespace`.
+///
+/// [`describe_fields`]' construction one table up: Table 2 gives a schema one `pdfaSchema:property`,
+/// a sequence of Table 4 structures, so a property is described by an item appended to the end of
+/// that sequence, or, where the description states none, in a `pdfaSchema:property` of its own
+/// just before the description's close tag. A second description of the same namespace beside the first would describe the
+/// property too, and ISO 19005-2 section 6.6.2.3 says nothing either way about how many
+/// descriptions one namespace may have; one is unambiguous under every reading, so the item goes
+/// into the description already there (`doc/adr/5942`). Every item declares the bindings it uses,
+/// and every other byte of the packet crosses unchanged — insertions only.
+///
+/// # Errors
+///
+/// [`WriteError`], every variant of which leaves the packet untouched;
+/// [`WriteError::NoPlaceForAProperty`] where the namespace is not described exactly once in a form
+/// this writer can extend.
+pub fn describe_properties(
+    bytes: &[u8],
+    namespace: &str,
+    properties: &[PropertyDescription<'_>],
+) -> Result<Vec<u8>, WriteError> {
+    if bytes.len() > MAX_BYTES {
+        return Err(WriteError::TooLarge { bytes: bytes.len() });
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| WriteError::NotUtf8)?;
+    let sites = DescriptionSites::run(text, &SCHEMA)?;
+    let found: Vec<&DescriptionSite> = sites.iter().filter(|site| site.name == namespace).collect();
+    let place = match found.as_slice() {
+        [site] => match (site.content_ends, site.lists_stated, site.list_seq_ends) {
+            (Some(at), 0, _) => Some((at, true)),
+            (Some(_), 1, Some(at)) => Some((at, false)),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some((at, whole)) = place else {
+        return Err(WriteError::NoPlaceForAProperty {
+            namespace: namespace.to_owned(),
+            found: found.len(),
+        });
+    };
+    let mut written = String::new();
+    if whole {
+        written.push_str("<pdfaSchema:property xmlns:rdf=\"");
+        escaped(RDF, &mut written);
+        written.push_str("\" xmlns:pdfaSchema=\"");
+        escaped(EXTENSION_SCHEMA, &mut written);
+        written.push_str("\"><rdf:Seq>\n");
+    }
+    for property in properties {
+        property_item(property, true, &mut written);
+    }
+    if whole {
+        written.push_str("</rdf:Seq></pdfaSchema:property>\n");
+    }
+    let mut out = String::with_capacity(text.len().saturating_add(written.len()));
+    // not a repair: a slice bound of a position this program found in the text, not a value the
+    // file states.
+    out.push_str(text.get(..at).unwrap_or_default());
+    out.push_str(&written);
+    out.push_str(text.get(at..).unwrap_or_default());
+    Ok(out.into_bytes())
+}
+
 /// One Table 6 structure, as an item of a `pdfaType:field` sequence declaring its own bindings.
 fn field_item(described: &FieldDescription<'_>, out: &mut String) {
     out.push_str("<rdf:li xmlns:rdf=\"");
@@ -1978,25 +2109,65 @@ fn field_item(described: &FieldDescription<'_>, out: &mut String) {
     out.push_str("</rdf:li>\n");
 }
 
-/// One description of a custom value type, found by its `pdfaType:type`.
+/// Which of ISO 19005-2 section 6.6.2.3.3's descriptions [`DescriptionSites`] finds, and the
+/// sequence in each that a new item is appended to.
+struct Shape {
+    /// The field namespace of the description's own fields.
+    namespace: &'static str,
+    /// The field naming the description, which a site is found by.
+    name: &'static str,
+    /// A second field read with it, where a caller matches that too.
+    also: Option<&'static str>,
+    /// The field holding the sequence of items.
+    list: &'static str,
+}
+
+/// Table 5's value type: named by `pdfaType:type` and `pdfaType:namespaceURI`, its fields in
+/// `pdfaType:field`.
+const VALUE_TYPE: Shape = Shape {
+    namespace: EXTENSION_TYPE,
+    name: "type",
+    also: Some("namespaceURI"),
+    list: "field",
+};
+
+/// Table 2's schema: named by `pdfaSchema:namespaceURI`, its properties in `pdfaSchema:property`.
+const SCHEMA: Shape = Shape {
+    namespace: EXTENSION_SCHEMA,
+    name: "namespaceURI",
+    also: None,
+    list: "property",
+};
+
+impl Shape {
+    /// Files one of the description's own fields, `local` holding `value`, into `site`.
+    fn read(&self, local: &str, value: &str, site: &mut DescriptionSite) {
+        if local == self.name {
+            value.clone_into(&mut site.name);
+        } else if self.also == Some(local) {
+            value.clone_into(&mut site.namespace);
+        }
+    }
+}
+
+/// One description a [`Shape`] names, found by its naming field.
 #[derive(Debug, Default)]
-struct TypeSite {
-    /// `pdfaType:type`.
+struct DescriptionSite {
+    /// The naming field's value: `pdfaType:type`, or `pdfaSchema:namespaceURI`.
     name: String,
-    /// `pdfaType:namespaceURI`, empty where the description states none.
+    /// The second field's value, empty where the shape reads none or the description states none.
     namespace: String,
     /// The offset of the description's close tag, `None` for a self-closing one.
     content_ends: Option<usize>,
-    /// How many `pdfaType:field` elements the description states.
-    fields_stated: usize,
-    /// The offset of the close tag of the `rdf:Seq` inside its one `pdfaType:field`, where there
-    /// is one.
-    field_seq_ends: Option<usize>,
+    /// How many elements of the shape's list field the description states.
+    lists_stated: usize,
+    /// The offset of the close tag of the `rdf:Seq` inside its one list field, where there is one.
+    list_seq_ends: Option<usize>,
 }
 
-/// One open element, while [`TypeSites`] walks a packet.
+/// One open element, while [`DescriptionSites`] walks a packet.
 #[derive(Debug, Default)]
-struct TypeFrame {
+struct DescriptionFrame {
     /// The prefix and local name as the packet spelled them, for [`Opened::tag`]'s reason.
     tag: (String, String),
     /// The element's namespace, resolved.
@@ -2008,21 +2179,21 @@ struct TypeFrame {
     /// Whether an element opened inside it.
     has_children: bool,
     /// The site this element describes, once a `pdfaType:type` inside it or on it names one.
-    site: TypeSite,
-    /// Whether this element is a `pdfaType:field`.
-    is_field: bool,
-    /// Whether this element is the `rdf:Seq` directly inside a `pdfaType:field`.
-    is_field_seq: bool,
+    site: DescriptionSite,
+    /// Whether this element is the shape's list field.
+    is_list: bool,
+    /// Whether this element is the `rdf:Seq` directly inside the list field.
+    is_list_seq: bool,
 }
 
-/// Every description of a custom value type one packet states.
-struct TypeSites;
+/// Every description of one [`Shape`] a packet states.
+struct DescriptionSites;
 
-impl TypeSites {
-    /// Walks the packet and returns each element a `pdfaType:type` names, in packet order.
-    fn run(text: &str) -> Result<Vec<TypeSite>, WriteError> {
+impl DescriptionSites {
+    /// Walks the packet and returns each element the shape's naming field names, in packet order.
+    fn run(text: &str, shape: &Shape) -> Result<Vec<DescriptionSite>, WriteError> {
         let mut bindings: Vec<(String, String)> = Vec::new();
-        let mut stack: Vec<TypeFrame> = Vec::new();
+        let mut stack: Vec<DescriptionFrame> = Vec::new();
         let mut out = Vec::new();
         let mut pending: Option<(String, String)> = None;
         let mut attributes: Vec<(String, String, String)> = Vec::new();
@@ -2052,17 +2223,18 @@ impl TypeSites {
                 xmlparser::Token::ElementEnd { end, span } => match end {
                     xmlparser::ElementEnd::Open => {
                         let Some(tag) = pending.take() else { continue };
-                        Self::open(tag, &attributes, &mut bindings, &mut stack)?;
+                        Self::open(shape, tag, &attributes, &mut bindings, &mut stack)?;
                     }
                     xmlparser::ElementEnd::Empty => {
                         let Some(tag) = pending.take() else { continue };
                         let closing = tag.clone();
-                        Self::open(tag, &attributes, &mut bindings, &mut stack)?;
-                        Self::close(&closing, None, &mut bindings, &mut stack, &mut out)?;
+                        Self::open(shape, tag, &attributes, &mut bindings, &mut stack)?;
+                        Self::close(shape, &closing, None, &mut bindings, &mut stack, &mut out)?;
                     }
                     xmlparser::ElementEnd::Close(prefix, local) => {
                         let tag = (prefix.to_string(), local.to_string());
                         Self::close(
+                            shape,
                             &tag,
                             Some(span.start()),
                             &mut bindings,
@@ -2082,12 +2254,13 @@ impl TypeSites {
         Ok(out)
     }
 
-    /// Opens an element: installs its bindings, and reads a type named in attribute form.
+    /// Opens an element: installs its bindings, and reads a description named in attribute form.
     fn open(
+        shape: &Shape,
         tag: (String, String),
         attributes: &[(String, String, String)],
         bindings: &mut Vec<(String, String)>,
-        stack: &mut Vec<TypeFrame>,
+        stack: &mut Vec<DescriptionFrame>,
     ) -> Result<(), WriteError> {
         if stack.len() >= MAX_DEPTH {
             return Err(WriteError::TooDeep);
@@ -2112,34 +2285,30 @@ impl TypeSites {
                 .map_or_else(String::new, |(_, uri)| uri.clone())
         };
         let namespace = resolve(&tag.0);
-        let mut frame = TypeFrame {
+        let mut frame = DescriptionFrame {
             namespace,
             bindings: declared,
-            ..TypeFrame::default()
+            ..DescriptionFrame::default()
         };
         // ISO 16684-1's attribute form of a structure field: `pdfaType:type="…"` on the element
         // that is the structure.
         for (prefix, local, value) in attributes {
-            if prefix.is_empty() || resolve(prefix) != EXTENSION_TYPE {
+            if prefix.is_empty() || resolve(prefix) != shape.namespace {
                 continue;
             }
             let mut read = String::new();
             // not a repair here: logged where the packet itself is read (`Xmp::parse_noting`).
             let _kept = unescape_noting(value, &mut read);
-            match local.as_str() {
-                "type" => read.trim().clone_into(&mut frame.site.name),
-                "namespaceURI" => read.trim().clone_into(&mut frame.site.namespace),
-                _ => {}
-            }
+            shape.read(local, read.trim(), &mut frame.site);
         }
         if let Some(parent) = stack.last_mut() {
             parent.has_children = true;
-            if frame.namespace == EXTENSION_TYPE && tag.1 == "field" {
-                parent.site.fields_stated = parent.site.fields_stated.saturating_add(1);
-                frame.is_field = true;
+            if frame.namespace == shape.namespace && tag.1 == shape.list {
+                parent.site.lists_stated = parent.site.lists_stated.saturating_add(1);
+                frame.is_list = true;
             }
-            if parent.is_field && frame.namespace == RDF && tag.1 == "Seq" {
-                frame.is_field_seq = true;
+            if parent.is_list && frame.namespace == RDF && tag.1 == "Seq" {
+                frame.is_list_seq = true;
             }
         }
         frame.tag = tag;
@@ -2149,11 +2318,12 @@ impl TypeSites {
 
     /// Closes an element, handing what it named to the element it sits in.
     fn close(
+        shape: &Shape,
         tag: &(String, String),
         content_ends: Option<usize>,
         bindings: &mut Vec<(String, String)>,
-        stack: &mut Vec<TypeFrame>,
-        out: &mut Vec<TypeSite>,
+        stack: &mut Vec<DescriptionFrame>,
+        out: &mut Vec<DescriptionSite>,
     ) -> Result<(), WriteError> {
         let Some(mut frame) = stack.pop() else {
             return Err(WriteError::Malformed {
@@ -2169,18 +2339,14 @@ impl TypeSites {
             bindings.pop();
         }
         if let Some(parent) = stack.last_mut() {
-            if frame.namespace == EXTENSION_TYPE && !frame.has_children {
-                match frame.tag.1.as_str() {
-                    "type" => frame.text.trim().clone_into(&mut parent.site.name),
-                    "namespaceURI" => frame.text.trim().clone_into(&mut parent.site.namespace),
-                    _ => {}
-                }
+            if frame.namespace == shape.namespace && !frame.has_children {
+                shape.read(&frame.tag.1, frame.text.trim(), &mut parent.site);
             }
-            if frame.is_field_seq {
-                parent.site.field_seq_ends = content_ends;
+            if frame.is_list_seq {
+                parent.site.list_seq_ends = content_ends;
             }
-            if frame.is_field {
-                parent.site.field_seq_ends = frame.site.field_seq_ends;
+            if frame.is_list {
+                parent.site.list_seq_ends = frame.site.list_seq_ends;
             }
         }
         if !frame.site.name.is_empty() {
@@ -2439,18 +2605,33 @@ fn schema_item(schema: &SchemaDescription<'_>, declare: bool, out: &mut String) 
     }
     out.push_str("<pdfaSchema:property><rdf:Seq>\n");
     for property in schema.properties {
-        out.push_str("<rdf:li rdf:parseType=\"Resource\">\n");
-        for (local, value) in [
-            ("name", property.name),
-            ("valueType", property.value_type),
-            ("category", property.category),
-            ("description", property.description),
-        ] {
-            field("pdfaProperty", local, value, out);
-        }
-        out.push_str("</rdf:li>\n");
+        property_item(property, false, out);
     }
     out.push_str("</rdf:Seq></pdfaSchema:property>\n</rdf:li>\n");
+}
+
+/// One Table 4 structure, as an item of a `pdfaSchema:property` sequence; with `declare`, the
+/// item states the two bindings it uses itself, as an item written into a producer's description
+/// has to.
+fn property_item(property: &PropertyDescription<'_>, declare: bool, out: &mut String) {
+    out.push_str("<rdf:li");
+    if declare {
+        out.push_str(" xmlns:rdf=\"");
+        escaped(RDF, out);
+        out.push_str("\" xmlns:pdfaProperty=\"");
+        escaped(EXTENSION_PROPERTY, out);
+        out.push('"');
+    }
+    out.push_str(" rdf:parseType=\"Resource\">\n");
+    for (local, value) in [
+        ("name", property.name),
+        ("valueType", property.value_type),
+        ("category", property.category),
+        ("description", property.description),
+    ] {
+        field("pdfaProperty", local, value, out);
+    }
+    out.push_str("</rdf:li>\n");
 }
 
 /// One simple field of a structured value, spelled with the prefix its table requires.
