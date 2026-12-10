@@ -2016,6 +2016,7 @@ version = "0.0.0"
 dependencies = [
  "confined-transport",
  "libfuzzer-sys",
+ "pdf-archive",
  "pdf-ccitt",
  "pdf-font",
  "pdf-formcalc",

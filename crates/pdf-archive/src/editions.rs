@@ -158,6 +158,13 @@ pub static SHIFTS: &[Shift] = &[
                   names something else",
     },
     Shift {
+        clause: "12.7.4.1",
+        earlier: Earlier::Numbered("12.7.3.1"),
+        subject: "field dictionaries' *General*, which ISO 32000-1 states one number earlier; its \
+                  own 12.7.4.1 is the *General* of *Field Types*, so the citation resolves there \
+                  under the same title and names something else",
+    },
+    Shift {
         clause: "12.7.5.2.3",
         earlier: Earlier::Numbered("12.7.4.2.3"),
         subject: "check boxes; ISO 32000-1 has no 12.7.5.2.3",
@@ -716,6 +723,54 @@ pub static READ_IN_BOTH: &[Reading] = &[
         row: "optional-content/order-lists-every-group",
         finding: PART_TWO_STATES_IT,
     },
+    Reading {
+        row: "embedded-files/file-and-unicode-names",
+        finding: "ISO 32000-1:2008, 7.11.3's Table 44 states F, UF and EF as ISO 32000-2's Table 43 does, and the DOS, Mac and Unix keys read under EF are 2008's own; the differing clauses its helpers cite (12.5.6.15's icon names, 14.13.1, 7.9.6's Limits) reach no verdict",
+    },
+    Reading {
+        row: "embedded-files/embedded-file-is-itself-pdfa",
+        finding: "the verdict is ISO 19005-2's about the embedded file; ISO 32000-1:2008, 7.11.3 and 7.11.4 define the file specification and its EF streams alike, and the differing clauses its helpers cite (12.5.6.15, 14.13.1, 7.9.6) reach no verdict",
+    },
+    Reading {
+        row: "file-structure/hexadecimal-string-holds-only-digits",
+        finding: "ISO 32000-1:2008, 7.3.4.3 states the digit sentence in the same words; its white space 'such as' five bytes and ISO 32000-2's Table 1 both mean 7.2.2's Table 1, whose six bytes are the ones the lexer skips",
+    },
+    Reading {
+        row: "fonts/font-dictionary-states-type-font",
+        finding: "ISO 32000-1:2008's Tables 111, 112, 117 and 121 each make Type required and Font, as ISO 32000-2's cited tables do; the editions differ in other entries (the standard 14's exemption, 9.6.3's name, Type 3 resources)",
+    },
+    Reading {
+        row: "fonts/cidfonttype0-glyphs-selected-by-cid",
+        finding: "ISO 32000-1:2008, 9.7.4.2 states the CIDs-as-GIDs sentence for a CFF program without CIDFont operators in the same words; its Table 117 keeps CIDToGIDMap to Type 2 CIDFonts, a wider ground this row does not judge",
+    },
+    Reading {
+        row: "fonts/compact-font-reals-state-a-number",
+        finding: "ISO 32000-1:2008's Table 126 has a Type1C or CIDFontType0C program represented in CFF as Technical Note #5176 describes, where ISO 32000-2's Table 124 says it shall conform to it; a real with no digit is no number the note describes, so the same file is judged the same",
+    },
+    Reading {
+        row: "fonts/font-dictionary-states-its-subtype",
+        finding: "ISO 32000-1:2008's Tables 111, 112, 117 and 121, 9.6.2.3 and 9.6.3 name the same seven Subtype values; the editions differ in other entries",
+    },
+    Reading {
+        row: "fonts/base-font-is-a-name",
+        finding: "ISO 32000-1:2008's Tables 111, 117 and 121, 9.6.2.3 and 9.6.3 make BaseFont a name in each; where the editions differ, in 9.6.3's derivation of the name, its type is not what differs",
+    },
+    Reading {
+        row: "fonts/descendant-fonts-holds-one-cidfont",
+        finding: "ISO 32000-1:2008's Table 121 states DescendantFonts as a one-element array naming the CIDFont in the same words; the one difference, CIDToGIDMap's requiredness, is no key this row judges",
+    },
+    Reading {
+        row: "fonts/widths-array-covers-character-range",
+        finding: "ISO 32000-1:2008's Table 111 states the count of Widths, LastChar - FirstChar + 1, in the same words; the editions differ in 9.6.3's BaseFont and the standard 14's exemption, which a stated, readable range does not reach",
+    },
+    Reading {
+        row: "fonts/font-maps-read-as-written",
+        finding: "ISO 32000-1:2008, 9.10.3, 9.6.6.1 and Annex D state the sentences behind the repair classes it reports (a ToUnicode that is no stream or is damaged, a malformed Differences, an unknown base encoding); ISO 32000-2's added one-byte sentence is 2008's one-byte codespace and has no class",
+    },
+    Reading {
+        row: "signatures/signature-is-a-single-signer-cms-object",
+        finding: "read against ISO 32000-1:2008, 12.7.3.1 (the `SHIFTS` row for ISO 32000-2's 12.7.4.1) and 12.8.3.3.1: the field tree, FT, V and Contents are the same entries, and DER, the signer's certificate and the zero padding are stated in the same terms",
+    },
 ];
 
 /// The reading recorded for a row, if one is.
@@ -801,6 +856,23 @@ mod tests {
 
     /// ISO 32000-2's headings, number to title, first occurrence winning: one number
     /// (`14.8.4.7.3`) is printed twice.
+    /// A heading's title, with its parent's in front where the title is *General*.
+    ///
+    /// A *General* subclause names nothing on its own, so two editions agreeing on it says nothing
+    /// about whether the number moved: ISO 32000-2's 12.7.4.1 is *General* of *Field dictionaries*
+    /// and ISO 32000-1:2008's 12.7.4.1 is *General* of *Field Types*, the field dictionaries'
+    /// *General* there being 12.7.3.1.
+    fn qualified(headings: &BTreeMap<String, String>, number: &str) -> Option<String> {
+        let title = headings.get(number)?;
+        if folded(title) != folded("General") {
+            return Some(title.clone());
+        }
+        let parent = number
+            .rsplit_once('.')
+            .and_then(|(parent, _)| headings.get(parent));
+        Some(parent.map_or_else(|| title.clone(), |parent| format!("{parent}, {title}")))
+    }
+
     fn headings_of_iso_32000_2() -> BTreeMap<String, String> {
         let mut headings = BTreeMap::new();
         for line in markdown("ISO_32000-2_sponsored_EC3.md").lines() {
@@ -973,14 +1045,14 @@ mod tests {
         let same = |a: &str, b: &str| folded(a) == folded(b);
         let mut problems = Vec::new();
         for number in &cited {
-            let Some(title) = later.get(number) else {
+            let Some(title) = qualified(&later, number) else {
                 problems.push(format!("{SIGN}{number} is not a heading of ISO 32000-2"));
                 continue;
             };
-            let there = earlier.get(number);
+            let there = qualified(&earlier, number);
             match shift_of(number).map(|shift| shift.earlier) {
                 None => match there {
-                    Some(other) if same(title, other) => {}
+                    Some(other) if same(&title, &other) => {}
                     Some(other) => problems.push(format!(
                         "{SIGN}{number} is *{title}* in ISO 32000-2 and *{other}* in \
                          ISO 32000-1:2008, and `editions::SHIFTS` has no row for it"
@@ -995,19 +1067,19 @@ mod tests {
                         shift_of(number).map(|shift| shift.earlier),
                         Some(Earlier::NumberedAndRetitled(_))
                     );
-                    match earlier.get(moved) {
+                    match qualified(&earlier, moved) {
                         None => problems.push(format!(
                             "{SIGN}{number} is recorded as {moved} in ISO 32000-1:2008, which has \
                              no such heading"
                         )),
-                        Some(other) if same(title, other) == retitled => problems.push(format!(
+                        Some(other) if same(&title, &other) == retitled => problems.push(format!(
                             "{SIGN}{number} (*{title}*) is recorded as {moved} in ISO 32000-1:2008 \
                              (*{other}*): the titles {}, so the row's shape is wrong",
                             if retitled { "agree" } else { "differ" }
                         )),
                         Some(_) => {}
                     }
-                    if there.is_some_and(|other| same(title, other)) {
+                    if there.as_deref().is_some_and(|other| same(&title, other)) {
                         problems.push(format!(
                             "{SIGN}{number} carries the same number and title in both editions, so \
                              its `editions::SHIFTS` row is stale"
@@ -1015,7 +1087,7 @@ mod tests {
                     }
                 }
                 Some(Earlier::Absent) => {
-                    if there.is_some_and(|other| same(title, other)) {
+                    if there.as_deref().is_some_and(|other| same(&title, other)) {
                         problems.push(format!(
                             "{SIGN}{number} (*{title}*) is a heading of ISO 32000-1:2008 under that \
                              title, so its `editions::SHIFTS` row is stale"

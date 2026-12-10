@@ -4324,12 +4324,21 @@ fn for_each_jpeg2000_reading(
         let Object::Stream(stream) = object else {
             continue;
         };
+        // Table 5 read before it is run: `image_codec` names the chain's codec decoding nothing,
+        // where `image_stream` runs every filter in front of it — and asked first, it ran the
+        // whole chain of every content stream, font program and image in the file to learn that
+        // the chain did not end in `JPXDecode`. Six rows ask, so that was six decodes of the
+        // file; the memo `image_stream` shares with `decoded_stream_data` does not keep them all.
+        // Over `doc/veraPDF-corpus` and `doc/corpora` (3395 files, all six targets,
+        // `examples/corpus_cost.rs`) the six rows cost 398 s of 972 s before and ADR 5774 has the
+        // reading after. The log loses nothing: `Examination::read_whole` decodes every stream
+        // once for the rows that read it, whichever of them asks first.
+        if document.image_codec(stream).as_deref() != Some(b"JPXDecode".as_slice()) {
+            continue;
+        }
         let Some(image) = document.image_stream(stream) else {
             continue;
         };
-        if image.codec.as_deref() != Some(b"JPXDecode".as_slice()) {
-            continue;
-        }
         match Headers::parse(&image.data) {
             Ok(headers) => visit(*id, Ok(&headers)),
             Err(error) => visit(*id, Err(&error)),

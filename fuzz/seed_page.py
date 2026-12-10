@@ -252,6 +252,7 @@ SEEDS = {
     "document": lambda data: [(structure(data), data)],
     "serialize": lambda data: [(structure(data), data)],
     "linearize": lambda data: [(structure(data) + (pages(data),), data)],
+    "archive": lambda data: [(structure(data), data)],
 }
 TARGETS = tuple(SEEDS)
 

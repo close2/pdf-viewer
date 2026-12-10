@@ -99,6 +99,13 @@ seed() {
             python3 "$here/seed_widths.py" "$root/$t" > /dev/null
         fi
         ;;
+    # The PDF/A validator's: the whole-document shape `document` keeps, over the population and
+    # veraPDF's test suite, whose files are what a validator is asked about and whose failures
+    # each state one departure from ISO 19005 (review 2366, Z08).
+    archive)
+        { documents; find -L "$tree/doc/veraPDF-corpus" -name '*.pdf' -print0 2>/dev/null || true; } \
+            | python3 "$here/seed_page.py" "$t" "$root/$t" - > /dev/null
+        ;;
     # One object out of a document each, in the framing each target reads.
     xmp | sfnt | cmap | ccitt | crypt | variable_text | cff_write | type1_write)
         documents | python3 "$here/seed_streams.py" "$t" "$root/$t" -

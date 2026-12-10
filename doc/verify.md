@@ -1035,6 +1035,11 @@ cd fuzz && cargo +nightly fuzz run linearize    -- -max_total_time=600 -rss_limi
   # again and found linearised with `/L` its length and `/N` the plan's pages (ADRs 1293, 1309).
   # Seeded by `fuzz/seeds.sh` with the smallest document of each file structure and order of page
   # count, `serialize`'s recipe with Annex F's plan beside it (ADR 1571).
+cd fuzz && cargo +nightly fuzz run archive      -- -max_total_time=600 -rss_limit_mb=4096 -timeout=60
+  # ISO 19005's validator: `pdf_archive::check` at all six targets and the survey of constructs
+  # past ISO 32000-1, over a document opened under `Limits::DEFAULT` (review 2366, Z08; ADR 5773).
+  # Seeded by `fuzz/seeds.sh` with `document`'s recipe over the population and `doc/veraPDF-corpus`.
+  # Slow per input, as `page` is: one execution is six reports, each a content walk of the file.
 cd fuzz && cargo +nightly fuzz run embed        -- -max_total_time=600 -rss_limit_mb=2048 -timeout=20
   # §9.9.1's `/FontFile2` program, §9.9.2's subset and the `CFF ` subsetter's charstring walk, over a
   # face the machine offers (ADRs 1425, 1438, 1449): a re-embedded subset renumbers nothing, the
