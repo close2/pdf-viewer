@@ -122,7 +122,9 @@
 
 use pdf_render::{Transform, geom::Point};
 use pdf_syntax::{Dictionary, Document, Name, Object};
+use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::sync::{PoisonError, RwLock};
 
 use crate::icon::{self, Mark};
 use crate::inheritance::Inherited;
@@ -6381,6 +6383,24 @@ impl Field {
         let Some(kids) = kids.as_ref().and_then(Object::as_array) else {
             return false;
         };
+        // Every widget of a set asks this, and each asking walked the kids before it, so a set of
+        // K widgets drawn with a replaced value was K² resolves (review 2496's B10, ADR 5925). The
+        // first holder of each state is a fact of the bytes, read once per set: the kids a widget
+        // finds are a function of its own dictionary and of its `/Parent`, so a widget that
+        // states no `/Kids` of its own shares the answer with every widget naming that parent.
+        if annotation
+            .get("Kids")
+            .is_none_or(|kids| matches!(kids, Object::Null))
+            && let Some(parent) = annotation.get("Parent").and_then(Object::as_reference)
+        {
+            let first = document
+                .derived::<FirstHolders>()
+                .of(parent, || first_holders(document, kids));
+            return first.get(state).is_some_and(|&at| {
+                kids.get(at)
+                    .is_some_and(|kid| document.resolve(kid).as_dict() != Some(annotation))
+            });
+        }
         for kid in kids {
             let resolved = document.resolve(kid);
             let Some(button) = resolved.as_dict() else {
@@ -6397,6 +6417,64 @@ impl Field {
         }
         false
     }
+}
+
+/// [`Field::an_earlier_button_answers_to`]'s memo: for each radio set, keyed by the field its
+/// widgets name as `/Parent`, where in `/Kids` the first widget holding each appearance state
+/// stands. A function of the bytes alone, as `Document::derived` asks (ADR 2448).
+#[derive(Debug, Default)]
+struct FirstHolders(RwLock<HashMap<pdf_syntax::ObjectId, std::sync::Arc<StateHolders>>>);
+
+/// Where in a set's `/Kids` the first widget holding each appearance state stands, by state name.
+type StateHolders = HashMap<Vec<u8>, usize>;
+
+impl FirstHolders {
+    /// The set under `parent`'s answer, read by `read` the first time it is asked for. A poisoned
+    /// lock is read past: every write is one insert of a value the bytes determine.
+    fn of(
+        &self,
+        parent: pdf_syntax::ObjectId,
+        read: impl FnOnce() -> StateHolders,
+    ) -> std::sync::Arc<StateHolders> {
+        // not a repair: a lock's poisoning, not a value the file states.
+        let known = self
+            .0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&parent)
+            .cloned();
+        if let Some(known) = known {
+            return known;
+        }
+        let answer = std::sync::Arc::new(read());
+        // not a repair: a lock's poisoning, not a value the file states.
+        let mut sets = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        std::sync::Arc::clone(sets.entry(parent).or_insert(answer))
+    }
+}
+
+/// Where in `kids` the first widget holding each appearance state stands: one pass over the set,
+/// reading each widget's states as [`holds_state`] does.
+fn first_holders(document: &Document, kids: &[Object]) -> StateHolders {
+    let mut first = HashMap::new();
+    for (at, kid) in kids.iter().enumerate() {
+        let resolved = document.resolve(kid);
+        let Some(button) = resolved.as_dict() else {
+            continue;
+        };
+        let appearances = document.get_key(button, "AP");
+        let Some(appearances) = appearances.as_dict() else {
+            continue;
+        };
+        let normal = document.get_key(appearances, "N");
+        let Some(states) = normal.as_dict() else {
+            continue;
+        };
+        for (name, _) in states.iter() {
+            first.entry(name.as_bytes().to_vec()).or_insert(at);
+        }
+    }
+    first
 }
 
 /// Whether a widget's `/AP /N` states a stream under this appearance state.

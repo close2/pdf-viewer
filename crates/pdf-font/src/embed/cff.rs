@@ -68,7 +68,7 @@
 //! outline that form draws, composed by [`super::accented`] (ADR 1486). A face where that cannot
 //! be done is written whole.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use skrifa::raw::FontRead as _;
 
@@ -435,16 +435,25 @@ fn subset_system(
 
 /// The subset's String INDEX, built as the DICTs that name its strings are written.
 #[derive(Default)]
-pub(super) struct Strings(pub(super) Vec<Vec<u8>>);
+pub(super) struct Strings {
+    /// The strings in the order the subset's INDEX holds them.
+    pub(super) held: Vec<Vec<u8>>,
+    /// Where in `held` each string stands. A search of `held` per string carried was
+    /// quadratic in a program's custom glyph names, one per kept glyph (review 2492's U15,
+    /// ADR 5930).
+    at: HashMap<Vec<u8>, usize>,
+}
 
 impl Strings {
     /// The SID of `string` in the subset, added where it is not yet held.
     pub(super) fn sid(&mut self, string: &[u8]) -> Result<i64, Refusal> {
-        let at = if let Some(at) = self.0.iter().position(|held| held == string) {
+        let at = if let Some(&at) = self.at.get(string) {
             at
         } else {
-            self.0.push(string.to_vec());
-            self.0.len().saturating_sub(1)
+            let at = self.held.len();
+            self.held.push(string.to_vec());
+            self.at.insert(string.to_vec(), at);
+            at
         };
         i64::try_from(at)
             .ok()
@@ -593,7 +602,7 @@ fn written(
     let header = [1u8, 0, 4, 4];
     let name_index = index(&[name]).ok_or(MALFORMED)?;
     let top_index = index(&[top.as_slice()]).ok_or(MALFORMED)?;
-    let string_index = index(&strings.0).ok_or(MALFORMED)?;
+    let string_index = index(&strings.held).ok_or(MALFORMED)?;
     let global_index = index(&global).ok_or(MALFORMED)?;
     let charstring_index = index(&charstrings).ok_or(MALFORMED)?;
     let fd_array_len = index(&dicts).ok_or(MALFORMED)?.len();
@@ -812,11 +821,37 @@ pub(crate) fn index<T: AsRef<[u8]>>(items: &[T]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::super::{Outlines, Refusal, for_embedding};
-    use super::{Closure, Parts, subset_system, written};
+    use super::{Closure, Parts, STANDARD_STRINGS, Strings, subset_system, written};
     use crate::cff::{CodeToGlyph, draw};
     use skrifa::MetadataProvider as _;
     use skrifa::outline::OutlinePen;
     use std::collections::{BTreeMap, BTreeSet};
+
+    /// Review 2492's U15: 2^17 distinct custom names carried into a subset's String INDEX, and
+    /// each asked for again. Each was a search of the strings already added, 2^33 comparisons
+    /// in all; a map beside the INDEX answers each at once (ADR 5930). The bound is two
+    /// seconds of wall time for what takes milliseconds.
+    #[test]
+    fn many_custom_names_are_carried_without_a_search_each() {
+        const NAMES: i64 = 1 << 17;
+        let names: Vec<Vec<u8>> = (0..NAMES)
+            .map(|name| format!("glyph{name:06}").into_bytes())
+            .collect();
+        let mut strings = Strings::default();
+        let started = std::time::Instant::now();
+        for (sid, name) in (STANDARD_STRINGS..).zip(&names) {
+            assert_eq!(strings.sid(name), Ok(sid), "a new name takes the next SID");
+        }
+        for (sid, name) in (STANDARD_STRINGS..).zip(&names) {
+            assert_eq!(strings.sid(name), Ok(sid), "a held name keeps its SID");
+        }
+        let took = started.elapsed();
+        assert_eq!(strings.held.len(), names.len(), "each name is held once");
+        assert!(
+            took < std::time::Duration::from_secs(2),
+            "the names took {took:?}"
+        );
+    }
 
     /// A `CFF ` face this machine holds, found by `fc-list`, or `None` where it holds none or
     /// has no `fc-list` (ADR 1154).

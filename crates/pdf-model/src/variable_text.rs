@@ -3529,15 +3529,22 @@ fn comb(
         .filter(|placed| !matches!(placed, Placed::Break))
         .collect();
     let used = count(shown.len());
-    // How many drawn characters stand left of a boundary `boundary` displayed codes in.
-    let cells_before = |boundary: usize| {
-        displayed
-            .get(..boundary)
-            .unwrap_or(&displayed)
-            .iter()
-            .filter(|placed| !matches!(placed, Placed::Break))
-            .count()
-    };
+    // How many drawn characters stand left of each boundary among the displayed codes, counted
+    // once: a pointer's hit and every selection run ask it per boundary, and counting afresh each
+    // time was quadratic in a value `MAX_CODES` long (review 2496's B15, ADR 5927). It never
+    // decreases, which is what lets the hit below look a count up by bisection.
+    let before: Vec<usize> = std::iter::once(0)
+        .chain(displayed.iter().scan(0_usize, |drawn, placed| {
+            if !matches!(placed, Placed::Break) {
+                *drawn = drawn.saturating_add(1);
+            }
+            Some(*drawn)
+        }))
+        .collect();
+    // not a repair: a boundary past the last code counts every drawn character, as the slice
+    //   to the end did; `before` always holds its leading zero.
+    let cells_before =
+        |boundary: usize| before.get(boundary).or(before.last()).copied().unwrap_or(0);
 
     let first = match request.quadding {
         Quadding::Left => 0.0,
@@ -3620,9 +3627,12 @@ fn comb(
         }
         // Back from a count of *shown* characters to a boundary among the displayed codes, which
         // differ by the line breaks a comb does not lay out, and from there to the value's order.
-        let boundary = (0..=displayed.len())
-            .find(|boundary| cells_before(*boundary) == nearest.0)
-            .unwrap_or(displayed.len());
+        let boundary = before.partition_point(|&drawn| drawn < nearest.0);
+        let boundary = if before.get(boundary) == Some(&nearest.0) {
+            boundary
+        } else {
+            displayed.len()
+        };
         offset = Some(written.byte(order.logical_boundary(boundary)));
     }
     Ok(Marks {

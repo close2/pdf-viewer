@@ -160,7 +160,7 @@ fn written(parts: &Parts<'_>, closure: &Closure, name: &[u8]) -> Result<Vec<u8>,
     let top_len = index(&[top_dict(Placed::default())])
         .ok_or(MALFORMED)?
         .len();
-    let string_index = index(&strings.0).ok_or(MALFORMED)?;
+    let string_index = index(&strings.held).ok_or(MALFORMED)?;
     let global_index = index(&global).ok_or(MALFORMED)?;
     let charstring_index = index(&charstrings).ok_or(MALFORMED)?;
 

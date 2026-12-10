@@ -83,10 +83,16 @@ pub fn digitless_reals(data: &[u8]) -> Result<Vec<DigitlessReal>, CffError> {
         .and_then(|at| last_int(&top_tokens[..at]))
         .and_then(|at| usize::try_from(at).ok())
         .and_then(|at| index_ranges(data, at));
+    // Font DICTs may share one Private DICT, and its reals are the same bytes however many name
+    // it: each is read once, where reading it per Font DICT multiplied its tokens by the
+    // `FDArray`'s length and reported each real as often (ADR 5929).
+    let mut privates_read = std::collections::HashSet::new();
     for font in fd_array.map_or_else(Vec::new, |index| index.items) {
         let font_tokens = tokens(data, font);
         read_reals(&font_tokens, DictKind::Font, &mut found);
-        if let Some(private) = private_of(&font_tokens) {
+        if let Some(private) = private_of(&font_tokens)
+            && privates_read.insert((private.start, private.end))
+        {
             read_reals(&tokens(data, private), DictKind::Private, &mut found);
         }
     }
@@ -211,22 +217,24 @@ fn states_a_digit(nibbles: &[u8]) -> bool {
 }
 
 /// Records every digitless real among `tokens` with the operator it is an operand of.
+///
+/// One pass from the end, carrying the operator that follows: a search forward from each real
+/// was quadratic in a DICT of reals with no operator after them (review 2492's U08, ADR 5929).
 fn read_reals(tokens: &[Token], dict: DictKind, found: &mut Vec<DigitlessReal>) {
-    for (at, token) in tokens.iter().enumerate() {
-        if let Token::Real(bytes, false) = token {
-            let operator = tokens.get(at..).and_then(|rest| {
-                rest.iter().find_map(|token| match token {
-                    Token::Operator(op) => Some(*op),
-                    _ => None,
-                })
-            });
-            found.push(DigitlessReal {
+    let mut operator = None;
+    let mut backwards = Vec::new();
+    for token in tokens.iter().rev() {
+        match token {
+            Token::Operator(op) => operator = Some(*op),
+            Token::Real(bytes, false) => backwards.push(DigitlessReal {
                 dict,
                 operator,
                 bytes: bytes.clone(),
-            });
+            }),
+            _ => {}
         }
     }
+    found.extend(backwards.into_iter().rev());
 }
 
 /// The byte range of the Private DICT a Top or Font DICT's `Private` entry locates.

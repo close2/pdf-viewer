@@ -125,3 +125,26 @@ fn the_restated_program_reads_as_this_reader_read_the_original_and_changes_only_
         "and the value this reader took for the digitless real is zero"
     );
 }
+
+/// Review 2492's U08: a Private DICT of 2^18 digitless reals `1e ff` and one operator after them.
+/// Each real searched forward for its operator, 2^35 steps; one pass from the end carries it
+/// (ADR 5929). The bound is two seconds of wall time for what takes milliseconds.
+#[test]
+fn a_dict_of_many_reals_before_one_operator_is_read_in_one_pass() {
+    const REALS: usize = 1 << 18;
+    let mut private = [0x1e, 0xff].repeat(REALS);
+    private.push(6);
+    let data = program(&[], &private);
+    let started = std::time::Instant::now();
+    let found = digitless_reals(&data).expect("the fixture's DICTs are located");
+    let took = started.elapsed();
+    assert_eq!(found.len(), REALS, "every real is found once");
+    assert!(
+        found.iter().all(|real| real.operator == Some(6)),
+        "each is an operand of the one operator after them"
+    );
+    assert!(
+        took < std::time::Duration::from_secs(2),
+        "the DICT took {took:?}"
+    );
+}

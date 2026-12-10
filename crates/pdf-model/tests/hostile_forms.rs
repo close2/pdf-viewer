@@ -478,3 +478,96 @@ fn options_naming_one_long_string_are_charged_before_they_are_decoded() {
     });
     outcome.assert_within_bounds();
 }
+
+/// 2496-B10: a §12.7.5.2.4 radio set of 20 000 widgets on one page, the first half answering to
+/// the on state `/b` and the second to `/a`, and a value this reader replaced naming `/a`. Table
+/// 229's bit 26 being clear turns on only the first button answering to the name; each widget
+/// holding `/a` searched the kids before it for that first one, past every `/b`, so a draw
+/// resolved 5 × 10^7 kids. The first holder of each state is read once per set (ADR 5925).
+#[test]
+fn a_radio_set_drawn_with_a_replaced_value_asks_each_kid_once() {
+    const WIDGETS: usize = 20_000;
+    let first = 6;
+    let kids = (0..WIDGETS)
+        .map(|index| format!("{} 0 R", first + index))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [3 0 R] >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_vec(),
+        format!("<< /FT /Btn /Ff 49152 /T (group) /V /Off /Kids [{kids}] >>").into_bytes(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << >> /Annots [{kids}] >>"
+        )
+        .into_bytes(),
+        hostile_shapes::stream("/Type /XObject /Subtype /Form /BBox [0 0 1 1]", b""),
+    ];
+    objects.extend((0..WIDGETS).map(|index| {
+        let on = if index < WIDGETS / 2 { "b" } else { "a" };
+        format!(
+            "<< /Type /Annot /Subtype /Widget /Rect [0 0 1 1] /Parent 3 0 R \
+             /AP << /N << /{on} 5 0 R /Off 5 0 R >> >> >>"
+        )
+        .into_bytes()
+    }));
+    let bytes = hostile_shapes::file(&objects, 1, "");
+    let outcome = hostile_shapes::in_a_child(counted(), move || {
+        let document = pdf_syntax::Document::open(bytes).expect("the table is exact");
+        let page = pdf_model::Pages::new(&document).get(0).expect("page one");
+        let mut view = pdf_model::view::ViewState::of(&document);
+        let replaced = view.set_field(
+            &document,
+            "group",
+            &pdf_model::view::Entered::Text("a".to_owned()),
+        );
+        assert!(replaced > 0, "the value reaches the set");
+        let interpretation = pdf_model::content::interpret_with(&document, &page, &view);
+        drop(interpretation);
+    });
+    println!("B10: processor {:?}", outcome.processor);
+    outcome.assert_within_bounds();
+}
+
+/// 2496-B15: a comb field of `/MaxLen` 16 384 holding 16 384 characters, hit at its right edge
+/// and at its left. Table 231 bit 25 puts one character in each cell, and the hit went back from a
+/// cell to a code by recounting the drawn characters before each boundary in turn, so the right
+/// edge cost 1.3 × 10^8 steps that the left edge did not. The count is a prefix sum read once
+/// (ADR 5927), and the two hits cost the same layout.
+#[test]
+fn a_hit_at_the_end_of_a_long_comb_costs_what_a_hit_at_its_start_does() {
+    const CELLS: usize = 16_384;
+    let value = "x".repeat(CELLS);
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DA (/Helv 1 Tf 0 g) >> >>"
+            .to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20000 100] /Annots [4 0 R] >>".to_vec(),
+        format!(
+            "<< /Type /Annot /Subtype /Widget /Rect [0 0 16384 20] /FT /Tx /Ff 16777216 \
+             /MaxLen {CELLS} /T (comb) /V ({value}) /DA (/Helv 1 Tf 0 g) >>"
+        )
+        .into_bytes(),
+    ];
+    let bytes = hostile_shapes::file(&objects, 1, "");
+    let outcome = hostile_shapes::in_a_child(counted(), move || {
+        let document = pdf_syntax::Document::open(bytes).expect("the table is exact");
+        let page = pdf_model::Pages::new(&document).get(0).expect("page one");
+        let view = pdf_model::view::ViewState::of(&document);
+        let hit = |x: f32| {
+            let started = std::time::Instant::now();
+            let offset = view.offset_at(&document, &page, (10.0, 10.0), (x, 10.0));
+            (offset, started.elapsed())
+        };
+        let (start, at_start) = hit(0.0);
+        let (end, at_end) = hit(16_384.0);
+        eprintln!("B15: start {at_start:?}, end {at_end:?}");
+        assert_eq!(start, Some(0), "the left edge is the value's start");
+        assert_eq!(end, Some(CELLS), "the right edge is the value's end");
+        assert!(
+            at_end < at_start * 3 + Duration::from_millis(20),
+            "the right edge cost {at_end:?} against the left edge's {at_start:?}"
+        );
+    });
+    print!("{}", outcome.stderr);
+    outcome.assert_within_bounds();
+}

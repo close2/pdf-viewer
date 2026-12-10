@@ -218,6 +218,25 @@ struct Mapping {
     /// otherwise allocate sixty-five thousand entries — the same decoding bomb
     /// [`crate::tounicode`] avoids the same way.
     ranges: Vec<(u32, u32, u32)>,
+    /// The codes `ranges` cover, as disjoint spans sorted by their first code, each answered by
+    /// the range that holds it first in file order: [`Mapping::get`] bisects these, where a walk
+    /// of `ranges` per code was up to [`MAX_RANGES`] comparisons for every code a page shows
+    /// (review 2492's U07, ADR 5928). Built by [`Mapping::reindex`] once the file's mappings
+    /// are laid over what it inherited; `ranges` stays as written for
+    /// [`CMap::sections_as_read`].
+    spans: Vec<Span>,
+}
+
+/// A run of codes one range answers, after earlier ranges have taken their codes out of it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Span {
+    /// The first and last code of the run.
+    low: u32,
+    high: u32,
+    /// The first code of the range that answers it, from which a `cidrange` counts.
+    range_low: u32,
+    /// The selector that range names for its first code.
+    first: u32,
 }
 
 impl Mapping {
@@ -231,6 +250,7 @@ impl Mapping {
                     .len()
                     .saturating_mul(size_of::<(u32, u32, u32)>()),
             )
+            .saturating_add(self.spans.len().saturating_mul(size_of::<Span>()))
     }
 
     /// The selector a code maps to, or `None` where this mapping says nothing about it.
@@ -247,20 +267,66 @@ impl Mapping {
         if let Some(&cid) = self.singles.get(&code) {
             return Some(cid);
         }
-        // First match in file order wins. Ranges in a `CMap` are not supposed to overlap,
-        // and where a malformed one does, taking the earliest is the same rule §9.7.4.3
-        // states for a repeated CID in `/W`: "the first specification is the one that shall
-        // be used".
-        for &(low, high, first) in &self.ranges {
-            if (low..=high).contains(&code) {
-                return Some(if consecutive {
-                    first.saturating_add(code.saturating_sub(low))
-                } else {
-                    first
-                });
-            }
+        // The spans are disjoint and sorted, so the one that can hold the code is the first
+        // whose last code is not below it.
+        let span = self
+            .spans
+            .get(self.spans.partition_point(|span| span.high < code))?;
+        if span.low > code {
+            return None;
         }
-        None
+        Some(if consecutive {
+            span.first
+                .saturating_add(code.saturating_sub(span.range_low))
+        } else {
+            span.first
+        })
+    }
+
+    /// Builds [`Mapping::spans`] from `ranges`.
+    ///
+    /// First match in file order wins. Ranges in a `CMap` are not supposed to overlap, and where
+    /// a malformed one does, taking the earliest is the same rule §9.7.4.3 states for a repeated
+    /// CID in `/W`: "the first specification is the one that shall be used". So each range, in
+    /// order, contributes only the codes no earlier range covered: the gaps it finds in
+    /// `covered`, the union of the earlier ranges kept merged. Every interval of the union a
+    /// range passes over is merged into one with it, so the walk is `n log n` in the ranges
+    /// however they overlap.
+    fn reindex(&mut self) {
+        let mut covered: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut spans = Vec::new();
+        for &(low, high, first) in &self.ranges {
+            let (start, end) = (u64::from(low), u64::from(high));
+            // The union's intervals the range touches: the one that starts before it and
+            // reaches into it, and every one that starts inside it.
+            let before = covered
+                .range(..start)
+                .next_back()
+                .filter(|&(_, &reach)| reach >= start)
+                .map(|(&from, &reach)| (from, reach));
+            let inside: Vec<(u64, u64)> = covered
+                .range(start..=end)
+                .map(|(&from, &reach)| (from, reach))
+                .collect();
+            let mut cursor = start;
+            for &(from, reach) in before.iter().chain(&inside) {
+                if from > cursor {
+                    spans.push(span_of(cursor, from.saturating_sub(1), low, first));
+                }
+                cursor = cursor.max(reach.saturating_add(1));
+            }
+            if cursor <= end {
+                spans.push(span_of(cursor, end, low, first));
+            }
+            let mut merged = (start, end);
+            for (from, reach) in before.into_iter().chain(inside) {
+                covered.remove(&from);
+                merged = (merged.0.min(from), merged.1.max(reach));
+            }
+            covered.insert(merged.0, merged.1);
+        }
+        spans.sort_unstable_by_key(|span| span.low);
+        self.spans = spans;
     }
 
     /// Lays a referencing file's mappings for this length over the ones it inherited.
@@ -294,11 +360,28 @@ impl Mapping {
         let mut ranges = own.ranges;
         ranges.append(&mut self.ranges);
         self.ranges = ranges;
+        self.reindex();
     }
 
     /// Whether this mapping says nothing at all.
     fn is_empty(&self) -> bool {
         self.singles.is_empty() && self.ranges.is_empty()
+    }
+}
+
+/// A span of the codes `from..=to`, both within one range's `u32` codes, answered by the range
+/// that starts at `range_low` with the selector `first`.
+fn span_of(from: u64, to: u64, range_low: u32, first: u32) -> Span {
+    // not a repair: both ends lie between a range's own `u32` bounds, so neither conversion can
+    //   fail; the unreachable fallback keeps the span empty rather than wrong.
+    let low = u32::try_from(from).unwrap_or(u32::MAX);
+    // not a repair: the same bound as the line above.
+    let high = u32::try_from(to).unwrap_or(0);
+    Span {
+        low,
+        high,
+        range_low,
+        first,
     }
 }
 
@@ -373,6 +456,7 @@ impl CMap {
         let mut mappings: [Mapping; MAX_CODE_BYTES] = Default::default();
         if let Some(two_byte) = mappings.get_mut(1) {
             two_byte.ranges.push((0, 0xFFFF, 0));
+            two_byte.reindex();
         }
         Self {
             codespace: vec![Codespace {
@@ -1192,6 +1276,8 @@ fn selector_of(target: &Token<'_>, bf: bool) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
     use super::{CMap, Code};
 
     /// The example of §9.7.5.4, reduced to the parts that decide a mapping.
@@ -1475,6 +1561,58 @@ mod tests {
             None,
         );
         assert_eq!(map.cid(map.next_code(&[0x41])), Some(5));
+    }
+
+    /// §9.7.4.3's rule taken for overlapping ranges: the first in file order answers each code
+    /// it holds, and a later range answers only the codes no earlier one covered — here a range
+    /// nested inside a later one, and a later one straddling both.
+    #[test]
+    fn overlapping_ranges_answer_by_file_order() {
+        let map = CMap::parse(
+            b"1 begincodespacerange <00> <FF> endcodespacerange
+              3 begincidrange <10> <20> 5 <00> <FF> 100 <18> <30> 900 endcidrange",
+            None,
+        );
+        let cid = |code: u8| map.cid(map.next_code(&[code]));
+        assert_eq!(cid(0x15), Some(10), "the nested range is first");
+        assert_eq!(cid(0x20), Some(21), "its last code too");
+        assert_eq!(cid(0x05), Some(105), "the wide range below it");
+        assert_eq!(
+            cid(0x21),
+            Some(133),
+            "and above it, counted from its own start"
+        );
+        assert_eq!(
+            cid(0x30),
+            Some(148),
+            "the third range answers nothing the second covered"
+        );
+    }
+
+    /// Review 2492's U07: 2^15 ranges (`MAX_RANGES`) of two codes each, and 2^20 codes asked of
+    /// the last. Walked in file order, each code was 2^15 comparisons, 2^35 in all; bisected
+    /// spans are fifteen (ADR 5928). The bound is two seconds of wall time for what takes
+    /// milliseconds.
+    #[test]
+    fn a_code_in_the_last_of_many_ranges_is_found_by_bisection() {
+        let mut text = String::from(
+            "1 begincodespacerange <0000> <FFFF> endcodespacerange\n32768 begincidrange\n",
+        );
+        for range in 0..1_u32 << 15 {
+            let low = range * 2;
+            let _ = writeln!(text, "<{low:04X}> <{:04X}> {low}", low + 1);
+        }
+        text.push_str("endcidrange\n");
+        let map = CMap::parse(text.as_bytes(), None);
+        let started = std::time::Instant::now();
+        for _ in 0..1 << 20 {
+            assert_eq!(map.cid(map.next_code(&[0xFF, 0xFF])), Some(0xFFFF));
+        }
+        let took = started.elapsed();
+        assert!(
+            took < std::time::Duration::from_secs(2),
+            "2^20 codes took {took:?}"
+        );
     }
 
     /// A range covering the whole two-byte space must not expand into entries.

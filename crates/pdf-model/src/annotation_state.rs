@@ -62,14 +62,14 @@
 //! annotation being replied to". That is §12.7.8's forms data format rather than a page, and what
 //! this module is given is a page.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use pdf_syntax::{Dictionary, Document, ObjectId};
 
 use crate::Page;
 
 /// Table 174's state models.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum StateModel {
     /// Whether the user has marked the annotation.
     Marked,
@@ -199,28 +199,35 @@ pub fn states(document: &Document, page: &Page, annotation: ObjectId) -> Vec<Ann
     if replies.is_empty() {
         return Vec::new();
     }
-    let mut out: Vec<AnnotationState> = Vec::new();
+    // Grouped by target once, each target's replies in the page's order, so that the walk below
+    // reads each reply once rather than filtering the whole list per node it reaches: a chain of R
+    // replies was R² comparisons per call (review 2496's B14, ADR 5926).
+    let mut by_target: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
+    for reply in &replies {
+        by_target.entry(reply.target).or_default().push(reply.id);
+    }
+    let mut kept = Kept::default();
     let mut visited = BTreeSet::new();
     visited.insert(annotation);
     let mut frontier = vec![annotation];
     // Breadth-first, so that a reply deeper in one user's chain is read after the shallower one it
-    // supersedes and `record` can simply overwrite.
+    // supersedes and `Kept::record` can simply overwrite.
     while !frontier.is_empty() {
         let mut next = Vec::new();
         for target in frontier {
-            for reply in replies.iter().filter(|reply| reply.target == target) {
-                if !visited.insert(reply.id) {
+            for &reply in by_target.get(&target).map_or(&[][..], Vec::as_slice) {
+                if !visited.insert(reply) {
                     continue;
                 }
-                if let Some(state) = state_change(document, reply.id) {
-                    record(&mut out, state);
+                if let Some(state) = state_change(document, reply) {
+                    kept.record(state);
                 }
-                next.push(reply.id);
+                next.push(reply);
             }
         }
         frontier = next;
     }
-    out
+    kept.states
 }
 
 /// One text annotation on the page that replies to another.
@@ -233,9 +240,8 @@ struct Reply {
 
 /// Every `Text` annotation on the page that states an `/IRT`, in the `/Annots` array's own order.
 ///
-/// A list rather than a map keyed by the target: the population is tiny — a page states as many
-/// replies as it has review comments — and the order the page listed them in is what makes two
-/// states set at the same depth deterministic.
+/// In the page's order, which is what makes two states set at the same depth deterministic;
+/// [`states`] groups them by target.
 fn replies(document: &Document, page: &Page) -> Vec<Reply> {
     let annotations = crate::annotation::page_annots(document, &page.dict);
     let Some(annotations) = annotations.as_array() else {
@@ -295,19 +301,28 @@ fn state_change(document: &Document, id: ObjectId) -> Option<AnnotationState> {
     })
 }
 
-/// Files one state change, replacing this user's earlier one for the same model.
-///
-/// The clause's chain is per user — "in reply to the previous reply for a given user" — and the
-/// two models are independent, so a user who marked an annotation *and* accepted it has two states
-/// and neither supersedes the other.
-fn record(out: &mut Vec<AnnotationState>, state: AnnotationState) {
-    if let Some(held) = out
-        .iter_mut()
-        .find(|held| held.user == state.user && held.model == state.model)
-    {
-        *held = state;
-    } else {
-        out.push(state);
+/// The states kept so far, in the order they were first set, with where each (user, model) pair's
+/// state sits so that a later one replaces it without a search.
+#[derive(Default)]
+struct Kept {
+    states: Vec<AnnotationState>,
+    at: HashMap<(Option<String>, StateModel), usize>,
+}
+
+impl Kept {
+    /// Files one state change, replacing this user's earlier one for the same model.
+    ///
+    /// The clause's chain is per user — "in reply to the previous reply for a given user" — and
+    /// the two models are independent, so a user who marked an annotation *and* accepted it has
+    /// two states and neither supersedes the other.
+    fn record(&mut self, state: AnnotationState) {
+        let key = (state.user.clone(), state.model.clone());
+        if let Some(held) = self.at.get(&key).and_then(|&at| self.states.get_mut(at)) {
+            *held = state;
+        } else {
+            self.at.insert(key, self.states.len());
+            self.states.push(state);
+        }
     }
 }
 
