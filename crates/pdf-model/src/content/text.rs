@@ -307,6 +307,31 @@ mod tests {
         );
     }
 
+    /// ISO 32000-2 §9.3.7: the rise is in unscaled text space units and moves the glyph's
+    /// vertical coordinate whichever writing mode is in force.
+    ///
+    /// In writing mode 1 the glyph matrix also carries §9.2.4's position vector, which *is*
+    /// scaled by the size; the rise is added to it unscaled, and the vertical-mode origin shift
+    /// is the one term that differs between the two modes.
+    #[test]
+    fn the_rise_is_unscaled_in_both_writing_modes() {
+        let close = |got: f32, want: f32| (got - want).abs() < 1e-5;
+        for (size, rise) in [(10.0, 3.0), (40.0, 3.0)] {
+            let horizontal = Interpreter::glyph_to_text(size, 0.5, rise, [0.0, 0.0]);
+            assert!(
+                close(horizontal.f, rise),
+                "mode 0 at {size}: {horizontal:?}"
+            );
+            let vertical = Interpreter::glyph_to_text(size, 0.5, rise, [0.25, 0.88]);
+            assert!(
+                close(vertical.f, (-0.88_f32).mul_add(size, rise)),
+                "mode 1 at {size}: the origin moves by v scaled, the rise by itself: {vertical:?}"
+            );
+            assert!(close(vertical.e, -0.25 * size * 0.5), "{vertical:?}");
+            assert!(close(vertical.d, size) && close(vertical.a, size * 0.5));
+        }
+    }
+
     /// A font stating no space is given a quarter em for one, and the same half of it: a `TJ`
     /// adjustment of `-250` — a quarter em, the word gap a producer writes for such a subset —
     /// is a word gap, where a threshold of the whole quarter em read it as none.
