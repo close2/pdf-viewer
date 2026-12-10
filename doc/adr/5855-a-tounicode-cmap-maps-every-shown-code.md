@@ -32,3 +32,9 @@ each shown code the map states nothing about (`ToUnicode::states`, a `usecmap` b
 - For lane 4: a 2u or 2a conversion meeting this row needs the missing mappings, which only the
   font's own content can supply (a code whose glyph name is in the Adobe Glyph List, or a program's
   own `cmap`); a code nothing in the file maps is a refusal under the row.
+- **Read against the converter (ADR 5887).** A Type 3 font whose map states code 65 and not the
+  shown 66 was written at 2u and passed ours while veraPDF failed 6.2.11.7.2-1: this row skipped
+  every Type 3 font (ADR 5886). It is now **refused** by name (`fonts/to-unicode-maps-every-shown-code`,
+  "this converter does not yet meet this requirement"). **Lane 4:** the missing mappings from the
+  font's own names (a listed `/Differences` name gives its character); a code whose name is in
+  neither list stays a refusal. `029016` at 2u is refused the same way since ADR 5885.

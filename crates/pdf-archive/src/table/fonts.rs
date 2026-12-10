@@ -140,7 +140,7 @@ use pdf_font::stated::{
     undefined_cmap, unlisted_differences, unusable_to_unicode_values, use_cmap, write_modes,
 };
 pub use pdf_font::stated::{cmap_is_predefined, owes_a_cid_to_gid_map};
-use pdf_font::tounicode::{Mapping, ToUnicode};
+use pdf_font::tounicode::{Mapping, SourceCode, ToUnicode};
 use pdf_model::structure::ParentTree;
 use pdf_syntax::{Dictionary, Document, Lexer, Name, Object, ObjectId, Token, text_string};
 
@@ -3374,6 +3374,57 @@ fn to_unicode_present(exam: &Examination<'_>, findings: &mut Findings) {
     });
 }
 
+/// How the codes a font showed are read off its strings, for the two rules that ask about a
+/// *code* through the font's `/ToUnicode` (ADRs 5855 and 5858).
+///
+/// **A Type 3 font needs no program to say what its codes are**, and that is why this is not
+/// [`LoadedFont`] alone: `LoadedFont::load` refuses a Type 3 font, whose glyphs are content
+/// streams rather than a program, and a rule that asked it would pass over every Type 3 font in
+/// silence. ISO 32000-2 §9.4.3 settles the codes without it:
+///
+/// > With a simple font, each byte of the string shall be treated as a separate character code.
+///
+/// and a Type 3 font is a simple font (§9.6.1). Every other font's codes are its own `CMap`'s
+/// answer (§9.7.6.2), which is what [`LoadedFont::decode`] reads.
+enum ShownCodes {
+    /// A Type 3 font: one code per byte.
+    OneBytePerCode,
+    /// Any other font this tree can load, boxed because a loaded font is large beside a unit
+    /// variant and the reader lives only as long as one font's strings.
+    Font(Box<LoadedFont>),
+}
+
+impl ShownCodes {
+    /// The reader for `used`, or `None` for a font `pdf-font` cannot load, whose codes cannot be
+    /// read off the strings without it.
+    fn of(document: &Document, used: &SelectedFont) -> Option<Self> {
+        if subtype(document, &used.dict).as_deref() == Some("Type3") {
+            return Some(Self::OneBytePerCode);
+        }
+        LoadedFont::load(document, &used.dict, &used.name)
+            .ok()
+            .map(|font| Self::Font(Box::new(font)))
+    }
+
+    /// The codes `text` shows, in order.
+    fn codes(&self, text: &[u8]) -> Vec<SourceCode> {
+        match self {
+            Self::OneBytePerCode => text
+                .iter()
+                .map(|byte| SourceCode {
+                    value: u32::from(*byte),
+                    length: Some(1),
+                })
+                .collect(),
+            Self::Font(font) => font
+                .decode(text)
+                .into_iter()
+                .map(SourceCode::from)
+                .collect(),
+        }
+    }
+}
+
 /// ISO 19005-2 section 6.2.11.7.2, the half [`to_unicode_present`] does not ask: what the map
 /// says.
 ///
@@ -3391,7 +3442,8 @@ fn to_unicode_present(exam: &Examination<'_>, findings: &mut Findings) {
 /// collection, none of which the map changes. So they are asked of the dictionary with the entry
 /// taken out, and a Type 1 or Type 3 font is reported only where a shown code selects a glyph name
 /// neither list holds, exactly as [`references_an_unlisted_glyph_name`] rules the second exemption
-/// out for the presence row. A font `pdf-font` cannot load is passed over: its codes cannot be
+/// out for the presence row. A Type 3 font's codes are its bytes ([`ShownCodes`]); any other font
+/// `pdf-font` cannot load is passed over: its codes cannot be
 /// read off the strings without it, and the direction of error here is to under-report.
 fn to_unicode_maps_every_shown_code(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
@@ -3422,12 +3474,12 @@ fn to_unicode_maps_every_shown_code(exam: &Examination<'_>, findings: &mut Findi
             continue;
         };
         let map = ToUnicode::parse(&bytes);
-        let Ok(font) = LoadedFont::load(document, &used.dict, &used.name) else {
+        let Some(reader) = ShownCodes::of(document, used) else {
             continue;
         };
         for text in used.shown.keys() {
-            for code in font.decode(text) {
-                if map.states(code) || !reported.insert((used.id, code.value())) {
+            for code in reader.codes(text) {
+                if map.states(code) || !reported.insert((used.id, code.value)) {
                     continue;
                 }
                 findings.record(
@@ -3438,7 +3490,7 @@ fn to_unicode_maps_every_shown_code(exam: &Examination<'_>, findings: &mut Findi
                     format!(
                         "code {} is shown with a {} font whose ToUnicode CMap maps it to no \
                          Unicode value",
-                        code.value(),
+                        code.value,
                         subtype(document, &used.dict).unwrap_or_default()
                     ),
                 );
@@ -3671,14 +3723,14 @@ fn actual_text_covers_private_use_characters(exam: &Examination<'_>, findings: &
         if private.is_empty() {
             continue;
         }
-        let Ok(font) = LoadedFont::load(document, &used.dict, &used.name) else {
+        let Some(reader) = ShownCodes::of(document, used) else {
             continue;
         };
         for (text, replacement) in &used.shown {
-            let codes: BTreeSet<u32> = font
-                .decode(text)
+            let codes: BTreeSet<u32> = reader
+                .codes(text)
                 .into_iter()
-                .map(pdf_font::Code::value)
+                .map(|code| code.value)
                 .collect();
             let held: Vec<(ObjectId, u32, u32)> = private
                 .iter()
@@ -5119,6 +5171,79 @@ mod tests {
             "the Adobe Glyph List exemption cannot be settled here, so a Type 1 font is passed \
              over"
         );
+    }
+
+    /// A Type 3 font carrying `/ToUnicode` 7 0 R, whose `/Differences` names `A` and `B` as given,
+    /// on a page that shows `(AB)` outside any marked-content sequence.
+    fn type3_page_mapped(names: &str, to_unicode: &str) -> Document {
+        let length = to_unicode.len();
+        page_with(
+            "BT /F1 12 Tf (AB) Tj ET",
+            &format!(
+                "5 0 obj\n<< /Type /Font /Subtype /Type3 /FontBBox [0 0 750 750] \
+                 /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /G 6 0 R >> \
+                 /Encoding << /Differences [65 {names}] >> /FirstChar 65 /LastChar 66 \
+                 /Widths [750 750] /ToUnicode 7 0 R >>\nendobj\n\
+                 6 0 obj\n<< /Length 15 >>\nstream\n750 0 d0 0 0 m\nendstream\nendobj\n\
+                 7 0 obj\n<< /Length {length} >>\nstream\n{to_unicode}\nendstream\nendobj\n"
+            ),
+        )
+    }
+
+    /// ISO 32000-2 §9.4.3: a Type 3 font's codes are its string's bytes, so the two rows that ask
+    /// about a shown code through the map reach it without a program (ADRs 5855, 5858); both
+    /// passed over every Type 3 font while they asked `LoadedFont`, which refuses one.
+    #[test]
+    fn a_type3_fonts_shown_codes_are_read_without_a_program() {
+        let silent = type3_page_mapped("/C65 /C66", "1 beginbfchar <41> <0041> endbfchar");
+        assert_eq!(
+            findings(&silent, to_unicode_maps_every_shown_code),
+            ["code 66 is shown with a Type3 font whose ToUnicode CMap maps it to no Unicode value"]
+        );
+        let whole = type3_page_mapped(
+            "/C65 /C66",
+            "2 beginbfchar <41> <0041> <42> <0042> endbfchar",
+        );
+        assert_eq!(
+            findings(&whole, to_unicode_maps_every_shown_code),
+            [] as [String; 0]
+        );
+        let private = type3_page_mapped(
+            "/C65 /C66",
+            "2 beginbfchar <41> <0041> <42> <E000> endbfchar",
+        );
+        assert_eq!(
+            findings(&private, actual_text_covers_private_use_characters),
+            [
+                "code 66 is shown and maps to U+E000, which is in the Unicode Private Use Area, \
+                 and no ActualText entry covers the text it was shown in"
+            ]
+        );
+    }
+
+    /// ISO 19005-2 section 6.2.11.7.2 over ISO 32000-1 section 9.10.2 and Table 112: a Type 3 font's
+    /// `/Differences` is its complete encoding, so a `/BaseEncoding /WinAnsiEncoding` beside one
+    /// does not make it a font that uses the predefined encoding, and a shown glyph named outside
+    /// both lists leaves it owing a map — `029016`'s shape (ADR 5885).
+    #[test]
+    fn a_type3_font_over_a_predefined_base_is_judged_by_the_names_it_shows() {
+        for (name, expected) in [("C65", 1), ("A", 0)] {
+            let source = page_with(
+                "BT /F1 12 Tf (A) Tj ET",
+                &format!(
+                    "5 0 obj\n<< /Type /Font /Subtype /Type3 /FontBBox [0 0 750 750] \
+                     /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /{name} 6 0 R >> \
+                     /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /{name}] >> \
+                     /FirstChar 65 /LastChar 65 /Widths [750] >>\nendobj\n\
+                     6 0 obj\n<< /Length 15 >>\nstream\n750 0 d0 0 0 m\nendstream\nendobj\n"
+                ),
+            );
+            assert_eq!(
+                findings(&source, to_unicode_present).len(),
+                expected,
+                "a Type 3 font showing /{name}"
+            );
+        }
     }
 
     /// ISO 19005-2 section 6.2.11.7.2: the `ToUnicode` a font outside the exemptions carries maps

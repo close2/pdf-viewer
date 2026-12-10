@@ -74,6 +74,7 @@ programs share.
 | `issue7769` | 4 | 6.2.11.5, 6.2.11.4.1-2 | `lenIV -1`: the charstrings are not encrypted, and veraPDF's −20 and 0 are what decrypting them gives | veraPDF's; the Type 1 specification is not held here |
 | `issue14881` | 4 | 6.2.11.5, 6.2.11.4.1-2 | its only `cmap` subtables are format 12, (3,1) and (1,0); widths 722, 556, 611, 889 agree | veraPDF's (every code its 750-unit `.notdef`); the `cmap` specification is not held here |
 | `facct2025-final168` | 2 | 6.2.11.4.2-1 (CharSet) | the `/CharSet` names exactly the 41 glyphs the program's `CharStrings` hold | veraPDF's; its cause inside veraPDF not found |
+| `6-3-5-t02-pass-a`, `7.21.4.2-t01-fail-b` | 3 each | 6.2.11.4.2-1 (CharSet) | each `/CharSet` names glyphs its CFF program does not define (`z`, `y`; `d`); section 6.2.11.4.2 asks completeness, Table 122 defines the string as the names defined | open: a reading through section 5.1 is proposed (ADR 5888) |
 | `029016` | 4 | 6.2.2-1 (inline image) | the samples' length is fixed by §8.9.7's width, height and depth, past an `EI` inside them | veraPDF's (no `/L` in a part 2 file); not drafted |
 | `AIAA-2005-6173-712` | 4 | 6.2.11.5, 6.2.10.5 | section 8's shared substituted face, code 45 `/minus` read as `hyphen` | veraPDF's (section 8) |
 | `219789` | 1 | 6.2.10.7 | a carriage return in a literal string is 0Ah (§7.3.4.2, ADR 3266) | veraPDF's (above) |
@@ -83,7 +84,7 @@ programs share.
 | `isartor-6-7-8-t02-fail-a`, `-c` | 4 | 6.6.2.3.3-1 (container) | the container's own prefix (`-a`) and its shape, a `Seq` (`-c`), were not held to section 6.6.2.3.3's `pdfaExtension` and Table 2's bag | ours: the container row holds both (ADR 5853) |
 | `isartor-6-7-8-t02-fail-d` | 4 | 6.6.2.3.1-1, -2 (XMPProperty) | a property its namespace's description does not list was taken as described | ours: a description describes what Table 3's list names (ADR 5854) |
 | fifteen 2u sources (census in ADR 5855) | 15 | 6.2.11.7.2-1 (Glyph) | a `/ToUnicode` present was not asked whether it maps the codes shown | ours: new row `fonts/to-unicode-maps-every-shown-code` (ADR 5855) |
-| `029016` | 1 | 6.2.11.7.2-1 (Glyph, Type 3) | the presence row did not rule the Type 3 exemption out; why is not established | ours, open (ADR 5855) |
+| `029016` | 1 | 6.2.11.7.2-1 (Glyph, Type 3) | a `/BaseEncoding /WinAnsiEncoding` beside a `/Differences` naming `/C0`…`/C255` was read as the first exemption; §9.10.2 states the predefined route apart from the Differences one, and Table 112 makes the Differences the whole encoding | ours, fixed (ADR 5885) |
 | `6-3-6-t01-fail-a` | 1 | 6.2.11.5-1 (Type 3) | part 2's section 5.1 through ISO 32000-1 Table 113, not section 6.2.11.5 | ours: the Type 3 width row binds part 2; veraPDF cites the wrong clause (ADR 5856) |
 | `Rosen--Caring-Work` | 1 | 6.7.3.4-1 (Artifact) | a type PDF 2.0 added was accepted as standard at part 2 | ours: section 6.7.3.4 names ISO 32000-1's list (ADR 5857) |
 | `102924` | 1 | 6.2.11.7.3-1 (Glyph) | a string shown under more sequences than the survey keeps was not judged | ours: each showing judged (ADR 5858) |

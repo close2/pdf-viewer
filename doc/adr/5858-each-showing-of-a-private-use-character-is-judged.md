@@ -27,3 +27,8 @@ judged; an identifier reaching no element stays a silence (`reaches_replacement_
 - Test: `each_showing_of_a_private_use_character_is_judged_on_its_own`, failing before.
 - For lane 4: a 2a conversion meeting the row needs an `/ActualText` for the character, which the
   file does not hold; the converter's existing Private Use handling (ADR 2889) is what to consult.
+- **Read against the converter (ADR 5887).** A tagged page whose Type 3 font maps a shown code to
+  U+E000 was written at 2a and passed ours while veraPDF failed 6.2.11.7.3-1: this row skipped every
+  Type 3 font (ADR 5886). It is now **refused** by name (`fonts/actual-text-covers-private-use-characters`,
+  the converter declining to decide what the character was for). The refusal is the row's answer;
+  nothing for lane 4 unless an owner-supplied `/ActualText` is to become a remedy.

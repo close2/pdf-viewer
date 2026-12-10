@@ -26,3 +26,7 @@ The row cites `Clauses::both("5.1", "6.2.10.5")`; part 2's section 5.1 reading n
 - For lane 4: the remedy keyed on this row (`pdf-transform/src/archive/type3_widths.rs`, ADRs 2847,
   2907) is not part-gated, so it now meets part 2 files too; its tests at 2b are the converter's to
   run.
+- **Read against the converter (ADR 5887).** A Type 3 font whose `/Widths` (500) disagree with
+  its procedures' `d0` (750) is **refused** at 2b and at 4 by default
+  (`fonts/type3-glyph-procedures-state-their-width`); under `--authorise type3-width-as-drawn`
+  the output passes ours and veraPDF at both. The part 2 consequence is met; nothing for lane 4.

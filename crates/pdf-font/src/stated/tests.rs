@@ -140,3 +140,37 @@ fn a_to_unicode_cmap_mapping_a_code_to_the_byte_order_mark_is_unusable() {
     );
     assert_eq!(to_unicode_owed(&document, &font, &[]), ToUnicodeOwed::No);
 }
+
+/// ISO 19005-2 section 6.2.11.7.2's first exemption is a font that uses a predefined encoding,
+/// and ISO 32000-1 section 9.10.2 states that route apart from "an encoding whose Differences array
+/// includes only character names taken from the Adobe standard Latin character set and the set
+/// of named characters in the Symbol font": an encoding dictionary over `WinAnsiEncoding` whose
+/// `/Differences` names a glyph is the second kind, so it is settled by the names, not excused by
+/// its base. `029016`'s Type 3 fonts are this shape (ADR 5885).
+#[test]
+fn a_differences_array_over_a_predefined_base_is_not_the_predefined_encoding() {
+    for (encoding, expected) in [
+        ("/WinAnsiEncoding", ToUnicodeOwed::No),
+        ("<< /BaseEncoding /MacRomanEncoding >>", ToUnicodeOwed::No),
+        (
+            "<< /BaseEncoding /WinAnsiEncoding /Differences [] >>",
+            ToUnicodeOwed::No,
+        ),
+        (
+            "<< /BaseEncoding /WinAnsiEncoding /Differences [65 /C65] >>",
+            ToUnicodeOwed::ByReferencedGlyphNames,
+        ),
+    ] {
+        for subtype in ["Type1", "Type3"] {
+            let object = format!(
+                "1 0 obj\n<< /Type /Font /Subtype /{subtype} /BaseFont /F /Encoding {encoding} >>\nendobj"
+            );
+            let (document, font) = document_of(&[object.as_bytes()]);
+            assert_eq!(
+                to_unicode_owed(&document, &font, &[]),
+                expected,
+                "a {subtype} font whose /Encoding is {encoding}"
+            );
+        }
+    }
+}

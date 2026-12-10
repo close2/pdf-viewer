@@ -35,3 +35,10 @@ container too.
   structure field is the converter's to confirm on this witness. A `Seq` container holds the
   producer's own descriptions, so restating it as a `Bag` moves no content; the converter today
   treats a non-misspelled container fault as content it cannot supply.
+- **Read against the converter (ADR 5887).** A container spelled `ext:schemas` converts at 2b
+  and the output passes ours and veraPDF: the respelling reaches the top-level container, so that
+  half is met. A container that is an `rdf:Seq` is **refused** by default
+  (`metadata/extension-schema-container-fields`, "loses something nobody authorised"), and under
+  `--authorise metadata-property` the container and every property it described are discarded,
+  the output passing both validators. **Lane 4:** restate a `Seq` (or `Alt`) container as a `Bag`
+  holding the same items rather than discarding it; the descriptions are the producer's own.

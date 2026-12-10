@@ -23,3 +23,9 @@ At part 2, a role whose standard type is not `defined_in(StandardNamespace::Pdf1
 - For lane 4: a 2a conversion whose tree uses such a type needs a role map entry to a 32000-1 type;
   which type is nearest is the clause's own judgement, and for `Artifact` (content that is not real
   content, ISO 32000-2 14.8.2.2) no 32000-1 type is an equivalent — a question before it is a remedy.
+- **Read against the converter (ADR 5887).** A tagged page whose element is `/Title` or `/Strong`
+  is **refused** at 2a (`logical-structure/role-map-terminates-at-a-standard-type`: the converter
+  does not guess a producer's type), and a configuration with `remedy = "supply"` and a role-map
+  table is the route the refusal names. The refusal is consistent with the row; **lane 4** owes
+  the answer only if a default role map for PDF 2.0's types is wanted, and `Artifact` stays a
+  question.

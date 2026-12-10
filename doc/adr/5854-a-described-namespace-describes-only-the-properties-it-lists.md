@@ -30,3 +30,11 @@ lists such a property too.
 - For lane 4: `undescribed_schemas` now returns the namespace a description already covers, with
   the unlisted property; a description written from it should be merged into the existing one
   rather than added as a second description of the same namespace.
+- **Read against the converter (ADR 5887).** A namespace described with `Foo` whose packet also
+  states `Bar` converts at 2b, and the converter writes a **second** description of the same
+  namespace listing `Bar`. Ours passes the output (each property is listed by an extension schema
+  naming its namespace, which is what sections 6.6.2.3.1 and 6.6.2.3.2 ask); veraPDF fails
+  6.6.2.3.1-1 and -2, reading one description per namespace. Nothing this tree has read of section
+  6.6.2.3 says a namespace is described once, so ours stands and the disagreement is recorded as a
+  silence of the clause. **Lane 4:** merge the property into the existing description's
+  `pdfaSchema:property` sequence, which is unambiguous under either reading.

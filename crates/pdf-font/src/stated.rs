@@ -425,9 +425,41 @@ pub enum ToUnicodeOwed {
     ByReferencedGlyphNames,
 }
 
+/// Whether `font` uses `MacRomanEncoding`, `MacExpertEncoding` or `WinAnsiEncoding`: the first
+/// exemption of ISO 19005-2 section 6.2.11.7.2.
+///
+/// **An encoding dictionary over one of the three is that encoding only while its `/Differences`
+/// names no glyph.** ISO 32000-1 section 9.10.2 states the predefined-encoding route apart from a font
+/// "that has an encoding whose Differences array includes only character names taken from the
+/// Adobe standard Latin character set and the set of named characters in the Symbol font", which
+/// it would not need to if a base encoding carried its differences with it; and a Type 3 font's
+/// `/Encoding` is, by Table 112, a dictionary whose `/Differences` "shall specify the complete
+/// character encoding for this font". So a `/BaseEncoding` beside differences that name glyphs is
+/// not what selects the names, and such a Type 1 or Type 3 font is settled by the names it
+/// references, the second exemption (ADR 5885).
+fn uses_a_predefined_encoding(document: &Document, font: &Dictionary) -> bool {
+    if !matches!(
+        base_encoding_name(document, font).as_deref(),
+        Some("MacRomanEncoding" | "MacExpertEncoding" | "WinAnsiEncoding")
+    ) {
+        return false;
+    }
+    let encoding = document.get_key(font, "Encoding");
+    let Some(dictionary) = encoding.as_dict() else {
+        return true;
+    };
+    let differences = document.get_key(dictionary, "Differences");
+    differences.as_array().is_none_or(|items| {
+        !items
+            .iter()
+            .any(|item| name_text(&document.resolve(item)).is_some())
+    })
+}
+
 /// Whether `font` owes a `/ToUnicode` by its dictionary: a predefined `MacRomanEncoding`,
-/// `MacExpertEncoding` or `WinAnsiEncoding`; a non-symbolic `TrueType` font (and one whose
-/// descriptor never says which); a `Type0` font whose `CIDFont`'s ordering is among
+/// `MacExpertEncoding` or `WinAnsiEncoding`, and only while no `/Differences` beside it names a
+/// glyph (ADR 5885); a non-symbolic `TrueType` font (and one whose descriptor never says which);
+/// a `Type0` font whose `CIDFont`'s ordering is among
 /// `exempt_orderings` (each family names its own Adobe collections) or is not legible.
 #[must_use]
 pub fn to_unicode_owed(
@@ -438,12 +470,7 @@ pub fn to_unicode_owed(
     let Some(subtype) = subtype(document, font) else {
         return ToUnicodeOwed::No;
     };
-    if states(document, font, "ToUnicode")
-        || matches!(
-            base_encoding_name(document, font).as_deref(),
-            Some("MacRomanEncoding" | "MacExpertEncoding" | "WinAnsiEncoding")
-        )
-    {
+    if states(document, font, "ToUnicode") || uses_a_predefined_encoding(document, font) {
         return ToUnicodeOwed::No;
     }
     match subtype.as_str() {
