@@ -25,6 +25,14 @@
 //! aborted every program in this tree — `CLAUDE.md` requires a crasher to become a permanent
 //! regression test, and this is it. It is *generated* rather than committed, so it costs the
 //! promotion budget nothing.
+//!
+//! # What a function costs to build and to evaluate
+//!
+//! Review 2495's L01 to L04, each run alone in a child process under a processor-time and a
+//! counted memory bound (`hostile_shapes`, ADR 4325): an evaluation that walked 2^m corners for
+//! an m Table 39 does not bound (ADR 5685), a tree charged by its count of functions and not by
+//! what they hold (ADR 5686), a stream decoded to the document's gibibyte before the reader's own
+//! bound (ADR 5687), and a function-based shading's lattice evaluated unpriced (ADR 5688).
 
 #![expect(
     clippy::expect_used,
@@ -32,9 +40,16 @@
 )]
 
 use std::fmt::Write as _;
+use std::io::Write as _;
+use std::time::Duration;
 
+use pdf_model::colour::ColourSpace;
 use pdf_model::function::Function;
-use pdf_syntax::{Document, Object, ObjectId};
+use pdf_render::{Grid, Patch, ShadingKind, Transform};
+use pdf_syntax::{Dictionary, Document, Object, ObjectId};
+
+use crate::counting_allocator;
+use crate::hostile_shapes::{self, Bounds};
 
 /// A one-page PDF whose object 5 is a shading and whose objects 6.. are `functions`.
 ///
@@ -210,13 +225,261 @@ fn more_subfunctions_than_the_budget_is_refused_by_count() {
 
 /// The arithmetic the budget's documentation states, checked rather than recalled.
 ///
-/// `MAX_FUNCTIONS` is priced in the module as "a `Function` is 128 bytes on this target, so
-/// the ceiling is 512 KiB" — a claim about a type, which is the kind that decays.
+/// `MAX_FUNCTIONS` is priced in the module as "a `Function` is 120 bytes on this target, so
+/// the ceiling is 480 KiB" — a claim about a type, which is the kind that decays.
 #[test]
 fn the_budgets_price_is_what_the_type_costs() {
     assert_eq!(
         size_of::<Function>(),
-        128,
+        120,
         "the module prices its budget at this size; correct the comment with the number"
     );
+}
+
+/// `processor` of processor time and `memory` bytes, counted.
+fn bounds(processor: Duration, memory: usize) -> Bounds {
+    Bounds::new(processor, memory).counted_by(
+        counting_allocator::count_from_here,
+        counting_allocator::peak,
+    )
+}
+
+/// A file whose objects 3 onwards are `objects`, behind a catalog and an empty page tree.
+fn file_of(objects: Vec<Vec<u8>>) -> Document {
+    let mut all = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+    ];
+    all.extend(objects);
+    Document::open(hostile_shapes::file(&all, 1, "")).expect("the table is exact")
+}
+
+/// Object 3, the root of every fixture below.
+fn object_3() -> Object {
+    Object::Reference(ObjectId::new(3, 0))
+}
+
+/// `head`, then zeros to `total` bytes, under `FlateDecode`: a few hundred kilobytes that inflate
+/// to `total`, written a mebibyte at a time so that the fixture never holds what it describes.
+fn deflated(head: &[u8], total: usize) -> Vec<u8> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(head).expect("a Vec takes every write");
+    let zeros = vec![0u8; 1 << 20];
+    let mut left = total.saturating_sub(head.len());
+    while left > 0 {
+        let take = left.min(zeros.len());
+        encoder
+            .write_all(zeros.get(..take).expect("take is at most the chunk"))
+            .expect("a Vec takes every write");
+        left = left.saturating_sub(take);
+    }
+    encoder.finish().expect("a Vec takes every write")
+}
+
+/// A type 3 function over `[0 1]` of `count` subfunctions, every one of them object 4.
+fn stitching_of_object_4(count: u32) -> Vec<u8> {
+    let bounds: Vec<String> = (1..count)
+        .map(|at| format!("{:.6}", f64::from(at) / f64::from(count)))
+        .collect();
+    format!(
+        "<< /FunctionType 3 /Domain [0 1] /Functions [{}] /Bounds [{}] /Encode [{}] >>",
+        hostile_shapes::references(4, count as usize),
+        bounds.join(" "),
+        "0 1 ".repeat(count as usize)
+    )
+    .into_bytes()
+}
+
+/// **L01.** Table 39 admits a `/Size` of 1 — "an array of m positive integers" — and an input of
+/// one sample has nothing to interpolate between. Forty of them walked 2^40 corners an evaluation;
+/// they now walk one, and the one sample is the answer.
+#[test]
+fn forty_inputs_of_one_sample_each_are_evaluated_at_one_corner() {
+    hostile_shapes::in_a_child(bounds(Duration::from_secs(2), 64 << 20), || {
+        let function = hostile_shapes::stream(
+            &format!(
+                "/FunctionType 0 /Domain [{}] /Size [{}] /Range [0 1] /BitsPerSample 8",
+                "0 1 ".repeat(40),
+                "1 ".repeat(40)
+            ),
+            &[255],
+        );
+        let document = file_of(vec![function]);
+        let function = Function::parse(&document, &object_3()).expect("Table 39 admits Size 1");
+        assert_eq!(
+            function.eval(&[0.5; 40]),
+            vec![1.0],
+            "the one sample, decoded"
+        );
+    })
+    .assert_within_bounds();
+}
+
+/// **L01's bound.** Sixteen inputs interpolated are 2^16 corners and are built; seventeen are
+/// refused by name rather than evaluated at 2^17 corners a call.
+#[test]
+fn more_interpolated_inputs_than_the_bound_are_refused_by_name() {
+    let of = |inputs: usize| {
+        hostile_shapes::stream(
+            &format!(
+                "/FunctionType 0 /Domain [{}] /Size [{}] /Range [0 1] /BitsPerSample 1",
+                "0 1 ".repeat(inputs),
+                "2 ".repeat(inputs)
+            ),
+            &vec![0u8; (1usize << inputs).div_ceil(8)],
+        )
+    };
+    let sixteen = file_of(vec![of(16)]);
+    let function = Function::parse(&sixteen, &object_3()).expect("sixteen are within the bound");
+    assert_eq!(function.eval(&[0.5; 16]), vec![0.0]);
+
+    let seventeen = file_of(vec![of(17)]);
+    let error = Function::parse(&seventeen, &object_3()).expect_err("seventeen are past it");
+    assert!(
+        format!("{error}").contains("17 inputs interpolated"),
+        "the refusal should name the count, and said {error}"
+    );
+}
+
+/// **L02.** A type 3 function naming one type 0 stream of 2^22 samples 4095 times built 4095
+/// copies of its table, 64 GiB; the member is built once and shared, inside a quarter gibibyte.
+#[test]
+fn a_member_named_many_times_is_built_once() {
+    hostile_shapes::in_a_child(bounds(Duration::from_secs(20), 256 << 20), || {
+        let member = hostile_shapes::stream(
+            "/FunctionType 0 /Domain [0 1 0 1] /Size [4096 1024] /Range [0 1] \
+             /BitsPerSample 8 /Filter /FlateDecode",
+            &deflated(&[], 1 << 22),
+        );
+        let document = file_of(vec![stitching_of_object_4(4095), member]);
+        let function = Function::parse(&document, &object_3()).expect("one table is in bounds");
+        assert_eq!(function.eval(&[0.5]), vec![0.0], "every sample is zero");
+    })
+    .assert_within_bounds();
+}
+
+/// **L02's bound.** Distinct members are charged what they hold: three tables of 2^22 samples
+/// each pass `MAX_HELD_VALUES`, and the tree is refused by name before the third is reserved.
+#[test]
+fn a_tree_holding_more_than_the_bound_is_refused_by_name() {
+    hostile_shapes::in_a_child(bounds(Duration::from_secs(20), 256 << 20), || {
+        let member = hostile_shapes::stream(
+            "/FunctionType 0 /Domain [0 1 0 1] /Size [4096 1024] /Range [0 1] \
+             /BitsPerSample 8 /Filter /FlateDecode",
+            &deflated(&[], 1 << 22),
+        );
+        let root = b"<< /FunctionType 3 /Domain [0 1] /Functions [4 0 R 5 0 R 6 0 R] \
+                     /Bounds [0.3 0.6] /Encode [0 1 0 1 0 1] >>"
+            .to_vec();
+        let document = file_of(vec![root, member.clone(), member.clone(), member]);
+        let error = Function::parse(&document, &object_3()).expect_err("three tables are past it");
+        assert!(
+            format!("{error}").contains("values held"),
+            "the refusal should name the bound, and said {error}"
+        );
+    })
+    .assert_within_bounds();
+}
+
+/// **L03.** §7.10.2 sets a type 0 stream a floor — "long enough to contain the entire sample
+/// array" — and no ceiling, so a stream inflating to a quarter gibibyte past a two-byte array is
+/// valid. Only the array is decoded: the function is the two samples it states, and the bytes
+/// past them are never inflated.
+#[test]
+fn a_sample_stream_is_decoded_only_as_far_as_its_array() {
+    hostile_shapes::in_a_child(bounds(Duration::from_secs(10), 64 << 20), || {
+        let member = hostile_shapes::stream(
+            "/FunctionType 0 /Domain [0 1] /Size [2] /Range [0 1] /BitsPerSample 8 \
+             /Filter /FlateDecode",
+            &deflated(&[0, 255], 1 << 28),
+        );
+        let document = file_of(vec![stitching_of_object_4(4095), member]);
+        let function = Function::parse(&document, &object_3()).expect("the array is whole");
+        assert_eq!(function.eval(&[0.0]), vec![0.0], "the first sample");
+        assert_eq!(function.eval(&[1.0]), vec![1.0], "the second sample");
+    })
+    .assert_within_bounds();
+}
+
+/// **L03, the profile.** An `ICCBased` stream inflating to a quarter gibibyte is decoded no
+/// further than the largest profile the parser reads, and the space falls to its `/Alternate`.
+#[test]
+fn a_profile_stream_is_decoded_no_further_than_the_largest_profile() {
+    hostile_shapes::in_a_child(bounds(Duration::from_secs(10), 64 << 20), || {
+        let profile = hostile_shapes::stream(
+            "/N 3 /Alternate /DeviceRGB /Filter /FlateDecode",
+            &deflated(&[], 1 << 28),
+        );
+        let document = file_of(vec![b"[/ICCBased 4 0 R]".to_vec(), profile]);
+        let space = ColourSpace::parse(&document, &object_3(), &Dictionary::default())
+            .expect("the alternate stands in");
+        assert_eq!(
+            space.components(),
+            3,
+            "the space keeps its three components"
+        );
+    })
+    .assert_within_bounds();
+}
+
+/// **L03, the program.** A type 4 stream inflating to a quarter gibibyte is refused at the
+/// program bound, since a prefix of a program is another program.
+#[test]
+fn a_program_stream_past_its_bound_is_refused_before_it_is_inflated() {
+    hostile_shapes::in_a_child(bounds(Duration::from_secs(10), 64 << 20), || {
+        let program = hostile_shapes::stream(
+            "/FunctionType 4 /Domain [0 1] /Range [0 1] /Filter /FlateDecode",
+            &deflated(b"{ ", 1 << 28),
+        );
+        let document = file_of(vec![program]);
+        let error = Function::parse(&document, &object_3()).expect_err("past the bound");
+        assert!(
+            format!("{error}").contains("did not decode within"),
+            "the refusal should name the bound, and said {error}"
+        );
+    })
+    .assert_within_bounds();
+}
+
+/// **L04.** A function-based shading whose program rolls a 998-deep stack 21 000 times costs
+/// about 2 × 10^7 slot moves a cell, and 2^22 cells of it were hours. The lattice is priced and
+/// coarsened, §10.7.3's "internal limits", and a 2048 × 2048 request answers in seconds.
+#[test]
+fn a_costly_function_based_shading_is_answered_on_a_coarser_lattice() {
+    hostile_shapes::in_a_child(bounds(Duration::from_secs(5), 512 << 20), || {
+        let mut program = String::from("{ ");
+        program.push_str(&"0 ".repeat(996));
+        program.push_str(&"998 1 roll ".repeat(21_000));
+        program.push_str(&"pop ".repeat(997));
+        program.push('}');
+        let shading = b"<< /ShadingType 1 /ColorSpace /DeviceGray /Domain [0 1 0 1] \
+                        /Function 4 0 R >>"
+            .to_vec();
+        let function = hostile_shapes::stream(
+            "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1]",
+            program.as_bytes(),
+        );
+        let document = file_of(vec![shading, function]);
+        let shaded = pdf_model::shading::build(
+            &document,
+            &object_3(),
+            &Dictionary::default(),
+            Transform::IDENTITY,
+        )
+        .expect("the program is a valid type 4 function");
+        let ShadingKind::Sampled { source, .. } = shaded.shading.kind.as_ref() else {
+            panic!("a type 1 shading is sampled");
+        };
+        let grid = source.colours(Patch::whole(Grid {
+            width: 2048,
+            height: 2048,
+        }));
+        assert!(
+            grid.width < 2048 && grid.height < 2048,
+            "the lattice is coarsened, to {} by {}",
+            grid.width,
+            grid.height
+        );
+    })
+    .assert_within_bounds();
 }

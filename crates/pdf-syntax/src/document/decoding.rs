@@ -45,6 +45,88 @@ impl Document {
         self.decoded_under(stream, self.limits)
     }
 
+    /// The same, decoding no more than `most` bytes to answer, for a reader that can use no more.
+    ///
+    /// [`Self::decoded_stream_data_reported`] decodes up to the document's own
+    /// [`Limits::max_stream_len`], a gibibyte by default, and a reader whose own bound is far
+    /// below that — an `ICCBased` profile's, a Type 4 program's — would otherwise inflate the
+    /// whole gibibyte before asking its own question, and inflate it again on every reference,
+    /// because the memo keeps no decode that large (review 2495's L03, ADR 5687).
+    ///
+    /// Past `most` the answer is [`crate::filter::FilterRefusal::TooLarge`] naming `most`, the
+    /// refusal the document's own bound gives at its own figure, and it is not charged to the
+    /// document's allowance for refused decodes: it is this caller's bound, not the file's. A
+    /// decode the memo already holds is handed out as it is held, whatever its length, since
+    /// holding it cost nothing more; a caller that must not read past `most` checks the length.
+    ///
+    /// # Errors
+    ///
+    /// [`StreamRefusal`], whose variants are the reasons.
+    pub fn decoded_within(&self, stream: &Stream, most: usize) -> Result<Decoded, StreamRefusal> {
+        let limits = Limits {
+            max_stream_len: most.min(self.limits.max_stream_len),
+            ..self.limits
+        };
+        self.decoded_under(stream, limits)
+    }
+
+    /// The first `most` bytes of a stream's decoded data, for a reader that uses no more.
+    ///
+    /// ISO 32000-2 §7.10.2 sets a Type 0 function's stream a floor and no ceiling — "The stream
+    /// data shall be long enough to contain the entire sample array" — so bytes past the array
+    /// are the file's and not an error, and refusing them would refuse a valid function. They are
+    /// also bytes no reader of the array uses, so they are not decoded: a stream that inflates to
+    /// a gibibyte costs its reader the array and no more (review 2495's L03, ADR 5687).
+    ///
+    /// A decode within `most` is the whole decode, by [`Self::decoded_within`]'s route and memo.
+    /// Past it, a chain a window can run (`Self::pumping`) is run through one until `most`
+    /// bytes have come out, and the rest is never decoded; a chain no window can run (a
+    /// predicted stage) keeps `TooLarge`. The answer may be longer than `most` where the memo
+    /// already held the whole decode, and shorter where the stream is.
+    ///
+    /// # Errors
+    ///
+    /// [`StreamRefusal`], whose variants are the reasons.
+    pub fn decoded_prefix(&self, stream: &Stream, most: usize) -> Result<Decoded, StreamRefusal> {
+        let too_large = match self.decoded_within(stream, most) {
+            Err(
+                refusal @ StreamRefusal::Filter {
+                    why: crate::filter::FilterRefusal::TooLarge { .. },
+                    ..
+                },
+            ) => refusal,
+            answer => return answer,
+        };
+        let Some(pumpable) = self.pumping(stream) else {
+            return Err(too_large);
+        };
+        let mut pump = crate::filter::Pump::new(pumpable.pumping, stream.data.clone());
+        let mut data = vec![0u8; most];
+        let mut filled = 0usize;
+        let mut damage = None;
+        // Every `Wrote` is progress (`Pump::pump` answers otherwise once nothing moves), and the
+        // encoded bytes are finite, so the loop ends at `most` or at the stream's own end.
+        while let Some(room) = data.get_mut(filled..).filter(|room| !room.is_empty()) {
+            match pump.pump(room) {
+                crate::filter::Pumped::Wrote(wrote) => filled = filled.saturating_add(wrote),
+                crate::filter::Pumped::Ended(wrote) => {
+                    filled = filled.saturating_add(wrote);
+                    break;
+                }
+                crate::filter::Pumped::Damaged(wrote, found) => {
+                    filled = filled.saturating_add(wrote);
+                    damage = Some(found);
+                    break;
+                }
+            }
+        }
+        data.truncate(filled);
+        Ok(Decoded {
+            data: data.into(),
+            damage,
+        })
+    }
+
     /// The same, under bounds that need not be the document's.
     ///
     /// The one caller that passes anything else is [`Self::nested_content_source`], which asks

@@ -254,7 +254,18 @@ impl PageLabels {
         let Some(root) = entry.as_dict() else {
             return Self::default();
         };
-        let mut ranges: Vec<Range> = tree::number_pairs(root, &|object| document.resolve(object))
+        // Bounded in the walk, and a cut recorded on the document rather than read as a tree
+        // that holds no more (ADR 5689).
+        let collected = tree::number_pairs_within(
+            root,
+            &|object| document.resolve(object),
+            tree::MAX_TREE_PAIRS,
+        );
+        if let Some(cut) = collected.cut {
+            document.record_cut(cut);
+        }
+        let mut ranges: Vec<Range> = collected
+            .pairs
             .into_iter()
             .filter_map(|(first, value)| {
                 let dict = value.as_dict()?;

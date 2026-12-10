@@ -113,9 +113,17 @@ impl NamedPages {
             // to, and resolving the leaf would throw that identity away. A leaf that is not a
             // reference names a page the file did not make an indirect object of, which no
             // destination and no `/Parent` could reach either, so it is not a named page.
-            tree::name_entries(root, &|object| document.resolve(object))
+            //
+            // The cap goes into the walk rather than after it, so a tree of more entries is not
+            // collected whole first, and a cut is recorded on the document (ADR 5689).
+            let collected =
+                tree::name_entries_within(root, &|object| document.resolve(object), MAX_NAMES);
+            if let Some(cut) = collected.cut {
+                document.record_cut(cut);
+            }
+            collected
+                .pairs
                 .into_iter()
-                .take(MAX_NAMES)
                 .filter_map(|(name, value)| {
                     Some((pdf_syntax::text_string(&name), value.as_reference()?))
                 })

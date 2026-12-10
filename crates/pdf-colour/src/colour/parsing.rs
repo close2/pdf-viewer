@@ -184,7 +184,11 @@ impl ColourSpace {
         // `pdf-model --example damaged_stream_census`, which counts the profiles this reaches.
         // A stream missing only its RFC 1950 framing is not doubted ([`pdf_syntax::Damage::
         // questions_the_bytes`], ADR 3290).
-        if let Ok(decoded) = document.decoded_stream_data_reported(stream)
+        // Decoded no further than the largest profile `Profile::parse` reads, so a stream that
+        // inflates to a gibibyte is refused at sixteen mebibytes rather than after the gibibyte,
+        // and falls to `/Alternate` below as a profile past that size always has (review 2495's
+        // L03, ADR 5687).
+        if let Ok(decoded) = document.decoded_within(stream, crate::icc::MAX_PROFILE)
             && !decoded
                 .damage
                 .is_some_and(pdf_syntax::Damage::questions_the_bytes)

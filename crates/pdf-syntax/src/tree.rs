@@ -54,7 +54,9 @@
 //! which drops a null one. So a null key cannot cross a document this program writes, by
 //! construction rather than by a check (ADR 1211).
 
+use crate::allowance::Allowance;
 use crate::object::{Dictionary, Object};
+use crate::repair::{Cut, Site};
 
 /// How deep a tree will be followed.
 ///
@@ -67,6 +69,100 @@ use crate::object::{Dictionary, Object};
 /// above it, which no caller can tell from a tree that holds no more (ADR 2981, Annex C's
 /// informative limits being the standard's only word on any such bound).
 const MAX_DEPTH: usize = 64;
+
+/// The most key-value pairs one whole-tree walk ([`number_pairs_within`] and its two siblings)
+/// collects.
+///
+/// §7.9.6's tree "can represent an arbitrarily large collection of key-value pairs", so the
+/// standard bounds nothing and this is a resource bound under `CLAUDE.md` principle 3. A walk
+/// with none collected 2^28 pairs from a file of a megabyte: 4096 leaves each naming one shared
+/// `/Nums` array of 65 536 pairs (review 2497's D05). 2^20 is several times the largest named
+/// destination tree a reference manual carries, and the pairs it admits are each a key and an
+/// `Object` that shares what it holds, so tens of mebibytes at the bound (ADR 5689).
+pub const MAX_TREE_PAIRS: usize = 1 << 20;
+
+/// The most bytes of name-tree keys one walk copies out, since [`name_pairs`] hands each key back
+/// as owned bytes: 2^20 keys of a shared 64 KiB string would be 64 GiB under the pair bound
+/// alone. 64 MiB, sixty-four bytes a key at the pair bound (ADR 5689).
+pub const MAX_TREE_KEY_BYTES: usize = 1 << 26;
+
+crate::bound_classes! {
+    /// Pairs one whole-tree walk of a name or number tree collects (§7.9.6, §7.9.7).
+    TREE_PAIRS = "syntax/tree-pairs",
+        "key-value pairs, per whole-tree walk of a name or number tree",
+        "the walk stops, and the pairs before the cut are what the tree is read as holding";
+    /// Bytes of name-tree keys one whole-tree walk copies out (§7.9.6).
+    TREE_KEY_BYTES = "syntax/tree-key-bytes",
+        "bytes of name-tree keys, per whole-tree walk",
+        "the walk stops, and the pairs before the cut are what the tree is read as holding";
+}
+
+/// What a whole-tree walk collected, and the cut that stopped it if one did.
+///
+/// A walk past [`MAX_TREE_PAIRS`], a caller's own smaller bound, or [`MAX_TREE_KEY_BYTES`] keeps
+/// the pairs before the bound and says so here, so a caller holding the document records the
+/// cut (`Document::record_cut`) rather than reading a cut tree as a whole one (ADR 5689).
+#[derive(Debug, Clone)]
+pub struct Collected<T> {
+    /// The pairs, in the order the tree holds them.
+    pub pairs: Vec<T>,
+    /// The bound the walk reached, where it reached one.
+    pub cut: Option<Cut>,
+}
+
+/// What one walk may still collect: its pairs, its key bytes, and the leaf arrays it has read.
+struct Walk {
+    pairs: Allowance,
+    key_bytes: Allowance,
+    /// Each indirect `/Kids` node and each indirect leaf array already entered, by object number:
+    /// a node or an array named twice is read once, because a tree whose leaves share one array
+    /// holds its keys twice and §7.9.6 makes each key the tree's once.
+    visited: std::collections::BTreeSet<u32>,
+    cut: Option<Cut>,
+}
+
+impl Walk {
+    fn new(most: usize) -> Self {
+        let most = most.min(MAX_TREE_PAIRS);
+        // not a repair: a count of this reader's own bound, which saturates rather than wraps.
+        Self {
+            pairs: Allowance::new(&TREE_PAIRS, u64::try_from(most).unwrap_or(u64::MAX)),
+            key_bytes: Allowance::new(
+                &TREE_KEY_BYTES,
+                u64::try_from(MAX_TREE_KEY_BYTES).unwrap_or(u64::MAX),
+            ),
+            visited: std::collections::BTreeSet::new(),
+            cut: None,
+        }
+    }
+
+    /// Charges one pair whose key is `key`; false, with the cut kept, past either bound.
+    fn admits(&mut self, key: &Object, at: Site) -> bool {
+        let bytes = match key {
+            Object::String(bytes) => bytes.len(),
+            _ => 0,
+        };
+        // not a repair: a count of this reader's own output, which saturates rather than wraps.
+        let charged = self.pairs.charge(1, at).and_then(|()| {
+            self.key_bytes
+                .charge(u64::try_from(bytes).unwrap_or(u64::MAX), at)
+        });
+        match charged {
+            Ok(()) => true,
+            Err(cut) => {
+                self.cut = Some(cut);
+                false
+            }
+        }
+    }
+
+    fn finish<T>(self, pairs: Vec<T>) -> Collected<T> {
+        Collected {
+            pairs,
+            cut: self.cut,
+        }
+    }
+}
 
 /// A key in either kind of tree.
 ///
@@ -240,16 +336,29 @@ fn admits(node: &Dictionary, key: &TreeKey<'_>, resolve: &dyn Fn(&Object) -> Obj
 /// Returns pairs in the order the tree holds them, which the clause requires to be ascending;
 /// a file that sorted them wrongly gets them back in its own order rather than corrected,
 /// because correcting it would hide the defect from anything that checks.
+///
+/// At most [`MAX_TREE_PAIRS`] pairs; [`number_pairs_within`] says whether the walk was cut.
 #[must_use]
 pub fn number_pairs(root: &Dictionary, resolve: &dyn Fn(&Object) -> Object) -> Vec<(i64, Object)> {
+    number_pairs_within(root, resolve, MAX_TREE_PAIRS).pairs
+}
+
+/// [`number_pairs`], collecting at most `most` pairs (never more than [`MAX_TREE_PAIRS`]) and
+/// naming the cut where the tree holds more.
+#[must_use]
+pub fn number_pairs_within(
+    root: &Dictionary,
+    resolve: &dyn Fn(&Object) -> Object,
+    most: usize,
+) -> Collected<(i64, Object)> {
     let mut out = Vec::new();
-    let mut visited = std::collections::BTreeSet::new();
+    let mut walk = Walk::new(most);
     collect(
         root,
         "Nums",
         resolve,
         0,
-        &mut visited,
+        &mut walk,
         &mut |key, value, out: &mut Vec<(i64, Object)>| {
             if let Some(key) = key.as_integer() {
                 out.push((key, resolve(&value)));
@@ -257,7 +366,7 @@ pub fn number_pairs(root: &Dictionary, resolve: &dyn Fn(&Object) -> Object) -> V
         },
         &mut out,
     );
-    out
+    walk.finish(out)
 }
 
 /// Every key-value pair in a *name* tree, in the order the tree holds them.
@@ -277,19 +386,32 @@ pub fn number_pairs(root: &Dictionary, resolve: &dyn Fn(&Object) -> Object) -> V
 /// in its mouth are printed nowhere**: `spec-errata check` compares a quotation against text an
 /// erratum *struck*, and the conformance gate reads rustdoc blockquotes rather than a quotation
 /// inside a sentence of prose, so neither would catch an invented one.
+///
+/// At most [`MAX_TREE_PAIRS`] pairs; [`name_pairs_within`] says whether the walk was cut.
 #[must_use]
 pub fn name_pairs(
     root: &Dictionary,
     resolve: &dyn Fn(&Object) -> Object,
 ) -> Vec<(Vec<u8>, Object)> {
+    name_pairs_within(root, resolve, MAX_TREE_PAIRS).pairs
+}
+
+/// [`name_pairs`], collecting at most `most` pairs (never more than [`MAX_TREE_PAIRS`]) and
+/// naming the cut where the tree holds more.
+#[must_use]
+pub fn name_pairs_within(
+    root: &Dictionary,
+    resolve: &dyn Fn(&Object) -> Object,
+    most: usize,
+) -> Collected<(Vec<u8>, Object)> {
     let mut out = Vec::new();
-    let mut visited = std::collections::BTreeSet::new();
+    let mut walk = Walk::new(most);
     collect(
         root,
         "Names",
         resolve,
         0,
-        &mut visited,
+        &mut walk,
         &mut |key, value, out: &mut Vec<(Vec<u8>, Object)>| {
             if let Object::String(bytes) = key {
                 out.push((bytes.to_vec(), resolve(&value)));
@@ -297,7 +419,7 @@ pub fn name_pairs(
         },
         &mut out,
     );
-    out
+    walk.finish(out)
 }
 
 /// The same walk as [`name_pairs`], keeping each value **as the leaf states it**.
@@ -307,19 +429,32 @@ pub fn name_pairs(
 /// [`name_pairs`] resolves a leaf's value, which throws the identity away before a caller can
 /// ask for it. A tree whose leaves are direct objects yields those objects unchanged, which is
 /// a file naming a page it did not make an indirect object of.
+///
+/// At most [`MAX_TREE_PAIRS`] pairs; [`name_entries_within`] says whether the walk was cut.
 #[must_use]
 pub fn name_entries(
     root: &Dictionary,
     resolve: &dyn Fn(&Object) -> Object,
 ) -> Vec<(Vec<u8>, Object)> {
+    name_entries_within(root, resolve, MAX_TREE_PAIRS).pairs
+}
+
+/// [`name_entries`], collecting at most `most` pairs (never more than [`MAX_TREE_PAIRS`]) and
+/// naming the cut where the tree holds more.
+#[must_use]
+pub fn name_entries_within(
+    root: &Dictionary,
+    resolve: &dyn Fn(&Object) -> Object,
+    most: usize,
+) -> Collected<(Vec<u8>, Object)> {
     let mut out = Vec::new();
-    let mut visited = std::collections::BTreeSet::new();
+    let mut walk = Walk::new(most);
     collect(
         root,
         "Names",
         resolve,
         0,
-        &mut visited,
+        &mut walk,
         &mut |key, value, out: &mut Vec<(Vec<u8>, Object)>| {
             if let Object::String(bytes) = key {
                 out.push((bytes.to_vec(), value));
@@ -327,7 +462,7 @@ pub fn name_entries(
         },
         &mut out,
     );
-    out
+    walk.finish(out)
 }
 
 /// One level of the walk [`number_pairs`] and [`name_pairs`] share.
@@ -341,16 +476,23 @@ fn collect<T>(
     entry: &str,
     resolve: &dyn Fn(&Object) -> Object,
     depth: usize,
-    visited: &mut std::collections::BTreeSet<u32>,
+    walk: &mut Walk,
     push: &mut dyn FnMut(Object, Object, &mut Vec<T>),
     out: &mut Vec<T>,
 ) {
-    if depth > MAX_DEPTH {
+    if depth > MAX_DEPTH || walk.cut.is_some() {
         return;
     }
     // not a repair: an absent entry reads as Null so that the `let` below sees no array; the entry
     // is optional by node kind, not a value the file states.
-    if let Object::Array(pairs) = resolve(node.get(entry).unwrap_or(&Object::Null)) {
+    let stated = node.get(entry).unwrap_or(&Object::Null);
+    // A leaf array named by reference is read once a walk, as a `/Kids` node is (ADR 5689).
+    let fresh = match stated {
+        Object::Reference(id) => walk.visited.insert(id.number),
+        _ => true,
+    };
+    let at = stated.as_reference().map_or(Site::WholeFile, Site::Object);
+    if fresh && let Object::Array(pairs) = resolve(stated) {
         for pair in pairs.as_chunks::<2>().0 {
             let (Some(key), Some(value)) = (pair.first(), pair.get(1)) else {
                 continue;
@@ -359,7 +501,12 @@ fn collect<T>(
             // object a leaf names, and resolves it — but §12.7.7's named pages want the
             // *reference*, because what identifies a page is its object identity, and a
             // resolution here would throw that away before anybody could ask for it.
-            push(resolve(key), value.clone(), out);
+            let key = resolve(key);
+            // Charged before the pair is kept, so the bound is on what the walk holds.
+            if !walk.admits(&key, at) {
+                return;
+            }
+            push(key, value.clone(), out);
         }
     }
     // not a repair: an absent entry reads as Null so that the `let` below sees no array; the entry
@@ -369,7 +516,7 @@ fn collect<T>(
     };
     for kid in kids.iter() {
         if let Object::Reference(id) = kid
-            && !visited.insert(id.number)
+            && !walk.visited.insert(id.number)
         {
             continue;
         }
@@ -379,7 +526,7 @@ fn collect<T>(
                 entry,
                 resolve,
                 depth.saturating_add(1),
-                visited,
+                walk,
                 push,
                 out,
             );
@@ -667,5 +814,81 @@ mod tests {
 
         assert_eq!(lookup(&root, &TreeKey::Name(b"anything"), &cyclic), None);
         assert_eq!(number_pairs(&root, &cyclic), [] as [(i64, Object); 0]);
+    }
+
+    /// A root of 4096 kids, kid `n` naming object `leaf(n)` as its `/Nums` or `/Names` array, and
+    /// every such object resolving to `array`: review 2497's D05 shape.
+    fn shared_leaves(
+        entry: &'static str,
+        leaf: fn(u32) -> u32,
+        array: Object,
+    ) -> (Dictionary, impl Fn(&Object) -> Object) {
+        use crate::object::ObjectId;
+
+        let kids: Vec<Object> = (1..=4096)
+            .map(|number| Object::Reference(ObjectId::new(number, 0)))
+            .collect();
+        let root = node(&[("Kids", Object::Array(kids.into()))]);
+        let resolve = move |object: &Object| match object {
+            Object::Reference(id) if id.number <= 4096 => Object::Dictionary(node(&[(
+                entry,
+                Object::Reference(ObjectId::new(leaf(id.number), 0)),
+            )])),
+            Object::Reference(_) => array.clone(),
+            other => other.clone(),
+        };
+        (root, resolve)
+    }
+
+    /// `[0 0 1 1 … n−1 n−1]`, a leaf of `n` number-tree pairs.
+    fn numbered(n: i64) -> Object {
+        Object::Array(
+            (0..n)
+                .flat_map(|key| [Object::Integer(key), Object::Integer(key)])
+                .collect::<Vec<_>>()
+                .into(),
+        )
+    }
+
+    /// 4096 leaves naming one array of 65 536 pairs were 2^28 pairs; the array is read once.
+    #[test]
+    fn leaves_that_share_one_array_read_it_once() {
+        let (root, resolve) = shared_leaves("Nums", |_| 9999, numbered(65_536));
+        let collected = super::number_pairs_within(&root, &resolve, super::MAX_TREE_PAIRS);
+        assert_eq!(collected.pairs.len(), 65_536);
+        assert!(collected.cut.is_none(), "one array is within the bound");
+    }
+
+    /// Distinct leaves holding 2^21 pairs between them stop at the bound, and say so; a caller's
+    /// smaller bound is the walk's.
+    #[test]
+    fn a_walk_past_its_bound_keeps_the_pairs_before_it_and_names_the_cut() {
+        let (root, resolve) = shared_leaves("Nums", |number| number + 10_000, numbered(512));
+        let collected = super::number_pairs_within(&root, &resolve, super::MAX_TREE_PAIRS);
+        assert_eq!(collected.pairs.len(), super::MAX_TREE_PAIRS);
+        let cut = collected.cut.expect("2^21 pairs pass the bound");
+        assert_eq!(cut.bound.name, "syntax/tree-pairs");
+
+        let collected = super::number_pairs_within(&root, &resolve, 10);
+        assert_eq!(collected.pairs.len(), 10);
+        assert!(collected.cut.is_some(), "the caller's bound is a cut too");
+    }
+
+    /// Keys a name tree hands back as owned bytes are bounded in bytes as well as in count: a 64
+    /// KiB key named 2048 times stops at 64 MiB of keys.
+    #[test]
+    fn name_keys_are_bounded_in_bytes() {
+        let key = Object::String(vec![b'k'; 1 << 16].into());
+        let array = Object::Array(
+            (0..2048)
+                .flat_map(|_| [key.clone(), Object::Integer(1)])
+                .collect::<Vec<_>>()
+                .into(),
+        );
+        let (root, resolve) = shared_leaves("Names", |_| 9999, array);
+        let collected = super::name_pairs_within(&root, &resolve, super::MAX_TREE_PAIRS);
+        assert_eq!(collected.pairs.len(), super::MAX_TREE_KEY_BYTES >> 16);
+        let cut = collected.cut.expect("2048 keys of 64 KiB pass the bound");
+        assert_eq!(cut.bound.name, "syntax/tree-key-bytes");
     }
 }

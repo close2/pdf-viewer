@@ -376,6 +376,38 @@ impl ColourSpace {
             | Self::Icc { .. } => 0,
         }
     }
+
+    /// An upper bound on the steps converting one colour of this space takes, beyond a fixed
+    /// conversion's own: the tint transforms it runs ([`Function::evaluation_cost`]), which are
+    /// the part a file can make arbitrarily expensive. A function-based shading prices a cell
+    /// with it, because each cell converts its colour once (review 2495's L04, ADR 5688).
+    pub(crate) fn evaluation_cost(&self) -> u64 {
+        match self {
+            Self::Indexed { base, .. } => base.evaluation_cost().saturating_add(1),
+            Self::Separation {
+                alternate, tints, ..
+            } => alternate.evaluation_cost().saturating_add(match tints {
+                Tints::Transform(transform) => transform.evaluation_cost(),
+                Tints::Process(from) => u64::try_from(from.len()).unwrap_or(u64::MAX),
+                Tints::GreyAsBlack => 1,
+            }),
+            Self::Simulated { process, spots, .. } => spots.iter().flatten().fold(
+                process.as_deref().map_or(1, Self::evaluation_cost),
+                |total, spot| total.saturating_add(spot.evaluation_cost()),
+            ),
+            Self::IccAlternate { alternate, .. } => alternate.evaluation_cost().saturating_add(1),
+            Self::Pattern { base, .. } => base.as_deref().map_or(1, Self::evaluation_cost),
+            Self::Gray
+            | Self::Rgb
+            | Self::Cmyk
+            | Self::Lab { .. }
+            | Self::CalGray { .. }
+            | Self::CalRgb { .. }
+            | Self::AllColourants
+            | Self::NoColourant { .. }
+            | Self::Icc { .. } => 1,
+        }
+    }
 }
 
 impl Tints {

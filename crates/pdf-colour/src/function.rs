@@ -17,10 +17,11 @@
 //! into geometry. Every constructor here records those bounds and every evaluation applies
 //! them.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use pdf_render::{ProgramOperator, ProgramStep};
-use pdf_syntax::{Allowance, Dictionary, Document, Object, Site};
+use pdf_syntax::{Allowance, Dictionary, Document, Object, ObjectId, Site};
 
 mod cubic_spline;
 mod watch;
@@ -51,9 +52,47 @@ pub const MAX_VALUES: usize = 64;
 /// `CLAUDE.md`'s third principle requires of pathological content. It is a budget for the
 /// whole tree one root builds, not a per-array limit, because a bound on breadth alone
 /// leaves `breadth ^ depth` reachable. 4096 is sixteen times the largest k seen in a real
-/// file, and a `Function` is 128 bytes on this target, so the ceiling is 512 KiB of
-/// functions for one shading — checked by `tests/hostile_functions.rs` rather than recalled.
+/// file, and a `Function` is 120 bytes on this target, so the ceiling is 480 KiB of
+/// `Function` values for one shading — checked by `tests/hostile_functions.rs` rather than
+/// recalled.
+///
+/// **That price is of the functions and not of what they hold**: a type 0 function's samples
+/// and a type 4 function's program are their own allocations, and [`MAX_HELD_VALUES`] is the
+/// bound on those, over the same tree (ADR 5686).
 pub const MAX_FUNCTIONS: usize = 4096;
+
+/// How many numbers the functions one root builds may hold between them: samples, spline
+/// coefficients and program instructions, each one `f32` or one instruction.
+///
+/// Twice the most samples one type 0 function admits (`MAX_SAMPLES`, 2^22), because a function
+/// at that limit read under `/Order 3` holds a coefficient table of the same size beside its
+/// samples — so the largest single function the parser admits fits, and the tree of it is held
+/// to what that one function costs, 32 MiB of `f32`. Charged before each table is reserved, so
+/// a tree that would pass it is refused before it allocates (review 2495's L02, ADR 5686). A
+/// member the tree names twice by reference is built once and shared (`Budget::built`), so
+/// it is charged once: the bound is on what the tree holds, not on how often it is named.
+pub const MAX_HELD_VALUES: usize = 1 << 23;
+
+/// The most inputs a type 0 function may interpolate between samples along: the inputs whose
+/// `/Size` is two or more.
+///
+/// ISO 32000-2 §7.10.2's multilinear interpolation of m inputs reads the 2^m samples at the
+/// corners of the cell an input falls in, and Table 39 bounds m nowhere; a `/Size` entry of 1
+/// adds no sample and no interpolation, so it is free, and only the inputs with a size of two
+/// or more cost a doubling. Sixteen is the most input channels ICC.1's `mAB` colour lookup
+/// table can state (its grid-point array has sixteen entries), the widest table any colour
+/// standard writes, and 2^16 corners is a cost an evaluation can pay per cell of a shading
+/// under `Function::evaluation_cost`'s price; past it the function is refused by name rather
+/// than evaluated for hours (review 2495's L01, ADR 5685).
+pub const MAX_INTERPOLATED_INPUTS: usize = 16;
+
+/// The most bytes a type 4 program's stream may decode to.
+///
+/// The program is compiled to at most `MAX_INSTRUCTIONS` (2^16) instructions, and sixteen bytes
+/// an instruction is room for the longest operand any producer writes with its white space and
+/// a comment beside it. Decoded under this rather than under the document's gibibyte, so a
+/// stream that inflates past it is refused before it is inflated (review 2495's L03, ADR 5687).
+const MAX_PROGRAM_BYTES: usize = 1 << 20;
 
 /// How deep §7.10.4's stitching functions nest, on the way in and on the way out.
 ///
@@ -73,6 +112,11 @@ pdf_syntax::bound_classes! {
         "functions built, per function tree one root names",
         "the function tree is refused whole, and what it colours is drawn as the reader draws \
          an unusable function";
+    /// Samples, coefficients and instructions held under one root (§7.10.2, §7.10.5).
+    FUNCTION_TREE_VALUES = "colour/function-tree-values",
+        "samples, spline coefficients and program instructions, per function tree one root names",
+        "the function tree is refused whole, and what it colours is drawn as the reader draws \
+         an unusable function";
 }
 
 /// What one call into the parser may spend, shared by every function it builds.
@@ -83,17 +127,38 @@ pdf_syntax::bound_classes! {
 struct Budget {
     /// The functions this tree may still build.
     functions: Allowance,
+    /// The samples, coefficients and instructions this tree may still hold ([`MAX_HELD_VALUES`]).
+    values: Allowance,
     /// How many stitching functions are open above the one being built.
     depth: usize,
+    /// Each function already built under this root from an indirect object, by that object, so
+    /// that a tree naming one member many times builds it once and shares it — a clone of a
+    /// `Function` shares its tables (ADR 5686).
+    built: HashMap<ObjectId, Function>,
 }
 
 impl Budget {
     /// A fresh budget for one root.
-    const fn new() -> Self {
+    fn new() -> Self {
         Self {
             functions: Allowance::new(&FUNCTION_TREE_FUNCTIONS, MAX_FUNCTIONS as u64),
+            values: Allowance::new(&FUNCTION_TREE_VALUES, MAX_HELD_VALUES as u64),
             depth: 0,
+            built: HashMap::new(),
         }
+    }
+
+    /// Charges `count` held values to the budget before they are reserved; past it, the cut is
+    /// recorded on `document` and the tree refused.
+    fn hold(&mut self, document: &Document, count: usize) -> Result<(), FunctionError> {
+        self.values
+            .charge(u64::try_from(count).unwrap_or(u64::MAX), Site::WholeFile)
+            .map_err(|cut| {
+                document.record_cut(cut);
+                FunctionError::Malformed {
+                    detail: format!("more than {MAX_HELD_VALUES} values held in one chain"),
+                }
+            })
     }
 
     /// How many more functions may be built.
@@ -244,7 +309,9 @@ pub struct Function {
 #[derive(Debug, Clone)]
 enum Kind {
     /// Type 0: values sampled on a grid, interpolated multilinearly or by a cubic spline.
-    Sampled(Box<Sampled>),
+    ///
+    /// Shared rather than boxed, so that a member a tree names twice is one table (ADR 5686).
+    Sampled(Arc<Sampled>),
     /// Type 2: `C0 + x^N * (C1 - C0)`.
     Exponential {
         c0: Vec<f32>,
@@ -253,7 +320,7 @@ enum Kind {
     },
     /// Type 3: a series of functions covering consecutive sub-domains.
     Stitching {
-        functions: Vec<Function>,
+        functions: Arc<[Function]>,
         bounds: Vec<f32>,
         encode: Vec<(f32, f32)>,
     },
@@ -310,6 +377,24 @@ impl Function {
             document,
             object.as_reference().map_or(Site::WholeFile, Site::Object),
         )?;
+        // A member named again is the member already built: its tables are shared, so it costs
+        // this tree one more `Function` and nothing it holds (review 2495's L02, ADR 5686).
+        if let Some(built) = object.as_reference().and_then(|id| budget.built.get(&id)) {
+            return Ok(built.clone());
+        }
+        let function = Self::build_within(document, object, budget)?;
+        if let Some(id) = object.as_reference() {
+            budget.built.insert(id, function.clone());
+        }
+        Ok(function)
+    }
+
+    /// The body of [`Self::parse_within`] for an object this root has not built before.
+    fn build_within(
+        document: &Document,
+        object: &Object,
+        budget: &mut Budget,
+    ) -> Result<Self, FunctionError> {
         let resolved = document.resolve(object);
         let dict = match &resolved {
             Object::Dictionary(dict) => dict.clone(),
@@ -336,12 +421,13 @@ impl Function {
             })?;
 
         let kind = match kind {
-            0 => Kind::Sampled(Box::new(Self::parse_sampled(
+            0 => Kind::Sampled(Arc::new(Self::parse_sampled(
                 document,
                 &resolved,
                 &dict,
                 &domain,
                 range.as_deref(),
+                budget,
             )?)),
             2 => Self::parse_exponential(document, &dict)?,
             3 => Self::parse_stitching(document, &dict, &domain, budget)?,
@@ -350,6 +436,7 @@ impl Function {
                 &resolved,
                 domain.len(),
                 range.as_ref().map(Vec::len),
+                budget,
             )?,
             other => return Err(FunctionError::UnsupportedType { kind: other }),
         };
@@ -708,6 +795,64 @@ impl Function {
             .saturating_add(self.range.as_ref().map_or(0, Vec::len))
     }
 
+    /// An upper bound on the steps one evaluation of this function takes, in the unit of one
+    /// arithmetic operation on one value.
+    ///
+    /// What a function-based shading prices each cell of its lattice at, so that a lattice of a
+    /// costly function is coarsened before it is evaluated rather than evaluated for hours
+    /// (review 2495's L04, ADR 5688). Each term is the evaluator's own worst case:
+    ///
+    /// - **type 0**: 2^k corners of k + n steps each, k the inputs with a `/Size` of two or more
+    ///   ([`MAX_INTERPOLATED_INPUTS`]); 4^m terms under `/Order 3`'s spline;
+    /// - **type 2**: one step a component;
+    /// - **type 3**: the search through `/Bounds` and the costliest subfunction, since one
+    ///   evaluation runs exactly one;
+    /// - **type 4**: one step an instruction, since every jump runs forward and so no
+    ///   instruction runs twice — except `copy` and `roll`, which move up to the whole stack and
+    ///   are priced at the deepest the stack can be where they stand ([`postscript_cost`]).
+    ///
+    /// Clipping to `/Domain` and `/Range` adds one step a value.
+    pub(crate) fn evaluation_cost(&self) -> u64 {
+        let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+        let own = match &self.kind {
+            Kind::Sampled(sampled) => {
+                let outputs = count(sampled.outputs);
+                let (terms, inputs) = match &sampled.interpolation {
+                    Interpolation::Multilinear => {
+                        let k = sampled.size.iter().filter(|n| **n >= 2).count();
+                        (
+                            1u64.checked_shl(u32::try_from(k).unwrap_or(u32::MAX)),
+                            count(k),
+                        )
+                    }
+                    Interpolation::CubicSpline(_) => {
+                        let m = sampled.size.len();
+                        (
+                            4u64.checked_pow(u32::try_from(m).unwrap_or(u32::MAX)),
+                            count(m),
+                        )
+                    }
+                };
+                terms
+                    .unwrap_or(u64::MAX)
+                    .saturating_mul(inputs.saturating_add(outputs))
+                    .saturating_add(count(sampled.size.len()))
+            }
+            Kind::Exponential { c0, .. } => count(c0.len()),
+            Kind::Stitching {
+                functions, bounds, ..
+            } => functions
+                .iter()
+                .map(Self::evaluation_cost)
+                .max()
+                .unwrap_or(0)
+                .saturating_add(count(bounds.len())),
+            Kind::PostScript(program) => postscript_cost(program, self.domain.len()),
+        };
+        own.saturating_add(count(self.domain.len()))
+            .saturating_add(self.range.as_ref().map_or(0, |range| count(range.len())))
+    }
+
     /// Selects the sub-function covering an input and re-maps the input onto its domain.
     ///
     /// The sub-function writes into the same buffer, so a chain of stitched functions costs
@@ -841,7 +986,7 @@ impl Function {
         }
 
         Ok(Kind::Stitching {
-            functions,
+            functions: functions.into(),
             bounds,
             encode,
         })
@@ -853,6 +998,7 @@ impl Function {
         dict: &Dictionary,
         domain: &[(f32, f32)],
         range: Option<&[(f32, f32)]>,
+        budget: &mut Budget,
     ) -> Result<Sampled, FunctionError> {
         /// Bounds the sample grid, so a hostile `/Size` cannot ask for a huge allocation.
         const MAX_SAMPLES: usize = 1 << 22;
@@ -863,12 +1009,6 @@ impl Function {
         let stream = object.as_stream().ok_or_else(|| FunctionError::Malformed {
             detail: "a sampled function must be a stream".to_owned(),
         })?;
-        let data =
-            document
-                .decoded_stream_data(stream)
-                .ok_or_else(|| FunctionError::Malformed {
-                    detail: "sample data did not decode".to_owned(),
-                })?;
 
         let size: Vec<usize> = numbers(document, dict, "Size", MAX_VALUES)
             .ok_or_else(|| FunctionError::Malformed {
@@ -897,6 +1037,7 @@ impl Function {
                 detail: "/Size does not match /Domain".to_owned(),
             });
         }
+        interpolates_within_bound(&size)?;
 
         let bits = document
             .get_key(dict, "BitsPerSample")
@@ -930,6 +1071,17 @@ impl Function {
             f64::from((1u32 << bits).saturating_sub(1))
         };
 
+        // Charged before the table is reserved, and the stream decoded only as far as the table
+        // reaches: bytes past it are the file's (§7.10.2 sets a floor and no ceiling) and nothing
+        // here reads them (review 2495's L02 and L03, ADRs 5686 and 5687).
+        budget.hold(document, total)?;
+        let need = sample_bytes(total, bits)?;
+        let data = document
+            .decoded_prefix(stream, need)
+            .map_err(|_| FunctionError::Malformed {
+                detail: "sample data did not decode".to_owned(),
+            })?
+            .data;
         holds_the_sample_array(&data, total, bits)?;
 
         let mut samples = Vec::with_capacity(total);
@@ -951,7 +1103,7 @@ impl Function {
             .unwrap_or_else(|| size.iter().map(|n| (0.0, last_index(*n))).collect());
 
         Ok(Sampled {
-            interpolation: Self::interpolation(document, dict, &size, outputs, &samples)?,
+            interpolation: Self::interpolation(document, dict, &size, outputs, &samples, budget)?,
             size,
             outputs,
             samples,
@@ -987,6 +1139,7 @@ impl Function {
         size: &[usize],
         outputs: usize,
         samples: &[f32],
+        budget: &mut Budget,
     ) -> Result<Interpolation, FunctionError> {
         /// The most coefficients a spline may hold, [`Self::parse_sampled`]'s sample bound.
         const MAX_COEFFICIENTS: usize = 1 << 22;
@@ -1008,6 +1161,7 @@ impl Function {
                     .ok_or_else(|| FunctionError::Malformed {
                         detail: "the /Order 3 coefficient table exceeds the limit".to_owned(),
                     })?;
+                budget.hold(document, count)?;
                 let coefficients = cubic_spline::coefficients(samples, size, outputs);
                 debug_assert_eq!(coefficients.len(), count);
                 Ok(Interpolation::CubicSpline(coefficients))
@@ -1023,17 +1177,23 @@ impl Function {
         object: &Object,
         inputs: usize,
         outputs: Option<usize>,
+        budget: &mut Budget,
     ) -> Result<Kind, FunctionError> {
         let stream = object.as_stream().ok_or_else(|| FunctionError::Malformed {
             detail: "a PostScript function must be a stream".to_owned(),
         })?;
-        let data =
-            document
-                .decoded_stream_data(stream)
-                .ok_or_else(|| FunctionError::Malformed {
-                    detail: "program did not decode".to_owned(),
-                })?;
+        // A prefix of a program is a different program, so past the bound the stream is refused
+        // rather than cut (review 2495's L03, ADR 5687).
+        let data = document
+            .decoded_within(stream, MAX_PROGRAM_BYTES)
+            .ok()
+            .map(|decoded| decoded.data)
+            .filter(|data| data.len() <= MAX_PROGRAM_BYTES)
+            .ok_or_else(|| FunctionError::Malformed {
+                detail: format!("the program did not decode within {MAX_PROGRAM_BYTES} bytes"),
+            })?;
         let program = compile_postscript(&data)?;
+        budget.hold(document, program.len())?;
         // Before the fold rather than after it, and the order is load-bearing: `true 0 gt` is a
         // closed island, so folding replaces the whole departure with the one value this reading
         // says it does not have. [`provable_error`] has the clauses and the argument.
@@ -1070,12 +1230,7 @@ impl Function {
 ///
 /// [`FunctionError::Malformed`], naming both numbers.
 fn holds_the_sample_array(data: &[u8], total: usize, bits: u32) -> Result<(), FunctionError> {
-    let need = total
-        .checked_mul(bits as usize)
-        .map(|width| width.div_ceil(8))
-        .ok_or_else(|| FunctionError::Malformed {
-            detail: "the sample array overflows".to_owned(),
-        })?;
+    let need = sample_bytes(total, bits)?;
     if data.len() < need {
         return Err(FunctionError::Malformed {
             detail: format!(
@@ -1085,6 +1240,71 @@ fn holds_the_sample_array(data: &[u8], total: usize, bits: u32) -> Result<(), Fu
         });
     }
     Ok(())
+}
+
+/// Refuses a type 0 function that interpolates along more than [`MAX_INTERPOLATED_INPUTS`]
+/// inputs, whose 2^k corners an evaluation would walk (review 2495's L01, ADR 5685).
+///
+/// # Errors
+///
+/// [`FunctionError::Malformed`], naming the count.
+fn interpolates_within_bound(size: &[usize]) -> Result<(), FunctionError> {
+    let interpolated = size.iter().filter(|count| **count >= 2).count();
+    if interpolated > MAX_INTERPOLATED_INPUTS {
+        return Err(FunctionError::Malformed {
+            detail: format!(
+                "{interpolated} inputs interpolated, past the limit of {MAX_INTERPOLATED_INPUTS}"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// An upper bound on the steps one run of a type 4 program takes, for
+/// [`Function::evaluation_cost`].
+///
+/// Every jump the compiler writes runs forward, so each instruction runs at most once and one
+/// step each would be the whole price, but for the two operators whose work is the stack's
+/// depth: `copy` duplicates up to the whole stack and `roll` rotates it. Each is priced at the
+/// deepest the stack can be where it stands, a bound kept in program order — the inputs, plus
+/// one for every instruction before it (none pushes more than one value, `copy` aside), and
+/// `copy` doubling it — and never more than [`MAX_STACK`], the evaluator's own ceiling. A
+/// program that builds a deep stack to roll it is priced at what it moves; an ordinary one,
+/// whose stack is a few values deep, at little more than its length.
+fn postscript_cost(program: &[Instruction], inputs: usize) -> u64 {
+    let mut deepest = inputs.min(MAX_STACK);
+    let mut cost = 0u64;
+    for instruction in program {
+        let step = match instruction {
+            Instruction::Operator(Operator::Copy) => {
+                let moved = deepest;
+                deepest = deepest.saturating_mul(2).min(MAX_STACK);
+                moved
+            }
+            Instruction::Operator(Operator::Roll) => deepest,
+            _ => {
+                deepest = deepest.saturating_add(1).min(MAX_STACK);
+                1
+            }
+        };
+        cost = cost.saturating_add(u64::try_from(step.max(1)).unwrap_or(u64::MAX));
+    }
+    cost
+}
+
+/// The bytes `total` samples of `bits` bits each fill: §7.10.2's sample array, which is what a
+/// type 0 function's stream must hold and all of it that is read.
+///
+/// # Errors
+///
+/// [`FunctionError::Malformed`] where the count overflows.
+fn sample_bytes(total: usize, bits: u32) -> Result<usize, FunctionError> {
+    total
+        .checked_mul(bits as usize)
+        .map(|width| width.div_ceil(8))
+        .ok_or_else(|| FunctionError::Malformed {
+            detail: "the sample array overflows".to_owned(),
+        })
 }
 
 impl Sampled {
@@ -1141,32 +1361,61 @@ impl Sampled {
             return;
         }
 
-        // Interpolate over the 2^dimensions corner samples. Bounded because a function
-        // with many inputs would already have been refused by the sample limit.
-        let corners = 1usize.checked_shl(u32::try_from(self.size.len()).unwrap_or(0));
-        let Some(corners) = corners else {
-            return;
-        };
-
-        for corner in 0..corners {
-            let mut weight = 1.0f32;
-            let mut offset = 0usize;
-            let mut stride = 1usize;
-            for (dimension, count) in self.size.iter().enumerate() {
-                let up = corner
-                    .checked_shr(u32::try_from(dimension).unwrap_or(0))
-                    .unwrap_or(0)
-                    & 1;
-                let f = fraction.get(dimension).copied().unwrap_or(0.0);
-                weight *= if up == 1 { f } else { 1.0 - f };
-                let index = base
-                    .get(dimension)
+        // Interpolate over the corners of the cell the inputs fall in, along only the inputs
+        // that sit between two samples. An input of `/Size` 1, or one exactly on a sample, has a
+        // fraction of zero: its upper corner weighs nothing, so walking it would double the work
+        // for terms that add zero. That leaves at most [`MAX_INTERPOLATED_INPUTS`] inputs, which
+        // `parse_sampled` holds every function to, so at most 2^16 corners — where walking every
+        // input walked 2^m for an m Table 39 does not bound (review 2495's L01, ADR 5685). The
+        // corners that remain are visited in the order the whole walk visited them, and each
+        // weight is the same product less its factors of one, so the sum is the same bits.
+        let mut walked = [0usize; MAX_INTERPOLATED_INPUTS];
+        let mut strides = [0usize; MAX_VALUES];
+        let mut walking = 0usize;
+        let mut origin = 0usize;
+        let mut stride = 1usize;
+        for (dimension, count) in self.size.iter().enumerate().take(MAX_VALUES) {
+            if let Some(slot) = strides.get_mut(dimension) {
+                *slot = stride;
+            }
+            origin = origin.saturating_add(
+                base.get(dimension)
                     .copied()
                     .unwrap_or(0)
-                    .saturating_add(up)
-                    .min(count.saturating_sub(1));
-                offset = offset.saturating_add(index.saturating_mul(stride));
-                stride = stride.saturating_mul(*count);
+                    .saturating_mul(stride),
+            );
+            stride = stride.saturating_mul(*count);
+            if *count >= 2
+                && fraction.get(dimension).copied().unwrap_or(0.0) != 0.0
+                && let Some(slot) = walked.get_mut(walking)
+            {
+                *slot = dimension;
+                walking = walking.saturating_add(1);
+            }
+        }
+        let walked = walked.get(..walking).unwrap_or_default();
+
+        // `walking` is at most sixteen, so the shift cannot overflow.
+        for corner in 0..1usize
+            .checked_shl(u32::try_from(walking).unwrap_or(0))
+            .unwrap_or(0)
+        {
+            let mut weight = 1.0f32;
+            let mut offset = origin;
+            for (bit, dimension) in walked.iter().enumerate() {
+                let up = corner
+                    .checked_shr(u32::try_from(bit).unwrap_or(0))
+                    .unwrap_or(0)
+                    & 1;
+                let f = fraction.get(*dimension).copied().unwrap_or(0.0);
+                if up == 1 {
+                    weight *= f;
+                    // A non-zero fraction puts the sample below the last, so the one above it
+                    // is in the table.
+                    offset = offset.saturating_add(strides.get(*dimension).copied().unwrap_or(0));
+                } else {
+                    weight *= 1.0 - f;
+                }
             }
             if weight == 0.0 {
                 continue;

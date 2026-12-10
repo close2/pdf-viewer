@@ -36,6 +36,22 @@ use crate::function::{Function, Value};
 /// of transient `Color` at the limit.
 const MAX_FUNCTION_CELLS: u64 = 1 << 22;
 
+/// The most evaluation steps one request for a function-based shading's colours may cost:
+/// cells × [`FunctionColours::cell_cost`], in [`Function::evaluation_cost`]'s unit.
+///
+/// [`MAX_FUNCTION_CELLS`] bounds the cells and not what each costs, and §7.10's functions cost
+/// what their file makes them: a type 4 program of 2^16 instructions, a type 0 function of 2^16
+/// corners, a tint transform behind them — so 2^22 cells of one was hours of processor time from
+/// a stream a few kilobytes long (review 2495's L04). §10.7.3 is the clause's own permission for
+/// the answer: "each output device may have internal limits", and this is one, applied as the
+/// cell bound is — the lattice halved on both axes until its price fits, so the shading is drawn
+/// coarser and never refused. 2^31 steps is what a request at the cell bound costs for a
+/// function of 512 steps a cell, far past any shading a producer writes (a gradient's program is
+/// tens of instructions). `tests/hostile_functions.rs`'s witness, a program priced at 2.1 × 10^7
+/// steps a cell, answers a 2048 × 2048 request on an 8 × 8 lattice in about half a second of
+/// processor time where it took hours (ADR 5688).
+const MAX_SHADING_STEPS: u64 = 1 << 31;
+
 /// The most numbers a [`Cache`]'s memo of parsed functions keeps, summed over every function it
 /// holds ([`Function::held_values`]).
 ///
@@ -1117,6 +1133,7 @@ fn function_based(
         device_program(&functions, space, colouring.into, rectangle)
     };
 
+    let cell_cost = cell_cost(&functions, space, filtered);
     Ok(ShadingKind::Sampled {
         domain: rectangle,
         source: pdf_render::DeferredColours::new(Arc::new(FunctionColours {
@@ -1126,6 +1143,7 @@ fn function_based(
             domain: rectangle,
             opaque,
             filtered,
+            cell_cost,
         })),
         program,
     })
@@ -1223,6 +1241,10 @@ struct FunctionColours {
     /// at the cell's own centre — ADR 3024's filter, over the footprint of a lattice the device
     /// chose to be its pixels ([`pdf_render::Grid::for_placement`]).
     filtered: bool,
+    /// An upper bound on the steps one cell costs: every function's [`Function::evaluation_cost`]
+    /// and the space's conversion ([`ColourSpace::evaluation_cost`]), times the filter's
+    /// sub-cells where there is one. What [`cells_within_budget`] prices a lattice at.
+    cell_cost: u64,
 }
 
 impl std::fmt::Debug for FunctionColours {
@@ -1457,7 +1479,10 @@ impl pdf_render::ColoursAtDeviceScale for FunctionColours {
     /// the block is never larger — and it leaves a magnified shading exactly as coarse as it
     /// was before, which is a fidelity question ADR 0408 section 6 keeps separate from this one.
     fn colours(&self, patch: pdf_render::Patch) -> ColourGrid {
-        let block = Block::of(cells_within_budget(patch.grid), patch.within);
+        let block = Block::of(
+            cells_within_budget(patch.grid, self.cell_cost),
+            patch.within,
+        );
         let width = block.extent.width as usize;
         let total = width.saturating_mul(block.extent.height as usize);
         let mut pixels = vec![Color::TRANSPARENT; total];
@@ -1529,19 +1554,41 @@ const PARALLEL_CELLS: usize = 1 << 12;
 ///
 /// The request is a number a magnification controls, so [`MAX_FUNCTION_CELLS`] bounds it
 /// the way `image::PREFER_DEVICE_SCALE_ABOVE` bounds a deferred mask — halving both axes until the
-/// product fits, so the grid keeps the shape of the request.
-fn cells_within_budget(grid: pdf_render::Grid) -> pdf_render::Grid {
+/// product fits, so the grid keeps the shape of the request. [`MAX_SHADING_STEPS`] bounds the
+/// same product priced at `cell_cost` steps a cell, by the same halving (ADR 5688).
+fn cells_within_budget(grid: pdf_render::Grid, cell_cost: u64) -> pdf_render::Grid {
     let mut cells = pdf_render::Grid {
         width: grid.width.max(1),
         height: grid.height.max(1),
     };
-    while u64::from(cells.width).saturating_mul(u64::from(cells.height)) > MAX_FUNCTION_CELLS
+    let most = MAX_FUNCTION_CELLS.min(
+        MAX_SHADING_STEPS
+            .checked_div(cell_cost)
+            .unwrap_or(MAX_SHADING_STEPS),
+    );
+    while u64::from(cells.width).saturating_mul(u64::from(cells.height)) > most
         && (cells.width > 1 || cells.height > 1)
     {
         cells.width = (cells.width / 2).max(1);
         cells.height = (cells.height / 2).max(1);
     }
     cells
+}
+
+/// What one cell of a function-based shading's lattice costs at most: each function of the group
+/// evaluated once and the colour converted once, at every one of the filter's sub-cells where
+/// Table 77's `/AntiAlias` asks for it ([`FunctionColours::filtered_row`]).
+fn cell_cost(functions: &[Function], space: &ColourSpace, filtered: bool) -> u64 {
+    let one = functions
+        .iter()
+        .map(Function::evaluation_cost)
+        .fold(space.evaluation_cost(), u64::saturating_add);
+    let samples = if filtered {
+        u64::from(pdf_render::FILTER_SAMPLES).pow(2)
+    } else {
+        1
+    };
+    one.saturating_mul(samples)
 }
 
 /// Reads a six-number matrix, defaulting to the identity.

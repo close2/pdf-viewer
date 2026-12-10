@@ -64,7 +64,7 @@ use pdf_render::Color;
 ///
 /// Real profiles run from a few hundred bytes to a few hundred kilobytes; the largest in
 /// the corpus is 120 KB. This bounds what a hostile stream can make us allocate.
-const MAX_PROFILE: usize = 1 << 24;
+pub(crate) const MAX_PROFILE: usize = 1 << 24;
 
 /// Largest colour lookup table, in entries.
 ///

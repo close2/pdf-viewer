@@ -367,6 +367,7 @@ pub static CUTS: &[&str] = &[
     "archive/separation-comparison-depth",
     "archive/separation-comparison-pairs",
     "colour/function-tree-functions",
+    "colour/function-tree-values",
     "font/cmap-chain-depth",
     "font/cmap-chain-entries",
     "model/displayed-text-bytes",
@@ -382,6 +383,8 @@ pub static CUTS: &[&str] = &[
     "model/visibility-expression-depth",
     "model/visibility-expression-entries",
     "syntax/refused-decode-bytes",
+    "syntax/tree-key-bytes",
+    "syntax/tree-pairs",
 ];
 
 // The bounds this crate's own walks keep against a hostile file, each a cut on the document's
