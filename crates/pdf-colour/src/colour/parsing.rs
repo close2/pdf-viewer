@@ -5,6 +5,7 @@ use std::sync::Arc;
 use pdf_syntax::{Dictionary, Document, Name, Object, Site};
 
 use super::entries::{icc_range, narrow, numbers, white_point};
+use super::profiles::{ProfileRead, Profiles};
 use super::{ColourSpace, MAX_DEPTH, Reading};
 use crate::refusal::{Fallback, Refusal, Refused};
 
@@ -201,33 +202,27 @@ impl ColourSpace {
         // with the fallback below named (review 2495's L08, ADR 5958). A profile this reader does
         // not support is not: Table 65 makes `/Alternate` the space to use for exactly that, so
         // the page drawn through it is drawn as the standard specifies.
-        let mut over = None;
-        let site = object.as_reference().map_or(Site::WholeFile, Site::Object);
-        if let Ok(decoded) = document.decoded_within(stream, crate::icc::MAX_PROFILE)
-            && !decoded
-                .damage
-                .is_some_and(pdf_syntax::Damage::questions_the_bytes)
-            && let Some(profile) = crate::icc::Profile::parse_reporting(&decoded.data, &mut over)
-        {
-            if let Some(over) = over {
-                document.record_cut(over.cut_at(site));
+        //
+        // Read once per stream for the document's life, since every image naming the profile
+        // through an inline array parses it again otherwise (ADR 6245).
+        let reference = object.as_reference();
+        let site = reference.map_or(Site::WholeFile, Site::Object);
+        let memo = reference.map(|_| document.derived::<Profiles>());
+        let kept = reference
+            .zip(memo.as_deref())
+            .and_then(|(id, memo)| memo.get(id));
+        let ProfileRead { profile, over } = kept.unwrap_or_else(|| {
+            let read = Self::read_profile(document, stream);
+            if let Some((id, memo)) = reference.zip(memo.as_deref()) {
+                memo.keep(id, &read);
             }
-            // Table 65's `/Range`, "[a]n array of 2 × N numbers … that shall specify the
-            // minimum and maximum valid values of the corresponding colour components".
-            // `crate::icc::Profile::with_range` says what it does with one and why an absent
-            // entry leaves the profile's own range standing — that entry's default is
-            // Table 68's row for the profile's data colour space, which is what the profile
-            // already holds.
-            let range = icc_range(document, &stream.dict);
-            // The bytes ride along, shared with the decoded stream rather than copied, for a
-            // print job that sends a colour under the document's own profile (ADR 4619).
-            return Some(Self::Icc {
-                profile: Arc::new(
-                    profile
-                        .with_range(&range)
-                        .with_source(Arc::clone(&decoded.data)),
-                ),
-            });
+            read
+        });
+        if let Some(over) = over {
+            document.record_cut(over.cut_at(site));
+        }
+        if let Some(profile) = profile {
+            return Some(Self::Icc { profile });
         }
 
         // `/Alternate` is the producer's own statement of what to use when the profile cannot
@@ -259,7 +254,6 @@ impl ColourSpace {
             )
         });
         if let Some(over) = over {
-            document.record_cut(over.cut_at(site));
             reading.refused(Refusal {
                 refused: Refused::Profile,
                 bound: Some(over.bound.name),
@@ -293,6 +287,44 @@ impl ColourSpace {
             range,
             alternate: Box::new(space),
         })
+    }
+
+    /// What an `ICCBased` stream's bytes alone make of its profile — the profile with its `/Range`
+    /// applied, or `None` where the stream gives none this reader can use, and the bound its
+    /// reading reached — which [`Self::parse_icc_based`] acts on and [`Profiles`] keeps (ADR 6245).
+    fn read_profile(document: &Document, stream: &pdf_syntax::Stream) -> ProfileRead {
+        let Some(decoded) = document
+            .decoded_within(stream, crate::icc::MAX_PROFILE)
+            .ok()
+            .filter(|decoded| {
+                !decoded
+                    .damage
+                    .is_some_and(pdf_syntax::Damage::questions_the_bytes)
+            })
+        else {
+            return ProfileRead {
+                profile: None,
+                over: None,
+            };
+        };
+        let mut over = None;
+        let profile =
+            crate::icc::Profile::parse_reporting(&decoded.data, &mut over).map(|profile| {
+                // Table 65's `/Range`, "[a]n array of 2 × N numbers … that shall specify the minimum
+                // and maximum valid values of the corresponding colour components".
+                // `crate::icc::Profile::with_range` says what it does with one and why an absent entry
+                // leaves the profile's own range standing — that entry's default is Table 68's row for
+                // the profile's data colour space, which is what the profile already holds.
+                let range = icc_range(document, &stream.dict);
+                // The bytes ride along, shared with the decoded stream rather than copied, for a print
+                // job that sends a colour under the document's own profile (ADR 4619).
+                Arc::new(
+                    profile
+                        .with_range(&range)
+                        .with_source(Arc::clone(&decoded.data)),
+                )
+            });
+        ProfileRead { profile, over }
     }
 
     /// Reads a `CalGray` dictionary: ISO 32000-2 §8.6.5.2, Table 62.

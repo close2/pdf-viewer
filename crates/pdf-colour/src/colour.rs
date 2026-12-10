@@ -44,6 +44,7 @@ mod inks_profile;
 mod intent_grey;
 mod parsing;
 mod press;
+mod profiles;
 mod queries;
 mod rgb_route;
 mod separation;

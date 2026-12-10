@@ -70,6 +70,12 @@ pub struct Verdict {
     /// or demanded by the list before it is drawn — said rather than dropped with the other
     /// rasteriser errors: a page refused here shows the reader nothing.
     pub refused: Option<String>,
+    /// The commands page one's display list holds, beside [`Verdict::composited`]: a page that
+    /// opened and drew no pixel is told apart by them from a page whose list was empty, the
+    /// two shapes of a page that shows the reader nothing.
+    pub commands: usize,
+    /// Whether page one reached the rasteriser and the draw returned without an error.
+    pub drew: bool,
 }
 
 impl Verdict {
@@ -77,6 +83,13 @@ impl Verdict {
     #[must_use]
     pub const fn is_complete(&self) -> bool {
         matches!(self.outcome, Outcome::Complete)
+    }
+
+    /// Whether page one was drawn and no pixel of it was composited: the document opened and
+    /// the reader is shown an empty page.
+    #[must_use]
+    pub const fn drew_nothing(&self) -> bool {
+        self.drew && self.composited == 0
     }
 
     /// Whether it took longer than [`PER_DOCUMENT_BUDGET`].
@@ -125,6 +138,8 @@ fn examine(path: &Path, scale: f32) -> Verdict {
         composited: noted.composited,
         drawn: noted.drawn,
         refused: noted.refused,
+        commands: noted.commands,
+        drew: noted.drew,
     }
 }
 
@@ -150,6 +165,10 @@ struct Noted {
     drawn: Duration,
     /// [`Verdict::refused`].
     refused: Option<String>,
+    /// [`Verdict::commands`].
+    commands: usize,
+    /// [`Verdict::drew`].
+    drew: bool,
 }
 
 /// The body of [`examine`], separated so that the timing wraps every path out of it.
@@ -173,6 +192,7 @@ fn read_and_draw(path: &Path, scale: f32, noted: &mut Noted) -> Outcome {
     };
 
     let interpretation = pdf_model::interpret(&document, &page);
+    noted.commands = interpretation.display_list.commands().len();
     if interpretation.is_complete() {
         noted.without_a_glyph = interpretation.codes_without_a_glyph;
         noted.blank = interpretation.codes_reaching_a_blank_glyph;
@@ -186,6 +206,7 @@ fn read_and_draw(path: &Path, scale: f32, noted: &mut Noted) -> Outcome {
         let drawn = rasterizer.rasterize(&interpretation.display_list, target);
         noted.drawn = drawing.elapsed();
         noted.composited = rasterizer.composited();
+        noted.drew = drawn.is_ok();
         if let Err(
             refusal @ (CpuRasterError::CompositedArea { .. }
             | CpuRasterError::CompositedDemand { .. }),

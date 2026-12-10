@@ -349,26 +349,38 @@ fn survey_documents(documents: &[PathBuf]) {
         println!("    blank {count:6} {name}");
     }
     for verdict in &verdicts {
-        match &verdict.outcome {
-            Outcome::Complete => println!("  complete: {}", verdict.name),
-            Outcome::Incomplete(reported) => {
-                println!("  incomplete: {}: {reported}", verdict.name);
-            }
-            Outcome::Locked => println!("  locked: {}", verdict.name),
-            Outcome::UnreadableEncryption(why) => {
-                println!("  encryption we do not implement: {}: {why}", verdict.name);
-            }
-            Outcome::Unopenable(why) | Outcome::Unreadable(why) => {
-                println!("  unusable: {}: {why}", verdict.name);
-            }
-            Outcome::Pageless => println!("  unusable: {}: no first page", verdict.name),
+        print_verdict(verdict);
+    }
+}
+
+/// One document's lines of the survey's report: its outcome, and whether it was slow, refused or
+/// drew nothing.
+fn print_verdict(verdict: &survey::Verdict) {
+    match &verdict.outcome {
+        Outcome::Complete => println!("  complete: {}", verdict.name),
+        Outcome::Incomplete(reported) => {
+            println!("  incomplete: {}: {reported}", verdict.name);
         }
-        if verdict.is_slow() {
-            println!("  slow: {}: {:?}", verdict.name, verdict.taken);
+        Outcome::Locked => println!("  locked: {}", verdict.name),
+        Outcome::UnreadableEncryption(why) => {
+            println!("  encryption we do not implement: {}: {why}", verdict.name);
         }
-        if let Some(refusal) = &verdict.refused {
-            println!("  refused: {}: {refusal}", verdict.name);
+        Outcome::Unopenable(why) | Outcome::Unreadable(why) => {
+            println!("  unusable: {}: {why}", verdict.name);
         }
+        Outcome::Pageless => println!("  unusable: {}: no first page", verdict.name),
+    }
+    if verdict.is_slow() {
+        println!("  slow: {}: {:?}", verdict.name, verdict.taken);
+    }
+    if let Some(refusal) = &verdict.refused {
+        println!("  refused: {}: {refusal}", verdict.name);
+    }
+    if verdict.drew_nothing() {
+        println!(
+            "  drew nothing: {}: {} commands",
+            verdict.name, verdict.commands
+        );
     }
 }
 
