@@ -916,6 +916,67 @@ pub enum Refusal {
     Threads(std::io::Error),
 }
 
+/// Why a source did not open, as the report names it: [`Refusal::PasswordRequired`] and the
+/// members of [`Refusal::Unopenable`] a caller acts on differently.
+///
+/// The status stays RFC 0002 section 4.4's 2 — the file, not this program, stopped the run, which
+/// is ADR 0852 section 4's reading — and this is the name beside it, so that a batch counts "nine
+/// wanted a password" without reading the sentence standard error carries (ADR 6269).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unopened {
+    /// ISO 32000-2 §7.6.4.1: neither the empty user password nor the one supplied opens it.
+    PasswordRequired,
+    /// ISO 32000-2 §7.6.5.1: the document is encrypted to recipients and no certificate was
+    /// supplied that is one of them.
+    CertificateRequired,
+    /// ISO 32000-2 §7.6.5: a recipient key was supplied and cannot be used.
+    CertificateUnusable,
+    /// The encryption dictionary names a security handler or a method this tree does not open.
+    EncryptionNotImplemented,
+    /// ISO 32000-2 §7.5.2: no `%PDF-` header where a reader looks for one, so the bytes are not a
+    /// PDF file.
+    NotAPdf,
+    /// ISO 32000-2 §7.5.4: no cross-reference table could be read or rebuilt, so no object of the
+    /// document can be found.
+    NoCrossReference,
+    /// A resource limit was reached before the document opened (`pdf_syntax::Limits`).
+    OverBudget,
+    /// Any other malformation past what the reader repairs: `pdf-syntax`'s sentence says which.
+    Malformed,
+}
+
+impl Unopened {
+    /// The cause `pdf-syntax` gave, named. `SyntaxError` is `#[non_exhaustive]`, so a variant it
+    /// gains later is [`Unopened::Malformed`] until it is given a name of its own here.
+    fn of(error: &SyntaxError) -> Self {
+        match error {
+            SyntaxError::PasswordRequired => Self::PasswordRequired,
+            SyntaxError::RecipientRequired => Self::CertificateRequired,
+            SyntaxError::RecipientKey { .. } => Self::CertificateUnusable,
+            SyntaxError::UnsupportedEncryption { .. } => Self::EncryptionNotImplemented,
+            SyntaxError::NoHeader { .. } => Self::NotAPdf,
+            SyntaxError::NoCrossReferences { .. } => Self::NoCrossReference,
+            SyntaxError::LimitExceeded { .. } => Self::OverBudget,
+            _ => Self::Malformed,
+        }
+    }
+
+    /// The report's name for this cause, in the kebab case the archive report's rows use.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::PasswordRequired => "password-required",
+            Self::CertificateRequired => "certificate-required",
+            Self::CertificateUnusable => "certificate-unusable",
+            Self::EncryptionNotImplemented => "encryption-not-implemented",
+            Self::NotAPdf => "not-a-pdf",
+            Self::NoCrossReference => "no-cross-reference",
+            Self::OverBudget => "over-budget",
+            Self::Malformed => "malformed",
+        }
+    }
+}
+
 impl Refusal {
     /// Which of the plan's sources this refusal is about, counted from zero as the plan counts
     /// them, where it is about one: so that a caller which knows the sources by their names —
@@ -935,6 +996,18 @@ impl Refusal {
             | Self::AttachmentExists { at, .. }
             | Self::NotInTheTree { at, .. }
             | Self::Update { at, .. } => Some(*at),
+            _ => None,
+        }
+    }
+
+    /// Which source did not open and why, by name, where this refusal is that a source did not
+    /// open at all — the one family of RFC 0002 section 4.4's status 2 a batch has to sort by
+    /// cause, because each cause has a different remedy (ADR 6269).
+    #[must_use]
+    pub fn unopened(&self) -> Option<(usize, Unopened)> {
+        match self {
+            Self::PasswordRequired { at } => Some((*at, Unopened::PasswordRequired)),
+            Self::Unopenable { at, error } => Some((*at, Unopened::of(error))),
             _ => None,
         }
     }
@@ -1354,14 +1427,24 @@ impl Report {
     /// RFC 0002 section 4.5's JSON for a run that ended in a failure instead of a report: every
     /// field of an empty report, so a reader of one reads the other, and `error` with the status
     /// and the sentence standard error carries (2397-C07).
+    ///
+    /// `unopened` is [`Refusal::unopened`]'s answer where the failure is one: `error.unopened`
+    /// then names the source and the cause, and is `null` for every other failure (ADR 6269).
     #[must_use]
-    pub fn failure_to_json(exit: Exit, detail: &str) -> Value {
+    pub fn failure_to_json(exit: Exit, detail: &str, unopened: Option<(usize, Unopened)>) -> Value {
         let mut fields = Self::default().json_fields(Value::Null);
+        let unopened = unopened.map_or(Value::Null, |(source, cause)| {
+            Value::Object(vec![
+                ("source".to_owned(), Value::count(source)),
+                ("because".to_owned(), Value::text(cause.name())),
+            ])
+        });
         fields.push((
             "error".to_owned(),
             Value::Object(vec![
                 ("status".to_owned(), Value::count(usize::from(exit.code()))),
                 ("detail".to_owned(), Value::text(detail)),
+                ("unopened".to_owned(), unopened),
             ]),
         ));
         Value::Object(fields)

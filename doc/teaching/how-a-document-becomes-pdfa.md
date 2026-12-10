@@ -326,6 +326,9 @@ whose structure is read only through this reader's recovery, refused unless the 
 statement page cannot be composed, refused with the composition's reason rather than taken and
 stated nowhere (ADR 2596). A document that cannot be rewritten at all, or an output that cannot be
 written, is `Refusal::Assembly` or `Refusal::Sink`, the error statuses rather than a refusal by name.
+A source that does not open at all stops earlier still, in `open_and_consult`, as
+`Refusal::PasswordRequired` or `Refusal::Unopenable` at the error status 2: the file, not the
+converter, stopped the run, and `Refusal::unopened` names the cause for the report (ADR 6269).
 
 ```mermaid
 flowchart TD
@@ -370,7 +373,7 @@ flowchart TD
 `crates/pdf-archive-convert/src/prepare/colour_and_graphics.rs`,
 `crates/pdf-archive-convert/src/actions.rs`, `crates/pdf-archive-convert/src/relocated_by_default.rs`,
 `crates/pdf-archive-convert/src/hidden_for_good.rs`, ADR 0947, ADR 0816, ADR 2502, ADR 2516, ADR
-2596, ADR 2670 and ADR 5725.
+2596, ADR 2670, ADR 5725 and ADR 6269.
 Redraw it when a refusal joins or leaves the routes outside the decision list, when the
 decision table stops being one answer per requirement, when a sixth kind of *no* joins `Because`,
 when the configured answer stops coming before the table's, when a fifth place answers a
@@ -579,6 +582,9 @@ recorded results is a pure function of its inputs. `--or-else-to` is the same ca
 second target only where the first refused. The binary itself runs the program confined, in
 `crates/quorra-transform/src/bin/quorra-transform-worker.rs`, with the plan crossing as its command
 line (ADR 2140).
+A run that ends at 2 because its source did not open still answers
+`--report=json`, and `Report::failure_to_json` names the cause there, in `error.unopened`:
+a password, a certificate, bytes that are not a PDF, no cross-reference (ADR 6269).
 
 ```mermaid
 flowchart TD
@@ -608,7 +614,7 @@ flowchart TD
 `crates/pdf-model/src/xmp.rs`,
 `crates/quorra-transform/src/bin/quorra-transform.rs`, `crates/pdf-transform/src/executor.rs`,
 `crates/quorra-transform/src/bin/quorra-transform-worker.rs`, `crates/pdf-transform/src/lib.rs`
-(`Exit`, `Report::exit`), `crates/pdf-archive-convert/src/profiles.rs`, ADR 0927 and ADR 2140. Redraw it
+(`Exit`, `Report::exit`, `Report::failure_to_json`, `Unopened`), `crates/pdf-archive-convert/src/profiles.rs`, ADR 0927, ADR 2140 and ADR 6269. Redraw it
 when an exit status joins or leaves, when a
 field joins the report without joining both its forms, when the statement page
 (`Conversion.statement`) stops being named in the report, or when the tool loop leaves the caller.

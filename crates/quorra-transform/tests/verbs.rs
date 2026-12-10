@@ -1760,6 +1760,71 @@ fn a_failed_run_still_answers_report_json() {
     assert!(report.contains("\"error\": {"), "{report}");
     assert!(report.contains("\"status\": 2"), "{report}");
     assert!(report.contains("past the end"), "{report}");
+    // A page past the end is not a source that did not open, so nothing is named there.
+    assert!(report.contains("\"unopened\": null"), "{report}");
+}
+
+/// ADR 6269: a source that does not open at all is named by its cause in the report's
+/// `error.unopened`, at RFC 0002 section 4.4's status 2, so a batch over a corpus sorts the files
+/// that defeated it by remedy without reading standard error. Each input is the corpus source
+/// it stands for, reduced: the four causes ADR 6269 found behind every conversion the corpora
+/// defeated.
+#[test]
+fn a_source_that_does_not_open_is_named_by_its_cause() {
+    let dir = scratch();
+    // `jhove-errors/PDF-HUL-137`'s file is a macOS AppleDouble resource fork: its first bytes,
+    // and no `%PDF-` header anywhere (ISO 32000-2 §7.5.2).
+    std::fs::write(
+        dir.join("apple-double.pdf"),
+        b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        ",
+    )
+    .expect("written");
+    // `pdf-handbuilt-test-corpus/minimal_test.pdf`, whole: a header, an end-of-file marker, and no
+    // object or cross-reference section between them (ISO 32000-2 §7.5.4).
+    std::fs::write(dir.join("header-only.pdf"), b"%PDF-1.4\n%%EOF\n").expect("written");
+    let recipients = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../pdf-syntax/tests/public_key_witnesses/stream-recipients.pdf");
+    let recipients = recipients.to_str().expect("utf-8").to_owned();
+    let mut cases = vec![
+        ("apple-double.pdf".to_owned(), "not-a-pdf"),
+        ("header-only.pdf".to_owned(), "no-cross-reference"),
+        // ISO 32000-2 §7.6.5.1: encrypted to recipients, and this run supplies no certificate.
+        (recipients, "certificate-required"),
+    ];
+    // ISO 32000-2 §7.6.4.1: a user password that is not the empty string.
+    match corpus("issue21579.pdf") {
+        Some(path) => cases.push((
+            path.to_str().expect("utf-8").to_owned(),
+            "password-required",
+        )),
+        None => eprintln!("password case skipped: doc/pdf.js is not checked out"),
+    }
+    for (input, because) in &cases {
+        let (status, stdout, stderr) = run(
+            &dir,
+            &[
+                "archive",
+                input,
+                "--to",
+                "2b",
+                "--report=json",
+                "-o",
+                "out.pdf",
+            ],
+        );
+        assert_eq!(status, 2, "{input}: {stderr}");
+        let report = String::from_utf8(stdout).expect("json");
+        assert!(report.contains("\"unopened\": {"), "{input}: {report}");
+        assert!(report.contains("\"source\": 0"), "{input}: {report}");
+        assert!(
+            report.contains(&format!("\"because\": \"{because}\"")),
+            "{input}: {report}"
+        );
+        assert!(
+            !dir.join("out.pdf").exists(),
+            "{input}: an output was written"
+        );
+    }
 }
 
 /// 2397-C05: a flag that belongs to another verb is a usage error naming the flag and the verb,

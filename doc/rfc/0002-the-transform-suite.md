@@ -221,7 +221,9 @@ without extraction (pdfimages `-list` / pdfdetach `-list` precedent). Same disci
 serde dependency for a shape this small unless `doc/stack.md` decides otherwise. A run that ends
 in a failure rather than a report still writes the object: every field empty, and `error` with
 the exit status and the sentence standard error carries, so a script that asked for JSON gets it
-whatever the status. Under `-o -` the archive conversion's report goes to stderr, its one place
+whatever the status. Where the failure is a source that did not open, `error.unopened` names the
+source and the cause (a password, a certificate, not a PDF, no cross-reference, …), and it is
+`null` otherwise (ADR 6269). Under `-o -` the archive conversion's report goes to stderr, its one place
 there, and `--list` is a usage error, since a listing has no bytes to send.
 
 ## 5. The transform seam — what round 786 sits on

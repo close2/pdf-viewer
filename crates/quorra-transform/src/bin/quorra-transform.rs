@@ -706,7 +706,11 @@ pub(crate) fn program(io: &mut dyn World, given: Vec<String>) -> u8 {
         Err(failure) => {
             let said = said(&failure, parsed.as_ref());
             if json {
-                let report = Report::failure_to_json(failure.exit(), &said);
+                let unopened = match &failure {
+                    Failure::Refused(refusal) => refusal.unopened(),
+                    _ => None,
+                };
+                let report = Report::failure_to_json(failure.exit(), &said, unopened);
                 out!(io, "{}", report.render());
             }
             // Usage above the message wherever the status is 1 — the seam's own usage refusals
