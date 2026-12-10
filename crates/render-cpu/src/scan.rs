@@ -61,6 +61,7 @@
 //! whole does; the surface is asked as well, because it is the surface's coordinates the library
 //! is handed (ADR 2166).
 
+mod aliased;
 mod hairline_edge;
 mod surface_edge;
 
@@ -638,6 +639,7 @@ fn fill_as(
     clip: Clip<'_>,
 ) {
     let mut paint = paint.clone();
+    let asked = paint.anti_alias;
     // The anti-aliasing the mark asked for goes to [`intersected`] wherever `crate::area` can
     // measure it, and the range withdraws it from the library's converter alone (ADR 2058): both
     // ranges are asked of the page's grid, as the page drawn whole asks them (ADRs 2133, 2166).
@@ -651,6 +653,11 @@ fn fill_as(
         return;
     }
     paint.anti_alias = library;
+    // Drawn aliased because the range withdrew its anti-aliasing: on the page's grid (ADR 5767).
+    if asked && !library {
+        paint_aliased(pixmap, path, fill_rule, &paint, place, clip.mask());
+        return;
+    }
     match place.for_library(path) {
         Library::Matrix => pixmap.fill_path(path, &paint, fill_rule, place.at, clip.mask()),
         Library::Stated(stated) => {
@@ -661,6 +668,23 @@ fn fill_as(
         }
         // `fill_path` draws nothing for such a path either.
         Library::Nowhere => {}
+    }
+}
+
+/// `path` under `fill_rule`, drawn aliased on the page's grid by [`aliased`] rather than by the
+/// library's converter, whose edge clipper moves an edge that crosses a surface's first row
+/// (ADR 5767).
+fn paint_aliased(
+    pixmap: &mut tiny_skia::PixmapMut<'_>,
+    path: &tiny_skia::Path,
+    fill_rule: tiny_skia::FillRule,
+    paint: &tiny_skia::Paint<'_>,
+    place: Place,
+    mask: Option<&tiny_skia::Mask>,
+) {
+    let extent = (pixmap.width(), pixmap.height());
+    if let Some(runs) = aliased::runs(path, fill_rule, place.grid, place.corner, extent) {
+        aliased::paint(pixmap, &runs, paint, place.paint, mask);
     }
 }
 
@@ -765,6 +789,7 @@ pub(crate) fn fill_rectangles(
 ) {
     let at = place.at;
     let mut paint = paint.clone();
+    let asked = paint.anti_alias;
     let library = keep_anti_alias(paint.anti_alias, exact.usable_on(place.corner));
     paint.anti_alias = keep_anti_alias(paint.anti_alias, measurable(path, place.grid));
     if intersected(
@@ -778,6 +803,18 @@ pub(crate) fn fill_rectangles(
         return;
     }
     paint.anti_alias = library;
+    // Drawn aliased because the range withdrew its anti-aliasing: on the page's grid (ADR 5767).
+    if asked && !library && !expressible(path, place.grid, 0.0) {
+        paint_aliased(
+            pixmap,
+            path,
+            tiny_skia::FillRule::Winding,
+            &paint,
+            place,
+            clip.mask(),
+        );
+        return;
+    }
     if !paint.anti_alias || exact.portions_share_a_pixel() {
         pixmap.fill_path(path, &paint, tiny_skia::FillRule::Winding, at, clip.mask());
         return;
@@ -1569,10 +1606,32 @@ pub(crate) fn stroke(
     // The library's stroker keeps the surface's matrix (ADR 2149); its range is the page's
     // (ADR 2166).
     let place = Place::of(placed);
+    let asked = paint.anti_alias;
     paint.anti_alias = keep_anti_alias(paint.anti_alias, library_reaches(path, place, outset));
     // A hairline is drawn on the page's grid and clear of the surface's edges, where the library's
     // blitters would move it into the surface (ADR 5565).
     if hairline_edge::stroke(pixmap, path, &paint, style, place, clip.mask()) {
+        return;
+    }
+    // Drawn aliased because the range withdrew its anti-aliasing: the library's own outline,
+    // converted on the page's grid (ADR 5767). A width of zero is the library's hairline, above.
+    if asked && !paint.anti_alias && style.width > 0.0 {
+        let scale = tiny_skia::PathStroker::compute_resolution_scale(&place.at);
+        let dashed = match &style.dash {
+            Some(dash) => path.dash(dash, scale),
+            None => Some(path.clone()),
+        };
+        // A path the dasher or the stroker refuses is drawn by neither here nor by the library.
+        if let Some(outline) = dashed.and_then(|dashed| dashed.stroke(style, scale)) {
+            paint_aliased(
+                pixmap,
+                &outline,
+                tiny_skia::FillRule::Winding,
+                &paint,
+                place,
+                clip.mask(),
+            );
+        }
         return;
     }
     pixmap.stroke_path(path, &paint, style, place.at, clip.mask());
@@ -1703,6 +1762,14 @@ pub(crate) fn mask_fill(
             place.grid,
         )
     {
+        return;
+    }
+    // A region drawn aliased because the range withdrew its anti-aliasing is a fill's region
+    // there, on the page's grid (ADR 5767).
+    if anti_alias && !library {
+        if let Some(runs) = aliased::runs(path, fill_rule, place.grid, place.corner, extent) {
+            aliased::cover(mask, &runs);
+        }
         return;
     }
     match place.for_library(path) {

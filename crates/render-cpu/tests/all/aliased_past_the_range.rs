@@ -1,0 +1,328 @@
+//! A mark drawn aliased past the scan converter's range is the page's on every surface — ISO
+//! 32000-2 §10.7.4, ADR 5767.
+//!
+//! # What the expected values come from
+//!
+//! §10.7.4 identifies a pixel by its device coordinates alone:
+//!
+//! > Pixel boundaries always fall on integer coordinates in device space.
+//!
+//! A strip and a window are rectangles of the page's own device grid whose corners are whole
+//! pixels, so every pixel of one is a pixel of the page and owes what the page drawn whole has
+//! there. No renderer enters the expected value: each test draws the page whole and compares every
+//! division of it with the same pixels of it, byte for byte.
+//!
+//! # What the marks are
+//!
+//! Shapes wider than `render_cpu`'s measured range of 32 767 pixels, which no measurement takes
+//! and which are therefore drawn aliased: shallow polygons under both fill rules, a curve, and a
+//! stroke's outline, each edge crossing every row the divisions below cut at at a fraction of a
+//! pixel off a column. `tiny-skia`'s aliased converter chopped such an edge at a surface's first
+//! row and stepped its fixed-point walk from the chop, so before ADR 5767 a strip's first rows
+//! moved the edge by a pixel against the page drawn whole — 7 203 pixels on `evince-1013-0.pdf`.
+//! A clip of the same width is drawn as a fill's region is, and is asked the same.
+
+#![expect(
+    clippy::expect_used,
+    clippy::arithmetic_side_effects,
+    clippy::cast_precision_loss,
+    reason = "test code: a panic with a message is the intended failure mode, and the arithmetic \
+              is over rasters this file sized itself"
+)]
+
+use std::sync::Arc;
+
+use pdf_render::{
+    BlendMode, Clip, Color, Command, DisplayList, FillRule, LineCap, LineJoin, Paint, Path,
+    PathCommand, Point, Raster, Rasterizer as _, Size, Stroke, TargetSpec, Transform,
+};
+use render_cpu::{CpuRasterizer, Shown};
+
+/// The page's width in pixels: past the measured range of 32 767.
+const WIDE: u32 = 40_000;
+
+/// The page's height in pixels.
+const TALL: u32 = 48;
+
+/// The rows every division below cuts at.
+const CUTS: [u32; 3] = [9, 22, 37];
+
+/// One pixel a unit, flipped as `TargetSpec::for_page` flips a page.
+fn target() -> TargetSpec {
+    TargetSpec {
+        width: WIDE,
+        height: TALL,
+        transform: Transform::new(1.0, 0.0, 0.0, -1.0, 0.0, TALL as f32),
+    }
+}
+
+/// A path of straight segments through `points`, closed where `close` says.
+fn polygon(points: &[(f32, f32)], close: bool) -> Arc<Path> {
+    let mut path = Path::new();
+    let mut points = points.iter().map(|&(x, y)| Point::new(x, y));
+    path.push(PathCommand::MoveTo(points.next().expect("a first point")));
+    for point in points {
+        path.push(PathCommand::LineTo(point));
+    }
+    if close {
+        path.push(PathCommand::Close);
+    }
+    Arc::new(path)
+}
+
+/// A fill of `path` under `rule` in `color`.
+fn fill(
+    path: Arc<Path>,
+    rule: FillRule,
+    color: Color,
+    clip: Option<pdf_render::ClipId>,
+) -> Command {
+    Command::Fill {
+        path,
+        transform: Transform::IDENTITY,
+        fill_rule: rule,
+        paint: Paint::Solid(color),
+        clip,
+        mask: None,
+        blend: BlendMode::Normal,
+    }
+}
+
+/// The marks: every edge runs the page's width and climbs a few rows across it, so it crosses a
+/// row the divisions cut at somewhere along it at a fraction of a pixel off a column.
+fn page() -> DisplayList {
+    let mut list = DisplayList::new(Size::new(WIDE as f32, TALL as f32));
+    let right = WIDE as f32 - 31.7;
+    // A shallow quadrilateral under the non-zero rule.
+    list.push(fill(
+        polygon(
+            &[
+                (13.3, 3.21),
+                (right, 17.83),
+                (right - 9.1, 29.4),
+                (41.9, 11.07),
+            ],
+            true,
+        ),
+        FillRule::NonZero,
+        Color::BLACK,
+        None,
+    ));
+    // Two overlapping bands under the even-odd rule, which leaves their overlap open.
+    list.push(fill(
+        polygon(
+            &[
+                (7.7, 20.13),
+                (right, 33.61),
+                (right, 41.29),
+                (7.7, 27.9),
+                (7.7, 24.55),
+                (right, 26.02),
+                (right, 36.77),
+                (7.7, 35.31),
+            ],
+            true,
+        ),
+        FillRule::EvenOdd,
+        Color {
+            r: 0.2,
+            g: 0.4,
+            b: 0.9,
+            a: 1.0,
+        },
+        None,
+    ));
+    // A curve across the page.
+    let mut curve = Path::new();
+    curve.push(PathCommand::MoveTo(Point::new(3.9, 44.1)));
+    curve.push(PathCommand::CurveTo(
+        Point::new(9_000.3, 2.7),
+        Point::new(27_000.9, 47.3),
+        Point::new(right, 6.37),
+    ));
+    curve.push(PathCommand::LineTo(Point::new(right, 9.91)));
+    curve.push(PathCommand::Close);
+    list.push(fill(
+        Arc::new(curve),
+        FillRule::NonZero,
+        Color {
+            r: 0.9,
+            g: 0.3,
+            b: 0.1,
+            a: 1.0,
+        },
+        None,
+    ));
+    // A stroke whose outline is the shape.
+    list.push(Command::Stroke {
+        path: polygon(&[(5.1, 39.17), (right, 2.93)], false),
+        transform: Transform::IDENTITY,
+        stroke: Stroke {
+            width: 2.3,
+            adjust: false,
+            cap: LineCap::Round,
+            join: LineJoin::Miter,
+            miter_limit: 10.0,
+            dash_array: Vec::new(),
+            dash_phase: 0.0,
+        },
+        paint: Paint::Solid(Color {
+            r: 0.1,
+            g: 0.7,
+            b: 0.2,
+            a: 1.0,
+        }),
+        clip: None,
+        mask: None,
+        blend: BlendMode::Normal,
+    });
+    clipped(&mut list, right);
+    list
+}
+
+/// A rectangle under a clip as wide as the page, whose right-hand corner is at `right`: a clip is
+/// drawn as a fill's region is.
+fn clipped(list: &mut DisplayList, right: f32) {
+    let clip = list
+        .add_clip(Clip {
+            path: Arc::unwrap_or_clone(polygon(
+                &[(2.3, 1.37), (right, 30.71), (19.9, 46.43)],
+                true,
+            )),
+            transform: Transform::IDENTITY,
+            fill_rule: FillRule::NonZero,
+            parent: None,
+        })
+        .expect("the clip is added");
+    list.push(fill(
+        polygon(
+            &[(0.0, 0.0), (1_000.0, 0.0), (1_000.0, 48.0), (0.0, 48.0)],
+            true,
+        ),
+        FillRule::NonZero,
+        Color {
+            r: 0.6,
+            g: 0.1,
+            b: 0.6,
+            a: 1.0,
+        },
+        Some(clip),
+    ));
+}
+
+/// The pixel at `(x, y)` of `raster`.
+fn pixel(raster: &Raster, x: u32, y: u32) -> [u8; 4] {
+    let at = ((y * raster.width + x) * 4) as usize;
+    raster.data[at..at + 4].try_into().expect("four bytes")
+}
+
+/// The pixels of `part` that are not the page's at `shown`, with the first of them.
+fn differing(page: &Raster, shown: Shown, part: &Raster) -> (usize, Option<String>) {
+    let mut count = 0;
+    let mut first = None;
+    for y in 0..shown.height {
+        for x in 0..shown.width {
+            let (whole, own) = (
+                pixel(page, shown.left + x, shown.top + y),
+                pixel(part, x, y),
+            );
+            if whole != own {
+                count += 1;
+                first.get_or_insert_with(|| {
+                    format!(
+                        "page ({}, {}): {whole:?} against {own:?}",
+                        shown.left + x,
+                        shown.top + y
+                    )
+                });
+            }
+        }
+    }
+    (count, first)
+}
+
+/// The page drawn whole, which holds every mark.
+fn whole(list: &DisplayList) -> Raster {
+    let page = CpuRasterizer::new()
+        .with_strips(1)
+        .rasterize(list, target())
+        .expect("the page draws");
+    let marked = page
+        .data
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| **pixel != [255; 4])
+        .count();
+    assert!(marked > 400_000, "the page holds {marked} marked pixels");
+    page
+}
+
+/// The page cut into strips at every row about each cut is the page drawn whole.
+#[test]
+fn a_strip_holds_the_page_s_aliased_marks() {
+    let list = page();
+    let page = whole(&list);
+    let all = Shown {
+        left: 0,
+        top: 0,
+        width: WIDE,
+        height: TALL,
+    };
+    let mut moved = Vec::new();
+    for &cut in &CUTS {
+        for row in cut - 2..cut + 2 {
+            let strips = CpuRasterizer::new()
+                .with_cuts(&[0, row, TALL])
+                .rasterize(&list, target())
+                .expect("the strips draw");
+            let (count, first) = differing(&page, all, &strips);
+            if count > 0 {
+                moved.push(format!(
+                    "cut at {row}: {count}, {}",
+                    first.unwrap_or_default()
+                ));
+            }
+        }
+    }
+    assert!(
+        moved.is_empty(),
+        "{} divisions are not the page:\n{}",
+        moved.len(),
+        moved.join("\n")
+    );
+}
+
+/// A window whose corner is anywhere on the page holds the page's pixels there.
+#[test]
+fn a_window_holds_the_page_s_aliased_marks() {
+    let list = page();
+    let page = whole(&list);
+    let mut moved = Vec::new();
+    for &cut in &CUTS {
+        for (left, width) in [(0, WIDE), (17_003, 4_001), (31_337, 8_000)] {
+            for top in cut - 1..=cut {
+                let shown = Shown {
+                    left,
+                    top,
+                    width,
+                    height: 11,
+                };
+                let window = CpuRasterizer::new()
+                    .with_strips(1)
+                    .rasterize_window(&list, target(), shown)
+                    .expect("the window draws");
+                let (count, first) = differing(&page, shown, &window);
+                if count > 0 {
+                    moved.push(format!("{shown:?}: {count}, {}", first.unwrap_or_default()));
+                }
+            }
+        }
+    }
+    assert!(
+        moved.is_empty(),
+        "{} windows are not the page:\n{}",
+        moved.len(),
+        moved.join("\n")
+    );
+}
