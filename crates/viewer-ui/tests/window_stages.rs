@@ -37,6 +37,10 @@
 //!     --build '--release -p pdf-sandbox --bins' -- \
 //!     cargo test --release -p viewer-ui --test window_stages -- --ignored --nocapture
 //! ```
+//!
+//! Linux only: the window is drawn on an Xvfb display, and the X server's lock is judged by its
+//! owner's uid (`x_lock`, ADR 2317).
+#![cfg(target_os = "linux")]
 
 use std::io::{BufRead as _, BufReader};
 use std::path::Path;
