@@ -1086,8 +1086,11 @@ mod tests {
         assert!(shared, "one decoded string under every name");
         let found = find(&document);
         assert!(!found.each.is_empty(), "the shared value is reported once");
+        // The high-water mark is the whole process's, so it measures this walk only where the
+        // test has a process of its own: nextest gives it one and says so in `NEXTEST`, while
+        // `cargo test` runs the crate's tests as threads of one process and their peaks add.
         #[cfg(target_os = "linux")]
-        {
+        if std::env::var_os("NEXTEST").is_some() {
             let status =
                 std::fs::read_to_string("/proc/self/status").expect("this process's status");
             let peak_kib: usize = status

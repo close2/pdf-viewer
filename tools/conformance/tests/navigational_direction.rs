@@ -12,12 +12,6 @@
 //! code-improvement word as the description of one *kind* of round is a description, not a
 //! direction, and is not read.
 
-#![expect(
-    clippy::expect_used,
-    reason = "test code: a gate that cannot read its own repository has not found a defect, and \
-              reporting that as one would be worse than stopping"
-)]
-
 use std::path::Path;
 
 /// Phrases that state the owner's direction rather than what the program does.
