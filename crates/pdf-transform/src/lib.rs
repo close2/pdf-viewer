@@ -119,7 +119,7 @@ use pdf_model::restriction::{Restriction, Verdict};
 pub use pdf_syntax::Access;
 use pdf_syntax::{Document, Limits, SyntaxError};
 
-pub use viewer_core::Secret;
+pub use pdf_syntax::Secret;
 
 use crate::json::Value;
 
@@ -173,7 +173,7 @@ impl Source {
     /// §14.3.3's information dictionary and §14.3.2's metadata stream — are `pdf-model` readers
     /// that no verb of this suite covers, and a consumer that had to open the document itself
     /// would need its own copy of §7.6.4.1's password. [`Secret`] is deliberately not `Clone`
-    /// (`viewer_core::secret`), so a second buffer is exactly what this avoids: one `Source`
+    /// (`pdf_syntax::secret`), so a second buffer is exactly what this avoids: one `Source`
     /// holds the password, and both the verbs and the readers reach the document through it.
     ///
     /// # Errors
@@ -1737,7 +1737,7 @@ pub fn apply_protected(
 /// The same function; the borrow is the whole difference. A caller that keeps one [`Source`] for
 /// a document's whole life and is handed a second one per operation cannot build a `&[Source]`
 /// out of the two without copying the first — and a [`Source`] carries §7.6.4.1's password,
-/// which `viewer_core::Secret` deliberately makes not `Clone` ("\[a] copy is a second buffer to
+/// which `pdf_syntax::Secret` deliberately makes not `Clone` ("\[a] copy is a second buffer to
 /// clear and a second lifetime to reason about"). RFC 0003's core is exactly that caller: its
 /// worker holds the mounted document and is handed the document being inserted.
 ///

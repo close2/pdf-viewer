@@ -985,6 +985,25 @@ pub struct Achieved {
     /// How many requirements the validator checked, of those that bind the target and are
     /// about a file at all.
     pub checked: usize,
+    /// The objects this conversion wrote that the verdict above did not judge, by unchecked row.
+    ///
+    /// The verdict licenses the file, and four of its rows judge nothing (`pdf_archive::unjudged`);
+    /// these are the conversion's own writings under them — a font program, an ICC profile, an
+    /// XMP packet — so a reader sees by name what the licence did not cover (review 2320's L11,
+    /// `doc/adr/5677`). Not a failure, and it does not move `conforms`.
+    pub unjudged_writings: Vec<UnjudgedWriting>,
+}
+
+/// One unchecked row's objects that this conversion wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnjudgedWriting {
+    /// The row's identifier.
+    pub requirement: &'static str,
+    /// The written objects, in the output's numbering.
+    pub objects: Vec<pdf_syntax::object::ObjectId>,
+    /// Whether the output held more objects under the row than the validator names, so that the
+    /// list is not every writing.
+    pub cut_short: bool,
 }
 
 /// What one conversion did, per document.
@@ -1977,6 +1996,20 @@ impl Conversion {
                     ""
                 };
                 let _ = writeln!(out, "      still failed: {id}{sharper}");
+            }
+            for written in &achieved.unjudged_writings {
+                let _ = writeln!(
+                    out,
+                    "      not judged, and written by this conversion: {} ({}{})",
+                    written.requirement,
+                    written
+                        .objects
+                        .iter()
+                        .map(|id| format!("{} {} R", id.number, id.generation))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    if written.cut_short { ", and more" } else { "" }
+                );
             }
             if !achieved.conforms && !self.departed_output_stands() {
                 let _ = writeln!(
@@ -3450,6 +3483,34 @@ impl Achieved {
                 "regressions".to_owned(),
                 Value::Array(self.regressions.iter().map(|id| Value::text(*id)).collect()),
             ),
+            (
+                "unjudged_writings".to_owned(),
+                Value::Array(
+                    self.unjudged_writings
+                        .iter()
+                        .map(UnjudgedWriting::to_json)
+                        .collect(),
+                ),
+            ),
+        ])
+    }
+}
+
+impl UnjudgedWriting {
+    /// One row's unjudged writings as JSON, each object as `"<number> <generation> R"`.
+    fn to_json(&self) -> Value {
+        Value::Object(vec![
+            ("requirement".to_owned(), Value::text(self.requirement)),
+            (
+                "objects".to_owned(),
+                Value::Array(
+                    self.objects
+                        .iter()
+                        .map(|id| Value::text(format!("{} {} R", id.number, id.generation)))
+                        .collect(),
+                ),
+            ),
+            ("cut_short".to_owned(), Value::Bool(self.cut_short)),
         ])
     }
 }

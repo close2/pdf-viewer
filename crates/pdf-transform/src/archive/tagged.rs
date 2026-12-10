@@ -57,6 +57,9 @@
 //! clause 14.8 — which is the edition ISO 19005-2 section 6.7.2.1 requires a Level A file to meet
 //! anyway.
 
+use pdf_model::structure::{
+    DEFAULT_STANDARD_NAMESPACE, STANDARD_NAMESPACE_2_0, StandardType, Tree,
+};
 use pdf_syntax::Document;
 use pdf_syntax::object::{Dictionary, Name, Object, ObjectId};
 
@@ -467,6 +470,16 @@ fn take(document: &Document, spare: &mut Spare) -> Result<ObjectId, Because> {
 ///
 /// The root's `/K` names it by reference, alone or as an array's one member; a `Document` written
 /// inline is not an object an edit can reach without writing the producer's element out anew.
+///
+/// **A `Document` is what the element's type ends at through the role maps**, not the name its
+/// `/S` states: §14.7.3 maps a type "to its corresponding name in the role map, if there is one",
+/// so a producer's `/Doc` mapped to `Document` is the one `Document` and a `/Document` mapped to
+/// something else is not (`doc/adr/5678`). The `Part` takes the element's own `/NS`, so the
+/// mapping has to end in the namespace the element states — PDF 2.0's where it states that one, the
+/// default PDF 1.7 one where it states that or none. An element whose mapping ends in another
+/// namespace than its own is not recognised: a `Part` in the element's namespace would be a type
+/// that namespace need not define, and one in the namespace the mapping ends in needs a namespace
+/// object this edit does not write, so the root takes the `Part` as for any other child.
 fn the_one_document(document: &Document, root: ObjectId) -> Option<(ObjectId, Option<Object>)> {
     let root = document.get(root);
     let stated = root.as_dict()?.get("K")?.clone();
@@ -479,10 +492,15 @@ fn the_one_document(document: &Document, root: ObjectId) -> Option<(ObjectId, Op
     };
     let held = document.get(element);
     let held = held.as_dict()?;
-    let is_document = document
-        .get_key(held, "S")
-        .as_name()
-        .is_some_and(|name| name.as_bytes() == b"Document");
+    let tree = Tree::of(document)?;
+    let ends_in_2_0 = tree.in_pdf_2_0_namespace(document, held);
+    let in_its_own_namespace = match tree.namespace(document, held).as_deref() {
+        Some(STANDARD_NAMESPACE_2_0) => ends_in_2_0,
+        Some(DEFAULT_STANDARD_NAMESPACE) => !ends_in_2_0,
+        _ => false,
+    };
+    let is_document =
+        in_its_own_namespace && tree.standard_role(document, held) == Some(StandardType::Document);
     is_document.then(|| (element, held.get("NS").cloned()))
 }
 
@@ -775,15 +793,52 @@ mod tests {
                 Some(1)
             );
         }
-        // Two children, or one that is no `Document`: the root takes the `Part`, as before.
+        // A `Document` reached through the root's role map is the one `Document` too, in the
+        // default namespace both it and the `Part` are read in (`doc/adr/5678`).
+        let document = tagged_holding(
+            "3 0 R",
+            "4 0 R /RoleMap << /Doc /Document >>",
+            0,
+            &[
+                "<< /Type /StructElem /S /Doc /P 2 0 R /K [] >>",
+                "<< /Nums [] >>",
+            ],
+        );
+        let (mapped, written) = described(&document).expect("it extends");
+        assert_eq!(mapped.holder, ObjectId::new(3, 0));
+        let part = the_part(&written);
+        assert_eq!(part.get("P"), Some(&Object::Reference(ObjectId::new(3, 0))));
+        assert_eq!(part.get("NS"), None);
+        // Two children, or one that is no `Document` — by its name, or by where the role map
+        // takes the name it states — or one whose mapping leaves the namespace it states: the root
+        // takes the `Part`, as before.
         for (kids, element) in [
             (
                 "[3 0 R 3 0 R]",
                 "<< /Type /StructElem /S /Document /P 2 0 R /K [] >>",
             ),
             ("3 0 R", "<< /Type /StructElem /S /Sect /P 2 0 R /K [] >>"),
+            (
+                "3 0 R",
+                "<< /Type /StructElem /S /Document /P 2 0 R /K [] >>",
+            ),
+            (
+                "3 0 R",
+                "<< /Type /StructElem /S /Doc /P 2 0 R /NS 5 0 R /K [] >>",
+            ),
         ] {
-            let document = tagged_holding(kids, "4 0 R", 0, &[element, "<< /Nums [] >>"]);
+            let document = tagged_holding(
+                kids,
+                "4 0 R /RoleMap << /Document /Sect >>",
+                0,
+                &[
+                    element,
+                    "<< /Nums [] >>",
+                    "<< /Type /Namespace /NS (http://example.org/ns) \
+                     /RoleMapNS << /Doc [/Document 6 0 R] >> >>",
+                    "<< /Type /Namespace /NS (http://iso.org/pdf2/ssn) >>",
+                ],
+            );
             let (described, written) = described(&document).expect("it extends");
             assert_eq!(described.holder, ObjectId::new(2, 0));
             let part = the_part(&written);

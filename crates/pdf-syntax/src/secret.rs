@@ -1,9 +1,14 @@
 //! §7.6.4.1's password, held so that it cannot be printed and does not outlive its use.
 //!
+//! It lives here, in the crate whose §7.6.3 and §7.6.4 algorithms are what read it, so that every
+//! crate handing a password to a document — a window's host, the transform verbs, a print job —
+//! names the one type without depending on an application crate for it (review 2312's A01,
+//! `doc/adr/5680`).
+//!
 //! # Why this is a type and not a `String`
 //!
-//! [`Command`] derives [`Debug`], and two of the three windowed hosts trace a command by writing
-//! `format!("{command:?}")` into their launch log. With [`Command::Open`]'s password an
+//! `viewer_core::Command` derives [`Debug`], and two of the three windowed hosts trace a command by
+//! writing `format!("{command:?}")` into their launch log. With `Command::Open`'s password an
 //! `Option<String>`, what would stand between a reader's password and a file on disk is the
 //! *field order* of a struct variant and the hosts' own 120-character truncation happening to cut
 //! the line before the secret. That is an accident, and an accident is not a security property: a
@@ -37,8 +42,6 @@
 //! `unsafe` primitive is that rule paid off in another crate's ledger. What is written down here
 //! is the weaker guarantee, honestly, rather than a stronger one bought elsewhere.
 //!
-//! [`Command`]: crate::Command
-//! [`Command::Open`]: crate::Command::Open
 //! [`Display`]: std::fmt::Display
 
 /// How many bytes a password buffer reserves before anybody types into it.
@@ -57,8 +60,8 @@ pub const RESERVED: usize = 128;
 
 /// §7.6.4.1's user or owner password.
 ///
-/// Built from what a person typed, handed to [`crate::Command::Open`], and dropped with the
-/// command. See the module documentation for what it guarantees and what it does not.
+/// Built from what a person typed, handed to `viewer_core::Command::Open` or a transform's plan,
+/// and dropped with it. See the module documentation for what it guarantees and what it does not.
 ///
 /// **Not [`Clone`], deliberately.** A copy is a second buffer to clear and a second lifetime to
 /// reason about, and no consumer in this tree has needed one: a host that must open the same
@@ -108,7 +111,7 @@ impl Secret {
     /// The password itself.
     ///
     /// Named for what it does. The only caller that should reach for it is the one about to hand
-    /// the password to [`pdf_syntax`]'s authentication — anything else is a copy this type exists
+    /// the password to this crate's authentication — anything else is a copy this type exists
     /// to prevent.
     #[must_use]
     pub fn reveal(&self) -> &str {
@@ -135,7 +138,7 @@ impl From<String> for Secret {
 
 /// How many characters, and not one of them.
 ///
-/// The whole reason this type exists: a host that traces a [`crate::Command`] gets a line saying a
+/// The whole reason this type exists: a host that traces a `viewer_core::Command` gets a line saying a
 /// password was there and how long it was, which is what a launch log has any business knowing.
 impl std::fmt::Debug for Secret {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -172,24 +175,6 @@ mod tests {
         assert!(
             printed.contains("28"),
             "a trace should still say how long it was: {printed}"
-        );
-    }
-
-    /// And through the command it is carried in, which is where the leak actually was.
-    #[test]
-    fn a_command_carrying_one_does_not_print_it_either() {
-        let mut secret = Secret::new();
-        secret.push_str("hunter2");
-        let command = crate::Command::Open {
-            id: crate::DocumentId(1),
-            bytes: b"%PDF-1.7".to_vec().into(),
-            password: Some(secret),
-            fragment: None,
-        };
-        let printed = format!("{command:?}");
-        assert!(
-            !printed.contains("hunter2"),
-            "the password reached a trace: {printed}"
         );
     }
 

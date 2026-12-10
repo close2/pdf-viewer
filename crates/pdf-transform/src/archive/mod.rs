@@ -207,6 +207,7 @@ mod transfer;
 mod type3_glyphs;
 mod type3_widths;
 mod undecodable;
+mod unjudged;
 mod unreferenced;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -260,7 +261,7 @@ pub use recovered::{NotHeld, PartlyRead, RecoveredCatalog, RecoveredStructure, S
 pub use report::{
     Achieved, AttachmentAnswer, AttachmentOutcome, Conversion, ConvertedTo, Decided, Departed,
     DepartureOutcome, Derived, DerivedOutcome, Listed, NotChecked, Preserved, Resolved, SetIn,
-    SignatureDecision, StatementPage, SuppliedFact, Unstated,
+    SignatureDecision, StatementPage, SuppliedFact, UnjudgedWriting, Unstated,
 };
 pub use rewrite::Rewrite;
 pub use signatures::{Reached, SignatureAt, SourceSignature};
@@ -676,6 +677,8 @@ fn run_pass(
             still_failing: Vec::new(),
             regressions: Vec::new(),
             checked: input.checked(),
+            // The source's own bytes are copied, so the conversion wrote nothing to judge.
+            unjudged_writings: Vec::new(),
         });
         let output = copy_the_source(plan, document, sinks)?;
         // The source's own bytes, so whatever it claimed it still claims, and still meets.
@@ -2322,7 +2325,7 @@ fn apply_the_decisions(
     count_signature_places(conversion, &converted.applied);
 
     let (mut output, mut achieved) =
-        hold_the_output_to_the_target(&converted.bytes, input, plan.target)?;
+        hold_the_output_to_the_target(document, &converted.bytes, input, plan.target)?;
     let mut bytes = converted.bytes;
     // **An output that would be refused is converted once more** where this conversion
     // constructed appearances, where the output fails a requirement the source met, or where it
@@ -2340,7 +2343,7 @@ fn apply_the_decisions(
             || !achieved.regressions.is_empty()
             || changed_and_still_failed)
         && !stands_as_departed(&achieved, departed_ids, omit_identification)
-        && let Some(second) = settle::second_conversion(plan, &bytes, input, budget)
+        && let Some(second) = settle::second_conversion(plan, document, &bytes, input, budget)
         && stands_as_departed(&second.achieved, departed_ids, omit_identification)
     {
         settle::fold(conversion, second.conversion);
@@ -2755,8 +2758,11 @@ fn declined_output(plan: &ArchivePlan, achieved: &Achieved, output: &Document) -
 /// Holds the bytes just written to the same target, and says how they differ from the input.
 ///
 /// The opened output is handed back with the verdict, because section 3.6's proof walks it
-/// too and a document is opened once.
+/// too and a document is opened once. `source` is the document `input` judged, which the
+/// output's unjudged objects are read against to find the ones this conversion wrote
+/// ([`unjudged::writings`], ADR 5677).
 fn hold_the_output_to_the_target(
+    source: &Document,
     bytes: &[u8],
     input: &pdf_archive::Report,
     target: Target,
@@ -2783,6 +2789,7 @@ fn hold_the_output_to_the_target(
         still_failing,
         regressions,
         checked: held.checked(),
+        unjudged_writings: unjudged::writings(source, input, &output, &held),
     };
     Ok((output, achieved))
 }
@@ -2978,8 +2985,9 @@ mod tests {
                 .any(|judgement| judgement.id == named && judgement.outcome == Outcome::Met),
             "the source defines the name it invokes"
         );
-        let (_, achieved) = hold_the_output_to_the_target(&invoking_x0(""), &input, target)
-            .expect("the output re-opens");
+        let (_, achieved) =
+            hold_the_output_to_the_target(&source, &invoking_x0(""), &input, target)
+                .expect("the output re-opens");
         assert!(!achieved.conforms);
         assert!(achieved.still_failing.contains(&named), "{achieved:?}");
         assert!(achieved.regressions.contains(&named), "{achieved:?}");

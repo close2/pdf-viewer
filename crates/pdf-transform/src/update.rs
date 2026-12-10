@@ -599,10 +599,10 @@ fn count_of(document: &Document, node: ObjectId) -> i64 {
 /// not permit. `/Kids` holds references a file states and a file can state a cycle, so the depth
 /// is what stops one.
 ///
-/// **Every entry is counted, a dictionary or not** (`doc/adr/5646`): an entry naming no
-/// dictionary reaches no page, and counted only where it was a dictionary, a root of `k`
-/// references to one node of `m` references to no object would cost `k × m` against a budget
-/// that never moved.
+/// **Every entry is counted, a dictionary, a reference or neither** (`doc/adr/5646`,
+/// `doc/adr/5679`): an entry naming no dictionary reaches no page, and counted only where it was a
+/// dictionary, a root of `k` references to one node of `m` references to no object would cost
+/// `k × m` against a budget that never moved. The reader charges its walks the same way.
 fn leaves_under(document: &Document, node: ObjectId, visited: &mut usize, depth: usize) -> i64 {
     *visited = visited.saturating_add(1);
     if depth > MAX_ANCESTRY || *visited > MAX_NODES_VISITED {
@@ -623,8 +623,16 @@ fn leaves_under(document: &Document, node: ObjectId, visited: &mut usize, depth:
         return i64::from(!declares_a_node);
     };
     kids.iter()
-        .filter_map(Object::as_reference)
-        .map(|kid| leaves_under(document, kid, visited, depth.saturating_add(1)))
+        .map(|kid| {
+            if let Some(kid) = kid.as_reference() {
+                leaves_under(document, kid, visited, depth.saturating_add(1))
+            } else {
+                // An entry that is no reference is charged as one is, the reader's rule
+                // (`doc/adr/5679`).
+                *visited = visited.saturating_add(1);
+                0
+            }
+        })
         .fold(0_i64, i64::saturating_add)
 }
 
@@ -2216,13 +2224,14 @@ mod tests {
 
     /// Every `/Kids` entry the count reads is counted against the node budget, a dictionary or
     /// not, so the calls are bounded by it (`doc/adr/5646`): a root of three references to one
-    /// node of three references to no object is thirteen calls, and thirteen counted.
+    /// node of three references to no object and two integers is nineteen entries, and nineteen
+    /// counted (`doc/adr/5679`).
     #[test]
     fn every_entry_the_count_reads_is_counted() {
         let objects = [
             "<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Kids [3 0 R 3 0 R 3 0 R] /Count 0 >>",
-            "<< /Type /Pages /Parent 2 0 R /Kids [99 0 R 99 0 R 99 0 R] /Count 0 >>",
+            "<< /Type /Pages /Parent 2 0 R /Kids [99 0 R 99 0 R 99 0 R 7 8] /Count 0 >>",
         ];
         let mut bytes = b"%PDF-1.7\n".to_vec();
         let mut offsets = Vec::new();
@@ -2246,6 +2255,8 @@ mod tests {
             leaves_under(&document, ObjectId::new(2, 0), &mut visited, 0),
             0
         );
-        assert_eq!(visited, 1 + 3 + 3 * 3);
+        // The root, its three entries, and each of the node's five, twice of which no reference
+        // (`doc/adr/5679`).
+        assert_eq!(visited, 1 + 3 + 3 * 5);
     }
 }

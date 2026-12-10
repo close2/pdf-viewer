@@ -59,7 +59,12 @@ fn site_of(id: Option<ObjectId>) -> Site {
 /// a DAG rather than a cycle — is still walked twice, under the visit bound.
 #[derive(Debug, Default)]
 struct Walk {
-    /// Nodes visited, against `MAX_NODES_VISITED`.
+    /// `/Kids` entries read and nodes entered, against `MAX_NODES_VISITED`.
+    ///
+    /// Every entry is charged once — one walked into when it is entered, one naming no dictionary,
+    /// no object or a node above it where it is skipped — so that a node named `k` times whose
+    /// `/Kids` holds `m` entries that are no nodes costs `k × m` of the budget and not `k`
+    /// (`doc/adr/5679`).
     visited: usize,
     /// The identities of the nodes above the one being walked — a set, so that asking whether a
     /// kid is one of them costs a lookup rather than a pass over a path up to `MAX_TREE_DEPTH`
@@ -1556,10 +1561,12 @@ fn collect_named(
     if walk.past_a_bound(document, node, depth) {
         return;
     }
+    // Charged before the node is read, so an entry naming no dictionary costs the budget
+    // too (`doc/adr/5679`).
+    walk.visited = walk.visited.saturating_add(1);
     let Some(kids) = node.key(document, "Kids") else {
         return;
     };
-    walk.visited = walk.visited.saturating_add(1);
     let Some(kids) = kids.as_array() else {
         return;
     };
@@ -1568,9 +1575,11 @@ fn collect_named(
             named.insert(id.number);
         }
         let Some(kid) = Node::kid(document, node, entry) else {
+            walk.visited = walk.visited.saturating_add(1);
             continue;
         };
         if walk.closes_a_cycle(document, node, kid) {
+            walk.visited = walk.visited.saturating_add(1);
             continue;
         }
         walk.enter(node);
@@ -1592,8 +1601,10 @@ fn locate(
         return None;
     }
 
-    let kids = node.key(document, "Kids")?;
+    // Charged before the node is read, so an entry naming no dictionary costs the budget
+    // too (`doc/adr/5679`).
     walk.visited = walk.visited.saturating_add(1);
+    let kids = node.key(document, "Kids")?;
 
     let Some(kids) = kids.as_array() else {
         // A leaf, and not the one asked for, since a match is recognised at the reference in
@@ -1611,9 +1622,11 @@ fn locate(
             return Some(*counted);
         }
         let Some(kid) = Node::kid(document, node, entry) else {
+            walk.visited = walk.visited.saturating_add(1);
             continue;
         };
         if walk.closes_a_cycle(document, node, kid) {
+            walk.visited = walk.visited.saturating_add(1);
             continue;
         }
         walk.enter(node);
@@ -1643,10 +1656,12 @@ fn collect(
         return;
     }
 
+    // Charged before the node is read, so an entry naming no dictionary costs the budget
+    // too (`doc/adr/5679`).
+    walk.visited = walk.visited.saturating_add(1);
     let Some(kids) = node.key(document, "Kids") else {
         return;
     };
-    walk.visited = walk.visited.saturating_add(1);
 
     // A reference to a *leaf* is the entry; a reference to an intermediate node is recorded too,
     // answering with the first page beneath it — which is what `index_of` answers for such a
@@ -1670,9 +1685,11 @@ fn collect(
 
     for entry in kids {
         let Some(kid) = Node::kid(document, node, entry) else {
+            walk.visited = walk.visited.saturating_add(1);
             continue;
         };
         if walk.closes_a_cycle(document, node, kid) {
+            walk.visited = walk.visited.saturating_add(1);
             continue;
         }
         walk.enter(node);
@@ -1688,10 +1705,12 @@ fn count_leaves(document: &Document, node: Node<'_>) -> usize {
             return 0;
         }
         // A `/Kids` entry naming something that is not a dictionary is no page and no node.
+        // Charged before the node is read, so an entry naming no dictionary costs the budget
+        // too (`doc/adr/5679`).
+        walk.visited = walk.visited.saturating_add(1);
         let Some(kids) = node.key(document, "Kids") else {
             return 0;
         };
-        walk.visited = walk.visited.saturating_add(1);
 
         let Some(kids) = kids.as_array() else {
             // No `/Kids` means this is a leaf, whatever its `/Type` *omits*: trusting `/Type`
@@ -1702,11 +1721,13 @@ fn count_leaves(document: &Document, node: Node<'_>) -> usize {
         };
 
         let mut count = 0usize;
-        for kid in kids
-            .iter()
-            .filter_map(|entry| Node::kid(document, node, entry))
-        {
+        for entry in kids {
+            let Some(kid) = Node::kid(document, node, entry) else {
+                walk.visited = walk.visited.saturating_add(1);
+                continue;
+            };
             if walk.closes_a_cycle(document, node, kid) {
+                walk.visited = walk.visited.saturating_add(1);
                 continue;
             }
             walk.enter(node);
@@ -1736,20 +1757,24 @@ fn reaches_a_page(document: &Document, node: Node<'_>, walk: &mut Walk, depth: u
     if walk.past_a_bound(document, node, depth) {
         return false;
     }
+    // Charged before the node is read, so an entry naming no dictionary costs the budget
+    // too (`doc/adr/5679`).
+    walk.visited = walk.visited.saturating_add(1);
     let Some(kids) = node.key(document, "Kids") else {
         return false;
     };
-    walk.visited = walk.visited.saturating_add(1);
 
     let Some(kids) = kids.as_array() else {
         return !declares_a_node(document, node);
     };
 
-    for kid in kids
-        .iter()
-        .filter_map(|entry| Node::kid(document, node, entry))
-    {
+    for entry in kids {
+        let Some(kid) = Node::kid(document, node, entry) else {
+            walk.visited = walk.visited.saturating_add(1);
+            continue;
+        };
         if walk.closes_a_cycle(document, node, kid) {
+            walk.visited = walk.visited.saturating_add(1);
             continue;
         }
         walk.enter(node);
@@ -1784,8 +1809,10 @@ fn find_leaf(
     // A `/Kids` entry that is not a dictionary is neither a node nor a page. Stepped over
     // before the visit is counted, which is where resolving it and finding no dictionary left
     // it: it consumes none of `remaining` and none of the budget.
-    let kids = node.key(document, "Kids")?;
+    // Charged before the node is read, so an entry naming no dictionary costs the budget
+    // too (`doc/adr/5679`).
     walk.visited = walk.visited.saturating_add(1);
+    let kids = node.key(document, "Kids")?;
 
     let Some(kids) = kids.as_array() else {
         // A node whose own `/Type` says it is not a page has no page here to take, and none
@@ -1815,9 +1842,11 @@ fn find_leaf(
         // is: §7.7.3.2 makes `/Kids` "an array of indirect references to the immediate
         // children", and a child held by name is a child nothing has copied yet.
         let Some(kid) = Node::kid(document, node, entry) else {
+            walk.visited = walk.visited.saturating_add(1);
             continue;
         };
         if walk.closes_a_cycle(document, node, kid) {
+            walk.visited = walk.visited.saturating_add(1);
             continue;
         }
 
@@ -1909,10 +1938,12 @@ fn every_leaf(
         every.exact = false;
         return 0;
     }
+    // Charged before the node is read, so an entry naming no dictionary costs the budget
+    // too (`doc/adr/5679`).
+    walk.visited = walk.visited.saturating_add(1);
     let Some(kids) = node.key(document, "Kids") else {
         return 0;
     };
-    walk.visited = walk.visited.saturating_add(1);
 
     let Some(kids) = kids.as_array() else {
         if declares_a_node(document, node) {
@@ -1937,9 +1968,11 @@ fn every_leaf(
     let mut found = 0usize;
     for entry in kids {
         let Some(kid) = Node::kid(document, node, entry) else {
+            walk.visited = walk.visited.saturating_add(1);
             continue;
         };
         if walk.closes_a_cycle(document, node, kid) {
+            walk.visited = walk.visited.saturating_add(1);
             continue;
         }
         // The `/Count` `find_leaf` would skip this subtree by, read by the same test.

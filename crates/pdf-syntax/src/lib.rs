@@ -37,6 +37,7 @@ pub mod object;
 pub mod parser;
 pub mod repair;
 mod revision;
+pub mod secret;
 pub mod serialize;
 pub mod shared_bytes;
 pub mod text_string;
@@ -62,6 +63,7 @@ pub use lexer::{HexadecimalStrings, Lexer, Token};
 pub use object::{Dictionary, Name, Object, ObjectId, Stream};
 pub use parser::{DamagedDictionary, Limits, Parser};
 pub use repair::{BoundClass, Cut, Repair, RepairClass, Site};
+pub use secret::Secret;
 pub use serialize::{
     Access, Assembly, AssemblyError, Entropy, Form, ObjectStreams, Options, Protection,
     SerializeError, Streams, SystemEntropy, Written, serialize, serialize_encrypted,

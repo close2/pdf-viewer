@@ -105,7 +105,6 @@ mod search;
 mod select;
 mod viewer;
 
-pub mod secret;
 pub mod transition;
 
 pub use accessibility::{
@@ -145,7 +144,9 @@ pub use readback::ReadbackCache;
 pub use recipient::RecipientSecret;
 pub use script_question::{AlertButton, AlertButtons, AlertIcon, ScriptAnswer, ScriptQuestion};
 pub use scripting::{ScriptAsks, ScriptRunners, Scripting};
-pub use secret::Secret;
+// §7.6.4.1's password is `pdf-syntax`'s type, named here for the hosts that hand it on
+// (`doc/adr/5680`).
+pub use pdf_syntax::Secret;
 pub use select::find_in_text;
 pub use viewer::{
     AheadRead, Anticipated, Anticipating, DocumentId, Foreseen, MAX_PIXELS, ReadAhead, ReadOut,

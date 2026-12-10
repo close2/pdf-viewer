@@ -8,10 +8,9 @@ license.workspace = true
 repository.workspace = true
 
 # The readers, the display list, the correctness-oracle rasteriser, and the one PNG encoder the
-# tree already ships. `viewer-core` is here for exactly one type, `Secret` — §7.6.4.1's password
-# held so that it cannot be printed — because a second password type would be a second buffer to
-# clear and a second `Debug` to audit (RFC 0002 section 5, ADR 0800). Nothing else of the viewer's
-# vocabulary crosses: a transform is a batch job over documents no window has open.
+# tree already ships. `Secret`, §7.6.4.1's password held so that it cannot be printed, is
+# `pdf-syntax`'s, so this crate names no application crate (ADR 5680): a transform is a batch job
+# over documents no window has open.
 #
 # No argument-parsing dependency, following `tools/pdf-retrieve`: the argument grammar is small,
 # stated in one place, and a dependency taken for it would be a dependency on the *shape* of argv
@@ -48,7 +47,6 @@ pdf-signature.workspace = true
 pdf-render.workspace = true
 pdf-syntax.workspace = true
 render-cpu.workspace = true
-viewer-core.workspace = true
 png.workspace = true
 # §12.5.6.23's removal is geometric where a redaction meets a painted path, and two of its
 # operations are this tree's own geometry vocabulary rather than a new one: expanding §8.5.3.2's

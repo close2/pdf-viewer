@@ -19395,3 +19395,41 @@ mod font_as_read;
 mod tagging_of_preserved_marks;
 #[path = "archive/unreached_name.rs"]
 mod unreached_name;
+
+/// Review 2320's L11, the converter's half (ADR 5677): the verdict that licenses the output judges
+/// no XMP serialisation, and a source whose catalog names no packet gets one this conversion wrote,
+/// so the report names that packet as a writing the licence did not cover. The output intent's
+/// destination profile is carried byte for byte, and is not named, though its row judged it no more
+/// than the packet's.
+#[test]
+fn the_report_names_the_writings_its_licence_did_not_judge() {
+    let source = Conforming {
+        metadata: Packet::Unnamed,
+        ..Conforming::default()
+    }
+    .build();
+    let (report, output) = to_part_four(&source);
+    let output = Document::open(output.expect("the document converts")).expect("it re-opens");
+    let achieved = conversion(&report)
+        .achieved
+        .as_ref()
+        .expect("the output was held to the target");
+    let catalog = output.catalog().expect("a catalog");
+    let packet = catalog
+        .get("Metadata")
+        .and_then(pdf_syntax::object::Object::as_reference)
+        .expect("the output states a packet");
+    assert_eq!(
+        achieved
+            .unjudged_writings
+            .iter()
+            .map(|written| (written.requirement, written.objects.clone()))
+            .collect::<Vec<_>>(),
+        [(
+            "metadata/xmp-packets-meet-the-xmp-serialisation",
+            vec![packet]
+        )],
+        "{}",
+        conversion(&report).render()
+    );
+}

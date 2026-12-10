@@ -2533,7 +2533,7 @@ fn information_entries(arguments: &Arguments) -> Result<Vec<InfoEntry>, Failure>
 
 /// The files the plan reads, opened into [`pdf_transform::Source`]s.
 ///
-/// **One `--password-fd` opens one document**, which is `viewer_core::Secret`'s own rule: it is
+/// **One `--password-fd` opens one document**, which is `pdf_syntax::Secret`'s own rule: it is
 /// deliberately not `Clone`, because "\[a] copy is a second buffer to clear and a second lifetime
 /// to reason about". So a merge of more than one input with a password is a usage error rather
 /// than a password quietly used for a file it was not typed for; a per-input fd is what would

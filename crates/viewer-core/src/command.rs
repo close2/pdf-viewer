@@ -6,11 +6,10 @@
 //! scheduler.
 
 use pdf_render::Raster;
-use pdf_syntax::{FileBytes, ObjectId};
+use pdf_syntax::{FileBytes, ObjectId, Secret};
 
 use crate::event::Screen;
 use crate::recipient::RecipientSecret;
-use crate::secret::Secret;
 use crate::viewer::{DocumentId, RenderToken};
 
 /// One thing a host asks the viewer to do.
@@ -42,7 +41,7 @@ pub enum Command {
         /// §7.6.4.1's user or owner password, where one is already known.
         ///
         /// A [`Secret`] rather than a `String` because this enumeration derives [`Debug`] and two
-        /// hosts trace a command by printing one — see [`crate::secret`] for what that cost and
+        /// hosts trace a command by printing one — see [`pdf_syntax::secret`] for what that cost and
         /// what the type carries instead.
         password: Option<Secret>,
         /// Annex O's fragment identifier — the text after `#`, or nothing.
@@ -2406,4 +2405,27 @@ pub enum CopyProtection {
         /// §7.6.4.1's owner password for the copy.
         owner_password: Secret,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Command, DocumentId};
+
+    /// And through the command it is carried in, which is where the leak actually was.
+    #[test]
+    fn a_command_carrying_one_does_not_print_it_either() {
+        let mut secret = pdf_syntax::Secret::new();
+        secret.push_str("hunter2");
+        let command = Command::Open {
+            id: DocumentId(1),
+            bytes: b"%PDF-1.7".to_vec().into(),
+            password: Some(secret),
+            fragment: None,
+        };
+        let printed = format!("{command:?}");
+        assert!(
+            !printed.contains("hunter2"),
+            "the password reached a trace: {printed}"
+        );
+    }
 }

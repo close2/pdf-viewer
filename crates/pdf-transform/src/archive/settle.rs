@@ -43,10 +43,14 @@ pub(super) struct Second {
 
 /// Converts `first` once more under the same plan, or `None` where it cannot be made to stand.
 ///
+/// `source` is the document the first conversion converted, which `input` judged: the second
+/// file's writings are read against it, not against `first` (ADR 5677).
+///
 /// `None` is not an error: the first conversion's own refusal then stands. A refusal of the
 /// nested conversion is dropped for that reason, and nothing is written to `sinks`.
 pub(super) fn second_conversion(
     plan: &ArchivePlan,
+    source: &Document,
     first: &[u8],
     input: &pdf_archive::Report,
     budget: &crate::Budget,
@@ -66,7 +70,8 @@ pub(super) fn second_conversion(
     ran.ok()?;
     let conversion = report.archive?;
     let (_, bytes) = sinks.into_outputs().pop()?;
-    let (output, achieved) = hold_the_output_to_the_target(&bytes, input, plan.target).ok()?;
+    let (output, achieved) =
+        hold_the_output_to_the_target(source, &bytes, input, plan.target).ok()?;
     Some(Second {
         bytes,
         output,

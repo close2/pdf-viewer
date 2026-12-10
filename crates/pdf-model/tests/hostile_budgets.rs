@@ -2692,3 +2692,31 @@ fn the_elements_of_a_group_are_charged_as_drawn() {
         interpretation.list_bytes
     );
 }
+
+/// Review 2500's W12 shape, on the reader's side (`doc/adr/5679`): a root naming one node `k`
+/// times, whose `/Kids` names `m` objects the file does not hold. Each of those entries costs a
+/// lookup, and charged only where it proved a dictionary the walk cost `k × m` lookups against a
+/// budget that moved `k`. Every entry is charged, so a tree of `k × m` past `MAX_NODES_VISITED`
+/// (2^20) reaches the bound and says so, however few of its entries are nodes.
+#[test]
+fn a_node_named_many_times_whose_kids_name_nothing_reaches_the_budget() {
+    const NAMED: usize = 1100;
+    let root_kids = "3 0 R ".repeat(NAMED);
+    let node_kids = "99 0 R ".repeat(NAMED);
+    let body = format!(
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+         2 0 obj\n<< /Type /Pages /Kids [{root_kids}] >>\nendobj\n\
+         3 0 obj\n<< /Type /Pages /Parent 2 0 R /Kids [{node_kids}] >>\nendobj\n"
+    );
+    let document = assemble(&body, Limits::DEFAULT);
+    let pages = pdf_model::Pages::new(&document);
+    assert_eq!(pages.len(), 0, "no entry names a page");
+    assert!(
+        document
+            .repair_classes()
+            .iter()
+            .any(|class| class.name == pdf_model::repair::PAGE_TREE_PAST_A_BOUND.name),
+        "{NAMED} × {NAMED} entries are past the walk's budget: {:?}",
+        document.repair_classes()
+    );
+}
