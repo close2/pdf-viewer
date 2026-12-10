@@ -9,7 +9,7 @@
 //! carries unchanged, so it is refused by name.
 
 use super::*;
-use pdf_transform::profiles::{Contribution, named};
+use pdf_transform::archive::profiles::{Contribution, named};
 
 const SITE: &str = "conformance/adheres-to-the-base-standard";
 

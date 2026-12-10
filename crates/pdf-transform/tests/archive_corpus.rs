@@ -831,7 +831,7 @@ enum Outcome {
 /// given, the operator's press profile.
 fn plan_under(
     target: Target,
-    contribution: &pdf_transform::profiles::Contribution,
+    contribution: &pdf_transform::archive::profiles::Contribution,
     press: Option<&std::sync::Arc<[u8]>>,
 ) -> Plan {
     Plan::Archive(ArchivePlan {
@@ -865,7 +865,7 @@ fn plan_under(
 fn convert_under(
     path: &Path,
     target: Target,
-    contribution: &pdf_transform::profiles::Contribution,
+    contribution: &pdf_transform::archive::profiles::Contribution,
     press: Option<&std::sync::Arc<[u8]>>,
     kept: Option<Kept<'_>>,
 ) -> Outcome {
@@ -952,11 +952,11 @@ fn convert_under(
 fn sweep_under(
     paths: &[PathBuf],
     target: Target,
-    shipped: &pdf_transform::profiles::Shipped,
+    shipped: &pdf_transform::archive::profiles::Shipped,
     press: Option<&std::sync::Arc<[u8]>>,
     kept: Option<Kept<'_>>,
 ) -> UnderProfile {
-    let contribution = pdf_transform::profiles::Contribution::read(shipped.text, target)
+    let contribution = pdf_transform::archive::profiles::Contribution::read(shipped.text, target)
         .expect("a shipped profile reads for every target");
     // Each document on a thread of its own rather than as an item of the pool's `par_iter`: a pool
     // thread waiting on a document's nested work (a JPEG decode, a render's strips) would run the
@@ -1072,14 +1072,16 @@ fn a_refiled_composite_font_draws_every_code_as_its_source_did() {
         println!("doc/pdf.js is not here; nothing to compare");
         return;
     }
-    let shipped = pdf_transform::profiles::named("as-if-printed").expect("a shipped profile");
+    let shipped =
+        pdf_transform::archive::profiles::named("as-if-printed").expect("a shipped profile");
     for name in ["bug1186827", "issue13193", "issue9262_reduced"] {
         let bytes = std::fs::read(root.join(format!("{name}.pdf"))).expect("the witness reads");
         let source = Document::open_with_limits(bytes.clone(), Limits::DEFAULT).expect("opens");
         let before = the_composite_font(&source);
         for target in REAL_TARGETS {
-            let contribution = pdf_transform::profiles::Contribution::read(shipped.text, target)
-                .expect("a shipped profile reads for every target");
+            let contribution =
+                pdf_transform::archive::profiles::Contribution::read(shipped.text, target)
+                    .expect("a shipped profile reads for every target");
             let sinks = MemorySinks::new();
             apply(
                 &plan_under(target, &contribution, None),
@@ -1143,7 +1145,7 @@ fn profile_sweep(
     root: &Path,
     part: &str,
     target: Target,
-    shipped: &pdf_transform::profiles::Shipped,
+    shipped: &pdf_transform::archive::profiles::Shipped,
 ) -> UnderProfile {
     sweep_under(&documents(root, part), target, shipped, None, None)
 }
@@ -1200,7 +1202,7 @@ fn the_shipped_profiles_list_every_refusal_by_site_and_reason() {
         return;
     };
     for name in ["as-if-printed", "as-shown"] {
-        let shipped = pdf_transform::profiles::named(name).expect("a shipped profile");
+        let shipped = pdf_transform::archive::profiles::named(name).expect("a shipped profile");
         for (part, target) in TARGETS {
             let census = profile_sweep(&root, part, target, shipped);
             print_refusals(&format!("profile {name} {target}"), &census);
@@ -1266,7 +1268,7 @@ fn sweep_real_producers(names: &[&str]) {
         None => println!("outputs: not kept ({OUTPUTS_VARIABLE} is not set)"),
     }
     for &name in names {
-        let shipped = pdf_transform::profiles::named(name).expect("a shipped profile");
+        let shipped = pdf_transform::archive::profiles::named(name).expect("a shipped profile");
         let mut by_part: Vec<Vec<UnderProfile>> = Vec::new();
         for target in REAL_TARGETS {
             let mut censuses = Vec::new();
@@ -1335,7 +1337,8 @@ fn a_supplied_press_profile_answers_the_colour_family_refusals() {
     };
     let press: std::sync::Arc<[u8]> =
         include_bytes!("../../../data/icc/GRACoL2006_Coated1v2.icc")[..].into();
-    let shipped = pdf_transform::profiles::named("as-if-printed").expect("a shipped profile");
+    let shipped =
+        pdf_transform::archive::profiles::named("as-if-printed").expect("a shipped profile");
     for (part, target) in TARGETS {
         let census = sweep_under(&documents(&root, part), target, shipped, Some(&press), None);
         print_refusals(&format!("press profile as-if-printed {target}"), &census);

@@ -348,7 +348,7 @@ remedy = \"stop\"
 #[test]
 fn a_base_answers_every_site_the_file_does_not() {
     let site = "annotations/subtype-defined-in-iso-32000-1";
-    pdf_transform::profiles::read_at_every_target(OVER_AS_IF_PRINTED)
+    pdf_transform::archive::profiles::read_at_every_target(OVER_AS_IF_PRINTED)
         .unwrap_or_else(|(target, error)| panic!("{target}: {error}"));
     for target in TARGETS {
         let mine = Configuration::read(OVER_AS_IF_PRINTED, target).expect("it loads");
@@ -455,11 +455,11 @@ fn an_operators_directory_offers_the_files_that_read_at_every_target_and_names_t
     write(
         "g-long.toml",
         &" ".repeat(
-            usize::try_from(pdf_transform::profiles::MOST_OPERATOR_PROFILE_BYTES + 1)
+            usize::try_from(pdf_transform::archive::profiles::MOST_OPERATOR_PROFILE_BYTES + 1)
                 .expect("fits"),
         ),
     );
-    let (offered, refused) = pdf_transform::profiles::operators_profiles(&directory);
+    let (offered, refused) = pdf_transform::archive::profiles::operators_profiles(&directory);
     assert_eq!(
         offered
             .iter()

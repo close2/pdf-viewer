@@ -5,7 +5,7 @@
 //! not embed is the invalidity the photograph repairs), §9.10.2 (a font with no `/ToUnicode` and a
 //! character collection of `Identity` names no character for its codes, so the page reads back
 //! nothing), §8.3.2.3 (72 units to the inch, so the fixture's 200-unit page at 300 dpi is 833⅓
-//! pixels, which `TargetSpec::for_page` rounds up to 834), §8.9.5 (an image fills the unit square of
+//! pixels, which `TargetSpec::for_page` rounds up to 834), §8.9.4 (an image fills the unit square of
 //! the space `cm` sets up) and §7.7.3.3's `/Rotate`; and from A570's reading: the loss is
 //! `text-as-image`, both shipped profiles carry it, and a page whose text a reader can extract is
 //! never photographed.
@@ -226,7 +226,7 @@ fn level_u_keeps_the_refusal_the_font_had() {
 #[test]
 fn both_shipped_profiles_carry_the_photograph_and_as_shown_nothing_else_of_the_site() {
     for (name, machine_face) in [("as-if-printed", true), ("as-shown", false)] {
-        let profile = pdf_transform::profiles::named(name).expect("a shipped profile");
+        let profile = pdf_transform::archive::profiles::named(name).expect("a shipped profile");
         let configuration =
             pdf_transform::archive::Configuration::read(profile.text, Target::Two(Level::B))
                 .expect("the shipped profile reads");
@@ -368,7 +368,7 @@ fn a_page_with_text_and_an_undefined_operator() -> Vec<u8> {
 
 /// The authorisations a shipped profile states for `target`.
 fn authorised_by(profile: &str, target: Target) -> Authorisations {
-    let profile = pdf_transform::profiles::named(profile).expect("a shipped profile");
+    let profile = pdf_transform::archive::profiles::named(profile).expect("a shipped profile");
     pdf_transform::archive::Configuration::read(profile.text, target)
         .expect("the shipped profile reads")
         .authorisations(target)

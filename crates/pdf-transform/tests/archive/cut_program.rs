@@ -413,7 +413,7 @@ fn which_shipped_profiles_admit_an_unreadable_program() {
     // `as-shown` keeps what the window showed, and the window showed nothing; `as-if-printed` and
     // `state-every-loss` carry the font site's whole bundle; every other shipped profile stops.
     for target in [Target::Two(Level::B), Target::Four(Flavour::Plain)] {
-        for shipped in pdf_transform::profiles::SHIPPED {
+        for shipped in pdf_transform::archive::profiles::SHIPPED {
             let config = pdf_transform::archive::Configuration::read(shipped.text, target)
                 .expect("it reads");
             let admits = matches!(

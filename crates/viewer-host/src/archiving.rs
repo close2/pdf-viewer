@@ -7,8 +7,9 @@
 //! [`viewer_core::Event::Archiving`], which carries the file. What follows is the host's, and it is
 //! written once here for every window and the C library rather than once each (ADR 1954):
 //!
-//! - **The profile list is `pdf_transform::profiles`'s**, compiled in once, so a window offers the
-//!   profiles `quorra-transform archive --profile` takes and refuses the names it refuses.
+//! - **The profile list is `pdf_transform::archive::profiles`'s**, compiled in once, so a window
+//!   offers the profiles `quorra-transform archive --profile` takes and refuses the names it
+//!   refuses.
 //! - **The run is in the transform suite's confined worker** ([`Converter`], ADR 4441,
 //!   `doc/questions/A1751`): the window states the conversion as the command line it is, the
 //!   worker parses the document behind the broker's fences, and the window holds a stop that kills
@@ -33,8 +34,8 @@ use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
 use pdf_archive::Target;
+use pdf_transform::archive::profiles::{self, Contribution};
 use pdf_transform::archive::{ArchivePlan, Conversion, UNTRUSTED_INPUT_WARNING};
-use pdf_transform::profiles::{self, Contribution};
 use pdf_transform::tool::ToolOutputs;
 use pdf_transform::{Budget, Level, MemorySinks, Plan, Policy, Report, Source};
 use viewer_core::{Archiving, Command, DocumentId, Secret};

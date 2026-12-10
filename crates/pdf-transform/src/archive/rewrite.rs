@@ -641,7 +641,7 @@ pub enum Rewrite {
     /// The page tree root states no `/Parent`, and no node's `/Kids` lists an entry naming no
     /// object: ISO 32000-2 §7.7.3.2's Table 30 does not permit the first, and the second is
     /// §7.3.10's null, none of the children the table allows, with the pages beneath every node the
-    /// same without it (`super::page_tree::restated_nodes`, `doc/adr/3905`).
+    /// same without it (`crate::page_tree::restated_nodes`, `doc/adr/3905`).
     PageTreeRestated,
     /// Every font descriptor whose `/CharSet` or `/CIDSet` does not describe the whole of its own
     /// embedded program loses that entry.
@@ -3526,7 +3526,7 @@ struct Rewriter<'a> {
     /// The `/Count` each page tree node whose own is no integer states (`doc/adr/2456`).
     page_counts: Option<&'a BTreeMap<ObjectId, i64>>,
     /// The page tree nodes restated where Table 30 rules out what they state (`doc/adr/3905`).
-    page_nodes: Option<&'a super::page_tree::RestatedNodes>,
+    page_nodes: Option<&'a crate::page_tree::RestatedNodes>,
     /// The subset descriptions removed from each font descriptor.
     descriptor_sets: Option<&'a DescriptorSets>,
     /// The `CIDFont`s given `/CIDToGIDMap` `/Identity`.

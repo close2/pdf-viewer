@@ -246,15 +246,16 @@ fn a_configured_press_does_not_replace_the_assumed_inks() {
 #[test]
 fn a_configuration_names_its_press_once_for_every_target() {
     for target in Target::ALL {
-        let read = pdf_transform::profiles::Contribution::read(BASED_ON_AS_IF_PRINTED, target)
-            .expect("it reads");
+        let read =
+            pdf_transform::archive::profiles::Contribution::read(BASED_ON_AS_IF_PRINTED, target)
+                .expect("it reads");
         assert_eq!(read.press.as_deref(), Some("inks.icc"), "at {target}");
         assert!(read.authorised.grants(Loss::PressAssumed), "at {target}");
     }
     // No shipped profile names a press: one compiled in has no directory to name it from.
-    for shipped in pdf_transform::profiles::SHIPPED {
+    for shipped in pdf_transform::archive::profiles::SHIPPED {
         for target in Target::ALL {
-            let read = pdf_transform::profiles::Contribution::read(shipped.text, target)
+            let read = pdf_transform::archive::profiles::Contribution::read(shipped.text, target)
                 .expect("a shipped profile reads");
             assert!(read.press.is_none(), "{} at {target}", shipped.name);
         }
@@ -265,7 +266,7 @@ fn a_configuration_names_its_press_once_for_every_target() {
 fn a_press_key_the_configuration_cannot_use_is_refused_by_its_sentence() {
     let target = Target::Four(Flavour::Plain);
     let refused = |text: &str| {
-        pdf_transform::profiles::Contribution::read(text, target)
+        pdf_transform::archive::profiles::Contribution::read(text, target)
             .expect_err("refused")
             .to_string()
     };

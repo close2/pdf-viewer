@@ -82,7 +82,7 @@ and the file's own history.
 ```mermaid
 flowchart TD
     ASK["quorra-transform archive --to 2b --profile as-if-printed<br/>or a window's archive command"]
-    PROFILE["stage 1: the profile, read and checked<br/>pdf-transform/src/profiles.rs, pdf-transform/src/archive/config.rs, pdf-transform/src/archive/toml.rs<br/>ADR 1942, ADR 1954"]
+    PROFILE["stage 1: the profile, read and checked<br/>pdf-transform/src/archive/profiles.rs, pdf-transform/src/archive/config.rs, pdf-transform/src/archive/toml.rs<br/>ADR 1942, ADR 1954"]
     PLAN["ArchivePlan: target, authorised, remedies, tools<br/>pdf-transform/src/archive/mod.rs"]
     CHECK["stage 2: the verdict, then one decision per failure<br/>pdf-archive/src/lib.rs, pdf-transform/src/archive/decision.rs, pdf-transform/src/archive/prepare.rs<br/>ADR 0947"]
     COPY["conforms, structure as written, nothing to cut, no unmet claim: copied byte for byte"]
@@ -109,7 +109,7 @@ flowchart TD
     TOOLS -->|"the next pass, with the results"| CHECK
 ```
 
-**Maintenance note.** Depends on: `crates/pdf-transform/src/profiles.rs`,
+**Maintenance note.** Depends on: `crates/pdf-transform/src/archive/profiles.rs`,
 `crates/pdf-transform/src/archive/config.rs`, `crates/pdf-transform/src/archive/mod.rs`,
 `crates/pdf-archive/src/lib.rs`, `crates/pdf-transform/src/archive/decision.rs`,
 `crates/pdf-transform/src/archive/prepare.rs`, `crates/pdf-transform/src/archive/rewrite.rs`,
@@ -131,14 +131,14 @@ would mean somebody has to come back. RFC 0007's reframe is that **a refusal is 
 converter asks, so its answer can be written down in advance**, in a file. That file is a *profile*.
 
 1. **Where the text comes from.** `as-if-printed` is one of the profiles this program ships:
-   `crates/pdf-transform/src/profiles.rs::SHIPPED` holds each one's name and its text, compiled in
+   `crates/pdf-transform/src/archive/profiles.rs::SHIPPED` holds each one's name and its text, compiled in
    from `doc/profiles/` by `include_str!`, so a profile named by its name works wherever the program
    is installed, and the command line and a window offer the same list (ADR 1954;
    `crates/viewer-host/src/archiving.rs` is the window's side). `--config <file>` names the
    operator's own instead; `crates/pdf-transform/src/bin/quorra-transform.rs::configuration_text`
    reads one or the other and refuses both at once. A window offers the operator's own profiles
    beside the shipped ones from a directory a host names (`archiving.rs::offer_profiles_from`):
-   `crates/pdf-transform/src/profiles.rs::operators_profiles` reads its `.toml` files when the
+   `crates/pdf-transform/src/archive/profiles.rs::operators_profiles` reads its `.toml` files when the
    chooser opens, never at launch, under a bound on how many and how long, and offers only those
    that read at all six targets and state a name no other profile states. An operator's file may
    name a shipped profile as its `[profile] base` and state only the sites it answers
@@ -167,7 +167,7 @@ converter asks, so its answer can be written down in advance**, in a file. That 
    them in. A site the target does not bind is not an error — the refusal never arises there —
    which is why one profile serves all six targets.
 3. **The rows become the plan's inputs.**
-   `crates/pdf-transform/src/profiles.rs::Contribution` splits the configuration into what a
+   `crates/pdf-transform/src/archive/profiles.rs::Contribution` splits the configuration into what a
    conversion consumes: `authorised` (a `discard` at a site the decision table answers with a
    loss *is* `--authorise <that loss>`, read off the same table by `loss_sites`), the departures,
    the form answers, the per-object `annotation_flags` answers, the `derive`, `supply` and
@@ -214,7 +214,7 @@ flowchart TD
     FLAGS --> PLAN
 ```
 
-**Maintenance note.** Depends on: `crates/pdf-transform/src/profiles.rs`,
+**Maintenance note.** Depends on: `crates/pdf-transform/src/archive/profiles.rs`,
 `crates/pdf-transform/src/archive/config.rs`, `crates/pdf-transform/src/archive/toml.rs`,
 `crates/pdf-transform/src/bin/quorra-transform.rs`, `crates/viewer-host/src/archiving.rs`,
 `crates/pdf-transform/src/archive/config/steps.rs`, `crates/pdf-transform/src/archive/base.rs`,
@@ -581,7 +581,7 @@ flowchart TD
 `crates/pdf-transform/src/archive/prepare.rs`, `crates/pdf-model/src/xmp.rs`,
 `crates/pdf-transform/src/bin/quorra-transform.rs`, `crates/pdf-transform/src/executor.rs`,
 `crates/pdf-transform/src/bin/quorra-transform-worker.rs`, `crates/pdf-transform/src/lib.rs`
-(`Exit`, `Report::exit`), `crates/pdf-transform/src/profiles.rs`, ADR 0927 and ADR 2140. Redraw it
+(`Exit`, `Report::exit`), `crates/pdf-transform/src/archive/profiles.rs`, ADR 0927 and ADR 2140. Redraw it
 when an exit status joins or leaves, when a
 field joins the report without joining both its forms, when the statement page
 (`Conversion.statement`) stops being named in the report, or when the tool loop leaves the caller.

@@ -36,7 +36,7 @@ fn a_wide_path_operand_is_written_as_the_real_of_its_value_and_nothing_else_move
         b"q 0 0 m 2366454844678207931159090160467968 -2366454844678207931159090160467968 l S Q";
     let source = a_page_drawing(drawn);
     let plan = plan_from(
-        pdf_transform::profiles::named("as-shown")
+        pdf_transform::archive::profiles::named("as-shown")
             .expect("a shipped profile")
             .text,
         Target::Two(Level::B),
@@ -72,7 +72,7 @@ fn a_wide_path_operand_is_written_as_the_real_of_its_value_and_nothing_else_move
 fn an_operand_where_an_integer_is_expected_keeps_the_targets_refusal() {
     let source = a_page_drawing(b"BT 3000000000 Tr ET");
     let plan = plan_from(
-        pdf_transform::profiles::named("as-shown")
+        pdf_transform::archive::profiles::named("as-shown")
             .expect("a shipped profile")
             .text,
         Target::Two(Level::B),

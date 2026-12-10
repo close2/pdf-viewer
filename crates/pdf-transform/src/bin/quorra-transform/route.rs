@@ -8,10 +8,10 @@
 
 use std::path::{Path, PathBuf};
 
+use pdf_transform::archive::profiles::Contribution;
 use pdf_transform::confined::Fences;
 use pdf_transform::confined::World;
 use pdf_transform::pattern::Pattern;
-use pdf_transform::profiles::Contribution;
 
 use super::files::Guard;
 use super::here::Here;

@@ -90,7 +90,7 @@ impl Rewriter<'_> {
     }
 
     /// §7.7.3.2's Table 30 `/Count`, written as the leaves beneath the node where the source's is
-    /// missing, no integer or another number; `super::super::page_tree::restated` counted them
+    /// missing, no integer or another number; `crate::page_tree::restated` counted them
     /// (`doc/adr/2456`, `doc/adr/2819`).
     pub(super) fn restate_page_count(
         &self,
@@ -111,7 +111,7 @@ impl Rewriter<'_> {
     }
 
     /// §7.7.3.2's Table 30 at one node: the root's `/Parent` removed, and the `/Kids` entries
-    /// naming no object left out of the array; `super::super::page_tree::restated_nodes` found
+    /// naming no object left out of the array; `crate::page_tree::restated_nodes` found
     /// both (`doc/adr/3905`).
     pub(super) fn restate_page_tree_node(
         &self,

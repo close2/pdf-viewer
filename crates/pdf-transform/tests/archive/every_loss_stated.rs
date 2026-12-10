@@ -16,7 +16,7 @@ use pdf_transform::archive::{Configuration, StatementPage};
 /// The plan the shipped `state-every-loss` makes at `target`, with the authorisations its
 /// `discard` steps stand for.
 fn state_every_loss(target: Target) -> ArchivePlan {
-    let text = pdf_transform::profiles::named("state-every-loss")
+    let text = pdf_transform::archive::profiles::named("state-every-loss")
         .expect("a shipped profile")
         .text;
     let config = Configuration::read(text, target).expect("it reads");

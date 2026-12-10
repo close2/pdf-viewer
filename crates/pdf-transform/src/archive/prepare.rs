@@ -2552,10 +2552,10 @@ pub(super) struct Owed {
     /// The empty resources that define the names nothing defined, or why none do (`doc/adr/2500`).
     pub(super) defined_resources: Result<ReaderResources, Because>,
     /// The page tree nodes whose `/Count` is restated, or why none are (`doc/adr/2456`).
-    pub(super) page_counts: Result<super::page_tree::RestatedCounts, Because>,
+    pub(super) page_counts: Result<crate::page_tree::RestatedCounts, Because>,
     /// The page tree nodes restated where Table 30 rules out what they state, or why none are
     /// (`doc/adr/3905`).
-    pub(super) page_nodes: Result<super::page_tree::RestatedNodes, Because>,
+    pub(super) page_nodes: Result<crate::page_tree::RestatedNodes, Because>,
     /// The font descriptors whose incomplete subset description goes, or why none do.
     pub(super) descriptor_sets: Result<DescriptorSets, Because>,
     /// The `CIDFont`s given `/CIDToGIDMap` `/Identity`, or why none are.
@@ -2724,10 +2724,10 @@ impl Owed {
             defined_resources,
             form_resources,
             page_counts: asked(wanted(Rewrite::PageCountRestated), || {
-                super::page_tree::restated(document)
+                crate::page_tree::restated(document).map_err(Because::from)
             }),
             page_nodes: asked(wanted(Rewrite::PageTreeRestated), || {
-                super::page_tree::restated_nodes(document)
+                crate::page_tree::restated_nodes(document).map_err(Because::from)
             }),
             descriptor_sets: asked(wanted(Rewrite::DescriptorSetRemoved), || {
                 sites::descriptor_sets(document, input)

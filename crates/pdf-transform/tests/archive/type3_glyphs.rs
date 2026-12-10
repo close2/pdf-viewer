@@ -91,7 +91,7 @@ fn procedure_of(bytes: &[u8], glyph: &str) -> String {
 fn each_conversion(source: &[u8], check: impl Fn(&str, Target, &Report, Vec<u8>)) {
     for target in [Target::Two(Level::B), Target::Four(Flavour::Plain)] {
         for profile in ["as-shown", "refuse-any-loss"] {
-            let text = pdf_transform::profiles::named(profile)
+            let text = pdf_transform::archive::profiles::named(profile)
                 .expect("a shipped profile")
                 .text;
             let config =

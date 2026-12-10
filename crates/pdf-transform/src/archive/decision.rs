@@ -1508,6 +1508,18 @@ pub enum Because {
     AwaitingTool(&'static str),
 }
 
+/// A page tree the conversion cannot restate is reported in the variant of the same name:
+/// `crate::page_tree` reads the tree for every verb that writes a whole file, and states its two
+/// kinds of *no* without this vocabulary, which is the conversion's.
+impl From<crate::page_tree::NotRestated> for Because {
+    fn from(not: crate::page_tree::NotRestated) -> Self {
+        match not {
+            crate::page_tree::NotRestated::NotBuiltYet(why) => Self::NotBuiltYet(why),
+            crate::page_tree::NotRestated::TheFence(why) => Self::TheFence(why),
+        }
+    }
+}
+
 impl Because {
     /// The reason, in one sentence.
     #[must_use]

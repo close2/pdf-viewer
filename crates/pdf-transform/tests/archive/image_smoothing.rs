@@ -8,7 +8,7 @@
 //! that the output holds no inline image to state the key (`doc/adr/2516`).
 
 use super::*;
-use pdf_transform::profiles::{Contribution, named};
+use pdf_transform::archive::profiles::{Contribution, named};
 
 const IMAGE: &str = "/Type /XObject /Subtype /Image /Width 1 /Height 1 \
                      /ColorSpace [/CalGray << /WhitePoint [0.9505 1.0 1.089] >>] \

@@ -14,7 +14,7 @@ const ROW: &str = "graphics/device-cmyk-needs-a-default-a-blending-space-or-a-cm
 
 /// What the shipped `as-if-printed` profile says, as a configuration for `target`.
 fn shipped(name: &str, target: Target) -> pdf_transform::archive::Configuration {
-    let profile = pdf_transform::profiles::named(name).expect("a shipped profile");
+    let profile = pdf_transform::archive::profiles::named(name).expect("a shipped profile");
     pdf_transform::archive::Configuration::read(profile.text, target).expect("it reads")
 }
 

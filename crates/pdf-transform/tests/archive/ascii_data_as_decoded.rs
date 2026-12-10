@@ -9,7 +9,7 @@
 //! states none.
 
 use super::*;
-use pdf_transform::profiles::{Contribution, named};
+use pdf_transform::archive::profiles::{Contribution, named};
 
 const SITE: &str = "file-structure/ascii-data-ends-at-its-end-of-data-marker";
 

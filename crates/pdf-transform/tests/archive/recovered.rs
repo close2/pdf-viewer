@@ -1618,7 +1618,7 @@ fn an_embedded_file_the_file_s_own_encryption_withholds_is_decided_in_the_first_
         source_report.render()
     );
     let profile = |name: &str| {
-        let text = pdf_transform::profiles::named(name)
+        let text = pdf_transform::archive::profiles::named(name)
             .expect("a shipped profile")
             .text;
         let mut plan = plan_from(text, target);

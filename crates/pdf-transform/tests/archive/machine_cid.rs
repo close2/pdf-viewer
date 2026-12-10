@@ -555,7 +555,7 @@ fn losses_of(report: &Report) -> Losses {
 
 /// A shipped profile's plan at `target`, its authorisations read from the profile.
 fn under(profile: &str, target: Target) -> ArchivePlan {
-    let text = pdf_transform::profiles::named(profile)
+    let text = pdf_transform::archive::profiles::named(profile)
         .expect("a shipped profile")
         .text;
     let config = pdf_transform::archive::Configuration::read(text, target).expect("it reads");
@@ -697,7 +697,7 @@ fn as_shown_admits_the_glyph_choice_only_where_the_machines_face_went_in() {
 #[test]
 fn which_shipped_profiles_admit_the_glyph_choice() {
     for target in [Target::Two(Level::B), Target::Four(Flavour::Plain)] {
-        for shipped in pdf_transform::profiles::SHIPPED {
+        for shipped in pdf_transform::archive::profiles::SHIPPED {
             let admits = matches!(
                 shipped.name,
                 "as-shown" | "as-if-printed" | "state-every-loss"

@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use pdf_font::{Code, LoadedFont};
 use pdf_syntax::object::{Object, ObjectId};
 use pdf_syntax::{Document, Limits};
-use pdf_transform::profiles::{Contribution, named};
+use pdf_transform::archive::profiles::{Contribution, named};
 
 use super::{
     Authorisations, Because, Conforming, Decision, LIBERATION_SANS, Level, Rewrite, Target,

@@ -1175,7 +1175,7 @@ fn a_mapping_the_namespace_alone_states_is_written_into_the_role_map() {
 /// and `state-every-loss` take it and state it on the appended page; the rest leave it refused.
 #[test]
 fn the_profiles_that_take_an_unmapped_structure_type_discard_it_or_state_it() {
-    use pdf_transform::profiles::{Contribution, named};
+    use pdf_transform::archive::profiles::{Contribution, named};
     for target in [Target::Two(Level::B), Target::Two(Level::U)] {
         let read = |profile: &str| {
             let authorised =
@@ -1755,7 +1755,7 @@ fn an_annotation_stating_no_flags_that_marks_nothing_is_given_print_without_a_pr
             .and_then(|decided| decided.in_this_file)
     };
     let profiled = |source: &[u8], profile: &str, target: Target| {
-        let text = pdf_transform::profiles::named(profile)
+        let text = pdf_transform::archive::profiles::named(profile)
             .expect("a shipped profile")
             .text;
         let mut plan = plan_from(text, target);

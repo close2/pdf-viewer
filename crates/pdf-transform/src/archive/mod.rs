@@ -178,11 +178,11 @@ mod languages;
 mod larger_units;
 mod lowering;
 mod overprint;
-pub(crate) mod page_tree;
 mod parent_tree;
 mod prepare;
 mod preserve;
 mod press;
+pub mod profiles;
 mod protection;
 mod reader_resources;
 mod recovered;
@@ -821,8 +821,8 @@ fn rebuild_a_declined_structure(
 ) -> Result<Option<recovered::Recovered>, Refusal> {
     let declined = crate::optimize::catalog_of(document).and_then(|root| {
         crate::optimize::refuse_a_document_only_recovery_reads(document, root)?;
-        page_tree::refuse_a_page_tree_node_with_no_children(document, root)?;
-        page_tree::refuse_a_page_tree_reaching_none_of_the_pages_drawn(document)
+        crate::page_tree::refuse_a_page_tree_node_with_no_children(document, root)?;
+        crate::page_tree::refuse_a_page_tree_reaching_none_of_the_pages_drawn(document)
     });
     match declined {
         Ok(()) => Ok(None),

@@ -519,7 +519,7 @@ pub(crate) fn refuse_a_source_a_copy_would_carry_broken(
     root: ObjectId,
 ) -> Result<(), Refusal> {
     refuse_a_document_only_recovery_reads(document, root)?;
-    crate::archive::page_tree::refuse_a_page_tree_no_reader_can_walk(document, root)
+    crate::page_tree::refuse_a_page_tree_no_reader_can_walk(document, root)
 }
 
 /// Refuses a document whose structure this program reaches only by this reader's recovery.

@@ -9,7 +9,7 @@
 use super::*;
 use pdf_syntax::object::{Name, Object};
 use pdf_transform::archive::UndecodableRole;
-use pdf_transform::profiles::{Contribution, named};
+use pdf_transform::archive::profiles::{Contribution, named};
 
 const ROW: &str = "file-structure/stream-filters-are-standard";
 

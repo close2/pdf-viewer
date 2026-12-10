@@ -201,7 +201,7 @@ pub(super) const REMEDIES: &[Remedy] = &[
     // The same section through Table 30's `/Parent` row and its `/Kids` row's children: the root
     // without the `/Parent` the row does not permit in it, and each `/Kids` entry naming no
     // object — §7.3.10's null, no page and no node — left out of its array, the pages beneath
-    // every node the same (`super::super::page_tree::restated_nodes`, `doc/adr/3905`). An entry
+    // every node the same (`crate::page_tree::restated_nodes`, `doc/adr/3905`). An entry
     // naming an object the file places and does not hold declines the source before stage 1
     // instead, and the loss `page-not-held` answers it (`doc/adr/2596`).
     Remedy {
@@ -305,7 +305,7 @@ pub(super) const REFUSED_BY_NAME: &[(&str, Because)] = &[
     ),
     // Section 5.1 of both parts, at ISO 32000-2 §7.7.3.2's Table 30 `/Kids`: a node stating no
     // children has no tree for a rewrite to state, and the verb refuses it before stage 1
-    // (`super::super::page_tree`, `doc/adr/2444`); this is the row's own answer for the census.
+    // (`crate::page_tree`, `doc/adr/2444`); this is the row's own answer for the census.
     (
         "file-structure/page-tree-node-kids-is-an-array",
         Because::TheFence(A_NODE_WITH_NO_CHILDREN),

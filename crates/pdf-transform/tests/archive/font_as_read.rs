@@ -4,7 +4,7 @@
 
 use super::*;
 use pdf_syntax::Dictionary;
-use pdf_transform::profiles::{Contribution, named};
+use pdf_transform::archive::profiles::{Contribution, named};
 
 const TARGET: Target = Target::Two(Level::B);
 

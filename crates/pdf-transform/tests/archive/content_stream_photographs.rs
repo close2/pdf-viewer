@@ -7,7 +7,7 @@
 //! it, holds the output to the target again, and reads what the output's page now holds.
 
 use super::*;
-use pdf_transform::profiles::{Contribution, named};
+use pdf_transform::archive::profiles::{Contribution, named};
 
 const INLINE_FILTERS: &str = "file-structure/inline-image-filters";
 const INTENT_OPERATOR: &str = "graphics/rendering-intent-operator-names-one-of-four";

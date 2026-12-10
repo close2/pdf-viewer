@@ -10,7 +10,7 @@
 
 use super::*;
 use pdf_syntax::object::Object;
-use pdf_transform::profiles::{Contribution, named};
+use pdf_transform::archive::profiles::{Contribution, named};
 
 const ROW: &str = "annotations/subtype-defined-in-iso-32000-2";
 const ROW_TWO: &str = "annotations/subtype-defined-in-iso-32000-1";

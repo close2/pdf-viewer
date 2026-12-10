@@ -333,7 +333,7 @@ fn a_base_font_that_is_no_name_stays_refused() {
 #[test]
 fn the_printing_profile_discards_the_loss_and_the_window_profile_stops_on_it() {
     for (name, discards) in [("as-if-printed", true), ("as-shown", false)] {
-        let profile = pdf_transform::profiles::named(name).expect("a shipped profile");
+        let profile = pdf_transform::archive::profiles::named(name).expect("a shipped profile");
         let configuration =
             pdf_transform::archive::Configuration::read(profile.text, Target::Two(Level::B))
                 .expect("the shipped profile reads");

@@ -38,7 +38,7 @@ fn a_note_in_an_undefined_font(contents: &str, target: Target) -> Vec<u8> {
 /// The plan a shipped profile makes for `target`, with the authorisations its `discard` steps
 /// stand for.
 fn under(profile: &str, target: Target) -> ArchivePlan {
-    let text = pdf_transform::profiles::named(profile)
+    let text = pdf_transform::archive::profiles::named(profile)
         .expect("a shipped profile")
         .text;
     let config = pdf_transform::archive::Configuration::read(text, target).expect("it reads");

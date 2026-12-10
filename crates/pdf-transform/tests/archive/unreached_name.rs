@@ -17,7 +17,7 @@
 
 use super::cut_program::zlib_stored;
 use super::*;
-use pdf_transform::profiles::{Contribution, named};
+use pdf_transform::archive::profiles::{Contribution, named};
 
 /// A TrueType font named for the machine's face, its `/FontFile2` a zlib stream whose Adler-32
 /// disowns it, its `/Differences` naming code 65 `/g5167`, showing `A` and `B`.

@@ -46,7 +46,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use pdf_syntax::Document;
 use pdf_syntax::object::{Object, ObjectId};
 
-use super::decision::Because;
 use crate::Refusal;
 
 /// How deep a walk goes before it stops, `pdf_model`'s `MAX_TREE_DEPTH` and `crate::update`'s
@@ -55,6 +54,19 @@ const MAX_DEPTH: usize = 64;
 
 /// How many nodes a walk visits before it stops, `pdf_model`'s own bound over the same tree.
 const MAX_NODES_VISITED: usize = 1 << 20;
+
+/// Why a page tree's `/Count` or `/Kids` is not restated, in the two kinds of *no* the
+/// conversion reports them as: `archive::decision::Because` takes each by the variant of the
+/// same name, and the verbs that carry every node as they stand read either as a refusal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotRestated {
+    /// No restatement is built for this shape: a failing node written inside its parent, past
+    /// the walk's bounds, or with a child of neither kind beside it.
+    NotBuiltYet(&'static str),
+    /// A node reached by more than one route with a different number of leaves beneath each:
+    /// no one integer is the producer's, and choosing one is not a writer's to do.
+    TheFence(&'static str),
+}
 
 /// Which of Table 30's two entries a refusal is asked about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,7 +101,7 @@ pub(crate) fn refuse_a_page_tree_no_reader_can_walk(
 /// # Errors
 ///
 /// [`Refusal::Reconstructed`] naming the node whose `/Kids` is missing or not an array.
-pub(super) fn refuse_a_page_tree_node_with_no_children(
+pub(crate) fn refuse_a_page_tree_node_with_no_children(
     document: &Document,
     root: ObjectId,
 ) -> Result<(), Refusal> {
@@ -105,12 +117,12 @@ pub(super) fn refuse_a_page_tree_node_with_no_children(
 /// file finds. The closure the conversion copies from the catalog reaches no page object either,
 /// and the output would hold none of them. Declined here, the source is either refused by name or,
 /// where the caller grants `recovered-structure`, written with a new root whose children are the
-/// pages drawn (ADR 2502), which [`super::recovered`] already checks the rebuilt file against.
+/// pages drawn (ADR 2502), which `archive::recovered` already checks the rebuilt file against.
 ///
 /// # Errors
 ///
 /// [`Refusal::Reconstructed`] naming how many pages the scan found.
-pub(super) fn refuse_a_page_tree_reaching_none_of_the_pages_drawn(
+pub(crate) fn refuse_a_page_tree_reaching_none_of_the_pages_drawn(
     document: &Document,
 ) -> Result<(), Refusal> {
     match pdf_model::Pages::new(document).found_by_scanning() {
@@ -166,11 +178,10 @@ fn refuse_a_count_other_than_its_leaves(document: &Document) -> Result<(), Refus
         }
         // Every node agrees, or the walk's bounds stopped it: the same answer the walk above
         // gives a tree past them.
-        Err(Because::NotBuiltYet(why)) if why == NOT_REACHED => return Ok(()),
-        Err(Because::NotBuiltYet(why) | Because::TheFence(why) | Because::NotThisTarget(why)) => {
+        Err(NotRestated::NotBuiltYet(why)) if why == NOT_REACHED => return Ok(()),
+        Err(NotRestated::NotBuiltYet(why) | NotRestated::TheFence(why)) => {
             format!("§7.7.3.2's Table 30 /Count: {why}")
         }
-        Err(other) => format!("§7.7.3.2's Table 30 /Count: {other:?}"),
     };
     Err(Refusal::Reconstructed(why))
 }
@@ -349,7 +360,7 @@ fn child(document: &Document, kid: &Object) -> Child {
 /// file places and does not hold: the two kinds of child that is no dictionary, told apart because
 /// they answer a stated page count differently (`doc/adr/2596`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct ChildrenNotHeld {
+pub(crate) struct ChildrenNotHeld {
     /// Entries that are no reference (a direct `null`, a number), or a reference to an object
     /// number the cross-reference information gives no place for, which ISO 32000-2 §7.3.10 makes
     /// a reference to the null object.
@@ -360,10 +371,10 @@ pub(super) struct ChildrenNotHeld {
     /// Such an entry is no leaf, so it is no page: Table 30's `/Count` is the number of leaf
     /// nodes, and the `/Kids` arrays are what "definitively determines the number of descendant
     /// pages". A `/Count` that counted one counted a page nobody wrote.
-    pub(super) naming_nothing: usize,
+    pub(crate) naming_nothing: usize,
     /// Entries naming an object the cross-reference information places, which this reader reads
     /// as no dictionary there: a child the producer wrote and the file does not hold.
-    pub(super) not_held: usize,
+    pub(crate) not_held: usize,
 }
 
 /// Counts the page tree's children that are no dictionary, by kind, walking every node the
@@ -375,7 +386,7 @@ pub(super) struct ChildrenNotHeld {
 /// A walk that reaches a bound stops there and counts what it reached; a child it did not reach
 /// is counted in neither field, so the caller's shortfall stays a page not held, which is the
 /// louder answer.
-pub(super) fn children_not_held(document: &Document) -> ChildrenNotHeld {
+pub(crate) fn children_not_held(document: &Document) -> ChildrenNotHeld {
     let mut counted = ChildrenNotHeld::default();
     let Some(root) = document
         .catalog()
@@ -441,9 +452,9 @@ const NOT_REACHED: &str = "the requirement failed, and this conversion's walk of
 
 /// The page tree nodes whose `/Count` is restated, and the count each states.
 #[derive(Debug, Default)]
-pub(super) struct RestatedCounts {
+pub(crate) struct RestatedCounts {
     /// The number of descendant leaves, by node, in the source's numbering.
-    pub(super) at: BTreeMap<ObjectId, i64>,
+    pub(crate) at: BTreeMap<ObjectId, i64>,
 }
 
 /// Every node whose `/Count` is no integer or an integer other than its leaves, with the number of leaves this reader walks beneath
@@ -457,10 +468,10 @@ pub(super) struct RestatedCounts {
 ///
 /// # Errors
 ///
-/// [`Because::NotBuiltYet`] where a failing node is written inside its parent or lies past the
-/// walk's bounds, and [`Because::TheFence`] where one is reached by two routes with different
+/// [`NotRestated::NotBuiltYet`] where a failing node is written inside its parent or lies past the
+/// walk's bounds, and [`NotRestated::TheFence`] where one is reached by two routes with different
 /// counts beneath it.
-pub(super) fn restated(document: &Document) -> Result<RestatedCounts, Because> {
+pub(crate) fn restated(document: &Document) -> Result<RestatedCounts, NotRestated> {
     let root = document
         .catalog()
         .ok()
@@ -487,7 +498,7 @@ pub(super) fn restated(document: &Document) -> Result<RestatedCounts, Because> {
             .collect(),
     };
     if out.at.is_empty() {
-        return Err(Because::NotBuiltYet(NOT_REACHED));
+        return Err(NotRestated::NotBuiltYet(NOT_REACHED));
     }
     Ok(out)
 }
@@ -515,17 +526,17 @@ const NO_NODE_RESTATED: &str = "the requirement failed, and this conversion's wa
 /// The page tree nodes restated where Table 30 rules out what the producer wrote and the
 /// standard itself says what the entry is without it.
 #[derive(Debug, Default)]
-pub(super) struct RestatedNodes {
+pub(crate) struct RestatedNodes {
     /// Each node whose `/Kids` lists an entry naming no object, with its `/Kids` written without
     /// those entries, in the source's numbering.
-    pub(super) kids: BTreeMap<ObjectId, Vec<Object>>,
+    pub(crate) kids: BTreeMap<ObjectId, Vec<Object>>,
     /// The root, where it states `/Parent`.
-    pub(super) root_parent: Option<ObjectId>,
+    pub(crate) root_parent: Option<ObjectId>,
 }
 
 impl RestatedNodes {
     /// The `/Kids` written at `id`, where it is restated.
-    pub(super) fn kids_at(&self, id: ObjectId) -> Option<&[Object]> {
+    pub(crate) fn kids_at(&self, id: ObjectId) -> Option<&[Object]> {
         self.kids.get(&id).map(Vec::as_slice)
     }
 }
@@ -559,16 +570,16 @@ impl RestatedNodes {
 ///
 /// # Errors
 ///
-/// [`Because::NotBuiltYet`] where a node needing either restatement is written inside the catalog
+/// [`NotRestated::NotBuiltYet`] where a node needing either restatement is written inside the catalog
 /// or inside its parent's `/Kids`, or where the walk reached no node to restate.
-pub(super) fn restated_nodes(document: &Document) -> Result<RestatedNodes, Because> {
+pub(crate) fn restated_nodes(document: &Document) -> Result<RestatedNodes, NotRestated> {
     let mut out = RestatedNodes::default();
     let Some(root) = document
         .catalog()
         .ok()
         .and_then(|catalog| catalog.get("Pages").cloned())
     else {
-        return Err(Because::NotBuiltYet(NO_NODE_RESTATED));
+        return Err(NotRestated::NotBuiltYet(NO_NODE_RESTATED));
     };
     let mut visited = 0_usize;
     let mut walked = BTreeSet::new();
@@ -597,7 +608,8 @@ pub(super) fn restated_nodes(document: &Document) -> Result<RestatedNodes, Becau
             && (declares_a_node || dict.get("Kids").is_some())
             && dict.get("Parent").is_some()
         {
-            out.root_parent = Some(id.ok_or(Because::NotBuiltYet(NODE_WRITTEN_INSIDE_ITS_HOLDER))?);
+            out.root_parent =
+                Some(id.ok_or(NotRestated::NotBuiltYet(NODE_WRITTEN_INSIDE_ITS_HOLDER))?);
         }
         let Some(kids) = kids.as_array() else {
             continue;
@@ -608,9 +620,9 @@ pub(super) fn restated_nodes(document: &Document) -> Result<RestatedNodes, Becau
             .cloned()
             .collect();
         if kept.len() != kids.len() {
-            let id = id.ok_or(Because::NotBuiltYet(NODE_WRITTEN_INSIDE_ITS_HOLDER))?;
+            let id = id.ok_or(NotRestated::NotBuiltYet(NODE_WRITTEN_INSIDE_ITS_HOLDER))?;
             if !restatable(document, kids.iter()) {
-                return Err(Because::NotBuiltYet(A_CHILD_OF_NEITHER_KIND));
+                return Err(NotRestated::NotBuiltYet(A_CHILD_OF_NEITHER_KIND));
             }
             out.kids.insert(id, kept.clone());
         }
@@ -621,7 +633,7 @@ pub(super) fn restated_nodes(document: &Document) -> Result<RestatedNodes, Becau
         );
     }
     if out.kids.is_empty() && out.root_parent.is_none() {
-        return Err(Because::NotBuiltYet(NO_NODE_RESTATED));
+        return Err(NotRestated::NotBuiltYet(NO_NODE_RESTATED));
     }
     Ok(out)
 }
@@ -638,7 +650,7 @@ struct Tally<'a> {
     /// leaves beneath it.
     counted: BTreeMap<ObjectId, (Option<i64>, i64)>,
     /// The first node it could not answer for, which leaves the requirement refused.
-    refused: Option<Because>,
+    refused: Option<NotRestated>,
 }
 
 impl Tally<'_> {
@@ -691,13 +703,13 @@ impl Tally<'_> {
     fn record(&mut self, id: Option<ObjectId>, stated: Option<i64>, count: usize) {
         let Ok(count) = i64::try_from(count) else {
             self.refused
-                .get_or_insert(Because::NotBuiltYet(NOT_REACHED));
+                .get_or_insert(NotRestated::NotBuiltYet(NOT_REACHED));
             return;
         };
         let Some(id) = id else {
             if stated != Some(count) {
                 self.refused
-                    .get_or_insert(Because::NotBuiltYet(WRITTEN_INSIDE_ITS_PARENT));
+                    .get_or_insert(NotRestated::NotBuiltYet(WRITTEN_INSIDE_ITS_PARENT));
             }
             return;
         };
@@ -705,7 +717,7 @@ impl Tally<'_> {
             && earlier.1 != count
         {
             self.refused
-                .get_or_insert(Because::TheFence(MORE_THAN_ONE_NUMBER));
+                .get_or_insert(NotRestated::TheFence(MORE_THAN_ONE_NUMBER));
         }
     }
 }
@@ -718,11 +730,10 @@ mod tests {
     use pdf_syntax::{Document, Limits, ObjectId};
 
     use super::{
-        Held, Walked, refuse_a_page_tree_no_reader_can_walk,
+        Held, NotRestated, Walked, refuse_a_page_tree_no_reader_can_walk,
         refuse_a_page_tree_node_with_no_children, restated, restated_nodes, walk,
     };
     use crate::Refusal;
-    use crate::archive::decision::Because;
 
     /// A file of `objects`, numbered from 1 with object 1 the catalog, under a cross-reference
     /// table whose offsets are the ones written.
@@ -837,7 +848,7 @@ mod tests {
     }
 
     /// The restated counts of `objects`, by object number.
-    fn counts(objects: &[&str]) -> Result<Vec<(u32, i64)>, Because> {
+    fn counts(objects: &[&str]) -> Result<Vec<(u32, i64)>, NotRestated> {
         restated(&file(objects)).map(|found| {
             found
                 .at
@@ -918,7 +929,7 @@ mod tests {
             PAGE,
             PAGE,
         ];
-        assert!(matches!(counts(&tangled), Err(Because::TheFence(_))));
+        assert!(matches!(counts(&tangled), Err(NotRestated::TheFence(_))));
     }
 
     /// A failing node written inside its parent's array has no object of its own to restate.
@@ -929,7 +940,7 @@ mod tests {
             "<< /Type /Pages /Kids [<< /Type /Pages /Kids [3 0 R] >>] /Count 1 >>",
             PAGE,
         ];
-        assert!(matches!(counts(&direct), Err(Because::NotBuiltYet(_))));
+        assert!(matches!(counts(&direct), Err(NotRestated::NotBuiltYet(_))));
     }
 
     /// A kid that states neither entry is a leaf, `pdf_model`'s reading, and not this check's.
@@ -951,7 +962,7 @@ mod tests {
     /// Each restated node's number and the numbers its `/Kids` keeps.
     type Restated = Vec<(u32, Vec<u32>)>;
 
-    fn nodes(objects: &[&str]) -> Result<(Restated, bool), Because> {
+    fn nodes(objects: &[&str]) -> Result<(Restated, bool), NotRestated> {
         let restated = restated_nodes(&file(objects))?;
         let kids = restated
             .kids
@@ -998,7 +1009,7 @@ mod tests {
             PAGE,
             "(no page)",
         ];
-        assert!(matches!(nodes(&objects), Err(Because::NotBuiltYet(_))));
+        assert!(matches!(nodes(&objects), Err(NotRestated::NotBuiltYet(_))));
         assert!(matches!(
             refuse_a_page_tree_node_with_no_children(&file(&objects), ObjectId::new(1, 0)),
             Err(Refusal::Reconstructed(_))
@@ -1024,7 +1035,7 @@ mod tests {
             PAGE,
             "<< /Font << >> >>",
         ];
-        assert!(matches!(nodes(&objects), Err(Because::NotBuiltYet(_))));
+        assert!(matches!(nodes(&objects), Err(NotRestated::NotBuiltYet(_))));
         assert!(matches!(
             refuse_a_page_tree_node_with_no_children(&file(&objects), ObjectId::new(1, 0)),
             Err(Refusal::Reconstructed(_))
@@ -1039,7 +1050,7 @@ mod tests {
             "<< /Type /Pages /Kids [<< /Type /Pages /Kids [9 0 R 3 0 R] >>] /Count 1 >>",
             PAGE,
         ];
-        assert!(matches!(nodes(&direct), Err(Because::NotBuiltYet(_))));
+        assert!(matches!(nodes(&direct), Err(NotRestated::NotBuiltYet(_))));
     }
 
     /// A root of `k` references to one node of `m` references to no object is `k + m + 1`

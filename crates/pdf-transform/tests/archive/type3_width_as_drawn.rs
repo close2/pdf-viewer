@@ -10,7 +10,7 @@ use super::statement::{holds_fact, stated};
 use super::*;
 use pdf_model::{Pages, interpret};
 use pdf_syntax::object::Object;
-use pdf_transform::profiles::{Contribution, named};
+use pdf_transform::archive::profiles::{Contribution, named};
 
 const TYPE3_WIDTHS: &str = "fonts/type3-glyph-procedures-state-their-width";
 

@@ -6,7 +6,7 @@
 
 use super::*;
 use pdf_syntax::object::Object;
-use pdf_transform::profiles::{Contribution, named};
+use pdf_transform::archive::profiles::{Contribution, named};
 
 const BOUNDARIES: &str = "implementation-limits/page-boundary-sizes";
 const ACTUAL_TEXT: &str = "fonts/actual-text-states-no-private-use";

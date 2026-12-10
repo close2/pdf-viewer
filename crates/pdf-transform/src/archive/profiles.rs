@@ -49,36 +49,36 @@ impl Shipped {
 pub const SHIPPED: [Shipped; 8] = [
     Shipped {
         name: "refuse-any-loss",
-        text: include_str!("../../../doc/profiles/refuse-any-loss.toml"),
+        text: include_str!("../../../../doc/profiles/refuse-any-loss.toml"),
     },
     Shipped {
         name: "as-if-printed",
-        text: include_str!("../../../doc/profiles/as-if-printed.toml"),
+        text: include_str!("../../../../doc/profiles/as-if-printed.toml"),
     },
     Shipped {
         name: "as-shown",
-        text: include_str!("../../../doc/profiles/as-shown.toml"),
+        text: include_str!("../../../../doc/profiles/as-shown.toml"),
     },
     Shipped {
         name: "only-metadata-loss",
-        text: include_str!("../../../doc/profiles/only-metadata-loss.toml"),
+        text: include_str!("../../../../doc/profiles/only-metadata-loss.toml"),
     },
     Shipped {
         name: "keep-everything",
-        text: include_str!("../../../doc/profiles/keep-everything.toml"),
+        text: include_str!("../../../../doc/profiles/keep-everything.toml"),
     },
     Shipped {
         name: "derive-attachments",
-        text: include_str!("../../../doc/profiles/derive-attachments.toml"),
+        text: include_str!("../../../../doc/profiles/derive-attachments.toml"),
     },
     // `doc/rfc/0014` section 7's two, shipped on `doc/questions/A706` items 3 and 4.
     Shipped {
         name: "no-data-loss",
-        text: include_str!("../../../doc/profiles/no-data-loss.toml"),
+        text: include_str!("../../../../doc/profiles/no-data-loss.toml"),
     },
     Shipped {
         name: "state-every-loss",
-        text: include_str!("../../../doc/profiles/state-every-loss.toml"),
+        text: include_str!("../../../../doc/profiles/state-every-loss.toml"),
     },
 ];
 

@@ -53,6 +53,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use pdf_model::icc::Identification;
+use pdf_transform::archive::profiles::Contribution;
 use pdf_transform::archive::{
     ArchivePlan, Authorisations, CjkPack, Collection, Configuration, ExternalData, LgcFace,
     LgcPack, Loss, PackFiles, sites,
@@ -64,7 +65,6 @@ use pdf_transform::optimize::OptimizePlan;
 use pdf_transform::optimize_images::ImageRecompression;
 use pdf_transform::pages::{Angle, Edit, PagesPlan};
 use pdf_transform::pattern::Pattern;
-use pdf_transform::profiles::Contribution;
 use pdf_transform::range::Selection;
 use pdf_transform::redact::{OnRefusal, RedactPlan};
 use pdf_transform::render::{ImageFormat, RenderPlan, Sizing, parse_boundary};
@@ -2120,7 +2120,7 @@ fn print_unbuilt_answers(
 /// the site — so a batch of documents never stops part-way over the operator's own file, and a
 /// file written for one target is known to be one before it is copied to another run.
 fn every_target(label: &str, text: &str) -> Result<(), Failure> {
-    pdf_transform::profiles::read_at_every_target(text).map_err(|(target, error)| {
+    pdf_transform::archive::profiles::read_at_every_target(text).map_err(|(target, error)| {
         Failure::Configuration(format!(
             "{label} does not read at {target}: {error} — a configuration is read at all six \
              targets before any document is (doc/rfc/0014 section 6); \
@@ -2156,7 +2156,7 @@ fn configuration_text(
         }
         // The list is the library's, so a window's archive command offers the same profiles
         // (ADR 1954).
-        (None, Some(name)) => pdf_transform::profiles::named(name)
+        (None, Some(name)) => pdf_transform::archive::profiles::named(name)
             .map(|shipped| {
                 Some((
                     format!("--profile {}", shipped.name),
@@ -2166,7 +2166,7 @@ fn configuration_text(
             .ok_or_else(|| {
                 Failure::Usage(format!(
                     "--profile {name:?}: the profiles this program ships are {}",
-                    pdf_transform::profiles::names()
+                    pdf_transform::archive::profiles::names()
                 ))
             }),
         (None, None) => Ok(None),

@@ -132,7 +132,7 @@ fn shape_configuration_preserves_unqualified_policy_and_order() {
     let answers = first.annotation_flags.expect("per-object answers");
     assert_eq!(answers.hidden, RemedyKind::Discard);
     assert_eq!(answers.visible, RemedyKind::Preserve);
-    let shipped = pdf_transform::profiles::Contribution::read(
+    let shipped = pdf_transform::archive::profiles::Contribution::read(
         include_str!("../../../../doc/profiles/as-shown.toml"),
         target,
     )

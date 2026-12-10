@@ -85,7 +85,7 @@ fn the_shipped_profiles_answer_both_rows_with_the_preserved_packet() {
     let source = two_rdf_elements_one_using_an_undescribed_schema();
     let target = Target::Two(Level::B);
     for name in ["as-if-printed", "as-shown"] {
-        let shipped = pdf_transform::profiles::named(name).expect("a shipped profile");
+        let shipped = pdf_transform::archive::profiles::named(name).expect("a shipped profile");
         let plan = plan_from(shipped.text, target);
         let (report, output) = convert_with_plan(&source, &plan);
         let Decision::Configured { rewrite, .. } = decision(&report, ONE_RDF) else {
@@ -233,7 +233,7 @@ fn the_shipped_profiles_answer_the_two_rows_with_the_preserved_packet() {
         (two_rdf_elements_one_stating_an_undescribed_field(), FIELDS),
     ] {
         for name in ["as-if-printed", "as-shown"] {
-            let shipped = pdf_transform::profiles::named(name).expect("a shipped profile");
+            let shipped = pdf_transform::archive::profiles::named(name).expect("a shipped profile");
             let plan = plan_from(shipped.text, target);
             let (report, output) = convert_with_plan(&source, &plan);
             assert!(

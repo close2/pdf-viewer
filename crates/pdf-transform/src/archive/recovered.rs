@@ -308,7 +308,7 @@ fn build(
     let tree = Pages::new(document);
     let scanned = tree.found_by_scanning();
     let (pages, read_in_part) = pages_to_carry(&tree)?;
-    let children = super::page_tree::children_not_held(document);
+    let children = crate::page_tree::children_not_held(document);
     let (not_held, stated) = refuse_a_count_the_reader_fell_short_of(
         document,
         pages.len(),
@@ -530,7 +530,7 @@ fn with_resolved_entries(page: pdf_model::Page) -> Dictionary {
 /// `recovered-structure`.
 ///
 /// `naming_nothing` is how many `/Kids` entries name no object
-/// ([`super::page_tree::ChildrenNotHeld::naming_nothing`]). Each is no leaf, and Table 30 makes
+/// ([`crate::page_tree::ChildrenNotHeld::naming_nothing`]). Each is no leaf, and Table 30 makes
 /// the `/Kids` arrays what "definitively determines the number of descendant pages", so a count
 /// that exceeds the pages drawn by no more than those entries states no page the file lacks.
 fn refuse_a_count_the_reader_fell_short_of(
@@ -598,7 +598,7 @@ fn not_rebuilt(why: &str) -> Refusal {
 fn check_what_declined_the_source(rebuilt: &Document, pages: usize) -> Result<(), Refusal> {
     let root = crate::optimize::catalog_of(rebuilt)?;
     crate::optimize::refuse_a_document_only_recovery_reads(rebuilt, root)?;
-    super::page_tree::refuse_a_page_tree_node_with_no_children(rebuilt, root)?;
+    crate::page_tree::refuse_a_page_tree_node_with_no_children(rebuilt, root)?;
     let tree = Pages::new(rebuilt);
     if tree.found_by_scanning().is_some() || tree.len() != pages {
         return Err(not_rebuilt(&format!(

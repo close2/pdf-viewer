@@ -22,7 +22,7 @@
 //!
 //! **One level only**: a base that itself names a base is an error, so what a site does is always
 //! found in at most two files (`doc/rfc/0014` section 6). The base is a profile this program ships
-//! ([`crate::profiles::SHIPPED`]), compiled in, so naming one opens no path.
+//! ([`crate::archive::profiles::SHIPPED`]), compiled in, so naming one opens no path.
 
 use std::collections::BTreeSet;
 
@@ -63,7 +63,7 @@ const TAKEN_OVER: [&str; 3] = ["site", "depart", "tool"];
 /// base of its own.
 pub(super) fn inherit(tables: Vec<Table>) -> Result<(Vec<Table>, Option<Inherited>), ConfigError> {
     inherit_from(tables, &|name| {
-        crate::profiles::named(name).map(|shipped| shipped.text)
+        crate::archive::profiles::named(name).map(|shipped| shipped.text)
     })
 }
 
@@ -94,7 +94,7 @@ fn inherit_from(
     let text = shipped(&name).ok_or_else(|| ConfigError::UnknownBase {
         line,
         base: name.clone(),
-        offered: crate::profiles::names(),
+        offered: crate::archive::profiles::names(),
     })?;
     let base_tables = toml::parse(text).map_err(|error| ConfigError::Toml(error.to_string()))?;
     if base_tables
