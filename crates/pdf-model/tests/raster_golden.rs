@@ -628,7 +628,7 @@ fn the_first_page_of_every_tracked_document_draws_what_it_drew() {
 /// can cut a page into to [`render_cpu::MAX_STRIPS`], which is what [`CpuRasterizer::new`] asks for
 /// on any machine of at least sixteen CPUs and what the six arms' oracle states (ADR 1742).
 ///
-/// Four rather than [`render_cpu::MAX_STRIPS`] alone because the population's worst is not at
+/// Four rather than [`render_cpu::MAX_STRIPS`] alone because a page's worst is not always at
 /// sixteen: `blendmode.pdf` moves three levels at two, four and eight strips and two at sixteen
 /// (ADR 1758).
 const DIVISIONS: [u32; 4] = [2, 4, 8, render_cpu::MAX_STRIPS];

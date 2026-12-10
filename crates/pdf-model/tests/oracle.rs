@@ -133,11 +133,10 @@ const STRIPS: u32 = 1;
 /// Both pages were then diagnosed by what they actually differ by, one clause apart:
 /// `issue21346.pdf` by its coincident clip edges ([`CONTRADICTED_COINCIDENT_CLIP_EDGES`], empty
 /// since ADR 0476) and then by §11.5.3's reading ([`CONTRADICTED_LUMINOSITY_OF_A_CIE_BASED_MASK`],
-/// empty since the owner chose the device branch, ADR 2552), and `colorkeymask.pdf` by where an image sample falls
-/// ([`CONTRADICTED_IMAGE_SAMPLE_AT_THE_PIXEL_CENTRE`]), now held in [`AMBIGUOUS_DIVIDED_CONSENSUS`]
-/// (ADR 0617). That is the tenth
-/// and eleventh time a group's name in this file has named a hypothesis rather than a diagnosis,
-/// and the first time the hypothesis was contradicted by the harness's own output.
+/// empty since the owner chose the device branch, ADR 2552), and `colorkeymask.pdf` by where an
+/// image sample falls ([`CONTRADICTED_IMAGE_SAMPLE_AT_THE_PIXEL_CENTRE`]), now held in
+/// [`AMBIGUOUS_DIVIDED_CONSENSUS`] (ADR 0617). Both names were hypotheses rather than diagnoses,
+/// and here the hypothesis was contradicted by the harness's own output.
 ///
 /// The group is for a page whose box is fractional, where at 72 dpi one reference produces a
 /// raster a pixel narrower or shorter than the others. Nothing in ISO 32000-2 says how a
@@ -147,11 +146,11 @@ const STRIPS: u32 = 1;
 ///
 /// # A group's name says what its pages share, not what they differ by
 ///
-/// Every member this group has had left it for a reason other than its name: the y flip
-/// translating by the raster's height rather than the page's own (ADR 0064), a redundant `/BBox`
-/// clip on a widget border (ADR 0165), area averaging of reduced images (ADR 0025), and the two
-/// pages ADR 0279 re-diagnosed above. **A group whose name explains the page size keeps
-/// explaining it after the page size has stopped being the difference.**
+/// The members named here each left it for a reason other than its name: the y flip translating by
+/// the raster's height rather than the page's own (ADR 0064), a redundant `/BBox` clip on a widget
+/// border (ADR 0165), area averaging of reduced images (ADR 0025), and the two pages ADR 0279
+/// re-diagnosed above. **A group whose name explains the page size keeps explaining it after the
+/// page size has stopped being the difference.**
 ///
 /// # How these lists work
 ///
@@ -2116,23 +2115,22 @@ const CONTRADICTED_REFERENCES_DREW_NOTHING: [&str; 0] = [];
 ///
 /// The gate holds only pages we claim to draw completely, for the reason the module comment gives:
 /// a page whose interpretation reports an unsupported font or an undecodable image is *expected* to
-/// differ from a renderer that implements it, and `corpus.rs` owns those. That argument is right and
-/// is not being reopened. What it also does, silently, is keep the contradicted list's **largest**
-/// disagreements out of every group in this file — ranked by our worst measurement over the bound it
-/// is held to, the two pages below were the first and the twelfth of sixty-eight, one of them by a
-/// factor of ten over anything gated. So they are diagnosed here and held by a staleness check
-/// rather than by a ratchet: a name that stops being contradicted fails the build, and a page that
-/// stops *reporting* while still contradicted joins the gated list one assertion above and fails
-/// there. Neither direction is unwatched; only the arrival of a *new* reported page is, and that is
-/// exactly the population `corpus.rs` counts.
+/// differ from a renderer that implements it, and `corpus.rs` owns those. That argument is right
+/// and is not being reopened. What it also does, silently, is keep disagreements of any size out of
+/// every group in this file — ranked by our worst measurement over the bound it is held to, a page
+/// this tree reports can head the contradicted list, and the two pages below did. So they are
+/// diagnosed here and held by a staleness check rather than by a ratchet: a name that stops being
+/// contradicted fails the build, and a page that stops *reporting* while still contradicted joins
+/// the gated list one assertion above and fails there. Neither direction is unwatched; only the
+/// arrival of a *new* reported page is, and that is exactly the population `corpus.rs` counts.
 ///
 /// # `xobject-image.pdf` page 1 — three renderers, three pictures, no two for the same reason
 ///
 /// 1462 bytes, hand-written, and every one of its five panels is a flat rectangle: ours and
 /// `hayro`'s red, `mupdf`'s black, `poppler`'s and `ghostscript`'s white. The gate reads the last
 /// two as a consensus and prints mean 127.75 of 1.00, worst tile 127.75 of 5.00, differing 50.00%
-/// of 1.00% and similarity 0.4054 of 0.9900 — every bound failed, by the widest margin on the list.
-/// Asked in words rather than in pixels, the three references say three different things:
+/// of 1.00% and similarity 0.4054 of 0.9900 — every bound failed. Asked in words rather than in
+/// pixels, the three references say three different things:
 ///
 /// ```text
 /// poppler  Syntax Error (1274): Missing 'endstream' or incorrect stream length
@@ -2477,13 +2475,13 @@ const CONTRADICTED_SYMBOLIC_FONT_FLAGS: [&str; 0] = [];
 ///
 /// # Six more left, and none of them was ever about a font
 ///
-/// `hello_world_rotated.pdf` pages 1 to 5 and `issue6019.pdf` page 1 all carry `/Rotate 90`,
-/// and every one of them was drawn **turned by 180°** from what four other renderers produce:
-/// §7.7.3.3's clockwise rotation was built anticlockwise, so 90 and 270 were exchanged. They
-/// were filed here because they also happen to name a font nobody embedded, which is the
-/// caution at the top of this comment arriving in the largest quantity it has yet — a
-/// hypothesis about a group is not a diagnosis of its members, and six of these twenty-five
-/// were one line in `content.rs`. The picture said so in ten seconds; counting had not.
+/// `hello_world_rotated.pdf` pages 1 to 5 and `issue6019.pdf` page 1 all carry `/Rotate 90`, and
+/// every one of them was drawn **turned by 180°** from what four other renderers produce:
+/// §7.7.3.3's clockwise rotation was built anticlockwise, so 90 and 270 were exchanged. They were
+/// filed here because they also happen to name a font nobody embedded, which is the caution at the
+/// top of this comment arriving six at once — a hypothesis about a group is not a diagnosis of its
+/// members, and six of these twenty-five were one line in `content.rs`. The picture said so in ten
+/// seconds; counting had not.
 ///
 /// # And one more, for the third distinct non-font reason
 ///
@@ -2574,12 +2572,11 @@ const CONTRADICTED_SYMBOLIC_FONT_FLAGS: [&str; 0] = [];
 ///
 /// # `issue4304.pdf` page 1 left, and it was six missing spaces
 ///
-/// **Six for seven on this list's name failing to diagnose a member**, and this one is the
-/// worst of the seven because the page drew the exact defect the file was collected to prove.
-/// pdf.js issue 4304 is titled *PDF Without Spaces*, and the four-panel strip says it in one
-/// look: four renderers draw *Words that should have spaces between them.* and this tree drew
-/// **Wordsthatshouldhavespacesbetweenthem.** The font is a non-embedded `/Times-Roman`, so the
-/// page landed here; the face was never what differed.
+/// **This list's name failed to diagnose this member too**, and here most plainly, because the page
+/// drew the exact defect the file was collected to prove. pdf.js issue 4304 is titled *PDF Without
+/// Spaces*, and the four-panel strip says it in one look: four renderers draw *Words that should
+/// have spaces between them.* and this tree drew **Wordsthatshouldhavespacesbetweenthem.** The font
+/// is a non-embedded `/Times-Roman`, so the page landed here; the face was never what differed.
 ///
 /// The file is 895 bytes and is one experiment: `/Differences [ 32 /.notdef 39 /quotesingle
 /// … ]` over a standard-14 font dictionary with no `/Widths`, `/FirstChar`, `/LastChar` or
@@ -3295,9 +3292,9 @@ const CONTRADICTED_SUBSTITUTED_FONT: [&str; 8] = [
 /// ADR 0243 has the derivation, what moving it would cost, and why the measurement that would
 /// justify moving it for us alone comes from a renderer sharing `skrifa` with us.
 ///
-/// `franz_2.pdf` was the same shape one group over and is this file's tightest instance of it —
-/// **5.01% against 5.00%**, one part in five hundred — and ADR 0267 moved it into this group along
-/// with four more (below).
+/// `franz_2.pdf` was the same shape one group over and is a tight instance of it — **5.01% against
+/// 5.00%**, one part in five hundred — and ADR 0267 moved it into this group along with four more
+/// (below).
 ///
 /// The measurement that turns that into a diagnosis is the *ink*: the mean luminance of the whole
 /// page, which counts how much was painted without caring where. Over the oracle's own artefacts:
@@ -3608,17 +3605,16 @@ const CONTRADICTED_GLYPH_EDGES: [&str; 10] = [
 
 /// Contradicted with nothing on the page to explain it. **This is the interesting list.**
 ///
-/// Empty: every contradicted page carrying no undrawn annotation, no hidden optional content and
-/// no substituted font — so that the difference is in something we believe we implement — has
-/// been read and is held by a group that names its mechanism (ADR 0985). This list stays the
-/// highest-value use of this gate the moment a page arrives on it, and the paragraphs below are
-/// how each one left. **Four pages left and none of them was a defect** (ADR 0047):
-/// `type4psfunc.pdf`, `postscript_type4_many_outputs.pdf` and both pages of
-/// `function_based_shading_cmyk.pdf` are `DeviceCMYK` conversion, and the way that was
-/// settled is worth as much as the pages —
-/// `CONTRADICTED_DEVICE_CMYK_CONVERSION` has it. The short version: the two references that
-/// agreed were running one ICC profile between them, and this tree's own evaluator, pointed
-/// at that profile on this machine, reproduced both of their renders.
+/// Empty: every contradicted page carrying no undrawn annotation, no hidden optional content and no
+/// substituted font — so that the difference is in something we believe we implement — has been
+/// read and is held by a group that names its mechanism (ADR 0985). A page that arrives on this
+/// list is read before any other this gate reports, and the paragraphs below are how each one left.
+/// **Four pages left and none of them was a defect** (ADR 0047): `type4psfunc.pdf`,
+/// `postscript_type4_many_outputs.pdf` and both pages of `function_based_shading_cmyk.pdf` are
+/// `DeviceCMYK` conversion, and the way that was settled is worth as much as the pages —
+/// `CONTRADICTED_DEVICE_CMYK_CONVERSION` has it. The short version: the two references that agreed
+/// were running one ICC profile between them, and this tree's own evaluator, pointed at that
+/// profile on this machine, reproduced both of their renders.
 ///
 /// **The subdivision lattice is gone and it took three pages with it** (ADR 0051).
 /// `mesh_shading_empty.pdf` was the one identified live cause here, measured (ADR 0037) rather
@@ -3659,13 +3655,13 @@ const CONTRADICTED_GLYPH_EDGES: [&str; 10] = [
 /// # Seventeen left and seven arrived, and both halves are one change (ADR 0039)
 ///
 /// Reading §9.9 and implementing `/FontFile` — a bare Type 1 font program — took 19 corpus
-/// documents off the incomplete row, and with them **17 pages of this list**, every one of
-/// which now agrees with the reference consensus. `issue5751.pdf` is the one that stayed:
-/// it is a CIDFont whose descendant descriptor embeds a `/FontFile`, which §9.9's Table 124
-/// does not allow there, so it draws in a substitute face as it always did. They had been drawing in a substitute
-/// typeface, silently, because an unreadable embedded program falls through to substitution
-/// and substitution only speaks when it can address nothing. So the largest single fall this
-/// list has had came from a feature whose corpus count was recorded as zero.
+/// documents off the incomplete row, and with them **17 pages of this list**, every one of which
+/// now agrees with the reference consensus. `issue5751.pdf` is the one that stayed: it is a CIDFont
+/// whose descendant descriptor embeds a `/FontFile`, which §9.9's Table 124 does not allow there,
+/// so it draws in a substitute face as it always did. They had been drawing in a substitute
+/// typeface, silently, because an unreadable embedded program falls through to substitution and
+/// substitution only speaks when it can address nothing. So a fall of seventeen pages came from a
+/// feature whose corpus count was recorded as zero.
 ///
 /// The seven that arrived came from the *instrument*, and they are pages this gate used to
 /// call `ambiguous`. `has_text` decided a page's tolerance class by whether we read any text
@@ -3787,14 +3783,14 @@ const CONTRADICTED_GLYPH_EDGES: [&str; 10] = [
 ///
 /// # One left, and it is a rule nobody had read (ADR 0056)
 ///
-/// `tiling-pattern-large-steps.pdf` is 4000 points wide and holds one tiling pattern whose
-/// cell paints a rectangle to x = 4000 inside a `/BBox` that ends at 3950. Table 74 states
-/// what to do with that in one sentence — "These boundaries shall be used to clip the pattern
-/// cell" — and this tree carried no `/BBox` on a tiling pattern at all. poppler, ghostscript
-/// and `hayro` stop the paint at 3950; we and `mupdf` ran on to the end of the page, which is
-/// why the page's mean difference was only 1.60 while one tile differed by **128 levels of
-/// 255**. Ranking the unexplained list by *worst tile over its own bound* put it 25.7× ahead
-/// of anything else on the list, and nothing else about the page is unusual.
+/// `tiling-pattern-large-steps.pdf` is 4000 points wide and holds one tiling pattern whose cell
+/// paints a rectangle to x = 4000 inside a `/BBox` that ends at 3950. Table 74 states what to do
+/// with that in one sentence — "These boundaries shall be used to clip the pattern cell" — and this
+/// tree carried no `/BBox` on a tiling pattern at all. poppler, ghostscript and `hayro` stop the
+/// paint at 3950; we and `mupdf` ran on to the end of the page, which is why the page's mean
+/// difference was only 1.60 while one tile differed by **128 levels of 255**. That tile is what
+/// ranking the unexplained list by *worst tile over its own bound* found, and nothing else about
+/// the page is unusual.
 ///
 /// The rule is per *cell*, not per fill: a cell whose content runs past its own box would
 /// otherwise spill into the neighbouring cell's, and where `/XStep` exceeds the box — which is
@@ -6002,14 +5998,14 @@ const AMBIGUOUS_ZERO_AREA_FILL: [&str; 1] = ["issue4260_reduced.pdf page 1"];
 ///
 /// **What moved is the placement, and the instrument that says so needs no reference at all.**
 /// `render-raster/tests/corpus.rs` compares the two backends on this page's own display list, and
-/// its mean went **6.5359 → 1.8563** with structural similarity 0.90046 → 0.97723 — the largest
-/// movement that gate has recorded. The device was already drawing the rule as its area; the
-/// processor was smearing it as a hairline. Against the *references* the same change reads the
-/// other way — worst mean 40.55 → 42.78, similarity 0.3935 → 0.3228 — and that is expected here
-/// rather than a contradiction: the worst reference on this page is `ghostscript` at 2.13× the
-/// geometry, so approaching the geometry is receding from it. (The gate prints worst mean 42.17
-/// and similarity 0.3400 today; the pair above is the movement ADR 0226 measured, and the
-/// two figures preceding it are `render-raster`'s gate rather than this one's — ADR 0495.)
+/// its mean went **6.5359 → 1.8563** with structural similarity 0.90046 → 0.97723. The device was
+/// already drawing the rule as its area; the processor was smearing it as a hairline. Against the
+/// *references* the same change reads the other way — worst mean 40.55 → 42.78, similarity 0.3935 →
+/// 0.3228 — and that is expected here rather than a contradiction: the worst reference on this page
+/// is `ghostscript` at 2.13× the geometry, so approaching the geometry is receding from it. (The
+/// gate prints worst mean 42.17 and similarity 0.3400 today; the pair above is the movement ADR
+/// 0226 measured, and the two figures preceding it are `render-raster`'s gate rather than this
+/// one's — ADR 0495.)
 ///
 /// # ADR 0735's stroke region cannot reach this page, and the file says so in one line
 ///
@@ -6289,10 +6285,10 @@ const AMBIGUOUS_TILING_CELL_CLIP: [&str; 1] = ["issue16038.pdf page 1"];
 ///
 /// The page is `ambiguous` rather than agreeing for trap 12's reason with three references on the
 /// far side rather than one.
-/// # And the group's extreme
+/// # And a first rung far above its last
 ///
-/// `issue7454.pdf` page 1 is a 384 × 111 table of insurance cover — hairline rules and
-/// six-point type — and `poppler`'s first rung on it is the highest of any page in this group:
+/// `issue7454.pdf` page 1 is a 384 × 111 table of insurance cover — hairline rules and six-point
+/// type — and `poppler`'s first rung on it stands far above its last:
 ///
 /// ```text
 ///                 72 dpi    576 dpi
@@ -6330,11 +6326,11 @@ const AMBIGUOUS_TILING_CELL_CLIP: [&str; 1] = ["issue16038.pdf page 1"];
 /// is visibly the darkest.
 /// # A tenth, and the per-row profile says *phase* rather than width
 ///
-/// `issue1350.pdf` page 2 came off §3a's ranking at
-/// 0.39 from the nearest reference and 0.71 from the furthest — the closest pair on the list, which
-/// `doc/todo/00`'s step 1 says is the shape that accuses us. It is a 361 × 310 table of rules and
-/// small type, and at the page's own scale the five renderers span **0.134 of 255**: ours 11.0347,
-/// `poppler` 11.0597, `ghostscript` 11.0760, `hayro` 11.1547, `mupdf` 11.1691.
+/// `issue1350.pdf` page 2 came off §3a's ranking at 0.39 from the nearest reference and 0.71 from
+/// the furthest — a close pair, which `doc/todo/00`'s step 1 says is the shape that accuses us. It
+/// is a 361 × 310 table of rules and small type, and at the page's own scale the five renderers
+/// span **0.134 of 255**: ours 11.0347, `poppler` 11.0597, `ghostscript` 11.0760, `hayro` 11.1547,
+/// `mupdf` 11.1691.
 ///
 /// The per-row ink profile says what an ink table cannot — the difference is *which row* a rule
 /// lands in:
@@ -6676,21 +6672,20 @@ const AMBIGUOUS_SUBSTITUTED_FACE: [&str; 8] = [
 /// toward the image's own mean two to one, which is the signature of an inverse quantisation
 /// that reconstructs at the edge of the interval rather than at its middle.
 ///
-/// The defect was `hayro-jpeg2000`'s, is written up for its author in
-/// `doc/JPEG2000_FEEDBACK.md`, and **is fixed in two halves**: 0.4.0 implemented none of
-/// ISO/IEC 15444-1 E.1.1.2's reconstruction bias, upstream `9cce046b` adds it, and the case the
-/// bias must not touch is `2a1abd14`, which this tree pins through `close2/hayro` (ADR 0190).
-/// The worst sample error over the corpus fell from 87 levels to 1 and **these two pages stayed
-/// ambiguous**, which is worth knowing rather than assuming: the residual is one level on 0.02%
-/// to 0.1% of a plate's samples, and whether it is a third defect or the last place of two `f32`
-/// pipelines is not established. `jpeg2000.rs`'s own list is where that
-/// question is written down, and it fails first if either end of it moves. ADR 0161, ADR 0190.
+/// The defect was `hayro-jpeg2000`'s, is written up for its author in `doc/JPEG2000_FEEDBACK.md`,
+/// and **is fixed in two halves**: 0.4.0 implemented none of ISO/IEC 15444-1 E.1.1.2's
+/// reconstruction bias, upstream `9cce046b` adds it, and the case the bias must not touch is
+/// `2a1abd14`, which this tree pins through `close2/hayro` (ADR 0190). With both halves in, **these
+/// two pages stayed ambiguous**, which is worth knowing rather than assuming: the residual is one
+/// level on 0.02% to 0.1% of a plate's samples, and whether it is a third defect or the last place
+/// of two `f32` pipelines is not established. `jpeg2000.rs`'s own list is where that question is
+/// written down, and it fails first if either end of it moves. ADR 0161, ADR 0190.
 ///
 /// # And `issue5475.pdf` is second on `rank_the_manufactured_ambiguity`, which adds a reading
 ///
-/// **31.63 bounds between the closest two references, and 0.00 between us and the nearest** —
-/// the largest consensus failure in the bucket on a page where our own distance is zero. Mean
-/// absolute difference over the 512 × 512 raster says what that is made of:
+/// **31.63 bounds between the closest two references, and 0.00 between us and the nearest** — a
+/// consensus failure on a page where our own distance is zero. Mean absolute difference over the
+/// 512 × 512 raster says what that is made of:
 ///
 /// ```text
 /// ours vs mupdf   0.0002      poppler vs mupdf        9.0293
@@ -6953,7 +6948,8 @@ const AMBIGUOUS_EIGHT_BIT_COMPOSITING: [&str; 2] = [
 /// shape, no matter how small the intersection is" is what puts 214 where the geometry has 176,
 /// and ADR 0025's departure is what puts ours on the area. `poppler` is 1.5% over its *own* limit
 /// at 576 dpi, which is the same sentence at the other end of the ladder.
-/// # A fifth, and the tightest pair of ladders this group has seen
+///
+/// # A fifth, and a pair of ladders that end together
 ///
 /// `160F-2019.pdf` page 1 — the Italian tax form the window test presses Tab on — came off §3a's
 /// ranking at 0.45 from the nearest reference and
@@ -6967,10 +6963,10 @@ const AMBIGUOUS_EIGHT_BIT_COMPOSITING: [&str; 2] = [
 /// ours (1x/8x)   14.8597   14.86320
 /// ```
 ///
-/// **The two ladders end 0.0008 of 255 apart** — the tightest pair this group has measured — and
-/// ours is 0.016 under them. What the first column shows is this group's whole subject at the
-/// page's own scale: `poppler` is **2.70 of 255 over its own limit**, 18% of the page's ink, on a page whose marks are mostly one-unit rules. Ours
-/// is 0.003 from its own limit at 72 dpi.
+/// **The two ladders end 0.0008 of 255 apart**, and ours is 0.016 under them. What the first column
+/// shows is this group's whole subject at the page's own scale: `poppler` is **2.70 of 255 over its
+/// own limit**, 18% of the page's ink, on a page whose marks are mostly one-unit rules. Ours is
+/// 0.003 from its own limit at 72 dpi.
 /// # A sixth, whose geometry is arithmetic rather than a ladder's limit
 ///
 /// `bug1889122.pdf` page 1 came off `doc/todo/00`'s ranking
@@ -10506,13 +10502,12 @@ const AMBIGUOUS_JPEG_DECODER_TOLERANCE: [&str; 1] = ["pdfbox/jpegrgb.pdf page 1"
 /// issue1350.pdf  p3      20.1250   20.2458     20.1743      20.3821      20.5221
 /// ```
 ///
-/// The first is three weights of embedded Verdana and no images at all, and **the two ladders
-/// and ours agree to 0.024 of 255** — the tightest three-way agreement any page in this bucket
-/// has produced. The second is a voucher of five-point text: the two references' limits are 0.017
-/// apart and ours is between them, while at the page's own scale every renderer is a level high,
-/// which is what small glyphs cost before the pixels shrink. The third is the same document's
-/// third page, where the references are 0.14 apart from each other and ours is 0.14 from the
-/// nearer — a page about the references' spread rather than about ours.
+/// The first is three weights of embedded Verdana and no images at all, and **the two ladders and
+/// ours agree to 0.024 of 255**. The second is a voucher of five-point text: the two references'
+/// limits are 0.017 apart and ours is between them, while at the page's own scale every renderer is
+/// a level high, which is what small glyphs cost before the pixels shrink. The third is the same
+/// document's third page, where the references are 0.14 apart from each other and ours is 0.14 from
+/// the nearer — a page about the references' spread rather than about ours.
 ///
 /// # And the ranking's head, which is this shape again
 ///
@@ -10765,11 +10760,11 @@ const AMBIGUOUS_JPEG_DECODER_TOLERANCE: [&str; 1] = ["pdfbox/jpegrgb.pdf page 1"
 /// ```
 ///
 /// **All four ladders end within 0.044 of 255 of each other, and the three without `ghostscript`
-/// within 0.009** — which makes this the first page in this group where every reference present
-/// converges on one number rather than two bracketing it. `ghostscript`'s 3.34 of 255 at the
-/// page's own scale is therefore scan conversion *by its own later rungs*, which is a stronger
-/// statement than a spread: the renderer that is 38% heavy at 72 dpi agrees with everybody at
-/// 1 152. Ours is 0.15 under the limit at the page's own scale and on it from 4×.
+/// within 0.009** — so every reference present converges on one number rather than two bracketing
+/// it. `ghostscript`'s 3.34 of 255 at the page's own scale is therefore scan conversion *by its own
+/// later rungs*, which is a stronger statement than a spread: the renderer that is 38% heavy at 72
+/// dpi agrees with everybody at 1 152. Ours is 0.15 under the limit at the page's own scale and on
+/// it from 4×.
 ///
 /// `bug911034.pdf` page 1 (0.29 / 2.44) is 200 × 200 and is 72 `Tj` operators over eight lines,
 /// each showing one two-byte code at 20 points through `/Encoding /Identity-H` from an **embedded**
@@ -11019,7 +11014,7 @@ const AMBIGUOUS_ENLARGED_BILEVEL: [&str; 1] = ["jbig2_symbol_offset.pdf page 1"]
 ///
 /// **All three limits inside 0.022 of 255, and ours 0.003 from `mupdf`'s.** The rectangles are the
 /// right rectangles; what differs at the page's own scale is a stroke a pixel wide landing between
-/// pixel centres — `doc/todo/_scan-conversion.md`'s subject, on the smallest page in this file.
+/// pixel centres — `doc/todo/_scan-conversion.md`'s subject.
 ///
 /// A second fact worth recording because it makes a mean incomparable: the five rasters are 197,
 /// 198 wide and 203 or 204 tall for the same page. **A page whose device height falls between two
@@ -12589,14 +12584,13 @@ fn corpus_items(corpus: &'static Corpus) -> Vec<Work> {
 
 /// Every page to compare.
 ///
-/// **All pages of every corpus document, and page one of the specification PDFs in
-/// `doc/`.** The pdf.js corpus holds these files because each one broke a reader once, and
-/// a file reduced from a bug report does not always put the interesting page first —
-/// comparing only page one asks 869 single-page documents everything they have and the
-/// other 100 almost nothing. The specification PDFs are the opposite case: 1382 pages of
-/// consistent typesetting from 14 files, 1023 of them from ISO 32000-2 alone, where page
-/// 500 exercises what page 499 did. They stay at page one, where they still cover the
-/// heaviest fonts and the largest page trees in the tree.
+/// **All pages of every corpus document, and page one of the specification PDFs in `doc/`.** The
+/// pdf.js corpus holds these files because each one broke a reader once, and a file reduced from a
+/// bug report does not always put the interesting page first — comparing only page one asks 869
+/// single-page documents everything they have and the other 100 almost nothing. The specification
+/// PDFs are the opposite case: 1382 pages of consistent typesetting from 14 files, 1023 of them
+/// from ISO 32000-2 alone, where page 500 exercises what page 499 did. They stay at page one, which
+/// still reaches each file's fonts and its page tree.
 ///
 /// That is 1775 pages against 988, and it costs about twice the wall clock.
 ///
@@ -16146,12 +16140,12 @@ fn rank_the_manufactured_ambiguity(results: &[Examined]) {
 ///
 /// # Why the numerator has to be outside a bound, and it is a filter rather than a caution
 ///
-/// Read, most of the list has *neither* number outside anything (ADR 0647): the closest pair sat
-/// inside all three bounds on 31 of its 48 pages
-/// and our own nearest was inside them too on 22. There the ratio ranks a page higher the more
-/// closely the references agree, which answers a different question from the one it is named for.
-/// So this list requires our own nearest to be **outside** at least one of the three bounds, and
-/// the pages it drops are counted underneath rather than left to a caution.
+/// Read, most of the list has *neither* number outside anything (ADR 0647 has the counts): on most
+/// of its pages the closest pair sat inside all three bounds, and on most of those our own nearest
+/// was inside them too. There the ratio ranks a page higher the more closely the references agree,
+/// which answers a different question from the one it is named for. So this list requires our own
+/// nearest to be **outside** at least one of the three bounds, and the pages it drops are counted
+/// underneath rather than left to a caution.
 ///
 /// Three things make 1.0 the honest place to cut, and the first is the one that matters:
 ///

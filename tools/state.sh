@@ -307,11 +307,12 @@ section_comments() {
 # population that grows — "the tightest limit this bucket has measured" — with the numbers each
 # sentence asserts. The population grows after the sentence is written, so a later row overtakes it
 # and nothing points back; each hit is read against the table it claims and an overtaken one is
-# rewritten as what is, usually as a comparison with a named member, which does not decay. A reading
-# list, never a gate (ADR 1427).
+# rewritten as what is, usually as a comparison with a named member, which does not decay. A hit read
+# and kept goes into the tool's `READ` list with its reason, and conformance's `superlatives` test holds
+# the unread at zero (ADR 1427, ADR 6229).
 section_superlatives() {
     run "superlatives scoped to a growing population" \
-        '^[0-9]+ superlative|^  (oracle\.rs|corpus\.rs|raster_golden|ledger) ' \
+        '^[0-9]+ superlative|^  (oracle\.rs|corpus\.rs|raster_golden|ledger|read and kept) ' \
         env PYTHONDONTWRITEBYTECODE=1 python3 tools/superlatives.py --count
 }
 
