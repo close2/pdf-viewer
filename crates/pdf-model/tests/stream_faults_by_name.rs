@@ -172,6 +172,22 @@ fn a_dash_array_of_something_other_than_numbers_is_a_fault_of_the_stream() {
     assert_eq!(faults("[3 1] 0 d 0 0 m 10 0 l S", ""), vec![]);
 }
 
+/// §7.3.6 makes an array "a one-dimensional collection of objects arranged sequentially", and a
+/// keyword is no object, so `Tc` between two strings of a `TJ` array is neither an element nor an
+/// operator (`operator-in-TJ-array.pdf`'s shape). It is stepped over and said, once, as the
+/// stream's own fault; the array reaches `TJ` whole, so nothing else is reported of it.
+#[test]
+fn a_keyword_inside_an_array_is_reported_once_and_the_array_still_reaches_its_operator() {
+    let faults: Vec<Option<StreamSyntaxFault>> = reports(
+        "BT /F1 10 Tf 10 50 Td [(Grandes) 0.0 Tc -250 (Clienteles)] TJ ET",
+        "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>",
+    )
+    .iter()
+    .map(Unsupported::stream_syntax_fault)
+    .collect();
+    assert_eq!(faults, vec![Some(StreamSyntaxFault::KeywordInsideAnArray)]);
+}
+
 /// §7.3.2 makes `true` and `false` boolean objects and §7.3.9 `null` the null object, and §7.8.2
 /// makes a content stream's objects operands, so none of the three is an operator nobody lists.
 /// Read from the back as §7.8.2's "immediately precede" has it, `re` still finds its four numbers.
