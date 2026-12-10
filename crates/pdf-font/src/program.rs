@@ -411,7 +411,7 @@ fn no_program(decoded: &[u8]) -> bool {
 /// the ones it did.
 ///
 /// The witness is `issue13316_reduced.pdf`, whose `/FontFile2` is corrupt: read as a whole program
-/// its 863 surviving bytes draw **A C E F** where the file's six CJK glyphs belong. Trap 5's own
+/// its 863 surviving bytes draw **A C E F** where the file's five CJK glyphs belong. Trap 5's own
 /// test decides it — the marks a refusal gives up here are substitutive rather than additive (ADR
 /// 0106), because the wrong glyphs stand *in place of* the right ones instead of beside them.
 ///
@@ -429,7 +429,7 @@ fn no_program(decoded: &[u8]) -> bool {
 /// the right *length* whose tail is not its own is the wrong-glyph failure ADR 0343 refuses, not a
 /// whole program. `issue13316_reduced.pdf` is why that is a condition rather than a remark: its
 /// `/FontFile2` decodes to **168 808 bytes, which is its `/Length1` exactly**, and draws
-/// **A C E F** where the file's six CJK glyphs belong.
+/// **A C E F** where the file's five CJK glyphs belong.
 ///
 /// **[`Damage::CheckValue`] is neither of those two and is refused for a reason of its own.** It
 /// is a `FlateDecode` stream that reached RFC 1951's final block and produced every byte the
@@ -1122,7 +1122,7 @@ mod font_file_signature {
     /// **And a length test alone would not have separated these two, on the corpus's own
     /// witness.** `issue13316_reduced.pdf`'s `/FontFile2` decodes to 168 808 bytes with a corrupt
     /// tail and its `/Length1` is 168 808, so it reaches its stated extent exactly — and read as a
-    /// whole program it draws **A C E F** where the file's six CJK glyphs belong, which is the
+    /// whole program it draws **A C E F** where the file's five CJK glyphs belong, which is the
     /// substitutive failure ADR 0343 exists to refuse. `tests/silent_fonts.rs` holds that page;
     /// this is the same rule on a fixture, so the rule is pinned where the code is.
     ///

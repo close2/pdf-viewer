@@ -31,6 +31,10 @@
 //!    over, which is why [`FOREIGN_TYPES`] lists the ones the walks name: a name that is neither
 //!    is a fault, so a type renamed away cannot pass as somebody else's.
 //!
+//! 8. every stage of a walk that has been re-read whole since review 2321 holds a stamp of the
+//!    files its maintenance note names, and fails when one of them changes until the stage is read
+//!    again and stamped ([`stamps`], A2193, ADR 5966).
+//!
 //! The checks are a function of a text and a root, so that the calibration at the bottom can run
 //! them over a text with one planted fault of each kind and see each reported.
 
@@ -40,6 +44,9 @@ use std::path::{Path, PathBuf};
 
 use conformance::citation::scan_prose;
 use conformance::clause::ClauseIndex;
+
+#[path = "teaching/stamps.rs"]
+mod stamps;
 
 /// The walks under test, relative to the repository root, each with the diagrams it owes: one for
 /// the whole walk and one for each stage — seven stages from bytes to pixel (ADR 2002), six from a

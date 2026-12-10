@@ -1,0 +1,4 @@
+# A teaching walk's stages, each with the content hash of every file its maintenance note
+# depends on, as it stood when the stage was last re-read whole (A2193, ADR 5966).
+# Written by tools/conformance/tests/teaching/stamps.rs and never by hand.
+# walk	stage	file	hash

@@ -612,6 +612,12 @@ Written for the round that changes the code, not for the one that reads this.
    file, changes where a word gap is decided or which order a copy takes reads the Maintenance notes
    above for the files it touched, redraws the diagram and rewrites the sentence beside it **in the
    present tense, as what is** (ADR 1023), not as what changed.
+
+   **The stamp holds the re-read** (A2193, ADR 5966). Once this walk leaves `UNSTAMPED` in
+   `tools/conformance/tests/teaching/stamps.rs`, a change to any file a stage's Maintenance note
+   names fails `cargo test -p conformance --test teaching` until that whole stage, not the
+   sentences near the diff, is read again, corrected and stamped with
+   `TEACHING_STAMP='how-text-is-selected-and-copied.md#Stage n'`.
 3. **The running example's strings were read off the tree.** A round that changes stage 1, 2 or 4
    runs the commands of [Run it](#run-it), and a select-all and copy over the example's file, and
    corrects every
