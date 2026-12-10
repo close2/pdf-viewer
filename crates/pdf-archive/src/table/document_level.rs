@@ -314,6 +314,8 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
 ];
 
 /// ISO 19005-2 section 6.7.2.2.
+///
+/// The mark information dictionary is ISO 32000-2 §14.7.1's.
 fn mark_info_marked(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
     if !MarkInfo::read(document).marked {
@@ -325,6 +327,8 @@ fn mark_info_marked(exam: &Examination<'_>, findings: &mut Findings) {
 }
 
 /// ISO 19005-2 section 6.7.3.3.
+///
+/// The structure tree root is ISO 32000-2 §14.7.2's.
 fn structure_tree_root(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
     if Tree::of(document).is_none() {
@@ -1041,6 +1045,8 @@ fn for_each_configuration(document: &Document, mut visit: impl FnMut(Where, &Dic
 /// Uniqueness is compared over the *text* each `/Name` decodes to rather than over its bytes,
 /// because that is what makes two configurations tell a person apart — the entry is a text string,
 /// and two strings that show the same characters have not identified two variants.
+///
+/// The configuration dictionaries are ISO 32000-2 §8.11.4.3's.
 fn configuration_names(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
     let mut seen: BTreeSet<String> = BTreeSet::new();

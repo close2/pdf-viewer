@@ -1363,6 +1363,8 @@ fn no_file_attachment_annotation(exam: &Examination<'_>, findings: &mut Findings
 /// ISO 32000-2 Table 166 makes `/F` optional with a default of 0; both parts make it required
 /// on everything but a popup, which is why an absent entry is a finding here rather than a
 /// value of zero read from the default.
+///
+/// The flags are ISO 32000-2 §12.5.3's annotation flags.
 fn flags_entry_present(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
     for_each_annotation(exam, |place, annotation| {
@@ -1387,6 +1389,8 @@ fn flags_entry_present(exam: &Examination<'_>, findings: &mut Findings) {
 }
 
 /// ISO 19005-2 section 6.3.2, ISO 19005-4 section 6.3.2, second sentence.
+///
+/// The flags are ISO 32000-2 §12.5.3's annotation flags.
 fn printable_and_visible(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
     for_each_annotation(exam, |place, annotation| {
@@ -1751,6 +1755,8 @@ fn no_action_on_widget_or_field(exam: &Examination<'_>, findings: &mut Findings)
 }
 
 /// ISO 19005-2 section 6.4.1, ISO 19005-4 section 6.4.1, last sentence.
+///
+/// `NeedAppearances` is an entry of ISO 32000-2 §12.7.3's interactive form dictionary.
 fn need_appearances_absent_or_false(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
     let Some(form) = acro_form(document) else {
@@ -2202,6 +2208,8 @@ fn actions_of_type(
 }
 
 /// ISO 19005-2 section 6.5.1, ISO 19005-4 section 6.6.1, first sentence of each.
+///
+/// An action's type is the `S` value ISO 32000-2 §12.6.4.1 lists.
 fn no_launch_multimedia_or_form_actions(exam: &Examination<'_>, findings: &mut Findings) {
     actions_of_type(
         exam,
@@ -2212,6 +2220,8 @@ fn no_launch_multimedia_or_form_actions(exam: &Examination<'_>, findings: &mut F
 }
 
 /// ISO 19005-2 section 6.5.1, which ISO 19005-4 section 6.6.2 reverses into a permission.
+///
+/// An action's type is the `S` value ISO 32000-2 §12.6.4.1 lists.
 fn no_javascript_action(exam: &Examination<'_>, findings: &mut Findings) {
     actions_of_type(
         exam,
@@ -2240,6 +2250,9 @@ static DEPRECATED_ACTIONS: &[&str] = &["SetState", "NOP"];
 
 /// ISO 19005-2 section 6.5.1, ISO 19005-4 section 6.6.1: the two actions earlier specifications
 /// withdrew.
+///
+/// ISO 32000-2 §12.6.4.1's list of action types holds neither name, which is why
+/// [`DEPRECATED_ACTIONS`] says where the two come from.
 fn no_deprecated_set_state_or_no_op_actions(exam: &Examination<'_>, findings: &mut Findings) {
     actions_of_type(
         exam,
@@ -2256,6 +2269,8 @@ fn no_deprecated_set_state_or_no_op_actions(exam: &Examination<'_>, findings: &m
 /// One predicate, two rows: part 2 forbids these two types in every file, and part 4 forbids
 /// them in every file but a PDF/A-4e one, which is an [`Applies`] difference rather than a
 /// different rule.
+///
+/// An action's type is the `S` value ISO 32000-2 §12.6.4.1 lists.
 fn no_optional_content_or_view_action(exam: &Examination<'_>, findings: &mut Findings) {
     actions_of_type(
         exam,

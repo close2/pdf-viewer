@@ -1277,6 +1277,8 @@ fn cid_system_info_agrees_with_the_cmap(exam: &Examination<'_>, findings: &mut F
 /// The base standard makes `/CIDToGIDMap` optional with a default of `Identity`; both parts of
 /// ISO 19005 make it required for an embedded Type 2 `CIDFont`, so an absent entry is a failure
 /// here even though it is legal in the base document.
+///
+/// `CIDToGIDMap` is the entry ISO 32000-2 §9.7.4.2 selects a Type 2 `CIDFont`'s glyphs through.
 fn cid_to_gid_map_present(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
     for_each_font(exam, |site, font| {
@@ -1425,6 +1427,8 @@ pub fn cid_fonts_above_their_cmaps(
 }
 
 /// ISO 19005-2 section 6.2.11.3.3, ISO 19005-4 section 6.2.10.3.3.
+///
+/// The predefined `CMap`s are ISO 32000-2 §9.7.5.2's.
 fn cmap_embedded_or_predefined(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
     for_each_font(exam, |site, font| {
@@ -1451,6 +1455,8 @@ fn cmap_embedded_or_predefined(exam: &Examination<'_>, findings: &mut Findings) 
 /// **What it checks is the dictionary's `/UseCMap`, not the program's `usecmap` operator.** A
 /// `CMap` program can name its parent in its own syntax, and reading that would mean parsing the
 /// program — see `fonts/embedded-cmap-states-its-own-write-mode` for why this crate does not.
+///
+/// The predefined `CMap`s are ISO 32000-2 §9.7.5.2's.
 fn cmap_uses_only_predefined_cmaps(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
     for number in document.xref().object_numbers() {
@@ -2985,6 +2991,8 @@ fn vertical_metrics_agree_with_the_program(exam: &Examination<'_>, findings: &mu
 /// Applied to a TrueType font whose descriptor says it is non-symbolic. A font whose file
 /// states no descriptor or no `/Flags` is passed over, because the rule's own subject is
 /// undecided there.
+///
+/// The encodings are those ISO 32000-2 §9.6.5.4 reads a TrueType font's codes through.
 fn non_symbolic_truetype_uses_a_standard_encoding(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
     for_each_font(exam, |site, font| {
@@ -3007,6 +3015,8 @@ fn non_symbolic_truetype_uses_a_standard_encoding(exam: &Examination<'_>, findin
 }
 
 /// ISO 19005-2 section 6.2.11.6, ISO 19005-4 section 6.2.10.6, fourth paragraph.
+///
+/// The encodings are those ISO 32000-2 §9.6.5.4 reads a TrueType font's codes through.
 fn symbolic_truetype_states_no_encoding(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
     for_each_font(exam, |site, font| {
@@ -3038,6 +3048,8 @@ fn symbolic_truetype_states_no_encoding(exam: &Examination<'_>, findings: &mut F
 /// Adobe Glyph List Specification's algorithm ([`pdf_font::encoding::text_for`]) is not that
 /// question: it derives a value for a `uniXXXX` name, a `_` ligature and a `.suffix` variant, none
 /// of which is a row, so asking it passed `issue6961`'s `uni0042` fonts (`doc/adr/2540`).
+///
+/// The encodings are those ISO 32000-2 §9.6.5.4 reads a TrueType font's codes through.
 fn non_symbolic_truetype_differences_are_listed_names(
     exam: &Examination<'_>,
     findings: &mut Findings,
@@ -3148,6 +3160,8 @@ fn non_symbolic_truetype_program_maps_every_code(exam: &Examination<'_>, finding
 ///   is, or one carrying at least the Microsoft Symbol (3, 0) subtable. The first is the older
 ///   convention for a symbolic face — a font with one encoding has no ambiguity about which
 ///   subtable a code goes to — and it is stated in the clause rather than inferred.
+///
+/// The `cmap` subtables are those ISO 32000-2 §9.6.5.4 reads a TrueType font's codes through.
 fn symbolic_truetype_program_has_a_usable_cmap(exam: &Examination<'_>, findings: &mut Findings) {
     for (used, subtables) in rendered_truetype_subtables(exam, true) {
         if cmap_admits(&subtables, true, wording(exam)) {
@@ -3177,6 +3191,8 @@ fn symbolic_truetype_program_has_a_usable_cmap(exam: &Examination<'_>, findings:
 /// alone, so that one binds every dictionary the cross-reference table reaches; this one needs
 /// the program, so it binds the rendered fonts [`rendered_truetype_subtables`] can load. Merging
 /// them would have quietly narrowed the first to the second's population.
+///
+/// The encodings are those ISO 32000-2 §9.6.5.4 reads a TrueType font's codes through.
 fn non_symbolic_truetype_differences_need_the_unicode_cmap(
     exam: &Examination<'_>,
     findings: &mut Findings,

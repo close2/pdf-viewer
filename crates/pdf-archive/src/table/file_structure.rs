@@ -613,6 +613,8 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
 ];
 
 /// ISO 19005-2 section 6.1.3, ISO 19005-4 section 6.1.3.
+///
+/// Encryption is ISO 32000-2 §7.6.1's, stated by the trailer's `Encrypt` entry.
 fn no_encryption(exam: &Examination<'_>, findings: &mut Findings) {
     // What the reader repaired here is read from its log (ADR 3477), beside the bytes.
     crate::repairs::record_logged(exam, "file-structure/no-encryption", findings);
@@ -635,6 +637,8 @@ fn no_encryption(exam: &Examination<'_>, findings: &mut Findings) {
 /// **The version digit differs by part**, which is why this predicate reads `Examination::target`:
 /// a file whose header says `%PDF-1.7` fails a PDF/A-4 check and passes a PDF/A-2 one, and a
 /// predicate that accepted either would under-report both.
+///
+/// The header is the one ISO 32000-2 §7.5.2 describes.
 fn file_header(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
     let target = exam.target;
@@ -1505,6 +1509,8 @@ const SMALLEST_INTEGER: i64 = -2_147_483_648;
 /// for `i64` becomes a real instead, and is caught by [`real_values`] only if it also exceeds
 /// that limit — a gap between about 9.2×10^18 and 3.4×10^38 that under-reports rather than
 /// misreports.
+///
+/// The integer objects the limit bounds are those ISO 32000-2 §7.3.3 defines.
 fn integer_values(exam: &Examination<'_>, findings: &mut Findings) {
     // What the reader repaired here is read from its log (ADR 3477), beside the bytes.
     crate::repairs::record_logged(exam, "implementation-limits/integer-values", findings);
@@ -1532,6 +1538,8 @@ const SMALLEST_REAL: f64 = 1.175e-38;
 /// Table C.1 is describing when it says a real number is "often" represented in single or double
 /// precision; zero is exactly representable there, and a rule that failed every file stating `0`
 /// would be reading the sentence as arithmetic rather than as a limit on representation.
+///
+/// The real objects the limit bounds are those ISO 32000-2 §7.3.3 defines.
 fn real_values(exam: &Examination<'_>, findings: &mut Findings) {
     for_each_object_value(exam, |id, _, value| {
         let Object::Real(number) = value else {
@@ -1570,6 +1578,8 @@ const LONGEST_STRING: usize = 32_767;
 /// were the length of its internal byte representation after exactly those decodings — so the
 /// question the clause leaves open, whether the limit counts what the file wrote or what it means,
 /// is answered, and answered the way this row already read it.
+///
+/// The string objects the limit bounds are those ISO 32000-2 §7.3.4 defines.
 fn string_lengths(exam: &Examination<'_>, findings: &mut Findings) {
     for_each_object_value(exam, |id, _, value| {
         if let Object::String(bytes) = value
@@ -1663,6 +1673,8 @@ const DEEPEST_NESTING: usize = 28;
 /// a file whose page opens twenty `q`s and invokes a form that opens twenty more breaks nothing.
 /// A validator that summed the invocation would fail it, which is why the record is cited beside
 /// this row's verdict.
+///
+/// The `q` and `Q` pairs are ISO 32000-2 §8.4.2's graphics state stack.
 fn graphics_state_nesting(exam: &Examination<'_>, findings: &mut Findings) {
     let Some(deepest) = exam.survey().deepest_graphics_state_nesting() else {
         return;
@@ -1691,6 +1703,8 @@ fn graphics_state_nesting(exam: &Examination<'_>, findings: &mut Findings) {
 /// than every operand that broke a bound, and the reason is written there. What it costs a
 /// report is that a document stating a thousand out-of-range integers is told about the largest
 /// one, with the page it is on.
+///
+/// The operands are the direct objects ISO 32000-2 §7.8.2 makes a content stream's operators take.
 fn values_written_in_content_streams(exam: &Examination<'_>, findings: &mut Findings) {
     let literals = exam.survey().content_literals();
     let mut report = |page: usize, value: String, what: &'static str| {
@@ -2000,6 +2014,8 @@ impl BoundName {
 ///
 /// The names are already decoded — `pdf_syntax` resolves `#xx` at parse time — so the test is
 /// exactly the clause's: are the bytes that remain a valid UTF-8 sequence.
+///
+/// A name's bytes are ISO 32000-2 §7.3.5's.
 fn bound_names_are_valid_utf8(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
     for (id, object) in exam.objects() {

@@ -1308,6 +1308,8 @@ fn is_pdfa_output_intent(document: &Document, intent: &Dictionary) -> bool {
 }
 
 /// ISO 19005-2 section 6.2.3, ISO 19005-4 section 6.2.3.
+///
+/// The output intent dictionary is ISO 32000-2 §14.11.5's.
 fn pdfa_output_intent_states_a_destination_profile(
     exam: &Examination<'_>,
     findings: &mut Findings,
@@ -1354,6 +1356,8 @@ fn profile_header(data: &[u8]) -> Option<(&[u8], &[u8])> {
 /// The clause states the restriction of the profile that *is* a `DestOutputProfile` value,
 /// without qualifying which output intent stated it — and the paragraph before it requires every
 /// entry that states one to state the same object — so this reads every one it finds.
+///
+/// The output intent dictionary is ISO 32000-2 §14.11.5's.
 fn destination_profile_class_and_colour_space(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
     for array in output_intent_arrays(document) {
@@ -1506,9 +1510,12 @@ impl IccEdition {
 
 /// ISO 19005-2 section 6.2.3, ISO 19005-4 section 6.2.3, the `Profile ID` half of validity.
 ///
-/// Both parts require the destination profile to be a valid ICC profile stream; ISO 32000-2
-/// §8.6.5.5 sends validity to the edition the profile's own header names; and two of the four
-/// editions held state the same requirement of the same sixteen bytes. ICC.1 section 7.2.18 and
+/// Both parts require the destination profile to be a valid ICC profile stream; the edition a
+/// profile is judged by is the one its own header names, which is the ICC texts' key rather than
+/// ISO 32000's — ISO 32000-2 §8.6.5.5 as Issue #839 leaves it states none, and ISO 32000-1:2008's
+/// 8.6.5.5 ties a profile to the PDF version instead, a rule about the reader ([`IccEdition`],
+/// ADR 0964); and two of the four editions held state the same requirement of the same sixteen
+/// bytes. ICC.1 section 7.2.18 and
 /// ICC.2 section 7.2.20 each say that the field, if it is not zero, shall hold the Profile ID, and
 /// that the Profile ID is RFC 1321's MD5 taken over the whole profile with three header fields
 /// zeroed — which is `pdf_model::icc::computed_id`. A field that states something else is a profile
@@ -1548,6 +1555,9 @@ fn destination_profile_states_a_correct_profile_id(
 ///
 /// Each held edition lists the tags a profile of a given class shall contain, and
 /// [`missing_required_tags`] is that list for the two classes a destination profile may be.
+///
+/// The output intent dictionary is ISO 32000-2 §14.11.5's; which ICC text a profile is judged by is
+/// [`IccEdition`]'s key, the ICC texts' own (ADR 0964).
 fn destination_profile_carries_the_tags_its_class_requires(
     exam: &Examination<'_>,
     findings: &mut Findings,
@@ -2407,6 +2417,8 @@ fn no_destination_profile_reference(exam: &Examination<'_>, findings: &mut Findi
 }
 
 /// ISO 19005-2 section 6.2.3, ISO 19005-4 section 6.2.3.
+///
+/// The output intent dictionary is ISO 32000-2 §14.11.5's.
 fn one_destination_profile_per_output_intents_array(
     exam: &Examination<'_>,
     findings: &mut Findings,
@@ -2558,6 +2570,9 @@ fn as_separation(document: &Document, items: &[Object], id: ObjectId) -> Option<
 /// than what evaluating them would produce, and neither compression nor indirection counts. So
 /// [`equivalent`] resolves references, decodes stream data and ignores the stream dictionary
 /// entries that describe the encoding rather than the value.
+///
+/// A Separation space's colourant name, alternate space and tint transform are ISO 32000-2
+/// §8.6.6.4's.
 fn separations_of_one_name_agree(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
     let mut first: BTreeMap<Vec<u8>, Separation> = BTreeMap::new();
@@ -2886,6 +2901,8 @@ impl<'d> Comparison<'d> {
 const ENCODING_KEYS: &[&str] = &["Filter", "DecodeParms", "DecodeParams", "Length", "DL"];
 
 /// ISO 19005-2 section 6.2.5, ISO 19005-4 section 6.2.5.
+///
+/// `TR` and `TR2` are entries of ISO 32000-2 §8.4.5's graphics state parameter dictionary.
 fn no_transfer_function_in_a_graphics_state(exam: &Examination<'_>, findings: &mut Findings) {
     forbidden_graphics_state_key(exam, findings, "TR");
 }
@@ -3459,11 +3476,15 @@ fn unlicensed(colour: &DeviceColour, licences: &str) -> String {
 }
 
 /// ISO 19005-2 section 6.2.4.3, first sentence.
+///
+/// The default spaces that license a device space are ISO 32000-2 §8.6.5.6's.
 fn device_rgb_under_part_two(exam: &Examination<'_>, findings: &mut Findings) {
     device_colour_under_part_two(exam, findings, DeviceFamily::Rgb);
 }
 
 /// ISO 19005-2 section 6.2.4.3, second sentence.
+///
+/// The default spaces that license a device space are ISO 32000-2 §8.6.5.6's.
 fn device_cmyk_under_part_two(exam: &Examination<'_>, findings: &mut Findings) {
     device_colour_under_part_two(exam, findings, DeviceFamily::Cmyk);
 }
@@ -3643,6 +3664,8 @@ fn licensed_by_blending(colour: &DeviceColour) -> bool {
 }
 
 /// ISO 19005-2 section 6.2.4.4, third paragraph.
+///
+/// The alternate space is ISO 32000-2 §8.6.6.4's.
 fn separation_alternate_spaces_under_part_two(exam: &Examination<'_>, findings: &mut Findings) {
     unlicensed_under_part_two(exam, findings, |colour| colour.via == Route::Alternate);
 }
@@ -3653,6 +3676,8 @@ fn separation_alternate_spaces_under_part_four(exam: &Examination<'_>, findings:
 }
 
 /// ISO 19005-2 section 6.2.4.5.
+///
+/// An Indexed space's base is ISO 32000-2 §8.6.6.3's.
 fn underlying_spaces_under_part_two(exam: &Examination<'_>, findings: &mut Findings) {
     unlicensed_under_part_two(exam, findings, |colour| colour.via == Route::Underlying);
 }
@@ -3728,6 +3753,8 @@ fn a_device_dependent_page_carries_an_output_intent(
 /// stream the walk actually ran used it, which is what part 4's same paragraph's closing sentence
 /// asks for — a named resource nothing references is exempt, and so is a name in a stream
 /// nothing invokes.
+///
+/// A name a content stream uses means what ISO 32000-2 §7.8.3's resource dictionary maps it to.
 fn named_resources_are_defined(exam: &Examination<'_>, findings: &mut Findings) {
     for missing in exam.survey().missing_resources() {
         findings.record(
@@ -4200,6 +4227,8 @@ fn icc_space_reached(via: Route) -> &'static str {
 /// The operator's operand is a name in the content stream rather than an entry in a dictionary,
 /// so it is `crate::survey` that reports it. ISO 19005-4 states no rendering intent subclause at
 /// all, which is why this row cites part 2 alone.
+///
+/// The four are ISO 32000-2 §8.6.5.8's standard rendering intents.
 fn rendering_intent_operator_names_one_of_four(exam: &Examination<'_>, findings: &mut Findings) {
     for (page, intent) in exam.survey().rendering_intents() {
         if RENDERING_INTENTS.contains(&intent.as_slice()) {
@@ -4249,7 +4278,9 @@ const JPEG2000_METHODS: [u8; 3] = [0x01, 0x02, 0x03];
 /// The enumerated colour space both parts forbid, `CIEJab`.
 ///
 /// Named by number rather than by definition, which is all either part gives it and all this
-/// rule needs. ISO 32000-2 §7.4.9 excludes the same number from what a PDF may carry.
+/// rule needs. ISO 32000-2 §7.4.9 excludes the same number from what a PDF may carry, and ISO
+/// 32000-1:2008's 7.4.9 — the edition ISO 19005-2 section 5.1 names — admits it by name, so for a
+/// part 2 file the prohibition is section 6.2.8.3's own sentence and no base standard's.
 const JPEG2000_CIEJAB: u32 = 19;
 
 /// The `APPROX` value that marks the colour specification with the best colour fidelity.
@@ -5006,6 +5037,8 @@ fn jpeg2000_bit_depth(exam: &Examination<'_>, findings: &mut Findings) {
 }
 
 /// ISO 19005-2 section 6.2.10, second paragraph.
+///
+/// The page group is ISO 32000-2 §11.4.7's.
 fn a_transparent_page_has_a_blending_space(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
     if document_intent(document).present() {

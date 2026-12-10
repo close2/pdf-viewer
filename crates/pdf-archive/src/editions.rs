@@ -251,6 +251,19 @@ pub struct Reading {
     pub finding: &'static str,
 }
 
+/// The finding of a row whose cited clauses differ between the editions only in how a dictionary
+/// is written: ISO 32000-1:2008, 7.3.7 treats a null value as an absent entry in the same words,
+/// and what ISO 32000-2 adds to 7.3.7 and 7.3.10 (direct keys, a stream by reference) no
+/// key-presence verdict reaches.
+const SYNTAX_ONLY: &str = "differs only in 7.3.7 and 7.3.10's dictionary syntax; ISO 32000-1:2008, 7.3.7 \
+     makes a null value an absent entry in the same words, which is all a key-presence verdict asks";
+
+/// The finding of a row whose verdict ISO 19005-2 states in its own words, the base standard's
+/// clause supplying only the objects the sentence is about, which both editions define alike.
+const PART_TWO_STATES_IT: &str = "ISO 19005-2 states the verdict in its own words; the cited clause \
+     supplies the objects it is about, which ISO 32000-1:2008 defines alike, and its differences \
+     are PDF 2.0 additions or a reader's duties no row judges";
+
 /// The part 2 rows somebody has read in ISO 32000-1:2008 as well as in ISO 32000-2.
 ///
 /// The other half of [`SHIFTS`]: that table says where a cited number is in the earlier edition,
@@ -346,6 +359,362 @@ pub static READ_IN_BOTH: &[Reading] = &[
     Reading {
         row: "file-structure/page-tree-holds-a-page-it-counts",
         finding: "ISO 32000-1:2008's Table 29 states the row this judges in the same terms; what ISO 32000-2 adds to 7.7.3.2 — the writer's Count sentence, and that no node is referenced twice — is judged by no part 2 row",
+    },
+    Reading {
+        row: "graphics/graphics-state-blend-modes-are-defined",
+        finding: "ISO 32000-1:2008, 11.3.5 lists the same seventeen modes, Compatible among them, and 8.4.5 admits the array form part 2 judges, which ISO 32000-2 only deprecates",
+    },
+    Reading {
+        row: "graphics/device-gray-needs-a-default-or-an-output-intent",
+        finding: "8.9.7's differences are the inline image's Length and size; the abbreviated colour space names the survey reads are Table 94's in ISO 32000-1:2008",
+    },
+    Reading {
+        row: "annotations/appearance-dictionary-present",
+        finding: "the exempt subtypes and the degenerate Rect are ISO 19005-2 section 6.3.3's own; ISO 32000-2 12.5.2's two cases, absent from ISO 32000-1:2008, are not what the row reads",
+    },
+    Reading {
+        row: "annotations/appearance-dictionary-holds-only-normal",
+        finding: SYNTAX_ONLY,
+    },
+    Reading {
+        row: "graphics/spot-colourants-appear-in-the-colorants-dictionary",
+        finding: "ISO 32000-1:2008 reserves Cyan, Magenta, Yellow and Black only within NChannel's restrictions, but its 10.5.5.6 names them DeviceCMYK's primary components and others the spot colorants, and states NChannel's exclusion rule and None in the same terms",
+    },
+    Reading {
+        row: "fonts/to-unicode-present",
+        finding: "ISO 32000-1:2008, 9.10.3 puts ToUnicode on the Type 0 dictionary as ISO 32000-2 does; the one-byte sentence and 9.6.3's BaseFont naming reach no exemption",
+    },
+    Reading {
+        row: "fonts/to-unicode-values-are-usable",
+        finding: "ISO 32000-2's one-byte sentence for simple fonts is a writer's rule on code length; the values the row judges are read alike",
+    },
+    Reading {
+        row: "implementation-limits/indirect-object-count",
+        finding: "ISO 19005-2 section 6.1.13 states the limit; ISO 32000-1:2008 defines the counted objects alike, and what ISO 32000-2 adds — a box clipped to the media box, a real where an integer is expected — is a reader's rule or another row's",
+    },
+    Reading {
+        row: "implementation-limits/devicen-colourants",
+        finding: "ISO 19005-2 section 6.1.13 states the limit; ISO 32000-1:2008 defines the counted objects alike, and what ISO 32000-2 adds — a box clipped to the media box, a real where an integer is expected — is a reader's rule or another row's",
+    },
+    Reading {
+        row: "implementation-limits/page-boundary-sizes",
+        finding: "ISO 19005-2 section 6.1.13 states the limit; ISO 32000-1:2008 defines the counted objects alike, and what ISO 32000-2 adds — a box clipped to the media box, a real where an integer is expected — is a reader's rule or another row's",
+    },
+    Reading {
+        row: "implementation-limits/character-identifiers",
+        finding: "ISO 19005-2 section 6.1.13 states the limit; ISO 32000-1:2008 defines the counted objects alike, and what ISO 32000-2 adds — a box clipped to the media box, a real where an integer is expected — is a reader's rule or another row's",
+    },
+    Reading {
+        row: "implementation-limits/integer-values",
+        finding: "ISO 19005-2 section 6.1.13 states the limit; ISO 32000-1:2008 defines the counted objects alike, and what ISO 32000-2 adds — a box clipped to the media box, a real where an integer is expected — is a reader's rule or another row's",
+    },
+    Reading {
+        row: "implementation-limits/real-values",
+        finding: "ISO 19005-2 section 6.1.13 states the limit; ISO 32000-1:2008 defines the counted objects alike, and what ISO 32000-2 adds — a box clipped to the media box, a real where an integer is expected — is a reader's rule or another row's",
+    },
+    Reading {
+        row: "graphics/content-streams-have-an-explicit-resources-dictionary",
+        finding: "ISO 32000-1:2008, 7.8.3 asks for Resources in a Type 3 glyph stream's own dictionary where ISO 32000-2 asks it of the font dictionary; TechNote 0010 A003 resolves for parts 2 and 3 that the font dictionary is the one, which is the row's reading",
+    },
+    Reading {
+        row: "graphics/named-resources-are-defined",
+        finding: "7.8.3 differs only in where a Type 3 font states its Resources, which TechNote 0010 A003 settles for parts 2 and 3 as the font dictionary",
+    },
+    Reading {
+        row: "fonts/font-programs-embedded",
+        finding: "ISO 32000-1:2008, 9.6.5 makes a Type 3 font's glyphs content streams in the font dictionary, as ISO 32000-2 9.6.4 does; 9.9 and 9.8.1 differ in writers' table lists no verdict reads",
+    },
+    Reading {
+        row: "fonts/font-programs-filed-by-their-format",
+        finding: "ISO 32000-1:2008's Table 126 admits the same keys and FontFile3 names under the same dictionaries; its FontFile2 row names the TrueType Reference Manual where ISO 32000-2's Table 124 lists six tables, and the Manual requires all six",
+    },
+    Reading {
+        row: "fonts/embedded-programs-define-every-glyph-shown",
+        finding: "both editions put a failed selection at .notdef or CID 0, which is the failure the row reports; ISO 32000-2 adds only that a code past a CIDToGIDMap does the same",
+    },
+    Reading {
+        row: "fonts/no-notdef-glyph-shown",
+        finding: "both editions substitute .notdef for a name the program lacks and CID 0 for an unmapped code",
+    },
+    Reading {
+        row: "fonts/non-symbolic-truetype-program-maps-every-code",
+        finding: "ISO 32000-1:2008, 9.6.6.4 reads a TrueType font's codes as ISO 32000-2 9.6.5.4 does; the one difference is a pointer to Annex D's notes",
+    },
+    Reading {
+        row: "fonts/non-symbolic-truetype-uses-a-standard-encoding",
+        finding: "ISO 32000-1:2008, 9.6.6.4 reads a TrueType font's codes as ISO 32000-2 9.6.5.4 does; the one difference is a pointer to Annex D's notes",
+    },
+    Reading {
+        row: "fonts/non-symbolic-truetype-differences-are-listed-names",
+        finding: "ISO 32000-1:2008, 9.6.6.4 reads a TrueType font's codes as ISO 32000-2 9.6.5.4 does; the one difference is a pointer to Annex D's notes",
+    },
+    Reading {
+        row: "fonts/non-symbolic-truetype-differences-need-the-unicode-cmap",
+        finding: "ISO 32000-1:2008, 9.6.6.4 reads a TrueType font's codes as ISO 32000-2 9.6.5.4 does; the one difference is a pointer to Annex D's notes",
+    },
+    Reading {
+        row: "fonts/symbolic-truetype-states-no-encoding",
+        finding: "ISO 32000-1:2008, 9.6.6.4 reads a TrueType font's codes as ISO 32000-2 9.6.5.4 does; the one difference is a pointer to Annex D's notes",
+    },
+    Reading {
+        row: "fonts/symbolic-truetype-program-has-a-usable-cmap",
+        finding: "ISO 32000-1:2008, 9.6.6.4 reads a TrueType font's codes as ISO 32000-2 9.6.5.4 does; the one difference is a pointer to Annex D's notes",
+    },
+    Reading {
+        row: "fonts/actual-text-covers-private-use-characters",
+        finding: "14.9.4, 14.7.2 and 14.6.1 differ in ActualText's prose, namespaces and tag registration; where the row looks for ActualText is the same in both",
+    },
+    Reading {
+        row: "fonts/cidset-lists-every-cid-in-the-program",
+        finding: "9.8.3.1's Lang tag and 9.7.4.2's CFF filing are not what the row reads; a CIDFont's CID 0 is required in both",
+    },
+    Reading {
+        row: "fonts/charset-lists-every-glyph-in-the-program",
+        finding: "9.8.1 differs in the sign of ItalicAngle and the word for units; CharSet is read alike",
+    },
+    Reading {
+        row: "fonts/widths-agree-with-the-program",
+        finding: "ISO 32000-1:2008 lets a standard 14 font omit Widths, and part 2 embeds every font; where Widths is stated it is read alike",
+    },
+    Reading {
+        row: "fonts/cid-system-info-agrees-with-the-cmap",
+        finding: PART_TWO_STATES_IT,
+    },
+    Reading {
+        row: "fonts/cmap-embedded-or-predefined",
+        finding: "ISO 32000-1:2008's Table 118 names the same predefined CMaps; the differences are the character collections a reader supports",
+    },
+    Reading {
+        row: "fonts/cmap-uses-only-predefined-cmaps",
+        finding: "ISO 32000-1:2008's Table 118 names the same predefined CMaps; the differences are the character collections a reader supports",
+    },
+    Reading {
+        row: "fonts/cid-to-gid-map-present",
+        finding: PART_TWO_STATES_IT,
+    },
+    Reading {
+        row: "graphics/second-transfer-function-is-default",
+        finding: "8.4.5 differs in the blend-mode array's deprecation and the overprint sentences; TR, TR2 and HT are Table 58's in ISO 32000-1:2008 alike, and its 10.5 halftones are ISO 32000-2's 10.6",
+    },
+    Reading {
+        row: "graphics/halftone-transfer-function-only-where-required",
+        finding: "8.4.5 differs in the blend-mode array's deprecation and the overprint sentences; TR, TR2 and HT are Table 58's in ISO 32000-1:2008 alike, and its 10.5 halftones are ISO 32000-2's 10.6",
+    },
+    Reading {
+        row: "graphics/halftone-type-is-one-or-five",
+        finding: "8.4.5 differs in the blend-mode array's deprecation and the overprint sentences; TR, TR2 and HT are Table 58's in ISO 32000-1:2008 alike, and its 10.5 halftones are ISO 32000-2's 10.6",
+    },
+    Reading {
+        row: "graphics/no-halftone-name",
+        finding: "8.4.5 differs in the blend-mode array's deprecation and the overprint sentences; TR, TR2 and HT are Table 58's in ISO 32000-1:2008 alike, and its 10.5 halftones are ISO 32000-2's 10.6",
+    },
+    Reading {
+        row: "graphics/no-transfer-function-in-a-graphics-state",
+        finding: "8.4.5 differs in the blend-mode array's deprecation and the overprint sentences; TR, TR2 and HT are Table 58's in ISO 32000-1:2008 alike, and its 10.5 halftones are ISO 32000-2's 10.6",
+    },
+    Reading {
+        row: "graphics/destination-profile-states-a-correct-profile-id",
+        finding: "the edition a profile is judged by is the ICC texts' key, not 8.6.5.5's: ISO 32000-1:2008 ties a profile to the PDF version, a reader's rule, and Issue #839 strikes ISO 32000-2's header sentence (ADR 0964)",
+    },
+    Reading {
+        row: "graphics/icc-profiles-carry-the-tags-a-permitted-edition-requires",
+        finding: "ISO 19005-2 section 6.2.4.2 names the four ICC texts; the version a profile states does not enter the row, so 8.6.5.5's difference reaches it in neither edition",
+    },
+    Reading {
+        row: "graphics/pdfa-output-intent-states-a-destination-profile",
+        finding: "ISO 32000-1:2008's Table 365 states DestOutputProfile as ISO 32000-2 does; 14.11.5's differences are PDF 2.0's page-level intents, mixing hints, spectral data and profile references, and the GTS_PDFA1 key is part 2's",
+    },
+    Reading {
+        row: "graphics/destination-profile-carries-the-tags-its-class-requires",
+        finding: "ISO 32000-1:2008's Table 365 states DestOutputProfile as ISO 32000-2 does; 14.11.5's differences are PDF 2.0's page-level intents, mixing hints, spectral data and profile references, and the GTS_PDFA1 key is part 2's",
+    },
+    Reading {
+        row: "graphics/destination-profile-class-and-colour-space",
+        finding: "ISO 32000-1:2008's Table 365 states DestOutputProfile as ISO 32000-2 does; 14.11.5's differences are PDF 2.0's page-level intents, mixing hints, spectral data and profile references, and the GTS_PDFA1 key is part 2's",
+    },
+    Reading {
+        row: "graphics/one-destination-profile-per-output-intents-array",
+        finding: "ISO 32000-1:2008's Table 365 states DestOutputProfile as ISO 32000-2 does; 14.11.5's differences are PDF 2.0's page-level intents, mixing hints, spectral data and profile references, and the GTS_PDFA1 key is part 2's",
+    },
+    Reading {
+        row: "graphics/no-destination-profile-reference-in-a-pdfx-output-intent",
+        finding: SYNTAX_ONLY,
+    },
+    Reading {
+        row: "graphics/no-image-alternates-or-opi",
+        finding: SYNTAX_ONLY,
+    },
+    Reading {
+        row: "graphics/image-interpolation-is-off",
+        finding: SYNTAX_ONLY,
+    },
+    Reading {
+        row: "graphics/inline-image-interpolation-is-off",
+        finding: SYNTAX_ONLY,
+    },
+    Reading {
+        row: "file-structure/permissions-dictionary-keys",
+        finding: SYNTAX_ONLY,
+    },
+    Reading {
+        row: "graphics/no-form-xobject-opi",
+        finding: SYNTAX_ONLY,
+    },
+    Reading {
+        row: "graphics/no-postscript-passthrough-in-a-form-xobject",
+        finding: SYNTAX_ONLY,
+    },
+    Reading {
+        row: "forms/no-xfa-key",
+        finding: SYNTAX_ONLY,
+    },
+    Reading {
+        row: "forms/no-needs-rendering",
+        finding: SYNTAX_ONLY,
+    },
+    Reading {
+        row: "optional-content/no-automatic-states",
+        finding: SYNTAX_ONLY,
+    },
+    Reading {
+        row: "graphics/no-reference-xobjects",
+        finding: SYNTAX_ONLY,
+    },
+    Reading {
+        row: "alternate-presentations/none-in-the-name-dictionary",
+        finding: SYNTAX_ONLY,
+    },
+    Reading {
+        row: "alternate-presentations/no-presentation-steps",
+        finding: SYNTAX_ONLY,
+    },
+    Reading {
+        row: "document-requirements/no-requirements-dictionary",
+        finding: SYNTAX_ONLY,
+    },
+    Reading {
+        row: "graphics/rendering-intent-entries-name-one-of-four",
+        finding: SYNTAX_ONLY,
+    },
+    Reading {
+        row: "file-structure/no-external-stream-data",
+        finding: SYNTAX_ONLY,
+    },
+    Reading {
+        row: "graphics/jpeg2000-uses-the-baseline-feature-set",
+        finding: "ISO 32000-1:2008, 7.4.9 admits CIEJab where ISO 32000-2 excludes it, and the row forbids it by ISO 19005-2 section 6.2.8.3's own sentence; the depths, methods and baseline are part 2's and T.801's",
+    },
+    Reading {
+        row: "graphics/jpeg2000-channel-count",
+        finding: "ISO 32000-1:2008, 7.4.9 admits CIEJab where ISO 32000-2 excludes it, and the row forbids it by ISO 19005-2 section 6.2.8.3's own sentence; the depths, methods and baseline are part 2's and T.801's",
+    },
+    Reading {
+        row: "graphics/jpeg2000-colour-specification-method",
+        finding: "ISO 32000-1:2008, 7.4.9 admits CIEJab where ISO 32000-2 excludes it, and the row forbids it by ISO 19005-2 section 6.2.8.3's own sentence; the depths, methods and baseline are part 2's and T.801's",
+    },
+    Reading {
+        row: "graphics/jpeg2000-no-ciejab-colour-space",
+        finding: "ISO 32000-1:2008, 7.4.9 admits CIEJab where ISO 32000-2 excludes it, and the row forbids it by ISO 19005-2 section 6.2.8.3's own sentence; the depths, methods and baseline are part 2's and T.801's",
+    },
+    Reading {
+        row: "graphics/jpeg2000-bit-depth",
+        finding: "ISO 32000-1:2008, 7.4.9 admits CIEJab where ISO 32000-2 excludes it, and the row forbids it by ISO 19005-2 section 6.2.8.3's own sentence; the depths, methods and baseline are part 2's and T.801's",
+    },
+    Reading {
+        row: "graphics/no-overprint-mode-one-under-icc-cmyk",
+        finding: "ISO 32000-1:2008, 8.6.7 states the DeviceCMYK and implicit-conversion sentence the row reads in the same words; its device-colourant sentences are a reader's",
+    },
+    Reading {
+        row: "forms/no-action-on-widget-or-field",
+        finding: PART_TWO_STATES_IT,
+    },
+    Reading {
+        row: "actions/no-additional-actions-dictionary",
+        finding: PART_TWO_STATES_IT,
+    },
+    Reading {
+        row: "forms/need-appearances-absent-or-false",
+        finding: PART_TWO_STATES_IT,
+    },
+    Reading {
+        row: "signatures/signature-widgets-meet-the-annotation-rules",
+        finding: PART_TWO_STATES_IT,
+    },
+    Reading {
+        row: "metadata/catalog-metadata-stream",
+        finding: "ISO 32000-1:2008's Table 315 states the metadata stream's Type and Subtype as ISO 32000-2 does; 14.3.2's differences are the information dictionary's precedence, and 7.7.3.3's are template pages",
+    },
+    Reading {
+        row: "metadata/metadata-streams-state-their-type",
+        finding: "ISO 32000-1:2008's Table 315 states the metadata stream's Type and Subtype as ISO 32000-2 does; 14.3.2's differences are the information dictionary's precedence, and 7.7.3.3's are template pages",
+    },
+    Reading {
+        row: "metadata/xmp-packets-well-formed",
+        finding: "ISO 32000-1:2008's Table 315 states the metadata stream's Type and Subtype as ISO 32000-2 does; 14.3.2's differences are the information dictionary's precedence, and 7.7.3.3's are template pages",
+    },
+    Reading {
+        row: "metadata/xmp-packets-state-one-rdf-element",
+        finding: "ISO 32000-1:2008's Table 315 states the metadata stream's Type and Subtype as ISO 32000-2 does; 14.3.2's differences are the information dictionary's precedence, and 7.7.3.3's are template pages",
+    },
+    Reading {
+        row: "metadata/xmp-character-data-only-in-simple-values",
+        finding: "ISO 32000-1:2008's Table 315 states the metadata stream's Type and Subtype as ISO 32000-2 does; 14.3.2's differences are the information dictionary's precedence, and 7.7.3.3's are template pages",
+    },
+    Reading {
+        row: "metadata/xmp-packet-header-attributes",
+        finding: "ISO 32000-1:2008's Table 315 states the metadata stream's Type and Subtype as ISO 32000-2 does; 14.3.2's differences are the information dictionary's precedence, and 7.7.3.3's are template pages",
+    },
+    Reading {
+        row: "file-structure/file-header",
+        finding: "written against ISO 32000-1:2008, 7.5.2: part 2 admits %PDF-1.0 to %PDF-1.7, the 1.N form that edition states, and refuses 2.0",
+    },
+    Reading {
+        row: "file-structure/indirect-object-syntax",
+        finding: "ISO 32000-1:2008, 7.5.7 lists the same objects an object stream shall not hold; the rest is Table 16's layout",
+    },
+    Reading {
+        row: "file-structure/no-encryption",
+        finding: PART_TWO_STATES_IT,
+    },
+    Reading {
+        row: "file-structure/bound-names-are-valid-utf8",
+        finding: "7.3.5 differs in its examples and the name-length limit, which is another row's",
+    },
+    Reading {
+        row: "annotations/flags-entry-present",
+        finding: "ISO 32000-1:2008's Table 165 states the same flag bits; 12.5.3's differences are how a reader places or ignores a flagged annotation",
+    },
+    Reading {
+        row: "annotations/printable-and-visible",
+        finding: "ISO 32000-1:2008's Table 165 states the same flag bits; 12.5.3's differences are how a reader places or ignores a flagged annotation",
+    },
+    Reading {
+        row: "graphics/separation-alternate-spaces-obey-the-colour-rules",
+        finding: "8.6.6.4's one difference is how an additive device paints All; the alternate space and tint transform are read alike",
+    },
+    Reading {
+        row: "graphics/separations-of-one-name-agree",
+        finding: "8.6.6.4's one difference is how an additive device paints All; the alternate space and tint transform are read alike",
+    },
+    Reading {
+        row: "graphics/a-transparent-page-has-a-blending-space",
+        finding: "11.4.7's differences are how a reader composites a page group and picks its default blending space; the page Group entry the row asks for is Table 30's in ISO 32000-1:2008 alike",
+    },
+    Reading {
+        row: "graphics/rendering-intent-operator-names-one-of-four",
+        finding: "ISO 32000-1:2008's Table 70 names the same four intents",
+    },
+    Reading {
+        row: "logical-structure/structure-tree-root",
+        finding: "14.7.2's differences are PDF 2.0's namespaces and pronunciation lexicons; StructTreeRoot is read alike",
+    },
+    Reading {
+        row: "optional-content/configuration-names",
+        finding: PART_TWO_STATES_IT,
+    },
+    Reading {
+        row: "optional-content/order-lists-every-group",
+        finding: PART_TWO_STATES_IT,
     },
 ];
 
