@@ -11,6 +11,7 @@
 //! either way). None of them sets the environment, the working directory or a global, and that is
 //! the condition a new one keeps.
 
+mod a_clip_edge_in_a_window_s_first_column;
 mod a_curve_far_along_the_page;
 mod a_level_where_the_paint_is_the_pixel;
 mod abutting_rectangles;

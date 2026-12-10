@@ -243,13 +243,11 @@ fn both_payload_arms_reach_the_screen_and_a_key_turns_the_page() {
 
 /// **Escape ends a worker busy drawing a page that will not finish, without waiting for it**: the
 /// key returns at once, the window takes no more commands and says why, and the worker is killed
-/// and reaped behind it (ADRs 0241, 0729).
+/// and reaped behind it (ADRs 0241, 0729). The page is the fan-out that never finishes, so no
+/// size GTK gives has it refused at once and the worker idle before the key (ADR 5981).
 #[gtk4::test]
 fn escape_ends_a_busy_worker_without_blocking() {
-    let path = written(
-        "busy",
-        &amplification::document(amplification::LEVELS, amplification::BRANCH),
-    );
+    let path = written("busy", &amplification::document_with_leaf(40, 2, "f"));
     let window = a_window(&path);
     turn_until(&window, "sent the page to a worker", |window| {
         window.viewport.is_some()
@@ -325,18 +323,21 @@ fn escape_takes_the_drawing_thread_back() {
 /// view and asks for the page there, without a word from the reader. The reader's Escape then
 /// ends the second worker, which is not restarted.
 ///
-/// **The worker killed is the one drawing GTK's size, and no other size is asked for first**
+/// **The worker killed is the one reading GTK's size, and no other size is asked for first**
 /// (ADR 5213). The window opens before GTK has sized it, so the opening answers at once and GTK's
-/// size is the next exchange — the fan-out's page, which keeps the worker for tens of seconds
-/// alone and minutes under load. A second size asked for here is held behind that whole draw, so
-/// waiting for it made the draw's length the test's, which is a wall clock on a claim that is a
+/// size is the next exchange. A second size asked for here is held behind that whole page, so
+/// waiting for it made the page's length the test's, which is a wall clock on a claim that is a
 /// count of workers and a page.
+///
+/// **The page never finishes, rather than taking long** (ADR 5981): the fan-out whose leaf is `f`
+/// with no path is 2^40 readings that keep nothing and composite nothing, so neither a memory
+/// bound nor the backend's composited-pixel bound answers it early at any size GTK gives. A page
+/// of page-covering fills is refused before it draws wherever that size makes it composite past
+/// the bound, and the worker killed is then an idle one, which nothing notices until the next
+/// batch.
 #[gtk4::test]
 fn a_worker_killed_mid_page_is_replaced_at_the_readers_view() {
-    let path = written(
-        "breach",
-        &amplification::document(amplification::LEVELS, amplification::BRANCH),
-    );
+    let path = written("breach", &amplification::document_with_leaf(40, 2, "f"));
     let window = a_window(&path);
     turn_until(
         &window,
@@ -348,15 +349,13 @@ fn a_worker_killed_mid_page_is_replaced_at_the_readers_view() {
                 && window.worker.as_ref().is_some_and(|worker| worker.busy)
         },
     );
-    // Long enough for the worker to be inside the page, which it is for seconds.
-    std::thread::sleep(Duration::from_millis(300));
     assert!(
         window
             .borrow()
             .worker
             .as_ref()
             .is_some_and(|worker| worker.busy),
-        "the premise: the worker is still drawing the page"
+        "the premise: the worker is still reading the page"
     );
     let pid = the_workers_process(&window.borrow()).expect("the worker is running");
     let killed = std::process::Command::new("kill")
