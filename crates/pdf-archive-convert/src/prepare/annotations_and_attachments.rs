@@ -575,6 +575,62 @@ pub(super) fn prepare_hidden_annotations(
 pub(crate) struct ExtraAppearanceStates {
     /// The annotation objects whose `/AP` is rewritten to hold `/N` alone.
     pub(crate) at: BTreeSet<ObjectId>,
+    /// Whether every entry the reduction removes is the normal appearance written again, so that
+    /// the reduction loses nothing (ADR 6103).
+    pub(crate) only_the_normal_again: bool,
+}
+
+/// **A state that draws what the normal appearance draws** (ADR 6103).
+///
+/// ISO 32000-2 §12.5.5's Table 170 gives `/R` and `/D` the default "the value of the N entry", so
+/// once one is removed a reader draws `/N` in that state. Where the removed value already *is*
+/// `/N` — the same object, or a stream whose dictionary and bytes are `/N`'s, or a subdictionary
+/// naming exactly `/N`'s states each so written — the reader draws in that state what it drew
+/// before, and nothing is lost. Equality is of the bytes as the producer wrote them: two streams
+/// that decode alike but are encoded differently are not compared, and keep the loss.
+fn draws_the_normal(document: &Document, state: &Object, normal: &Object) -> bool {
+    let same_form = |a: &Object, b: &Object| {
+        a == b
+            || matches!(
+                (document.resolve(a), document.resolve(b)),
+                (Object::Stream(a), Object::Stream(b)) if a == b
+            )
+    };
+    if same_form(state, normal) {
+        return true;
+    }
+    match (document.resolve(state), document.resolve(normal)) {
+        (Object::Dictionary(states), Object::Dictionary(normals)) => {
+            states.len() == normals.len()
+                && states.iter().all(|(name, form)| {
+                    normals
+                        .get_by_name(name)
+                        .is_some_and(|normal| same_form(form, normal))
+                })
+        }
+        _ => false,
+    }
+}
+
+/// Whether every entry but `/N` of this annotation's appearance dictionary draws what `/N` draws.
+fn only_the_normal_again(document: &Document, annotation: ObjectId) -> bool {
+    let annotation = document.get(annotation);
+    let Some(appearances) = annotation
+        .as_dict()
+        .map(|annotation| document.get_key(annotation, "AP"))
+    else {
+        return false;
+    };
+    let Some(appearances) = appearances.as_dict() else {
+        return false;
+    };
+    let Some(normal) = appearances.get("N") else {
+        return false;
+    };
+    appearances
+        .iter()
+        .filter(|(key, _)| key.as_bytes() != b"N")
+        .all(|(_, state)| draws_the_normal(document, state, normal))
 }
 
 /// Why an appearance dictionary with nothing to fall back to is not reduced.
@@ -610,7 +666,14 @@ pub(super) fn prepare_extra_appearance_states(
                 .ok_or(Because::NotBuiltYet(REDUCTION_OF_A_DIRECT_ANNOTATION))?,
         );
     }
-    Ok(ExtraAppearanceStates { at })
+    let only_the_normal_again = !at.is_empty()
+        && at
+            .iter()
+            .all(|&annotation| only_the_normal_again(document, annotation));
+    Ok(ExtraAppearanceStates {
+        at,
+        only_the_normal_again,
+    })
 }
 
 /// The states a check box's or radio button's widget with no appearance dictionary is written

@@ -339,6 +339,79 @@ pub(super) fn met_by_the_removal(
     }
 }
 
+/// The row whose actions include `ResetForm`, the one a reset of no field can leave mechanical.
+const RESET_ROW: &str = "actions/no-launch-multimedia-or-form-actions";
+
+/// **A reset with nothing to reset, removed at no cost** (ADR 6101).
+///
+/// ISO 32000-2 §12.7.6.3 says what a reset-form action does:
+///
+/// > Upon invocation of a reset-form action, an interactive PDF processor shall reset selected
+/// > interactive form fields to their default values;
+///
+/// and Table 241 says which, where the action names none:
+///
+/// > If this entry is omitted, the Include/ Exclude flag shall be ignored; all fields in the
+/// > document's interactive form are reset.
+///
+/// §12.7.3 makes that form the one defined by the interactive form dictionary the catalog's
+/// `/AcroForm` entry references. So where the catalog
+/// names no such dictionary and every place the row failed at is a reset naming no `/Fields`, the
+/// actions set no value on any reader, their removal takes nothing from anybody, and the row is
+/// mechanical rather than [`super::decision::Loss::InteractiveBehaviour`]. The same removal
+/// happens either way; what changes is that nobody is asked to give up a behaviour there is none
+/// of. **A `/Fields` entry keeps the loss**: Table 241 lets an element be an indirect reference to
+/// a field dictionary, and a field outside the form is not one this reading speaks for. So does a
+/// place naming no object, a set cut short, and a row some other rule already answered.
+pub(super) fn met_by_resetting_nothing(
+    decided: &mut [Decided],
+    input: &pdf_archive::Report,
+    document: &Document,
+) {
+    let holds_no_form = document
+        .catalog()
+        .is_ok_and(|catalog| document.get_key(&catalog, "AcroForm").is_null());
+    if !holds_no_form {
+        return;
+    }
+    let resets_nothing = input
+        .failures()
+        .filter(|judgement| judgement.id == RESET_ROW)
+        .all(|judgement| {
+            let named = &judgement.named;
+            !named.cut_short()
+                && !named.elsewhere()
+                && !named.objects().is_empty()
+                && named.objects().iter().all(|&id| {
+                    let action = document.get(id);
+                    action.as_dict().is_some_and(|dict| {
+                        document.get_key(dict, "S").as_name().map(Name::as_bytes)
+                            == Some(&b"ResetForm"[..])
+                            && document.get_key(dict, "Fields").is_null()
+                    })
+                })
+        });
+    if !resets_nothing {
+        return;
+    }
+    for row in decided
+        .iter_mut()
+        .filter(|row| row.requirement == RESET_ROW)
+    {
+        if let Decision::Unauthorised {
+            rewrite: Rewrite::ForbiddenActionRemoved,
+            ..
+        }
+        | Decision::Authorised {
+            rewrite: Rewrite::ForbiddenActionRemoved,
+            ..
+        } = row.decision
+        {
+            row.decision = Decision::Mechanical(Rewrite::ForbiddenActionRemoved);
+        }
+    }
+}
+
 /// What the action clauses ask of this document, read off the sites the validator walks.
 ///
 /// `removed` is the annotations the section 6.3.1 subtype rows take off their pages. Their

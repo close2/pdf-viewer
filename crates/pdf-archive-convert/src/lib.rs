@@ -1072,8 +1072,10 @@ fn decide_every_failure(
     met_by_the_replacement(&mut conversion.decided, &prepared);
     met_by_the_restatement(&mut conversion.decided, &prepared);
     met_by_the_retyping(&mut conversion.decided, &prepared);
+    met_by_the_normal_again(&mut conversion.decided, &prepared);
     if let Ok(removals) = &prepared.actions {
         actions::met_by_the_removal(&mut conversion.decided, input, removals);
+        actions::met_by_resetting_nothing(&mut conversion.decided, input, document);
     }
     // What the appended pages carry is the report's to say and the packet's to record, and both
     // are read off the one composition rather than recomputed: `doc/adr/1014` section 5's *a page
@@ -1246,6 +1248,35 @@ fn met_by_the_restatement(decided: &mut [Decided], prepared: &Prepared) {
         .filter(|row| row.requirement == prepare::SCHEMA_REQUIREMENT)
     {
         row.decision = Decision::Mechanical(rewrite);
+    }
+}
+
+/// **ISO 19005-2 and ISO 19005-4 section 6.3.3 met at no cost** (ADR 6103).
+///
+/// Where every rollover and down appearance the reduction removes is the normal appearance written
+/// again, [`prepare::ExtraAppearanceStates::only_the_normal_again`] holds: ISO 32000-2 Table 170
+/// defaults each removed key to `/N`, so a reader draws in every state what it drew before, and the
+/// row is mechanical rather than [`Loss::AppearanceStates`]. The removal is the same either way.
+fn met_by_the_normal_again(decided: &mut [Decided], prepared: &Prepared) {
+    if !prepared
+        .extra_appearance_states
+        .as_ref()
+        .is_ok_and(|states| states.only_the_normal_again)
+    {
+        return;
+    }
+    for row in decided.iter_mut() {
+        if let Decision::Unauthorised {
+            rewrite: Rewrite::ExtraAppearanceStatesRemoved,
+            ..
+        }
+        | Decision::Authorised {
+            rewrite: Rewrite::ExtraAppearanceStatesRemoved,
+            ..
+        } = row.decision
+        {
+            row.decision = Decision::Mechanical(Rewrite::ExtraAppearanceStatesRemoved);
+        }
     }
 }
 

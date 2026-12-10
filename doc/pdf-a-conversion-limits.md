@@ -402,6 +402,11 @@ never runs them. §6.6.3 permits `/AA` on widget annotations and restricts (with
   a PDF/A-2 target at all** — converting a live form to PDF/A-2 loses its behaviour with nowhere
   to put it, and the only mitigation is outside the file: keep the source. A converter has to say
   this at the start rather than discover it at the end.
+- **A `ResetForm` in a document with no interactive form goes without asking** (ADR 6101).
+  ISO 32000-2 §12.7.6.3 resets fields of the document's interactive form, and §12.7.3 makes that
+  form the dictionary the catalog's `/AcroForm` names. With no such dictionary and no `/Fields` in
+  the action, the action sets nothing, so its removal loses nothing and the row is mechanical. A
+  `/Fields` entry, or a form, keeps the Ask.
 
 ### 3.4 XFA forms
 
@@ -822,6 +827,11 @@ require `NeedAppearances` to be absent or false (-2 §6.4.1, -4 §6.4.1).
   §12.5.5's Table 170, so a widget its producer already gave a stream keeps the producer's bytes,
   and a widget whose appearance cannot be built leaves the flag standing with its field named in
   the report. `doc/adr/1257`.
+- **A rollover or down appearance that is the normal one again goes without asking** (ADR 6103).
+  The `/N`-only rule removes `/R` and `/D`, which loses the producer's artwork for those states
+  and is asked for. §12.5.5's Table 170 defaults both to `/N`, so where each is the same object as
+  `/N`, or a stream with `/N`'s dictionary and bytes, the reader draws in that state what it drew
+  before, and the removal is mechanical.
 
 ### 4.5 Colour space bookkeeping
 

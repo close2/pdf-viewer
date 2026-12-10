@@ -14988,8 +14988,24 @@ fn a_rollover_appearance_goes_only_with_authorisation() {
     // ISO 19005-2 section 6.3.3 and ISO 19005-4 section 6.3.3 admit /N in an appearance
     // dictionary and no other key. §12.5.5's Table 170 gives /R and /D the default "the value of
     // the N entry", so a reader draws the normal appearance where it drew the producer's — and
-    // the artwork is what is lost. `doc/adr/1234`.
-    let source = an_annotation_stating("4", "<< /N 7 0 R /R 7 0 R /D 7 0 R >>");
+    // the artwork is what is lost. `doc/adr/1234`. The rollover and down appearances here draw
+    // something the normal one does not; one that is the normal appearance again loses nothing
+    // (`archive/states_drawn_as_normal.rs`, ADR 6103).
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 40 40]";
+    let source = Conforming {
+        page: "/Annots [6 0 R]".to_owned(),
+        objects: vec![
+            "<< /Type /Annot /Subtype /Square /Rect [20 30 60 70] /F 4 \
+             /AP << /N 7 0 R /R 8 0 R /D 8 0 R >> >>"
+                .to_owned(),
+        ],
+        binary_objects: vec![
+            stream(form, b"0 0 40 40 re f\n"),
+            stream(form, b"0 0 20 20 re f\n"),
+        ],
+        ..Conforming::default()
+    }
+    .build();
     let target = Target::Four(Flavour::Plain);
     let row = "annotations/appearance-dictionary-holds-only-normal";
     assert!(
@@ -19380,3 +19396,7 @@ fn the_report_names_the_writings_its_licence_did_not_judge() {
         conversion(&report).render()
     );
 }
+#[path = "archive/reset_of_no_form.rs"]
+mod reset_of_no_form;
+#[path = "archive/states_drawn_as_normal.rs"]
+mod states_drawn_as_normal;
