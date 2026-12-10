@@ -107,9 +107,9 @@ impl Document {
     /// > Every stream dictionary shall have a Length entry that indicates how many bytes of the
     /// > PDF file are used for the stream's data.
     ///
-    /// Table 5 makes that entry "(Required; shall be an indirect reference)" for a stream whose
-    /// length a producer does not know until it has written the data, and a **parser** cannot
-    /// follow a reference: resolving one needs the document, and the document is built out of
+    /// §7.3.10's EXAMPLE 3 shows that entry as an indirect reference, which "allows applications
+    /// that generate PDF files in a single pass to defer specifying the stream's length", and a
+    /// **parser** cannot follow a reference: resolving one needs the document, and the document is built out of
     /// parsed objects. So [`Parser::parse_stream_data`] falls back to searching for `endstream`
     /// and trimming one end-of-line — the delimiter's, per §7.3.8.1's "there should be an
     /// end-of-line marker" — and where the producer wrote none, the byte it trims is the

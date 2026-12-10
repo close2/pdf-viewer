@@ -1547,8 +1547,9 @@ pub struct RestrictionPolicy {
 }
 
 impl Default for RestrictionPolicy {
-    /// [`RestrictionLevel::Off`] for every operation, and [`RestrictionLevel::Warn`] for §12.2's
-    /// `/Enforce` — the owner's default for it (`doc/questions/A834`, ADR 2840).
+    /// [`RestrictionLevel::Off`] for every operation but two: [`RestrictionLevel::Warn`] for
+    /// §12.2's `/Enforce` — the owner's default for it (`doc/questions/A834`, ADR 2840) — and
+    /// [`RestrictionLevel::On`] for a read-only field (`doc/questions/A1156`, ADR 4007).
     fn default() -> Self {
         Self::uniform(RestrictionLevel::Off)
             .with(
@@ -1569,8 +1570,8 @@ impl RestrictionPolicy {
     /// Every operation a policy holds a level for, in one order.
     ///
     /// The order is this type's own and is what the wire, the C ABI and a command line all
-    /// enumerate in, so that the three cannot drift: a policy is six levels and this says which
-    /// six and in what sequence.
+    /// enumerate in, so that the three cannot drift: a policy is one level per operation and this
+    /// says which operations and in what sequence.
     pub const OPERATIONS: [pdf_model::restriction::Operation; 13] = {
         use pdf_model::restriction::Operation as O;
         [

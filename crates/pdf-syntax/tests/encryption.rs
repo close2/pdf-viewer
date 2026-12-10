@@ -1232,6 +1232,51 @@ fn an_undefined_crypt_filter_is_refused_where_the_version_names_no_method() {
     }
 }
 
+/// `/CFM /None` is refused by name, because it is the method that hands decryption to a security
+/// handler this reader does not have (ISO 32000-2 §7.6.6, Table 25).
+///
+/// Table 25 lists `None` among `/CFM`'s values — "[t]he application shall not decrypt data but
+/// shall direct the input stream to the security handler for decryption" — and the standard
+/// security handler decrypts nothing of its own, so no reader here can obey it. Read as `Identity`
+/// it would hand ciphertext to the filters with nothing said (trap 5).
+///
+/// **The control** (trap 13): the same dictionary naming `AESV2` passes the method check and
+/// reaches authentication, where its made-up `/O` and `/U` fail, so the refusal is the method's
+/// and not the fixture's.
+#[test]
+fn a_crypt_filter_whose_method_is_none_is_refused_by_name() {
+    let document_with = |method: &str| {
+        let objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 0 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>".to_vec(),
+            format!(
+                "<< /Filter /Standard /V 4 /R 4 /Length 128 \
+                 /CF << /StdCF << /CFM /{method} /Length 16 >> >> /StmF /StdCF /StrF /StdCF \
+                 /O {} /U {} /P -1 >>",
+                hex_string(&[0x11; 32]),
+                hex_string(&[0x22; 32]),
+            )
+            .into_bytes(),
+        ];
+        assemble(&objects, "/Root 1 0 R /Encrypt 4 0 R")
+    };
+
+    match Document::open_with_password(document_with("None"), Limits::DEFAULT, "") {
+        Err(SyntaxError::UnsupportedEncryption { detail }) => assert!(
+            detail.contains("/CFM /None"),
+            "the refusal should name the method, got {detail:?}"
+        ),
+        other => panic!("/CFM /None should be refused by name, got {other:?}"),
+    }
+    let control = Document::open_with_password(document_with("AESV2"), Limits::DEFAULT, "");
+    assert!(
+        matches!(control, Err(SyntaxError::PasswordRequired)),
+        "the control's method is one of Table 25's, so it should reach authentication and fail \
+         there on its made-up /O and /U, got {control:?}"
+    );
+}
+
 /// A public-key security handler asks for a certificate (§7.6.5.1), and only its own
 /// `/SubFilter` values make one.
 ///
