@@ -135,10 +135,13 @@
 //! nothing here reads a clock, and the object numbers a carry allocates are handed out in the
 //! walk's own order.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use pdf_model::Pages;
 use pdf_model::page_label::PageLabels;
+use pdf_model::page_tree_edit::{
+    Splice, SpliceError, ancestry, count_of, kids_of, node_with, splice_into_tree,
+};
 use pdf_model::pdfua::{self, Unshown};
 use pdf_model::xmp;
 use pdf_syntax::object::{Dictionary, Name, Object, ObjectId, Stream};
@@ -236,29 +239,6 @@ pub const INFORMATION_KEYS: [&str; 9] = [
 /// Table 349's three names for `/Trapped`, which §14.3.3's row states are names and not
 /// booleans: "This shall be the name True , not the boolean value true ."
 const TRAPPED: [&str; 3] = ["True", "False", "Unknown"];
-
-/// How far up §7.7.3.4's `/Parent` chain this walks.
-///
-/// `split.rs`'s and `merge.rs`'s bound and its reasoning: a page tree's height is small, and the
-/// bound exists because `/Parent` is a reference a hostile file can make into a cycle.
-const MAX_ANCESTRY: usize = 64;
-
-/// How many page-tree nodes [`leaves_under`] visits before it stops counting.
-///
-/// `pdf_model`'s own `MAX_NODES_VISITED`, restated rather than shared because it is private
-/// there — and restated *because* the two have to agree: this is what a `/Count` this writer
-/// computes is compared against by the reader that will disbelieve the entry. A tree past it
-/// yields an undercount, which is the safe direction: a `/Count` a reader disbelieves is
-/// re-counted, and a `/Count` it believes over more pages than exist is not.
-const MAX_NODES_VISITED: usize = 1 << 20;
-
-/// How deep [`leaves_under`] follows `/Kids` before it stops counting.
-///
-/// `pdf_model`'s own `MAX_TREE_DEPTH`, restated for [`MAX_NODES_VISITED`]'s reason. It is not
-/// [`MAX_ANCESTRY`]: that bounds a walk *up* a `/Parent` chain a file could make a cycle of, and a
-/// tree's depth is no sign of a malformed file — §7.7.3.1 allows "any form of tree structure" —
-/// so a tree deeper than 64 levels is counted as the reader counts it.
-const MAX_TREE_DEPTH: usize = 1024;
 
 /// How deep a carried value is rewritten before its tail is dropped.
 ///
@@ -510,204 +490,6 @@ fn page_id(document: &Document, at: usize, page: usize) -> Result<ObjectId, Refu
         at,
         error: pdf_syntax::write::UpdateError::Recovered,
     })
-}
-
-/// A node's `/Kids`, resolved, as the references the array states.
-fn kids_of(document: &Document, node: ObjectId) -> Vec<Object> {
-    document
-        .get_key_of(node, "Kids")
-        .map(|kids| document.resolve(&kids))
-        .and_then(|kids| kids.as_array().map(<[Object]>::to_vec))
-        .unwrap_or_default()
-}
-
-/// The chain of §7.7.3.2 nodes from a page's own `/Parent` up to the root, nearest first.
-///
-/// Bounded and cycle-guarded, because `/Parent` is a reference a file states and a file can
-/// state a cycle.
-fn ancestry(document: &Document, page: ObjectId) -> Vec<ObjectId> {
-    let mut chain = Vec::new();
-    let mut seen: BTreeSet<ObjectId> = BTreeSet::from([page]);
-    let mut here = page;
-    for _ in 0..MAX_ANCESTRY {
-        // The *unresolved* entry: `Document::get_key_of` resolves, and what is wanted here is
-        // the object number Table 31 requires it to be — "( Required; shall be an indirect
-        // reference ) The page tree node that is the immediate parent of this page object".
-        let Some(parent) = document
-            .get(here)
-            .as_dict()
-            .and_then(|dict| dict.get("Parent").cloned())
-            .as_ref()
-            .and_then(Object::as_reference)
-        else {
-            break;
-        };
-        if !seen.insert(parent) {
-            break;
-        }
-        chain.push(parent);
-        here = parent;
-    }
-    chain
-}
-
-/// A node's dictionary with `/Kids` and `/Count` as this edit leaves them.
-fn node_with(document: &Document, node: ObjectId, kids: Vec<Object>, count: i64) -> Object {
-    let mut dict = document
-        .get(node)
-        .as_dict()
-        .cloned()
-        .unwrap_or_else(Dictionary::new);
-    dict.insert(Name::new(&b"Kids"[..]), Object::Array(kids.into()));
-    dict.insert(Name::new(&b"Count"[..]), Object::Integer(count));
-    Object::Dictionary(dict)
-}
-
-/// §7.7.3.2's `/Count` as the document states it for a node, or the leaves under it counted.
-///
-/// **The second half of that sentence is what the body does** (ADR 0860): a node that states no
-/// `/Count` is not counted as **zero**, because an insertion under it would write `/Count 1` over
-/// a node that now held two pages. Table 30 makes the entry required —
-///
-/// > ( Required ) The number of leaf nodes (page objects) that are descendants of this node
-/// > within the page tree.
-///
-/// — so a node without one is malformed, and what a malformed node's descendants are is a
-/// question the *tree* answers rather than the missing entry. `poppler-91414-0-53.pdf` and
-/// `-54.pdf` are the witnesses: one node, no `/Count`, one kid, and an insertion that left a
-/// two-page document reading as one page (trap 28 — the comment above a fallback is a claim
-/// about the code, and this one had outlived it).
-fn count_of(document: &Document, node: ObjectId) -> i64 {
-    if let Some(stated) = document
-        .get_key_of(node, "Count")
-        .map(|count| document.resolve(&count))
-        .and_then(|count| count.as_integer())
-    {
-        return stated;
-    }
-    leaves_under(
-        document,
-        TreeNode::Indirect(node),
-        &mut LeafWalk::default(),
-        0,
-    )
-}
-
-/// The page objects below a node, counted by walking §7.7.3.2's `/Kids`.
-///
-/// **Read exactly as `pdf_model`'s `count_leaves` reads it**, bounds included, and that agreement
-/// is the point: the number written into `/Count` here is the number the reader on the other side
-/// of the file will count if it disbelieves the entry, so a second reading of the same tree would
-/// be a second answer. Node for node, as the reader's walk does:
-///
-/// - **An entry is a node where it is a reference, a dictionary or a stream** ([`TreeNode::of`]):
-///   Table 30 asks for "an array of indirect references", and a dictionary a producer wrote
-///   straight into the array is read as the reader reads it, a page where it states no `/Kids`.
-/// - **A `/Kids` that is not an array is a leaf** unless the node's own `/Type` says `Pages`,
-///   because "trusting `/Type` in that direction would drop pages from files that leave it out"
-///   and Table 30 makes a declared node's missing `/Kids` an absence of children rather than a
-///   page; an entry naming no dictionary is no page and no node.
-/// - **A kid that is the node itself or a node above it is stepped over**: §7.7.3.2 makes the
-///   page tree a *tree*, so a node met again beneath itself is a cycle and stands for no pages. A
-///   node named by two different parents is still counted twice, as the reader counts it.
-/// - **Bounded the reader's two ways**, a depth of [`MAX_TREE_DEPTH`] and a budget of
-///   [`MAX_NODES_VISITED`], past either of which nothing more is counted.
-///
-/// **Every entry is charged to the budget, a node or not** (`doc/adr/5646`, `doc/adr/5679`): an
-/// entry naming no dictionary reaches no page, and counted only where it was a dictionary, a root
-/// of `k` references to one node of `m` references to no object would cost `k × m` against a
-/// budget that never moved.
-fn leaves_under(document: &Document, node: TreeNode<'_>, walk: &mut LeafWalk, depth: usize) -> i64 {
-    if depth > MAX_TREE_DEPTH || walk.visited > MAX_NODES_VISITED {
-        return 0;
-    }
-    // Charged before the node is read, so an entry naming no dictionary costs the budget too.
-    walk.visited = walk.visited.saturating_add(1);
-    let Some(kids) = node.key(document, "Kids") else {
-        return 0;
-    };
-    let Some(kids) = kids.as_array() else {
-        let declares_a_node = node
-            .key(document, "Type")
-            .as_ref()
-            .and_then(Object::as_name)
-            .is_some_and(|name| name.as_bytes() == b"Pages");
-        return i64::from(!declares_a_node);
-    };
-    let mut count = 0_i64;
-    for entry in kids {
-        let Some(kid) = TreeNode::of(entry) else {
-            walk.visited = walk.visited.saturating_add(1);
-            continue;
-        };
-        let closes_a_cycle = kid
-            .id()
-            .is_some_and(|id| node.id() == Some(id) || walk.path.contains(&id));
-        if closes_a_cycle {
-            walk.visited = walk.visited.saturating_add(1);
-            continue;
-        }
-        walk.path.extend(node.id());
-        count = count.saturating_add(leaves_under(document, kid, walk, depth.saturating_add(1)));
-        if let Some(id) = node.id() {
-            walk.path.remove(&id);
-        }
-    }
-    count
-}
-
-/// What one [`leaves_under`] count has spent, and the nodes it is beneath — `pdf_model`'s own
-/// walk state, restated because it is private there.
-///
-/// The path is a set of at most [`MAX_TREE_DEPTH`] identities, so its size is the depth bound's
-/// and not one a file chooses.
-#[derive(Debug, Default)]
-struct LeafWalk {
-    /// `/Kids` entries read and nodes entered, against [`MAX_NODES_VISITED`].
-    visited: usize,
-    /// The identities of the nodes above the one being counted.
-    path: BTreeSet<ObjectId>,
-}
-
-/// A page-tree node as [`leaves_under`] holds it: by its object number where a `/Kids` entry
-/// named it, or the dictionary itself where a producer wrote it into the array directly.
-#[derive(Debug, Clone, Copy)]
-enum TreeNode<'a> {
-    /// A node reached through a reference.
-    Indirect(ObjectId),
-    /// A node written into its parent's `/Kids`, which has no object number of its own.
-    Direct(&'a Dictionary),
-}
-
-impl<'a> TreeNode<'a> {
-    /// The node a `/Kids` entry names, or `None` where it names none: a reference, a dictionary,
-    /// and a stream's dictionary are the three the reader walks into, and anything else — a
-    /// `null`, which Errata Collection 3's Issue #271 says "shall not be present" there, among
-    /// them — is no node.
-    fn of(entry: &'a Object) -> Option<Self> {
-        match entry {
-            Object::Reference(id) => Some(Self::Indirect(*id)),
-            Object::Dictionary(dict) => Some(Self::Direct(dict)),
-            Object::Stream(stream) => Some(Self::Direct(&stream.dict)),
-            _ => None,
-        }
-    }
-
-    /// One entry of this node, resolved, or `None` where the node is not a dictionary at all.
-    fn key(self, document: &Document, key: &str) -> Option<Object> {
-        match self {
-            Self::Indirect(id) => document.get_key_of(id, key),
-            Self::Direct(dict) => Some(document.get_key(dict, key)),
-        }
-    }
-
-    /// The object this node is, where it was reached through one.
-    fn id(self) -> Option<ObjectId> {
-        match self {
-            Self::Indirect(id) => Some(id),
-            Self::Direct(_) => None,
-        }
-    }
 }
 
 /// Refuses where the page an edit is about is not one the catalog's own tree reaches.
@@ -1068,11 +850,11 @@ fn insert_pages(
         Splice {
             anchor,
             before,
-            neighbour,
             placed: &placed,
         },
         &mut replacements,
-    )?;
+    )
+    .map_err(not_a_kid(neighbour))?;
 
     let mut order: Vec<Placed> = (0..count).map(Placed::Own).collect();
     let block: Vec<Placed> = (0..carried_count).map(Placed::Carried).collect();
@@ -2156,74 +1938,15 @@ pub(crate) fn validate(entry: &InfoEntry) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Where a carried block joins §7.7.3.2's tree.
-#[derive(Debug, Clone, Copy)]
-struct Splice<'a> {
-    /// The existing page it sits beside.
-    anchor: ObjectId,
-    /// Whether it goes before that page or after it.
-    before: bool,
-    /// Which page that is, counted from 1, for a message.
-    neighbour: usize,
-    /// The carried pages, in order, by the numbers they took here.
-    placed: &'a [ObjectId],
-}
-
-/// The carried block put into the node the anchor belongs to, and Table 30's `/Count` raised on
-/// that node and every node above it.
-fn splice_into_tree(
-    document: &Document,
-    chain: &[ObjectId],
-    splice: Splice<'_>,
-    replacements: &mut BTreeMap<ObjectId, Object>,
-) -> Result<(), Refusal> {
-    let Some(parent) = chain.first().copied() else {
-        return Ok(());
-    };
-    let mut kids = kids_of(document, parent);
-    let slot = kids
-        .iter()
-        .position(|kid| *kid == Object::Reference(splice.anchor))
-        .ok_or_else(|| {
-            Refusal::Assembly(format!(
-                "page {} names object {} as its /Parent, and that node's /Kids does not hold it",
-                splice.neighbour, parent.number
-            ))
-        })?;
-    let at = if splice.before {
-        slot
-    } else {
-        slot.saturating_add(1)
-    };
-    let added: Vec<Object> = splice
-        .placed
-        .iter()
-        .map(|id| Object::Reference(*id))
-        .collect();
-    kids.splice(at..at, added);
-    let leaves = i64::try_from(splice.placed.len()).unwrap_or(i64::MAX);
-    replacements.insert(
-        parent,
-        node_with(
-            document,
-            parent,
-            kids,
-            count_of(document, parent).saturating_add(leaves),
-        ),
-    );
-    for above in chain.iter().skip(1) {
-        let kids = kids_of(document, *above);
-        replacements.insert(
-            *above,
-            node_with(
-                document,
-                *above,
-                kids,
-                count_of(document, *above).saturating_add(leaves),
-            ),
-        );
+/// The refusal where page `neighbour`, the page carried pages sit beside, is not among its own
+/// parent's `/Kids`.
+fn not_a_kid(neighbour: usize) -> impl FnOnce(SpliceError) -> Refusal {
+    move |SpliceError::NotAKid { parent }| {
+        Refusal::Assembly(format!(
+            "page {neighbour} names object {} as its /Parent, and that node's /Kids does not hold it",
+            parent.number
+        ))
     }
-    Ok(())
 }
 
 /// What the carried pages arrive without, each named (trap 5).
@@ -2288,106 +2011,4 @@ fn carried_ids(
         ids.push(id);
     }
     Ok(ids)
-}
-
-#[cfg(test)]
-mod tests {
-    use pdf_syntax::{Document, Limits, ObjectId};
-
-    use super::{LeafWalk, TreeNode, leaves_under};
-
-    /// A classic file whose objects are `objects`, numbered from 1, under `/Root 1 0 R`.
-    fn document_of(objects: &[String]) -> Document {
-        let mut bytes = b"%PDF-1.7\n".to_vec();
-        let mut offsets = Vec::new();
-        for (index, object) in objects.iter().enumerate() {
-            offsets.push(bytes.len());
-            bytes.extend_from_slice(
-                format!("{} 0 obj\n{object}\nendobj\n", index.saturating_add(1)).as_bytes(),
-            );
-        }
-        let xref = bytes.len();
-        let size = objects.len().saturating_add(1);
-        bytes.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
-        for offset in offsets {
-            bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
-        }
-        bytes.extend_from_slice(
-            format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
-                .as_bytes(),
-        );
-        Document::open_with_limits(bytes, Limits::DEFAULT).expect("it opens")
-    }
-
-    /// The pages below object `node`, counted afresh, and the budget the count spent.
-    fn count(document: &Document, node: u32) -> (i64, usize) {
-        let mut walk = LeafWalk::default();
-        let leaves = leaves_under(
-            document,
-            TreeNode::Indirect(ObjectId::new(node, 0)),
-            &mut walk,
-            0,
-        );
-        (leaves, walk.visited)
-    }
-
-    /// Every `/Kids` entry the count reads is counted against the node budget, a dictionary or
-    /// not, so the calls are bounded by it (`doc/adr/5646`): a root of three references to one
-    /// node of three references to no object and two integers is nineteen entries, and nineteen
-    /// counted (`doc/adr/5679`).
-    #[test]
-    fn every_entry_the_count_reads_is_counted() {
-        let document = document_of(&[
-            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-            "<< /Type /Pages /Kids [3 0 R 3 0 R 3 0 R] /Count 0 >>".to_owned(),
-            "<< /Type /Pages /Parent 2 0 R /Kids [99 0 R 99 0 R 99 0 R 7 8] /Count 0 >>".to_owned(),
-        ]);
-        // The root, its three entries, and each of the node's five, twice of which no reference
-        // (`doc/adr/5679`).
-        assert_eq!(count(&document, 2), (0, 1 + 3 + 3 * 5));
-    }
-
-    /// **The depth bound is the reader's**: §7.7.3.1 lets a producer use "any form of tree
-    /// structure", so a hundred nodes each holding the next, and one page under the last, are one
-    /// page — as `pdf_model`'s walk counts them, whose depth bound is 1024.
-    #[test]
-    fn a_hundred_level_tree_counts_its_page() {
-        let mut objects = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_owned()];
-        for number in 2..=101_u32 {
-            objects.push(format!(
-                "<< /Type /Pages /Kids [{} 0 R] /Count 1 >>",
-                number.saturating_add(1)
-            ));
-        }
-        objects.push("<< /Type /Page /Parent 101 0 R >>".to_owned());
-        assert_eq!(count(&document_of(&objects), 2).0, 1);
-    }
-
-    /// **A kid that is a node on the path above is stepped over**, as the reader steps over it:
-    /// §7.7.3.2 makes the page tree a tree, so node 4 naming node 2, its own parent, stands for
-    /// no pages, and the two pages are the one under each node.
-    #[test]
-    fn a_kid_naming_a_node_above_it_counts_nothing() {
-        let document = document_of(&[
-            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-            "<< /Type /Pages /Kids [4 0 R 3 0 R] /Count 2 >>".to_owned(),
-            "<< /Type /Page /Parent 2 0 R >>".to_owned(),
-            "<< /Type /Pages /Parent 2 0 R /Kids [2 0 R 4 0 R 3 0 R] /Count 1 >>".to_owned(),
-        ]);
-        assert_eq!(count(&document, 2).0, 2);
-    }
-
-    /// **A `/Kids` entry written as a dictionary is read as the reader reads it**: a page where it
-    /// states no `/Kids`, and a node whose own kids are counted where it does. Three pages: the
-    /// direct page, the page under the direct node, and the page by reference.
-    #[test]
-    fn a_kid_written_as_a_dictionary_is_counted() {
-        let document = document_of(&[
-            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-            "<< /Type /Pages /Kids [<< /Type /Page >> << /Type /Pages /Kids [3 0 R] >> 3 0 R] >>"
-                .to_owned(),
-            "<< /Type /Page /Parent 2 0 R >>".to_owned(),
-        ]);
-        assert_eq!(count(&document, 2).0, 3);
-    }
 }

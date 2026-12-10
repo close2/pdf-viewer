@@ -749,7 +749,11 @@ impl Interpreter<'_> {
         }
         let clean =
             reader.take_issues().is_empty() && (question == Question::Markless || !repaired);
-        let ended = pending.is_empty() && !scan.in_path && !scan.clip_pending && !scan.text.open;
+        // A path the stream ends inside is left as `n` would leave it: §8.10.1 makes a form "a
+        // self-contained description", so the path does not reach the stream that invoked it, and
+        // `report_leftover` says nothing of it — unlike a pending clip or an open text object,
+        // each of which it reports (ADR 6109).
+        let ended = pending.is_empty() && !scan.clip_pending && !scan.text.open;
         let whole = match question {
             // The interpreter reports a `Q` with nothing saved, and a `q` it could not save.
             Question::Markless => ended && scan.saved == 0,

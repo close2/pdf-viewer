@@ -564,17 +564,80 @@ fn an_imported_template_adds_a_page_the_document_already_held() {
     let template = pages.detached(object.as_dict().expect("a page dictionary"));
     assert_eq!((template.width(), template.height()), (300.0, 150.0));
 
-    // The update writes no page into the page tree, so the page the import added is in the view
-    // and not in the file, and the save says so rather than dropping it in silence (ADR 2154).
+    // Table 252's `/TRef` names "new pages that shall be added to the target document", and the
+    // save writes the page the import showed where it showed it, after the document's own: a new
+    // page object, its node's `/Kids` and `/Count` (ADR 6110).
     let written = view
         .save(&document)
         .expect("the fixture can take an update");
-    assert_eq!(written.unwritten_pages, 1);
+    assert_eq!(written.unwritten_pages, 0);
+    assert!(
+        written.appended_without.is_empty(),
+        "{:?}",
+        written.appended_without
+    );
     let reread = Document::open(written.bytes).expect("the written file opens");
+    let pages = pdf_model::Pages::new(&reread);
+    assert_eq!(pages.len(), 2, "the page is in the file");
+    let added = pages.get(1).expect("the second page");
+    assert_eq!((added.width(), added.height()), (300.0, 150.0));
+    assert_ne!(added.id, Some(pdf_syntax::ObjectId::new(8, 0)));
+    // §12.7.7: the named page "shall have an object type of Template", and it still has.
+    let template = reread.get(pdf_syntax::ObjectId::new(8, 0));
     assert_eq!(
-        pdf_model::Pages::new(&reread).len(),
+        template
+            .as_dict()
+            .and_then(|dict| dict.get("Type"))
+            .and_then(pdf_syntax::Object::as_name)
+            .map(|name| name.as_bytes().to_vec()),
+        Some(b"Template".to_vec())
+    );
+}
+
+/// A template page carrying a widget is written without it, and the save names it: an
+/// annotation's Table 166 `/P` names one page, and the template's fields are written under the
+/// names Table 252's `/Rename` decides (ADR 6110).
+#[test]
+fn a_template_pages_widget_is_named_where_the_page_is_written_without_it() {
+    let form = String::from_utf8(form_with_a_template()).expect("the fixture is ASCII");
+    let form = form.replace(
+        "/Resources << >>          /Contents 9 0 R >>",
+        "/Resources << >> /Annots [10 0 R] /Contents 9 0 R >>",
+    );
+    let document = Document::open(rebuild(
+        &form,
+        "10 0 obj\n<< /Type /Annot /Subtype /Widget /FT /Tx /T (stamped) /Rect [0 0 10 10] >>\nendobj\n",
+    ))
+    .expect("the fixture is a valid PDF");
+    let mut view = ViewState::of(&document);
+    let data = FormsData::read(&fdf(
+        "<< /Pages [ << /Templates [ << /TRef << /Name (blank) >> >> ] >> ] >>",
+    ))
+    .expect("an FDF catalog");
+    assert_eq!(view.import(&document, &data).pages, 1);
+    let written = view
+        .save(&document)
+        .expect("the fixture can take an update");
+    assert_eq!(written.unwritten_pages, 0);
+    assert_eq!(
+        written.appended_without.len(),
         1,
-        "the page tree is unchanged"
+        "{:?}",
+        written.appended_without
+    );
+    assert!(
+        written.appended_without[0].contains("page 2")
+            && written.appended_without[0].contains("1 annotation(s), 1 of them widgets"),
+        "{:?}",
+        written.appended_without
+    );
+    let reread = Document::open(written.bytes).expect("the written file opens");
+    let pages = pdf_model::Pages::new(&reread);
+    assert_eq!(pages.len(), 2);
+    let added = pages.get(1).expect("the second page");
+    assert!(
+        added.dict.get("Annots").is_none(),
+        "the written page names no annotation"
     );
 }
 
@@ -648,6 +711,19 @@ fn a_template_in_another_file_is_supplied_and_added() {
         "{:?}",
         interpretation.text
     );
+
+    // And the save writes it: §7.3.8.1 makes its carried content stream an object of its own, and
+    // the page drawn from the file shows the other producer's text (ADR 6110).
+    let written = view
+        .save(&document)
+        .expect("the fixture can take an update");
+    assert_eq!(written.unwritten_pages, 0);
+    let reread = Document::open(written.bytes).expect("the written file opens");
+    let pages = pdf_model::Pages::new(&reread);
+    assert_eq!(pages.len(), 2, "the carried page is in the file");
+    let added = pages.get(1).expect("the second page");
+    let drawn = pdf_model::interpret(&reread, &added);
+    assert!(drawn.text.contains("elsewhere"), "{:?}", drawn.text);
 }
 
 /// A template's fields that arrive with the second file change values, and Table 224's `/CO`

@@ -29,8 +29,9 @@ impl ViewState {
     /// may is `/Rename`, because a template added by reference to a page this document already
     /// holds makes every one of its names a conflict with an existing field: `false` says "all
     /// fields with that name shall be updated", which is what an import already does, and `true`
-    /// asks for new fields under new names, on a page [`ViewState::save`] does not write
-    /// (ADR 2154). A `true` is therefore refused by name; applying it as though it were a `false`
+    /// asks for new fields under new names, which [`ViewState::save`] does not write: it writes
+    /// the page and names the template's widgets it leaves out (ADR 6110). A `true` is therefore
+    /// refused by name; applying it as though it were a `false`
     /// would put the template's values on the fields the flag exists to leave alone.
     ///
     /// Two refusals, each named rather than dropped, and one question. A `/TRef` naming no page

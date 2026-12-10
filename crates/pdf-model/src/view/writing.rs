@@ -88,10 +88,11 @@ impl ViewState {
     /// whose data value this could not find or write, with the reason, because the file then
     /// states two values for it.
     ///
-    /// A §12.7.8.3.3 template page an import added, and [`Written::unwritten_pages`] counts them.
-    /// The import shows the page ([`ViewState::appended_pages`]) and this update writes no page
-    /// into the page tree, so the page is in the view and not in the file; the count is what keeps
-    /// that from being silent (ADR 2154).
+    /// A §12.7.8.3.3 template page an import added, after the document's own pages, as the import
+    /// shows it ([`ViewState::appended_pages`]): the page object, its node's `/Kids` and every
+    /// `/Count` above it (ADR 6110). [`Written::appended_without`] names what such a page was
+    /// written without — a template's annotations, among them its widgets — and
+    /// [`Written::unwritten_pages`] counts a page the tree gave no place to.
     ///
     /// **A save with nothing to write appends nothing**: §7.5.4 has an `xref` line followed by
     /// "one or more cross-reference subsections", so the bytes are the file as opened and
@@ -252,10 +253,8 @@ impl ViewState {
             // whichever ancestor §12.7.4.1 keeps the value on.
             update.stamp_annotation(document, widget);
         }
-        self.write_resets(document, &mut update);
-        self.write_imported_values(document, &mut update, &mut withheld);
-        self.write_scripted(document, &mut update);
-        self.write_scripted_annotations(document, &mut update);
+        let (pages_written, appended_without) =
+            self.write_logs(document, &mut update, &mut withheld);
         // After every `write_*` above, because each of them can write a `/V`, and §K.2's rule
         // is about the value the file ends up stating (ADR 2396).
         let (xfa_unkept, xfa_invalid) = Self::write_xfa_data(document, &mut update);
@@ -293,7 +292,8 @@ impl ViewState {
             unappeared,
             unconstructed,
             still_reached,
-            unwritten_pages: self.appended.len(),
+            unwritten_pages: self.appended.len().saturating_sub(pages_written),
+            appended_without,
             xfa_unkept,
             xfa_invalid,
             unchanged,
@@ -973,6 +973,120 @@ impl ViewState {
             update.stamp(&mut dict);
             update.put(*widget, Object::Dictionary(dict));
         }
+    }
+
+    /// The logs written after the typed values, in this order: resets, imported values, what
+    /// scripts set and the annotations they changed, and the template pages an import added —
+    /// answering, as [`Self::write_appended_pages`] does, the pages written and what each was
+    /// written without.
+    fn write_logs(
+        &self,
+        document: &Document,
+        update: &mut Update,
+        withheld: &mut Vec<String>,
+    ) -> (usize, Vec<String>) {
+        self.write_resets(document, update);
+        self.write_imported_values(document, update, withheld);
+        self.write_scripted(document, update);
+        self.write_scripted_annotations(document, update);
+        self.write_appended_pages(document, update)
+    }
+
+    /// Writes every §12.7.8.3.3 template page an import added into §7.7.3.2's tree, after the
+    /// document's own pages, and answers how many it wrote and what each was written without.
+    ///
+    /// Table 252's `/TRef` names "new pages that shall be added to the target document", so the
+    /// page the window shows is the page the file gets: a new page object whose `/Parent` is the
+    /// node holding the document's last page, that node's `/Kids` holding it, and Table 30's
+    /// `/Count` raised up the chain (`crate::page_tree_edit`, the splice `pdf_transform`'s
+    /// insertion writes; ADR 6110). After the last page because that is where the import showed it
+    /// ([`ViewState::appended_pages`]), and every existing page index keeps its meaning.
+    ///
+    /// **What the page is made of is the producer's**, which is `CLAUDE.md`'s provenance test: a
+    /// page of this document is the named page's own dictionary with §7.7.3.4's inherited entries
+    /// made explicit, since its new `/Parent` is not its old one, and its `/Contents` the same
+    /// streams; a page of another file is the copy the import carried, its direct streams given
+    /// numbers here as §7.3.8.1 requires. **Left out, and named**: the named page's `/Annots`,
+    /// because an annotation's Table 166 `/P` names one page and a template's widgets are fields
+    /// Table 252's `/Rename` decides the names of, which this save does not yet write (ADR 1070);
+    /// and its `/StructParents` and `/B`, which index structures that already name the page they
+    /// came from.
+    ///
+    /// Nothing is written where the document's last page names no node that lists it under the
+    /// catalog's `/Pages`; [`Written::unwritten_pages`] then counts the pages, as it does for a
+    /// save that writes none.
+    fn write_appended_pages(
+        &self,
+        document: &Document,
+        update: &mut Update,
+    ) -> (usize, Vec<String>) {
+        let mut left_out = Vec::new();
+        if self.appended.is_empty() {
+            return (0, left_out);
+        }
+        let pages = crate::page::Pages::new(document);
+        let Some(anchor) = pages
+            .len()
+            .checked_sub(1)
+            .and_then(|last| pages.get(last))
+            .and_then(|page| page.id)
+        else {
+            return (0, left_out);
+        };
+        let chain = crate::page_tree_edit::ancestry(document, anchor);
+        let root = document
+            .catalog()
+            .ok()
+            .and_then(|catalog| catalog.get("Pages").and_then(Object::as_reference));
+        let (Some(&parent), true) = (chain.first(), chain.last().copied() == root) else {
+            return (0, left_out);
+        };
+        let mut placed = Vec::with_capacity(self.appended.len());
+        let mut entries = Vec::with_capacity(self.appended.len());
+        for (offset, appended) in self.appended.iter().enumerate() {
+            let number = pages.len().saturating_add(offset).saturating_add(1);
+            let mut dict = match appended {
+                super::AppendedPage::Named(id) => {
+                    let Some(dict) = document.get(*id).as_dict().cloned() else {
+                        continue;
+                    };
+                    named_page_written(document, *id, dict, number, &mut left_out)
+                }
+                super::AppendedPage::Carried(dict) => {
+                    // §9.9.2 reaches the producer's subsets once they are in this file (ADR 2862).
+                    match update
+                        .subset_names
+                        .name_imported(document, Object::Dictionary(dict.clone()))
+                    {
+                        Object::Dictionary(dict) => dict,
+                        // `name_imported` of a dictionary answers a dictionary.
+                        _ => dict.clone(),
+                    }
+                }
+            };
+            dict.insert(Name::new(&b"Parent"[..]), Object::Reference(parent));
+            let id = update.allocate();
+            placed.push(id);
+            entries.push((id, dict));
+        }
+        let splice = crate::page_tree_edit::Splice {
+            anchor,
+            before: false,
+            placed: &placed,
+        };
+        let mut nodes = BTreeMap::new();
+        if crate::page_tree_edit::splice_into_tree(document, &chain, splice, &mut nodes).is_err() {
+            left_out.clear();
+            return (0, left_out);
+        }
+        for (id, node) in nodes {
+            update.put(id, node);
+        }
+        for (id, dict) in entries {
+            let page = promote_streams(update, Object::Dictionary(dict));
+            update.put(id, page);
+        }
+        (placed.len(), left_out)
     }
 
     /// Writes every annotation a person added, and attaches each to its page.
@@ -2195,6 +2309,76 @@ fn promote_resource_streams(update: &mut Update, resources: Dictionary) -> Dicti
         // harmless answer to a case that cannot arise.
         _ => Dictionary::new(),
     }
+}
+
+/// A page of this document as [`ViewState::write_appended_pages`] writes it again: its own
+/// dictionary with `/Type` `Page` — a `/Templates` page states `Template` (§12.7.7) — and the four
+/// entries §7.7.3.4 lets it inherit, `/Resources`, `/MediaBox`, `/CropBox` and `/Rotate`, taken from
+/// its old ancestors where it states none, because its new `/Parent` is another node. What it is
+/// written without is said in `left_out`, under the page `number` it becomes.
+fn named_page_written(
+    document: &Document,
+    id: ObjectId,
+    mut dict: Dictionary,
+    number: usize,
+    left_out: &mut Vec<String>,
+) -> Dictionary {
+    const INHERITABLE: [&str; 4] = ["Resources", "MediaBox", "CropBox", "Rotate"];
+    let ancestors = crate::page_tree_edit::ancestry(document, id);
+    for key in INHERITABLE {
+        if dict.get(key).is_some() {
+            continue;
+        }
+        let inherited = ancestors.iter().find_map(|node| {
+            document
+                .get(*node)
+                .as_dict()
+                .and_then(|node| node.get(key).cloned())
+        });
+        if let Some(value) = inherited {
+            dict.insert(Name::new(key.as_bytes()), value);
+        }
+    }
+    dict.insert(
+        Name::new(&b"Type"[..]),
+        Object::Name(Name::new(&b"Page"[..])),
+    );
+    let annotations = dict
+        .remove("Annots")
+        .map(|annots| document.resolve(&annots))
+        .and_then(|annots| annots.as_array().map(<[Object]>::to_vec))
+        .unwrap_or_default();
+    if !annotations.is_empty() {
+        let widgets = annotations
+            .iter()
+            .filter(|annotation| {
+                document
+                    .resolve(annotation)
+                    .as_dict()
+                    .is_some_and(|annotation| {
+                        document
+                            .get_key(annotation, "Subtype")
+                            .as_name()
+                            .is_some_and(|subtype| subtype.as_bytes() == b"Widget")
+                    })
+            })
+            .count();
+        left_out.push(format!(
+            "page {number}, a §12.7.8.3.3 template page, was written without its {} \
+             annotation(s), {widgets} of them widgets: an annotation's /P names one page, and a \
+             template's fields are written under names Table 252's /Rename decides",
+            annotations.len()
+        ));
+    }
+    for key in ["StructParents", "B"] {
+        if dict.remove(key).is_some() {
+            left_out.push(format!(
+                "page {number}, a §12.7.8.3.3 template page, was written without its /{key}, \
+                 which names a structure that already names the page it came from"
+            ));
+        }
+    }
+    dict
 }
 
 /// Gives every stream inside a carried object a number in this update, in place.

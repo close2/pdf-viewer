@@ -35,6 +35,7 @@ mod embedded_file_scan_launch;
 mod fresh_copy_save;
 mod function_faults;
 mod hostile_budgets;
+mod hostile_form_chain;
 mod hostile_functions;
 mod hostile_host_reads;
 mod hostile_scans;

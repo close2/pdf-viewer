@@ -1383,11 +1383,16 @@ pub struct Written {
     pub still_reached: Vec<(String, String)>,
     /// How many §12.7.8.3.3 template pages an import added that this file was written without.
     ///
-    /// Table 252's `/Pages` describes "new pages that shall be added to the target document", the
-    /// import adds them to the view ([`ViewState::appended_pages`]), and the update writes no page
-    /// into the page tree — so a save after such an import leaves them out, and this says how
-    /// many (ADR 2154). Zero for every save no template import came before.
+    /// Table 252's `/Pages` describes "new pages that shall be added to the target document", and
+    /// the save writes each after the document's own (ADR 6110) — except where the document's last
+    /// page names no node of the catalog's tree that lists it, which leaves no place to put one;
+    /// this counts those. Zero for every save no template import came before.
     pub unwritten_pages: usize,
+    /// What each §12.7.8.3.3 template page the save wrote was written without, one sentence each,
+    /// under the page number it took: a template's annotations — its widgets are fields Table
+    /// 252's `/Rename` decides the names of — and the `/StructParents` and `/B` that name the page
+    /// it came from (ADR 6110). Empty where no template page was written.
+    pub appended_without: Vec<String>,
     /// §12.7.4.2's qualified name of every field whose value this save wrote to `/V` and could
     /// not write to the XFA `datasets` packet, with the sentence saying why.
     ///

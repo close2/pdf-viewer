@@ -1711,6 +1711,13 @@ fn collect(
     }
 }
 
+/// The leaf nodes below the node `node` names, counted by this module's own walk and its bounds:
+/// what a writer raising a `/Count` asks, so that the number it writes is the number this reader
+/// would count (`crate::page_tree_edit::count_of`, ADR 6110).
+pub(crate) fn leaves_under(document: &Document, node: ObjectId) -> usize {
+    count_leaves(document, Node::Indirect(node))
+}
+
 /// Counts leaf nodes, for a tree whose `/Count` is missing or implausible.
 fn count_leaves(document: &Document, node: Node<'_>) -> usize {
     fn leaves(document: &Document, node: Node<'_>, depth: usize, walk: &mut Walk) -> usize {

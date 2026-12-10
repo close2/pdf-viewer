@@ -185,21 +185,12 @@ impl Viewer {
                 // §7.11.4.1 gives an embedded file more than one home, so a detach that left
                 // the tree is not a deletion where another home still names the stream; the
                 // objects stay in use, and the person who asked is told which home keeps them.
-                // §12.7.8.3.3's template pages are shown and not written: the update carries no
-                // page into the page tree, so the person who saves is told what the file lacks
-                // that the window shows (ADR 2154).
-                if written.unwritten_pages > 0 {
-                    events.push(Event::Reported {
-                        document: id,
-                        page: None,
-                        notes: vec![format!(
-                            "{} page(s) the imported form data added are shown here and were not \
-                             written to the file, because this program's save writes no page into \
-                             the page tree (ISO 32000-2 §12.7.8.3.3)",
-                            written.unwritten_pages
-                        )],
-                    });
-                }
+                // §12.7.8.3.3's template pages: what the file lacks that the window shows.
+                events.extend(appended_pages(
+                    id,
+                    written.unwritten_pages,
+                    written.appended_without,
+                ));
                 events.extend(xfa_unkept(id, written.xfa_unkept));
                 events.extend(xfa_invalid(id, written.xfa_invalid));
                 for (name, homes) in written.still_reached {
@@ -1093,6 +1084,32 @@ fn accessibility_loss(id: DocumentId, settlement: &pdf_model::pdfua::Settlement)
         page: None,
         notes: vec![loss],
     })
+}
+
+/// What a save says of §12.7.8.3.3's template pages: a page the tree gave no place to, and what a
+/// written one was written without — what the file lacks that the window shows, so the person who
+/// saves is told (ADR 6110).
+fn appended_pages(id: DocumentId, unwritten: usize, without: Vec<String>) -> Vec<Event> {
+    let mut events = Vec::new();
+    if unwritten > 0 {
+        events.push(Event::Reported {
+            document: id,
+            page: None,
+            notes: vec![format!(
+                "{unwritten} page(s) the imported form data added are shown here and were not \
+                 written to the file, because the document's last page names no node of its page \
+                 tree that lists it (ISO 32000-2 §12.7.8.3.3)"
+            )],
+        });
+    }
+    if !without.is_empty() {
+        events.push(Event::Reported {
+            document: id,
+            page: None,
+            notes: without,
+        });
+    }
+    events
 }
 
 /// One report per field a save wrote to `/V` and not to the XFA form's `datasets` packet.

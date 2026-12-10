@@ -568,7 +568,11 @@ every save: proceed or warn writes, ask holds the save for an answer, refuse wri
    The walk follows the one field typed into; the same update also carries, through their own
    writers in `writing.rs`, every annotation a person added (`write_additions`), a free text note
    of the file's own that a person retyped (`write_retypings`), every field an import replaced
-   (`write_imported_values`) and every field a reset set back (`write_resets`). Where the form is a
+   (`write_imported_values`), every field a reset set back (`write_resets`) and every §12.7.8.3.3
+   template page an import added, written after the document's last page through the page-tree
+   splice (`write_appended_pages`, ADR 6110): `Written::appended_without` names what each was
+   written without, its annotations among it, and `Written::unwritten_pages` counts a page the tree
+   gave no place to. Where the form is a
    hybrid one, §K.2's "[t]he XFA field values shall be consistent with the corresponding V entries
    of the PDF field objects" makes the save replace the `datasets` packet's stream too, with each
    changed field's data value holding its new `/V` and every other byte the producer's
@@ -616,7 +620,7 @@ flowchart TD
 `crates/viewer-ui/src/bin/quorra/files.rs`, `crates/viewer-host/src/native_window.rs`,
 `crates/viewer-host/src/saving.rs`, `crates/viewer-core/src/viewer/signed_revision.rs`,
 `crates/pdf-model/src/view/script_model.rs`, ADR 0100, ADR 1159, ADR 2396, ADR 2763, ADR 3953,
-ADR 3954, ADR 3992, ADR 4021 and ADR 4031. Redraw it when a save stops being an incremental update, when the appearance stops being
+ADR 3954, ADR 3992, ADR 4021, ADR 4031 and ADR 6110. Redraw it when a save stops being an incremental update, when the appearance stops being
 written as a new object beside the value, when the document scripts around a save move, or when a host's writing of
 `Event::Saved` changes.
 
