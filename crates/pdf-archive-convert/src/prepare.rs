@@ -228,9 +228,10 @@ const NO_SPARE_OBJECT: &str = "this document uses every object number a conversi
 /// ISO 19005-2 section 6.6.2.3.1 requires every property to *use* the schema it names, and
 /// `doc/pdf-a-conversion-limits.md` section 3.9 records why removal is the only open route: a
 /// corrected value would be content this converter invented, and an extension schema container
-/// describing a predefined schema would misrepresent it in the file itself. The one value restated
-/// instead is an unordered array of one item where the schema defines an ordered one, which is the
-/// same value spelled the other way (ADR 4610).
+/// describing a predefined schema would misrepresent it in the file itself. What is restated
+/// instead is only a value already the schema's, spelled another way: an array of one item in the
+/// other of the two array forms that differ only in order (ADRs 4610, 6029), and a date whose
+/// difference from UTC alone is in the other format (ADR 4717).
 #[derive(Debug)]
 pub(super) struct Cleaned {
     /// The packet each metadata stream is to carry in place of the one it holds.
@@ -240,6 +241,9 @@ pub(super) struct Cleaned {
     /// Every property restated as the ordered array of one item its schema defines rather than
     /// removed ([`Rewrite::OneItemArrayOrdered`]), for the report.
     pub(super) restated: Vec<MisusedProperty>,
+    /// Every property restated as the unordered array of at most one item its schema defines
+    /// rather than removed ([`Rewrite::OneItemArrayUnordered`]), for the report.
+    pub(super) unordered: Vec<MisusedProperty>,
     /// Every date restated with its difference from UTC in the format of the rest of its
     /// expression rather than removed ([`Rewrite::DateZoneInOneFormat`]), for the report.
     pub(super) dates: Vec<MisusedProperty>,
@@ -260,7 +264,7 @@ impl Cleaned {
     pub(crate) fn only_restated(&self) -> bool {
         self.removed.is_empty()
             && self.replaced == 0
-            && !(self.restated.is_empty() && self.dates.is_empty())
+            && !(self.restated.is_empty() && self.unordered.is_empty() && self.dates.is_empty())
     }
 }
 
@@ -2167,6 +2171,7 @@ impl Prepared {
             Rewrite::ToUnicode => self.to_unicode.as_ref().err().copied(),
             Rewrite::PropertyOutsideItsSchema
             | Rewrite::OneItemArrayOrdered
+            | Rewrite::OneItemArrayUnordered
             | Rewrite::DateZoneInOneFormat => self.properties.as_ref().err().copied(),
             Rewrite::FreshMetadataPacket => self.fresh.as_ref().err().copied(),
             Rewrite::AmendmentIdentifierRemoved => self.amended.as_ref().err().copied(),

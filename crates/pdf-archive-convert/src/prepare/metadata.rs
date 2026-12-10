@@ -346,9 +346,11 @@ pub(super) fn prepare_properties(
                     .map(|bytes| bytes.to_vec())
             })
     });
+    let catalog = catalog_packet.as_deref();
     let mut packets = BTreeMap::new();
     let mut removed = Vec::new();
     let mut restated = Vec::new();
+    let mut unordered = Vec::new();
     let mut dates = Vec::new();
     let mut replaced: usize = 0;
     for at in schema_packets(document, input, SCHEMA_REQUIREMENT) {
@@ -380,14 +382,23 @@ pub(super) fn prepare_properties(
         for property in misused {
             let candidate = xmp::one_item_bag_as_seq(&bytes, &property.name)
                 .map_err(|_| Because::NotBuiltYet(PACKET_NOT_CUTTABLE))?;
-            if candidate != bytes
-                && !outside_their_schemas(&candidate, catalog_packet.as_deref())
-                    .iter()
-                    .any(|still| still.name == property.name)
-            {
+            if answers(&candidate, &bytes, &property.name, catalog) {
                 bytes = candidate;
                 restated.push(property);
                 continue;
+            }
+            // The same restatement the other way (ADR 6029): an ordered array of at most one
+            // item, where the schema defines an unordered one, has no order to lose, and ISO
+            // 16684-1 section 6.3 gives an unordered array's order no meaning. Every statement of
+            // the property is read first, because the rename reaches every `rdf:Seq` it holds.
+            if holds_only_short_sequences(&bytes, &property.name) {
+                let candidate = xmp::seq_as_bag(&bytes, &property.name)
+                    .map_err(|_| Because::NotBuiltYet(PACKET_NOT_CUTTABLE))?;
+                if answers(&candidate, &bytes, &property.name, catalog) {
+                    bytes = candidate;
+                    unordered.push(property);
+                    continue;
+                }
             }
             // A date whose difference from UTC alone is written in basic format beside an
             // extended date and time is the same instant with a colon between the difference's
@@ -399,11 +410,7 @@ pub(super) fn prepare_properties(
                 pdf_archive::iso_8601::zone_in_the_expressions_format,
             )
             .map_err(|_| Because::NotBuiltYet(PACKET_NOT_CUTTABLE))?;
-            if candidate != bytes
-                && !outside_their_schemas(&candidate, catalog_packet.as_deref())
-                    .iter()
-                    .any(|still| still.name == property.name)
-            {
+            if answers(&candidate, &bytes, &property.name, catalog) {
                 bytes = candidate;
                 dates.push(property);
             }
@@ -431,9 +438,42 @@ pub(super) fn prepare_properties(
         packets,
         removed,
         restated,
+        unordered,
         dates,
         replaced,
     })
+}
+
+/// Whether a restated packet answers the requirement at `name`: it differs from the packet before
+/// the restatement, and the read-back no longer finds that property outside its schema.
+fn answers(candidate: &[u8], before: &[u8], name: &XmpName, catalog_packet: Option<&[u8]>) -> bool {
+    candidate != before
+        && !outside_their_schemas(candidate, catalog_packet)
+            .iter()
+            .any(|still| still.name == *name)
+}
+
+/// Whether every statement of `name` in `packet` is an ordered array of simple values holding one
+/// item or none, which is what [`xmp::seq_as_bag`] may rename without dropping an order its
+/// producer stated (ADR 6029).
+///
+/// A packet this cannot read answers no, and the property keeps the route every other misused
+/// property takes.
+fn holds_only_short_sequences(packet: &[u8], name: &XmpName) -> bool {
+    let Ok(properties) = xmp::Xmp::parse_detail(packet) else {
+        return false;
+    };
+    let mut statements = properties
+        .iter()
+        .filter(|property| property.name == *name)
+        .peekable();
+    statements.peek().is_some()
+        && statements.all(|property| match &property.value {
+            xmp::Detail::Seq(items) => {
+                items.len() <= 1 && items.iter().all(|item| item.text().is_some())
+            }
+            _ => false,
+        })
 }
 
 /// Both halves of the requirement's reading, asked of one packet: the properties a predefined

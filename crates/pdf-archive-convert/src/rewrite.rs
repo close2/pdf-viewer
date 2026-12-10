@@ -320,6 +320,14 @@ pub enum Rewrite {
     /// value: `pdf_model::xmp::one_item_bag_as_seq` renames the array's element and nothing else,
     /// and nothing is lost (ADR 4610).
     OneItemArrayOrdered,
+    /// A metadata property its predefined schema defines as an unordered array, stated as an
+    /// ordered array of at most one item, is stated as the unordered array of that item.
+    ///
+    /// ISO 19005-2 section 6.6.2.3.1. ISO 16684-1 section 6.3 gives an unordered array no meaning
+    /// in the order of its items, and an array of one item or none has no order to lose, so the
+    /// two state the same value: `pdf_model::xmp::seq_as_bag` renames the array's element and
+    /// nothing else, and nothing is lost (ADR 6029).
+    OneItemArrayUnordered,
     /// A metadata date whose difference from UTC is written `±hhmm` after an extended-format
     /// date and time is stated with that difference as `±hh:mm`.
     ///
@@ -1572,6 +1580,11 @@ impl Rewrite {
                  an unordered array of one item, is stated as the ordered array of that one item, \
                  which is the same value"
             }
+            Self::OneItemArrayUnordered => {
+                "a metadata property its predefined schema defines as an unordered array, stated \
+                 as an ordered array of one item, is stated as the unordered array of that one \
+                 item, which is the same value"
+            }
             Self::DateZoneInOneFormat => {
                 "a metadata date whose difference from UTC alone is written in basic format, \
                  beside an extended-format date and time, is stated with that difference in \
@@ -2156,6 +2169,7 @@ impl Rewrite {
             Self::ToUnicode => "to-unicode",
             Self::PropertyOutsideItsSchema => "property-outside-its-schema",
             Self::OneItemArrayOrdered => "one-item-array-ordered",
+            Self::OneItemArrayUnordered => "one-item-array-unordered",
             Self::DateZoneInOneFormat => "date-zone-in-one-format",
             Self::FreshMetadataPacket => "fresh-metadata-packet",
             Self::MetadataStreamType => "metadata-stream-type",
@@ -2341,12 +2355,16 @@ pub(super) fn convert(
     // The packet a restating row writes carries both restatements wherever the property row's
     // decision named one of them, so each is counted under its own name (ADR 4717).
     if (wanted.contains(&Rewrite::OneItemArrayOrdered)
+        || wanted.contains(&Rewrite::OneItemArrayUnordered)
         || wanted.contains(&Rewrite::DateZoneInOneFormat)
         || wanted.contains(&Rewrite::PropertyOutsideItsSchema))
         && let Ok(cleaned) = &prepared.properties
     {
         if !cleaned.restated.is_empty() {
             applied.insert(Rewrite::OneItemArrayOrdered, cleaned.restated.len());
+        }
+        if !cleaned.unordered.is_empty() {
+            applied.insert(Rewrite::OneItemArrayUnordered, cleaned.unordered.len());
         }
         if !cleaned.dates.is_empty() {
             applied.insert(Rewrite::DateZoneInOneFormat, cleaned.dates.len());
@@ -4446,6 +4464,7 @@ impl Rewriter<'_> {
             || self.wants(Rewrite::SuppliedDefaultCmyk)
             || self.wants(Rewrite::PropertyOutsideItsSchema)
             || self.wants(Rewrite::OneItemArrayOrdered)
+            || self.wants(Rewrite::OneItemArrayUnordered)
             || self.wants(Rewrite::DateZoneInOneFormat)
             || self.wants(Rewrite::ExtensionContainerDiscarded)
             || self.wants(Rewrite::FreshMetadataPacket)

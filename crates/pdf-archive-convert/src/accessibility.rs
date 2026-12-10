@@ -167,10 +167,11 @@ pub(super) fn bearing(rewrite: Rewrite, photographed: bool) -> Option<Unshown> {
         // and the extension schemas describing what the packet already uses are additions; the
         // information dictionary's entries are supplements, which write only into a silence;
         // an amendment identifier is `pdfaid`'s; a header attribute and stray character data
-        // express no property; an unordered array of one item restated as ordered states the
-        // same value (ADR 4610).
+        // express no property; an array of one item restated as ordered or as unordered states
+        // the same value (ADRs 4610, 6029).
         Rewrite::IdentificationSchema
         | Rewrite::OneItemArrayOrdered
+        | Rewrite::OneItemArrayUnordered
         | Rewrite::DateZoneInOneFormat
         | Rewrite::MetadataStreamType
         | Rewrite::ExtensionSchemaSpellings

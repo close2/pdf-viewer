@@ -1215,12 +1215,14 @@ fn met_by_the_replacement(decided: &mut [Decided], prepared: &Prepared) {
 /// **ISO 19005-2 section 6.6.2.3.1 met by restating rather than removing** (ADR 4610).
 ///
 /// Where every property the requirement failed at is an unordered array of one item that its
-/// schema defines as ordered, or a date whose difference from UTC alone is in the other format
+/// schema defines as ordered, an ordered array of at most one item that its schema defines as
+/// unordered (ADR 6029), or a date whose difference from UTC alone is in the other format
 /// (ADR 4717), [`prepare::Cleaned::only_restated`] holds, and the row is mechanical: nothing is
 /// cut, so the loss the row's own answer names is not taken and needs nobody's authorisation.
-/// The row names [`Rewrite::OneItemArrayOrdered`] where an array was restated and
+/// The row names [`Rewrite::OneItemArrayOrdered`] where an array was restated as ordered,
+/// [`Rewrite::OneItemArrayUnordered`] where one was restated only as unordered, and
 /// [`Rewrite::DateZoneInOneFormat`] where only dates were; the report lists every property
-/// restated either way.
+/// restated, whichever way.
 fn met_by_the_restatement(decided: &mut [Decided], prepared: &Prepared) {
     let Ok(cleaned) = prepared.properties.as_ref() else {
         return;
@@ -1228,10 +1230,12 @@ fn met_by_the_restatement(decided: &mut [Decided], prepared: &Prepared) {
     if !cleaned.only_restated() {
         return;
     }
-    let rewrite = if cleaned.restated.is_empty() {
-        Rewrite::DateZoneInOneFormat
-    } else {
+    let rewrite = if !cleaned.restated.is_empty() {
         Rewrite::OneItemArrayOrdered
+    } else if !cleaned.unordered.is_empty() {
+        Rewrite::OneItemArrayUnordered
+    } else {
+        Rewrite::DateZoneInOneFormat
     };
     for row in decided
         .iter_mut()
@@ -2257,12 +2261,14 @@ fn apply_the_decisions(
     // the value the producer wrote (ADR 4717).
     if (wanted.contains(&Rewrite::PropertyOutsideItsSchema)
         || wanted.contains(&Rewrite::OneItemArrayOrdered)
+        || wanted.contains(&Rewrite::OneItemArrayUnordered)
         || wanted.contains(&Rewrite::DateZoneInOneFormat))
         && let Ok(cleaned) = &prepared.properties
     {
         conversion.restated_properties = cleaned
             .restated
             .iter()
+            .chain(&cleaned.unordered)
             .chain(&cleaned.dates)
             .cloned()
             .collect();

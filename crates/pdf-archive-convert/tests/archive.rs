@@ -1877,6 +1877,92 @@ fn an_unordered_creator_of_one_is_restated_as_ordered_and_nothing_is_lost() {
     );
 }
 
+/// ISO 19005-2 section 6.6.2.3.1 by restatement rather than removal, the other way from ADR 4610
+/// (ADR 6029): the Dublin Core schema defines `dc:subject` as an unordered array, and ISO 16684-1
+/// section 6.3 gives an unordered array's order no meaning at all, so an ordered array of one item
+/// — which has no order to lose — states the same value as the unordered array of that item. The
+/// packet's `rdf:Seq` becomes an `rdf:Bag`, nothing is cut, and the conversion needs nobody's
+/// authorisation. An ordered array of two keeps the refusal: its order is something its producer
+/// stated, and the unordered array would say it means nothing.
+#[test]
+fn an_ordered_subject_of_one_is_restated_as_unordered_and_nothing_is_lost() {
+    let stated = |subjects: &str| {
+        let mut packet = String::new();
+        packet.push_str("<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n");
+        packet.push_str("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n");
+        packet.push_str("<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n");
+        packet.push_str("<rdf:Description rdf:about=\"\" ");
+        packet.push_str("xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" ");
+        packet.push_str("xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n");
+        packet
+            .push_str("<pdfaid:part>2</pdfaid:part>\n<pdfaid:conformance>B</pdfaid:conformance>\n");
+        packet.push_str("<dc:subject><rdf:Seq>");
+        packet.push_str(subjects);
+        packet.push_str("</rdf:Seq></dc:subject>\n");
+        packet.push_str("</rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>");
+        packet
+    };
+    let packet = |subjects: &str| {
+        Conforming {
+            metadata: Packet::Stated(stated(subjects)),
+            ..Conforming::part_two()
+        }
+        .build()
+    };
+    let target = Target::Two(Level::B);
+
+    assert!(
+        pdf_archive::properties_outside_their_schema(
+            stated("<rdf:li>archives</rdf:li>").as_bytes()
+        )
+        .iter()
+        .any(|misused| misused.spelled == "dc:subject"),
+        "the source fails the row at dc:subject, so the conversion below has something to answer"
+    );
+    let source = packet("<rdf:li>archives</rdf:li>");
+    let (report, output) = convert(&source, target, Authorisations::default());
+    assert_eq!(
+        decision(&report, "metadata/properties-use-known-schemas"),
+        Decision::Mechanical(Rewrite::OneItemArrayUnordered)
+    );
+    let output = output.expect("nothing is lost, so it converts unauthorised");
+    assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
+    // For veraPDF, the second reader of every archive fixture's output.
+    if let Some(directory) = std::env::var_os("PDF_ARCHIVE_ARTIFACTS") {
+        let path = std::path::Path::new(&directory).join("one-item-subject.pdf");
+        std::fs::write(path, &output).expect("the artifact is written");
+    }
+    assert!(conversion(&report).removed.is_empty(), "no property went");
+    let restated = &conversion(&report).restated_properties;
+    assert_eq!(
+        restated.len(),
+        1,
+        "the report names the one restated: {restated:?}"
+    );
+    let written = String::from_utf8_lossy(&output);
+    assert!(
+        written.contains("<dc:subject><rdf:Bag><rdf:li>archives</rdf:li></rdf:Bag></dc:subject>"),
+        "the one item crosses, in the unordered array the schema defines"
+    );
+
+    let (report, output) = convert(
+        &packet("<rdf:li>archives</rdf:li><rdf:li>records</rdf:li>"),
+        target,
+        Authorisations::default(),
+    );
+    assert!(
+        output.is_none(),
+        "two items carry an order the producer stated"
+    );
+    assert_eq!(
+        decision(&report, "metadata/properties-use-known-schemas"),
+        Decision::Unauthorised {
+            losses: Losses::one(Loss::MetadataProperty),
+            rewrite: Rewrite::PropertyOutsideItsSchema,
+        }
+    );
+}
+
 /// ISO 19005-2 section 6.6.2.3.1 by restatement rather than removal (ADR 4717): `xmp:ModifyDate`
 /// is a `Date`, `TechNote 0010` A020 reads that as ISO 8601, and the working draft this tree holds
 /// keeps one expression in one format, so `2025-01-15T02:23:57+0100` — eleven PDF/UA samples write

@@ -606,6 +606,11 @@ the value is not one the schema describes.
   one) does not reach it: nothing about the value is chosen. Where every property the subclause
   failed at is of this kind, the row is mechanical and needs nobody's authorisation; an array of
   two or more items keeps the removal, because ordering them would state an order nobody wrote.
+  The same holds the other way (ADR 6029): an ordered array of one item, or none, where the schema
+  defines an unordered array, is restated as `rdf:Bag`, because ISO 16684-1 section 6.3 gives an
+  unordered array's order no meaning and one item has none to lose. A one-item array where the
+  schema defines a *simple* value is not restated: no held clause makes the two forms one value
+  (Q2229).
 - **A date whose difference from UTC alone is in the other format is restated** (ADR 4717).
   `2025-01-15T02:23:57+0100` names one instant — the basic `±hhmm` is hours then minutes, as the
   extended `±hh:mm` is — and only the working draft's one-format rule refuses it; the colon writes
