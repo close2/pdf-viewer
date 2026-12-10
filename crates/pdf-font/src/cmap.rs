@@ -1634,6 +1634,31 @@ mod tests {
         assert_eq!(cid(&[0x21]), Some(7));
     }
 
+    /// ISO 32000-2 §9.7.5.4 e):
+    ///
+    /// > The beginrearrangedfont, endrearrangedfont, beginusematrix, and endusematrix operators
+    /// > shall not be used.
+    ///
+    /// A file that uses one anyway meets a keyword this reader does not know, and that keyword
+    /// ends the section it stands in: the operands after it are discarded rather than read as the
+    /// enclosing section's entries, and the sections after it are read as written.
+    #[test]
+    fn an_unrecognised_keyword_ends_the_section_it_stands_in() {
+        let map = CMap::parse(
+            b"1 begincodespacerange <00> <FF> endcodespacerange
+              2 begincidrange <20> <2F> 5 beginusematrix <30> <3F> 90 endcidrange
+              1 begincidchar <40> 12 endcidchar",
+            None,
+        );
+        let cid = |bytes: &[u8]| map.cid(map.next_code(bytes));
+        assert_eq!(
+            cid(&[0x30]),
+            None,
+            "an operand after the keyword was read as a range"
+        );
+        assert_eq!(cid(&[0x40]), Some(12));
+    }
+
     /// §9.7.5.3's `cidchar` entry is a code string and an integer CID. A name standing as a CID
     /// reads as no mapping and marks the map damaged; the entries before it in the section are
     /// still read, and the map written again from the reading reads back alike (ADR 3804).
