@@ -2897,9 +2897,14 @@ mod tests {
     /// (review 2490, N10; ADR 5806): [`walk_revisions`] holds every section of a chain until it
     /// has walked it, so room reserved for free records was held 1024 times over. The plant is one
     /// section of 100 000 free records, where the finding's was 2^23 a section.
+    ///
+    /// **Under Miri the section is 1 000 records.** The subject is a capacity, which is a memory
+    /// question and so stays under the interpreter (ADR 0450), and a vector that reserved room for
+    /// a thousand free records holds it as surely as one that reserved it for a hundred thousand;
+    /// the larger plant was most of the job's ten unprinted minutes (ADR 6141).
     #[test]
     fn a_stream_sections_free_records_keep_no_room_after_the_read() {
-        let records = 100_000_usize;
+        let records = if cfg!(miri) { 1_000_usize } else { 100_000 };
         let mut bytes = b"%PDF-1.7\n".to_vec();
         let at = bytes.len();
         bytes.extend_from_slice(
