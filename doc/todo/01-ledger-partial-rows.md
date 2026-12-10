@@ -359,6 +359,15 @@ wording it retired. It is marked rather than dropped wherever a sweep can recogn
     row with a note, ranked by the commit that last wrote its `note = ` line, the technical families
     first. It cannot see a reading that changed nothing, so a rank is where the oldest unrewritten note
     is and never proof that nobody has read it.
+29. **Is every quotation in a note the standard's words, letter for letter?** — `cargo run -q -p
+    conformance --bin verbatim [-- <clause>...]`, seconds after a first run that extracts the printed
+    PDF once (ADR 5837). Item 11's floor is five words of agreement; this one lists every quotation
+    of four words or more that neither `doc/md/` nor the printed PDF holds, with the hyphens,
+    apostrophes, page furniture and table cell walls of the two extractions folded out — and keeps
+    case outside square brackets, so a `"for"` where the clause prints `For` is a `case` finding.
+    `absent` is as often a note quoting the owner, another row or a program's message as a
+    misquotation; read the clause. `-- --self-test` plants three misses in each of twenty-five
+    verbatim quotations and fails if one is called verbatim.
 
 Three more, unnumbered because they were built as instruments of their own:
 

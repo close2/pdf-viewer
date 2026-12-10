@@ -245,6 +245,21 @@ pub fn folded(text: &str) -> String {
         .collect()
 }
 
+/// One character as [`folded`] leaves it, case aside: `None` where the fold drops it.
+///
+/// [`folded`] a character at a time, which is what lets a caller keep a mark on each character
+/// it folds — [`crate::verbatim`] keeps whether a letter sat inside the writer's square brackets,
+/// and so may differ in case from the standard's. The two agree by construction: whitespace and
+/// every dash are dropped by [`kept`], and nothing [`quote::normalise`] does between its drop set
+/// and this fold depends on a neighbouring character.
+pub(crate) fn folded_char(character: char) -> Option<char> {
+    if quote::dropped(character) {
+        return None;
+    }
+    let character = fold(character);
+    kept(character).then_some(character)
+}
+
 /// The one-character foldings [`folded`] and [`Conversion::of`] must agree on.
 fn fold(character: char) -> char {
     match character {
@@ -609,7 +624,7 @@ fn boundaries(before: &str) -> Option<usize> {
 /// Both spellings this project writes: the character `…` and three full stops. A quotation with
 /// no ellipsis is one segment, which is what makes every caller here able to ignore the
 /// distinction.
-fn segments(quotation: &str) -> Vec<String> {
+pub(crate) fn segments(quotation: &str) -> Vec<String> {
     quotation
         .replace("...", "\u{2026}")
         .split('\u{2026}')

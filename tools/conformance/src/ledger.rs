@@ -912,6 +912,22 @@ pub enum Problem {
         /// The name, as the note writes it.
         name: String,
     },
+    /// A note states another row's status, and that row's status is a different one.
+    ///
+    /// A family's note summarises its subclauses — "§11.7.5.3 is `departed`" — and the
+    /// subclause's row then moves on its own. Three such sentences outlived the move they
+    /// described, each in a row whose own status was right, and nothing linked the sentence to
+    /// the row it named. ADR 5837.
+    StatusMisstated {
+        /// The row whose note makes the claim.
+        clause: ClauseNumber,
+        /// The row the note names, as it writes it.
+        named: String,
+        /// The status the note states.
+        stated: Status,
+        /// The status the named row carries.
+        actual: Status,
+    },
     /// The workspace's crates, programs or corpora could not be listed, so no note's names could
     /// be checked. Reported for trap 13's reason, as [`Problem::ArgumentsUnreadable`] is.
     ProgramsUnreadable {
@@ -988,6 +1004,28 @@ impl Problem {
             ),
             _ => Ok(()),
         }
+    }
+}
+
+impl Problem {
+    /// [`Problem::StatusMisstated`]'s sentence, apart because the `Display` arm list is long enough.
+    fn misstated(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self::StatusMisstated {
+            clause,
+            named,
+            stated,
+            actual,
+        } = self
+        else {
+            return Ok(());
+        };
+        write!(
+            f,
+            "§{clause}'s note says §{named} is `{}`, and §{named}'s row is `{}`. A status \
+             another row carries is that row's; state what it is now, or cite the row.",
+            stated.as_str(),
+            actual.as_str()
+        )
     }
 }
 
@@ -1078,6 +1116,7 @@ impl fmt::Display for Problem {
                 "§{clause}'s note names `{name}`, which is no crate, program or corpus of this \
                  tree. A name in a note is a claim about the tree; write the one it has now."
             ),
+            Self::StatusMisstated { .. } => self.misstated(f),
             Self::ProgramsUnreadable { why } => {
                 write!(
                     f,
@@ -1206,6 +1245,7 @@ pub fn check(
     problems.extend(check_conditions(ledger, index));
     problems.extend(check_arguments(ledger, root));
     problems.extend(check_named_programs(ledger, root));
+    problems.extend(check_stated_statuses(ledger));
     problems.extend(check_population(index));
 
     problems
@@ -1391,6 +1431,72 @@ fn check_arguments(ledger: &Ledger, root: &Path) -> Vec<Problem> {
         }
     }
     problems
+}
+
+/// Every status a note states for another row is the status that row carries.
+///
+/// The claim's shape is a section sign, a clause number, an optional `'s row`, then `is`, `are`,
+/// `stays` or `remains` and a status word in code type — the way every such sentence in the
+/// ledger is written. A clause number no row carries is left to the citation checks.
+fn check_stated_statuses(ledger: &Ledger) -> Vec<Problem> {
+    let carried: std::collections::HashMap<String, Status> = ledger
+        .rows
+        .iter()
+        .map(|row| (row.clause.to_string(), row.status))
+        .collect();
+    let mut problems = Vec::new();
+    for row in &ledger.rows {
+        for (named, stated) in stated_statuses(row.note.as_deref().unwrap_or_default()) {
+            if let Some(actual) = carried.get(&named).copied()
+                && actual != stated
+            {
+                problems.push(Problem::StatusMisstated {
+                    clause: row.clause.clone(),
+                    named,
+                    stated,
+                    actual,
+                });
+            }
+        }
+    }
+    problems
+}
+
+/// The `(clause, status)` pairs a note states, in [`check_stated_statuses`]'s shape.
+fn stated_statuses(note: &str) -> Vec<(String, Status)> {
+    let mut found = Vec::new();
+    for (at, _) in note.match_indices('\u{a7}') {
+        let rest = note
+            .get(at.saturating_add('\u{a7}'.len_utf8())..)
+            .unwrap_or_default();
+        let length = rest
+            .find(|character: char| !character.is_ascii_digit() && character != '.')
+            .unwrap_or(rest.len());
+        let number = rest.get(..length).unwrap_or_default().trim_end_matches('.');
+        if number.is_empty() {
+            continue;
+        }
+        let mut tail = rest.get(length..).unwrap_or_default();
+        tail = tail.strip_prefix("'s row").unwrap_or(tail);
+        let Some(tail) = [" is ", " are ", " stays ", " remains "]
+            .into_iter()
+            .find_map(|verb| tail.strip_prefix(verb))
+        else {
+            continue;
+        };
+        let tail = tail.strip_prefix("now ").unwrap_or(tail);
+        let Some(word) = tail
+            .strip_prefix('`')
+            .and_then(|word| word.split_once('`'))
+            .map(|(word, _)| word)
+        else {
+            continue;
+        };
+        if let Ok(status) = word.parse::<Status>() {
+            found.push((number.to_owned(), status));
+        }
+    }
+    found
 }
 
 /// The prefixes a crate or program of this workspace is named with; a token wearing one is a
@@ -2133,6 +2239,22 @@ mod tests {
              exclusion = \"too hard\"\n",
         );
         assert!(invented.is_err());
+    }
+
+    #[test]
+    fn a_status_a_note_states_for_another_row_is_read_in_its_shapes() {
+        assert_eq!(
+            stated_statuses(
+                "§11.7.2 is `departed`, §11.7.5.3's row is `implemented`, §8.6.6 is now \
+                 `partial`. §7.3 is read; §7.4 is `not a status`; §9 stays `silent`."
+            ),
+            vec![
+                ("11.7.2".to_owned(), Status::Departed),
+                ("11.7.5.3".to_owned(), Status::Implemented),
+                ("8.6.6".to_owned(), Status::Partial),
+                ("9".to_owned(), Status::Silent),
+            ]
+        );
     }
 
     #[test]

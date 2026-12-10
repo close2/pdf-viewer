@@ -845,3 +845,31 @@ fn each_entry_the_scan_did_not_read_is_stated_by_its_span() {
         assert_eq!(spans, unread);
     }
 }
+
+/// ISO 32000-2 §7.4.7: "the JBIG2Decode filter shall not be used with inline images" is
+/// addressed to whoever writes the image, so an inline image that names it anyway is decoded
+/// and drawn rather than refused — `Document::filtered_extent` has no delimiting rule for the
+/// filter, so §8.9.7's `EI` search ends the data, and the decode is the XObject's.
+///
+/// The data is one whole page information segment (ISO/IEC 14492 7.4.8) for a 4 × 4 page whose
+/// flags byte, `0x05`, sets bit 2: the page's default pixel value is 1, which 14492 calls black,
+/// and with no region on the page every pixel shows it. A refusal would leave the page white and
+/// reported.
+#[test]
+fn an_inline_image_naming_jbig2decode_is_drawn_rather_than_refused() {
+    const PAGE_INFORMATION_ONLY: &[u8] = &[
+        0x00, 0x00, 0x00, 0x00, 0x30, 0x00, 0x01, 0x00, 0x00, 0x00, 0x13, // header, type 48
+        0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x04, // width and height
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // resolutions, unknown
+        0x05, 0x00, 0x00, // flags: default pixel 1, lossless; no striping
+    ];
+    let mut content = b"q 40 0 0 40 0 0 cm BI /W 4 /H 4 /BPC 1 /CS /G /F /JBIG2Decode ID ".to_vec();
+    content.extend_from_slice(PAGE_INFORMATION_ONLY);
+    content.extend_from_slice(b"\nEI Q");
+    let raster = render_complete(fixture(&content, ""));
+    assert_eq!(
+        pixel(&raster, 20, 20),
+        [0, 0, 0, 255],
+        "the page's default pixel value, black, is what the inline image shows"
+    );
+}

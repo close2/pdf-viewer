@@ -81,6 +81,7 @@ pub mod toml_subset;
 pub mod undenominated;
 pub mod unpriced;
 pub mod unread;
+pub mod verbatim;
 
 use std::path::{Path, PathBuf};
 

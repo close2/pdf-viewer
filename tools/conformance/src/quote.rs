@@ -70,16 +70,7 @@ pub fn normalise(text: &str) -> String {
         }
         for character in line.chars() {
             match character {
-                // Markdown emphasis, inline code, the conversion's backslash escapes — and
-                // every quotation mark, straight or curly, for the reason above.
-                //
-                // Square brackets go with them, because in a quotation they are the writer's
-                // rather than the standard's: `[a] semicircular arc` is §8.4.3.3's sentence with
-                // its opening letter lowercased to sit inside another one, and `[…]` is an
-                // elision whose ellipsis this module already understands. Dropping the brackets
-                // leaves both exactly what the standard wrote.
-                '*' | '`' | '_' | '\\' | '#' | '\'' | '"' | '\u{2018}' | '\u{2019}'
-                | '\u{201c}' | '\u{201d}' | '[' | ']' => {}
+                character if dropped(character) => {}
                 // Every dash the two renderings disagree about. The standard's table captions
                 // are set with an en dash and `doc/md/` writes a hyphen — "Table 42 —Operators"
                 // against "Table 42 -Operators" — and the difference is the conversion's, not a
@@ -108,6 +99,33 @@ pub fn normalise(text: &str) -> String {
         }
     }
     collapsed.trim().to_owned()
+}
+
+/// Whether [`normalise`] drops `character` outright.
+///
+/// Markdown emphasis, inline code, the conversion's backslash escapes — and every quotation
+/// mark, straight or curly, for the reason [`normalise`] gives.
+///
+/// Square brackets go with them, because in a quotation they are the writer's rather than the
+/// standard's: `[a] semicircular arc` is §8.4.3.3's sentence with its opening letter lowercased
+/// to sit inside another one, and `[…]` is an elision whose ellipsis this module already
+/// understands. Dropping the brackets leaves both exactly what the standard wrote.
+pub(crate) fn dropped(character: char) -> bool {
+    matches!(
+        character,
+        '*' | '`'
+            | '_'
+            | '\\'
+            | '#'
+            | '\''
+            | '"'
+            | '\u{2018}'
+            | '\u{2019}'
+            | '\u{201c}'
+            | '\u{201d}'
+            | '['
+            | ']'
+    )
 }
 
 /// Whether `quotation` occurs in already-[`normalise`]d `haystack`.
