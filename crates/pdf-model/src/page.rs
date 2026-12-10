@@ -593,6 +593,14 @@ pub struct Page {
     /// tree for the same question in two other places, and doing that a third time inside the
     /// interpreter would put a page-tree walk on the render path.
     pub id: Option<ObjectId>,
+    /// Which page an import appended this is, counted from the first, where it is one.
+    ///
+    /// `None` for every page of the document's own tree. A §12.7.8.3.3 template page appended
+    /// twice is one dictionary drawn twice, its widgets the same objects on both, and the values
+    /// a renaming template's `/Fields` state belong to one appended page's copies and not to the
+    /// other's — so this, and not [`Self::id`], is what tells the interpreter whose they are
+    /// (ADR 6205). Set by `ViewState::appended_page`, the one place an appended page is built.
+    pub appended: Option<usize>,
     /// The page dictionary.
     pub dict: Dictionary,
     /// The resource dictionary in effect, after inheritance.
@@ -2155,6 +2163,7 @@ fn build_page(
 
     Page {
         id,
+        appended: None,
         dict: dict.clone(),
         resources: inherited.resources.clone().unwrap_or_default(),
         media_box,

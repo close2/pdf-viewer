@@ -887,6 +887,11 @@ pub(crate) struct ServedTemplate {
     pub(crate) name: String,
     /// Table 252's `/Rename`, default `true`.
     pub(crate) rename: bool,
+    /// What a `/Rename true` template's `/Fields` state, by the template's own widget each
+    /// matched: the values of the copies the save writes of those widgets' fields on this one
+    /// appended page, and what the screen draws them with there (ADR 6205). Empty under `false`,
+    /// whose values are the document's fields' and are held where every import's are.
+    pub(crate) values: BTreeMap<ObjectId, Import>,
 }
 
 /// One §12.7.8 named page that Table 253's `/F` puts in a second file.
@@ -921,7 +926,9 @@ pub enum WantedPage {
         /// Table 252's `/Fields`, applied with the page for `ViewState::append_templates`'s
         /// reason.
         fields: Vec<crate::forms_data::FdfField>,
-        /// Table 252's `/Rename`, whose `true` is refused where the template states fields.
+        /// Table 252's `/Rename`: under `true` the fields are the template's own copies, which a
+        /// page of a second file does not bring (its annotations do not cross, ADR 1239), so the
+        /// values are refused by name.
         rename: bool,
     },
 }

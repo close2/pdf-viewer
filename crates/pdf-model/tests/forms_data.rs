@@ -623,7 +623,7 @@ fn template_with_a_widget(widget_name: &str, extra: &str) -> Document {
     );
     let objects = format!(
         "10 0 obj\n<< /Type /Annot /Subtype /Widget /FT /Tx /T ({widget_name}) /V (kept) \
-         /Rect [0 0 10 10] /P 8 0 R /AP << /N 11 0 R >> >>\nendobj\n\
+         /DA (/Helv 0 Tf 0 g) /Rect [0 0 10 10] /P 8 0 R /AP << /N 11 0 R >> >>\nendobj\n\
          11 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 0 >>\nstream\n\
          \nendstream\nendobj\n{extra}"
     );
@@ -797,6 +797,116 @@ fn a_template_fields_hierarchy_is_carried_and_renamed_at_its_root() {
         table.keys().map(ToString::to_string).collect::<Vec<_>>()
     );
     assert_eq!(placed(&reread, "P1_blank_0_address.line"), [(1, None)]);
+}
+
+/// The `/V` the written file states for the field `name`, whose widget is its field dictionary
+/// in these fixtures (§12.7.4.1's merged form); `None` where it states no string.
+fn written_value(document: &Document, name: &str) -> Option<String> {
+    let table = pdf_model::view::widgets_by_field_name(document);
+    let widget = table.get(name).expect("the table has the field")[0];
+    let object = document.get(widget);
+    let dict = object.as_dict().expect("a widget dictionary");
+    match document.get_key(dict, "V") {
+        pdf_syntax::Object::String(bytes) => Some(pdf_syntax::text_string(&bytes)),
+        _ => None,
+    }
+}
+
+/// The text page `index` of `document` draws with nothing interacted with.
+fn page_text(document: &Document, index: usize) -> String {
+    let page = pdf_model::Pages::new(document)
+        .get(index)
+        .expect("the page exists");
+    pdf_model::content::interpret_with(document, &page, &ViewState::of(document)).text
+}
+
+/// Table 252's `/Fields` under its default `/Rename true` are "the root fields that shall be
+/// imported" *from the template*, and the field the template brings is the renamed copy: the value
+/// lands on `P1_blank_0_name` with an appearance built from it (§12.7.4.3), and the document's own
+/// `name`, whose name the template's conflicted with, keeps its value (ADR 6205).
+#[test]
+fn a_renaming_templates_field_value_is_saved_on_the_renamed_copy() {
+    let document = template_with_a_widget("name", "");
+    let reread = imported_and_saved(
+        &document,
+        "<< /Pages [ << /Templates [ << /TRef << /Name (blank) >> \
+         /Fields [ << /T (name) /V (filled in) >> ] >> ] >> ] >>",
+    );
+    assert_eq!(
+        written_value(&reread, "P1_blank_0_name").as_deref(),
+        Some("filled in")
+    );
+    assert_eq!(written_value(&reread, "name").as_deref(), Some("stored"));
+    let carried = placed(&reread, "P1_blank_0_name");
+    assert_eq!(carried.len(), 1, "one carried widget: {carried:?}");
+    assert_eq!(carried[0].0, 1, "on the appended page");
+    assert_ne!(
+        carried[0].1,
+        Some(pdf_syntax::ObjectId::new(11, 0)),
+        "the producer's stream drew the template's old value"
+    );
+    assert!(page_text(&reread, 1).contains("filled in"));
+    assert!(!page_text(&reread, 0).contains("filled in"));
+}
+
+/// The same template appended twice, each FDF page stating its own value: each value is its own
+/// copy's, in the saved file and on the screen alike — the two pages draw one template widget, so
+/// the screen's value is the appended page's and not the widget's (ADR 6205).
+#[test]
+fn a_template_appended_twice_keeps_each_pages_value() {
+    let document = template_with_a_widget("stamped", "");
+    let fdf_dictionary = "<< /Pages [ \
+         << /Templates [ << /TRef << /Name (blank) >> /Fields [ << /T (stamped) /V (first) >> ] >> ] >> \
+         << /Templates [ << /TRef << /Name (blank) >> /Fields [ << /T (stamped) /V (second) >> ] >> ] >> ] >>";
+    let mut view = ViewState::of(&document);
+    let data = FormsData::read(&fdf(fdf_dictionary)).expect("an FDF catalog");
+    let outcome = view.import(&document, &data);
+    assert!(outcome.refused.is_empty(), "{:?}", outcome.refused);
+    assert_eq!(outcome.widgets, 2, "one copy's widget per appended page");
+    let pages = pdf_model::Pages::new(&document);
+    let shown = |offset: usize| {
+        let page = view
+            .appended_page(&document, &pages, offset)
+            .expect("an appended page");
+        pdf_model::content::interpret_with(&document, &page, &view).text
+    };
+    assert!(shown(0).contains("first") && !shown(0).contains("second"));
+    assert!(shown(1).contains("second") && !shown(1).contains("first"));
+
+    let reread = imported_and_saved(&document, fdf_dictionary);
+    assert_eq!(written_value(&reread, "stamped").as_deref(), Some("first"));
+    assert_eq!(
+        written_value(&reread, "P2_blank_0_stamped").as_deref(),
+        Some("second")
+    );
+    assert!(page_text(&reread, 1).contains("first"));
+    assert!(page_text(&reread, 2).contains("second"));
+    // The template's own widget keeps the value it had: §12.7.7's page stays what it was.
+    let original = reread.get(pdf_syntax::ObjectId::new(10, 0));
+    assert_eq!(
+        original.as_dict().and_then(|dict| dict.get("V")),
+        Some(&pdf_syntax::Object::String(b"kept".to_vec().into()))
+    );
+}
+
+/// A name in a renaming template's `/Fields` that the template holds no field under is imported
+/// nowhere: the entry describes a field the template brings, and applying it to the document's
+/// field of that name is what `true` exists to prevent. It is named, not dropped.
+#[test]
+fn a_renaming_templates_field_the_template_lacks_is_named() {
+    let document = template_with_a_widget("stamped", "");
+    let mut view = ViewState::of(&document);
+    let data = FormsData::read(&fdf(
+        "<< /Pages [ << /Templates [ << /TRef << /Name (blank) >> \
+         /Fields [ << /T (name) /V (elsewhere) >> ] >> ] >> ] >>",
+    ))
+    .expect("an FDF catalog");
+    let outcome = view.import(&document, &data);
+    assert_eq!(outcome.widgets, 0);
+    assert_eq!(outcome.refused.len(), 1, "{:?}", outcome.refused);
+    assert!(outcome.refused[0].contains("name"), "{:?}", outcome.refused);
+    let (after, _) = drawn(&document, &view);
+    assert!(!after.contains("elsewhere"), "{after:?}");
 }
 
 /// A carried field with a calculation action joins Table 224's `/CO` beside the field it was
@@ -1734,10 +1844,9 @@ fn a_templates_own_fields_are_imported_where_rename_says_not_to_rename() {
 /// The other branch of the same flag, which is its **default**: "[i]f this flag is true , fields
 /// with such conflicting names shall be renamed to guarantee their uniqueness."
 ///
-/// The save writes the template's fields under new names (ADR 6157), and this state holds no
-/// renamed copy for the values to land on before then — so the values are refused by name rather
-/// than applied as though the flag had been `false`, which would write them onto the very fields
-/// the flag exists to leave alone.
+/// The values are the copies' the template brings (ADR 6205), and this template brings no field
+/// named `name` — so the entry is refused by name rather than applied as though the flag had been
+/// `false`, which would write it onto the very field the flag exists to leave alone.
 #[test]
 fn a_template_asking_for_renaming_is_refused_rather_than_imported_over_the_document() {
     let document = Document::open(form_with_a_template()).expect("the fixture is a valid PDF");

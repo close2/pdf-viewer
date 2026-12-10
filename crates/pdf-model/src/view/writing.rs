@@ -590,7 +590,8 @@ impl ViewState {
                     withheld.push(field_name_of(document, widget));
                     continue;
                 }
-                Self::write_imported_value(document, update, widget, &dict, import);
+                let (into, _) = holder(document, widget, dict.clone());
+                Self::write_imported_value(document, update, into, &dict, import);
             }
             if !import.field_flags.is_unchanged() {
                 let stated = crate::appearance::Field::read(document, &dict, FieldValue::Stored);
@@ -635,16 +636,16 @@ impl ViewState {
         }
     }
 
-    /// One import's `/V` and `/RV`, on the dictionary [`holder`] finds, with Table 234's `/I`
-    /// removed beside the new value.
+    /// One import's `/V` and `/RV`, on `id` — the dictionary [`holder`] finds above the widget
+    /// `dict`, or its copy on an appended page (ADR 6205) — with Table 234's `/I` removed beside
+    /// the new value.
     fn write_imported_value(
         document: &Document,
         update: &mut Update,
-        widget: ObjectId,
+        id: ObjectId,
         dict: &Dictionary,
         import: &crate::forms_data::Import,
     ) {
-        let (id, _) = holder(document, widget, dict.clone());
         let Some(mut field) = update.current(document, id) else {
             return;
         };
@@ -990,7 +991,7 @@ impl ViewState {
         self.write_imported_values(document, update, withheld);
         self.write_scripted(document, update);
         self.write_scripted_annotations(document, update);
-        self.write_appended_pages(document, update)
+        self.write_appended_pages(document, update, withheld)
     }
 
     /// Writes every §12.7.8.3.3 template page an import added into §7.7.3.2's tree, after the
@@ -1020,6 +1021,7 @@ impl ViewState {
         &self,
         document: &Document,
         update: &mut Update,
+        withheld: &mut Vec<String>,
     ) -> (usize, Vec<String>) {
         let mut left_out = Vec::new();
         if self.appended.is_empty() {
@@ -1091,7 +1093,11 @@ impl ViewState {
             let served = self.served.get(offset).map_or(&[][..], Vec::as_slice);
             let carried = template_widgets::Placed { id, index, served };
             left_out.extend(template_widgets::carry_annotations(
-                document, update, &carried, &mut dict, &mut form,
+                document,
+                update,
+                &carried,
+                (&mut dict, &mut form),
+                withheld,
             ));
             let page = promote_streams(update, Object::Dictionary(dict));
             update.put(id, page);

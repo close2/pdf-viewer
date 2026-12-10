@@ -34,18 +34,7 @@ impl Open {
             page
         } else {
             let appended = index.checked_sub(pages.len())?;
-            // Table 253's `/F` divides the two: a template page of this document is an object of
-            // it, and one of a second file crossed as a copy that names nothing of that file, so
-            // both are read as §12.7.7's detached page and neither needs a `/Parent` (ADR 1239).
-            let held;
-            let dict = match self.view.appended_pages().get(appended)? {
-                pdf_model::view::AppendedPage::Named(id) => {
-                    held = self.document.get(*id);
-                    held.as_dict()?
-                }
-                pdf_model::view::AppendedPage::Carried(page) => page,
-            };
-            pages.detached(dict)
+            self.view.appended_page(&self.document, &pages, appended)?
         };
         if self.view.purpose() == pdf_model::optional_content::Purpose::Print {
             page.render_for_printing();

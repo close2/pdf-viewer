@@ -161,25 +161,45 @@ impl ViewState {
             })
             .collect();
         for (widget, import) in matched {
-            let mut import = import.clone();
-            let stated = import.value.take().map(|value| {
-                in_the_fields_terms(
-                    document,
-                    *widget,
-                    // not a repair: every matched widget is in the table it was matched from,
-                    // and none names no siblings to map an `/Opt` position onto.
-                    siblings.get(widget).copied().unwrap_or_default(),
-                    value,
-                )
-            });
-            import.value =
-                held_to_max_len(document, *widget, self.script_char_limit(*widget), stated);
-            appearances.resolve(document, *widget, &mut import, outcome, awaiting);
+            let import = self.in_the_widgets_terms(
+                document,
+                *widget,
+                // not a repair: every matched widget is in the table it was matched from, and
+                // none names no siblings to map an `/Opt` position onto.
+                siblings.get(widget).copied().unwrap_or_default(),
+                import.clone(),
+                (appearances, outcome, awaiting),
+            );
             self.import_options(document, *widget, import.options.as_deref());
             let import = self.under_the_import(document, *widget, import, earlier.get(widget));
             earlier.insert(*widget, import.clone());
             self.imported.insert(*widget, import);
         }
+    }
+
+    /// One matched FDF field dictionary made a statement about `widget`: its value in the field's
+    /// own terms (an `/Opt` position mapped by `siblings`, ADR 4115) and held to `/MaxLen`, its
+    /// `/APRef` resolved where the page is this document's. What [`Self::import_matched`] keeps
+    /// for a document field and what a renaming template keeps for its copy alike (ADR 6205).
+    pub(super) fn in_the_widgets_terms<'a>(
+        &self,
+        document: &'a Document,
+        widget: ObjectId,
+        siblings: &[ObjectId],
+        mut import: crate::forms_data::Import,
+        (appearances, outcome, awaiting): (
+            &mut NamedPageAppearances<'a>,
+            &mut Imported,
+            &mut Vec<super::AwaitedPage>,
+        ),
+    ) -> crate::forms_data::Import {
+        let stated = import
+            .value
+            .take()
+            .map(|value| in_the_fields_terms(document, widget, siblings, value));
+        import.value = held_to_max_len(document, widget, self.script_char_limit(widget), stated);
+        appearances.resolve(document, widget, &mut import, outcome, awaiting);
+        import
     }
 
     /// One import over what already stands for the widget: §12.7.8.3.2 replaces the entries the

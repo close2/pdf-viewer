@@ -30,8 +30,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pdf_syntax::{Dictionary, Document, Name, Object, ObjectId};
 
-use super::Update;
-use crate::view::ServedTemplate;
+use super::{Update, holder, promote_streams};
+use crate::view::fields::{field_name_of, named_field, toggles};
+use crate::view::{FieldValue, ServedTemplate, ViewState};
 
 /// What carrying the annotations of every appended page adds to the interactive form.
 #[derive(Default)]
@@ -81,12 +82,15 @@ pub(super) struct Placed<'a> {
 ///
 /// An annotation's `/StructParent` is left off its copy and named, as the page's `/StructParents`
 /// is: it indexes a structure element that names the annotation it came from (§14.7.5.4).
+///
+/// The values a renaming template's `/Fields` stated for this page are written onto the copies
+/// here, once they exist ([`write_copied_values`]); a password field's goes on `withheld`.
 pub(super) fn carry_annotations(
     document: &Document,
     update: &mut Update,
     placed: &Placed<'_>,
-    page: &mut Dictionary,
-    form: &mut Carried,
+    (page, form): (&mut Dictionary, &mut Carried),
+    withheld: &mut Vec<String>,
 ) -> Vec<String> {
     let mut left_out = Vec::new();
     let Some(annotations) = page
@@ -155,6 +159,7 @@ pub(super) fn carry_annotations(
         form.copies.entry(*original).or_default().push(*copy);
         update.put(*copy, Object::Dictionary(dict));
     }
+    write_copied_values(document, update, (&owner, &copy_of), withheld);
     let annotations: Vec<Object> = annotations
         .into_iter()
         .map(|annotation| match annotation {
@@ -168,6 +173,98 @@ pub(super) fn carry_annotations(
         .collect();
     page.insert(Name::new(&b"Annots"[..]), Object::Array(annotations.into()));
     left_out
+}
+
+/// Writes what a `/Rename true` template's `/Fields` stated for this page onto the copies of its
+/// widgets and of the fields above them (ADR 6205), as [`ViewState::write_imported_values`]
+/// writes an import onto the document's own: `/V` and `/RV` on the copy of the dictionary
+/// [`holder`] finds, `/Ff` on the copy of the field §12.7.4.2 names, `/F` on the widget's copy,
+/// and the appearance — the FDF file's `/AP` where it stated one, else §12.7.4.3's built from
+/// the value — on the widget's copy alone.
+///
+/// The appearance is built from the template's widget, whose dictionary and inheritance are the
+/// copy's but for `/T`, `/P` and the references remapped, none of which §12.7.4.3 reads. A copy
+/// whose holder was not carried (a parent written inside its child) gets no value rather than
+/// one on the template's own field.
+///
+/// [`ViewState::write_imported_values`]: crate::view::ViewState
+fn write_copied_values(
+    document: &Document,
+    update: &mut Update,
+    (owner, copy_of): (
+        &BTreeMap<ObjectId, &ServedTemplate>,
+        &BTreeMap<ObjectId, ObjectId>,
+    ),
+    withheld: &mut Vec<String>,
+) {
+    for (widget, template) in owner {
+        let Some(import) = template.values.get(widget) else {
+            continue;
+        };
+        let (Some(copy), Some(dict)) = (
+            copy_of.get(widget),
+            document.get(*widget).as_dict().cloned(),
+        ) else {
+            continue;
+        };
+        let value = FieldValue::Imported {
+            value: import.value.as_ref(),
+            flags: import.field_flags,
+            rich: import.rich_value.as_deref(),
+        };
+        let states_the_value = import.value.is_some();
+        if states_the_value {
+            if crate::appearance::field_text_value(document, &dict, value)
+                .is_some_and(|shown| shown.obscured)
+            {
+                withheld.push(field_name_of(document, *widget));
+                continue;
+            }
+            let (held_by, _) = holder(document, *widget, dict.clone());
+            if let Some(into) = copy_of.get(&held_by) {
+                ViewState::write_imported_value(document, update, *into, &dict, import);
+            }
+        }
+        if !import.field_flags.is_unchanged()
+            && let Some(named) = copy_of.get(&named_field(document, *widget))
+            && let Some(mut current) = update.current(document, *named)
+        {
+            let stated = crate::appearance::Field::read(document, &dict, FieldValue::Stored);
+            current.insert(
+                Name::new(&b"Ff"[..]),
+                Object::Integer(import.field_flags.applied_to(stated.flags)),
+            );
+            update.put(*named, Object::Dictionary(current));
+        }
+        if !import.annotation_flags.is_unchanged()
+            && let Some(mut current) = update.current(document, *copy)
+        {
+            // not a repair: Table 166's `/F` defaults to 0, no flag set.
+            let stated = document.get_key(&current, "F").as_integer().unwrap_or(0);
+            current.insert(
+                Name::new(&b"F"[..]),
+                Object::Integer(import.annotation_flags.applied_to(stated)),
+            );
+            update.put(*copy, Object::Dictionary(current));
+        }
+        if let Some(appearance) = import.appearance.as_ref()
+            && let Some(mut current) = update.current(document, *copy)
+        {
+            // §9.9.2 reaches the producer's subsets once they are in this file (ADR 2862).
+            let named = update
+                .subset_names
+                .name_imported(document, Object::Dictionary(appearance.clone()));
+            let placed = promote_streams(update, named);
+            current.insert(Name::new(&b"AP"[..]), placed);
+            update.put(*copy, Object::Dictionary(current));
+        } else if states_the_value {
+            update.write_appearance(document, *copy, &dict, value, None, &[]);
+        }
+        if states_the_value && toggles(document, &dict) {
+            update.write_state(document, *copy, &dict, value, import.value.as_ref());
+        }
+        update.stamp_annotation(document, *copy);
+    }
 }
 
 /// The new partial name of each carried root that Table 252 renames, by the root's original.

@@ -6,7 +6,7 @@ how-a-form-field-is-filled.md	Stage 1	crates/pdf-model/src/form.rs	0c5b675b6f550
 how-a-form-field-is-filled.md	Stage 1	crates/pdf-model/src/inheritance.rs	904d393a66f4fc85
 how-a-form-field-is-filled.md	Stage 1	crates/pdf-model/src/view/field_name.rs	b5deaa75fb17f4bb
 how-a-form-field-is-filled.md	Stage 1	crates/pdf-model/src/view/field_tree.rs	b3a98073c9c98a35
-how-a-form-field-is-filled.md	Stage 1	crates/pdf-model/src/view/fields.rs	2ea1f9dfa1f8beeb
+how-a-form-field-is-filled.md	Stage 1	crates/pdf-model/src/view/fields.rs	d91d7f22858f2668
 how-a-form-field-is-filled.md	Stage 1	crates/pdf-syntax/src/document.rs	3f9755cbbac3506e
 how-a-form-field-is-filled.md	Stage 1	crates/pdf-syntax/src/document/objects.rs	7af932a50a8593a1
 how-a-form-field-is-filled.md	Stage 1	crates/viewer-core/src/query.rs	fa0ab982f98bc487
@@ -26,9 +26,9 @@ how-a-form-field-is-filled.md	Stage 2	crates/viewer-ui/src/bin/quorra/typing/key
 how-a-form-field-is-filled.md	Stage 2	crates/viewer-ui/src/bin/quorra/window.rs	3ef70a57f3d1a1a0
 how-a-form-field-is-filled.md	Stage 2	doc/rfc/0010-a-windows-native-host-in-dotnet-on-the-c-abi.md	103df9ac3d1b994b
 how-a-form-field-is-filled.md	Stage 3	crates/pdf-model/src/restriction.rs	df64bfe8b3c21bf7
-how-a-form-field-is-filled.md	Stage 3	crates/pdf-model/src/view.rs	1bdd5a2eb0bcef42
-how-a-form-field-is-filled.md	Stage 3	crates/pdf-model/src/view/annotations.rs	e785a8ec34750d5d
-how-a-form-field-is-filled.md	Stage 3	crates/pdf-model/src/view/fields.rs	2ea1f9dfa1f8beeb
+how-a-form-field-is-filled.md	Stage 3	crates/pdf-model/src/view.rs	2b1b9ce6b3f34e11
+how-a-form-field-is-filled.md	Stage 3	crates/pdf-model/src/view/annotations.rs	3c8307191cb89a7f
+how-a-form-field-is-filled.md	Stage 3	crates/pdf-model/src/view/fields.rs	d91d7f22858f2668
 how-a-form-field-is-filled.md	Stage 3	crates/pdf-model/src/view/scripts.rs	85b15b8382cc15e6
 how-a-form-field-is-filled.md	Stage 3	crates/pdf-model/src/view/scripts/calculation.rs	e0a89974685cc205
 how-a-form-field-is-filled.md	Stage 3	crates/pdf-model/src/view/scripts/commit.rs	d965933dcd180f81
@@ -41,7 +41,7 @@ how-a-form-field-is-filled.md	Stage 3	crates/viewer-core/src/viewer/pointer.rs	9
 how-a-form-field-is-filled.md	Stage 3	crates/viewer-core/src/viewer/signed_revision.rs	4b9337d44d579d2c
 how-a-form-field-is-filled.md	Stage 4	crates/pdf-model/src/aform/mod.rs	fdb2a25fa044a66b
 how-a-form-field-is-filled.md	Stage 4	crates/pdf-model/src/aform/site.rs	ea3678888503ab8b
-how-a-form-field-is-filled.md	Stage 4	crates/pdf-model/src/view/fields.rs	2ea1f9dfa1f8beeb
+how-a-form-field-is-filled.md	Stage 4	crates/pdf-model/src/view/fields.rs	d91d7f22858f2668
 how-a-form-field-is-filled.md	Stage 4	crates/pdf-model/src/view/scripts.rs	85b15b8382cc15e6
 how-a-form-field-is-filled.md	Stage 4	crates/pdf-model/src/view/scripts/calculation.rs	e0a89974685cc205
 how-a-form-field-is-filled.md	Stage 4	crates/pdf-model/src/view/scripts/commit.rs	d965933dcd180f81
@@ -54,16 +54,16 @@ how-a-form-field-is-filled.md	Stage 4	crates/viewer-host/src/policy.rs	5c2bb8f29
 how-a-form-field-is-filled.md	Stage 4	doc/rfc/0008-a-script-is-a-document-acting-on-its-reader.md	af4f0ffaa8aa9844
 how-a-form-field-is-filled.md	Stage 5	crates/pdf-model/src/annotation.rs	cf6a07915d13a1ca
 how-a-form-field-is-filled.md	Stage 5	crates/pdf-model/src/appearance.rs	65d17ed2507eb565
-how-a-form-field-is-filled.md	Stage 5	crates/pdf-model/src/content.rs	8b68ea566bac74f4
-how-a-form-field-is-filled.md	Stage 5	crates/pdf-model/src/content/annotations.rs	f6f3fac73a8598fe
+how-a-form-field-is-filled.md	Stage 5	crates/pdf-model/src/content.rs	d08720e9a12c68ed
+how-a-form-field-is-filled.md	Stage 5	crates/pdf-model/src/content/annotations.rs	8745aac953cd78d1
 how-a-form-field-is-filled.md	Stage 5	crates/pdf-model/src/content/font.rs	c24ec6e6842cd342
 how-a-form-field-is-filled.md	Stage 5	crates/pdf-model/src/variable_text.rs	5cc109df5051a6eb
-how-a-form-field-is-filled.md	Stage 5	crates/pdf-model/src/view.rs	1bdd5a2eb0bcef42
-how-a-form-field-is-filled.md	Stage 5	crates/pdf-model/src/view/annotations.rs	e785a8ec34750d5d
+how-a-form-field-is-filled.md	Stage 5	crates/pdf-model/src/view.rs	2b1b9ce6b3f34e11
+how-a-form-field-is-filled.md	Stage 5	crates/pdf-model/src/view/annotations.rs	3c8307191cb89a7f
 how-a-form-field-is-filled.md	Stage 5	crates/viewer-core/src/open/interpretation.rs	2e8141b8c61ae1f4
 how-a-form-field-is-filled.md	Stage 6	crates/pdf-model/src/appearance.rs	65d17ed2507eb565
 how-a-form-field-is-filled.md	Stage 6	crates/pdf-model/src/view/script_model.rs	d90a96e512695aea
-how-a-form-field-is-filled.md	Stage 6	crates/pdf-model/src/view/writing.rs	90e33aa6cc2e2176
+how-a-form-field-is-filled.md	Stage 6	crates/pdf-model/src/view/writing.rs	cd006819b3ade0d0
 how-a-form-field-is-filled.md	Stage 6	crates/pdf-syntax/src/write.rs	a66d725fa6344a63
 how-a-form-field-is-filled.md	Stage 6	crates/pdf-syntax/src/xref.rs	a6f9025b48033a1c
 how-a-form-field-is-filled.md	Stage 6	crates/viewer-core/src/viewer/editing.rs	2fada9cb1f0c13a1
@@ -75,9 +75,9 @@ how-a-form-field-is-filled.md	The whole walk	crates/pdf-model/src/appearance.rs	
 how-a-form-field-is-filled.md	The whole walk	crates/pdf-model/src/form.rs	0c5b675b6f550312
 how-a-form-field-is-filled.md	The whole walk	crates/pdf-model/src/variable_text.rs	5cc109df5051a6eb
 how-a-form-field-is-filled.md	The whole walk	crates/pdf-model/src/view/field_tree.rs	b3a98073c9c98a35
-how-a-form-field-is-filled.md	The whole walk	crates/pdf-model/src/view/fields.rs	2ea1f9dfa1f8beeb
+how-a-form-field-is-filled.md	The whole walk	crates/pdf-model/src/view/fields.rs	d91d7f22858f2668
 how-a-form-field-is-filled.md	The whole walk	crates/pdf-model/src/view/scripts.rs	85b15b8382cc15e6
-how-a-form-field-is-filled.md	The whole walk	crates/pdf-model/src/view/writing.rs	90e33aa6cc2e2176
+how-a-form-field-is-filled.md	The whole walk	crates/pdf-model/src/view/writing.rs	cd006819b3ade0d0
 how-a-form-field-is-filled.md	The whole walk	crates/pdf-syntax/src/write.rs	a66d725fa6344a63
 how-a-form-field-is-filled.md	The whole walk	crates/viewer-core/src/command.rs	f8225c6a9b1fa57b
 how-a-form-field-is-filled.md	The whole walk	crates/viewer-core/src/open.rs	5c9fd08da46883c7
@@ -110,7 +110,7 @@ how-a-glyph-reaches-the-screen.md	Stage 2	crates/pdf-font/src/type1.rs	81a2efb7c
 how-a-glyph-reaches-the-screen.md	Stage 3	crates/pdf-font/src/loading.rs	8f0b8af212b3f634
 how-a-glyph-reaches-the-screen.md	Stage 3	crates/pdf-font/src/loading/drawing.rs	180c3259b5bbc8d3
 how-a-glyph-reaches-the-screen.md	Stage 3	crates/pdf-font/src/loading/findings.rs	76daaa0292a3e56b
-how-a-glyph-reaches-the-screen.md	Stage 3	crates/pdf-model/src/content.rs	8b68ea566bac74f4
+how-a-glyph-reaches-the-screen.md	Stage 3	crates/pdf-model/src/content.rs	d08720e9a12c68ed
 how-a-glyph-reaches-the-screen.md	Stage 3	crates/pdf-model/src/content/font.rs	c24ec6e6842cd342
 how-a-glyph-reaches-the-screen.md	Stage 3	crates/pdf-model/src/content/run/text_ops.rs	7d62c3bfe846f43b
 how-a-glyph-reaches-the-screen.md	Stage 3	crates/pdf-model/src/content/text.rs	ac2135f58ca2641c
@@ -146,7 +146,7 @@ how-a-glyph-reaches-the-screen.md	The whole walk	crates/pdf-font/src/metrics.rs	
 how-a-glyph-reaches-the-screen.md	The whole walk	crates/pdf-font/src/standard.rs	0e71fc117fb24dcc
 how-a-glyph-reaches-the-screen.md	The whole walk	crates/pdf-font/src/standard_metrics.rs	3b86bf66f4f8bc06
 how-a-glyph-reaches-the-screen.md	The whole walk	crates/pdf-font/src/type1.rs	81a2efb7c9c47946
-how-a-glyph-reaches-the-screen.md	The whole walk	crates/pdf-model/src/content.rs	8b68ea566bac74f4
+how-a-glyph-reaches-the-screen.md	The whole walk	crates/pdf-model/src/content.rs	d08720e9a12c68ed
 how-a-glyph-reaches-the-screen.md	The whole walk	crates/pdf-model/src/content/text/paint.rs	a8755f0bb5fa9a21
 how-a-glyph-reaches-the-screen.md	The whole walk	crates/pdf-model/src/content/text/placement.rs	b733f6ec74d0247a
 how-a-glyph-reaches-the-screen.md	The whole walk	crates/pdf-model/src/content/text/show.rs	d8e2d6f6b09a62ff
@@ -165,14 +165,14 @@ how-a-page-lands-on-the-screen.md	Stage 1	crates/pdf-syntax/src/lexer.rs	c3f6ede
 how-a-page-lands-on-the-screen.md	Stage 1	crates/pdf-syntax/src/object.rs	a0b8084df05524e2
 how-a-page-lands-on-the-screen.md	Stage 1	crates/pdf-syntax/src/parser.rs	544699ad1054dfab
 how-a-page-lands-on-the-screen.md	Stage 1	crates/pdf-syntax/src/xref.rs	a6f9025b48033a1c
-how-a-page-lands-on-the-screen.md	Stage 2	crates/pdf-model/src/content.rs	8b68ea566bac74f4
+how-a-page-lands-on-the-screen.md	Stage 2	crates/pdf-model/src/content.rs	d08720e9a12c68ed
 how-a-page-lands-on-the-screen.md	Stage 2	crates/pdf-model/src/content/reader.rs	9eba3a954e876a70
-how-a-page-lands-on-the-screen.md	Stage 2	crates/pdf-model/src/page.rs	5e0a3d6fe7d0a1f1
+how-a-page-lands-on-the-screen.md	Stage 2	crates/pdf-model/src/page.rs	1f753ec76c948902
 how-a-page-lands-on-the-screen.md	Stage 2	crates/pdf-render/src/backend.rs	8b07bc259f32ab59
 how-a-page-lands-on-the-screen.md	Stage 3	crates/pdf-colour/src/colour	181619f424940494
 how-a-page-lands-on-the-screen.md	Stage 3	crates/pdf-colour/src/colour.rs	bc4b4e5f9d0be595
-how-a-page-lands-on-the-screen.md	Stage 3	crates/pdf-model/src/content	e4098d1c90d3ba94
-how-a-page-lands-on-the-screen.md	Stage 3	crates/pdf-model/src/content.rs	8b68ea566bac74f4
+how-a-page-lands-on-the-screen.md	Stage 3	crates/pdf-model/src/content	419bf5b9e5e37397
+how-a-page-lands-on-the-screen.md	Stage 3	crates/pdf-model/src/content.rs	d08720e9a12c68ed
 how-a-page-lands-on-the-screen.md	Stage 3	crates/pdf-model/src/content/colour.rs	5dd26223f2ee4365
 how-a-page-lands-on-the-screen.md	Stage 3	crates/pdf-model/src/content/colour_marks.rs	18ea85f76f08e942
 how-a-page-lands-on-the-screen.md	Stage 3	crates/pdf-model/src/content/marked.rs	e2fdf9e94e9d0391
@@ -235,8 +235,8 @@ how-a-page-lands-on-the-screen.md	Stage 7	crates/viewer-qt/src/host/drawing.rs	2
 how-a-page-lands-on-the-screen.md	Stage 7	crates/viewer-ui/src/bin/quorra.rs	79c46f74a88e9f9a
 how-a-page-lands-on-the-screen.md	Stage 7	crates/viewer-ui/src/bin/quorra/dispatch.rs	d7f1f2d15bcb2eb2
 how-a-page-lands-on-the-screen.md	Stage 7	doc/ui-boundary.md	8c8ba12e4ca013b5
-how-a-page-lands-on-the-screen.md	The whole walk	crates/pdf-model/src/content.rs	8b68ea566bac74f4
-how-a-page-lands-on-the-screen.md	The whole walk	crates/pdf-model/src/page.rs	5e0a3d6fe7d0a1f1
+how-a-page-lands-on-the-screen.md	The whole walk	crates/pdf-model/src/content.rs	d08720e9a12c68ed
+how-a-page-lands-on-the-screen.md	The whole walk	crates/pdf-model/src/page.rs	1f753ec76c948902
 how-a-page-lands-on-the-screen.md	The whole walk	crates/pdf-render/src/backend.rs	8b07bc259f32ab59
 how-a-page-lands-on-the-screen.md	The whole walk	crates/pdf-render/src/lib.rs	20b5bdfba36f8034
 how-a-page-lands-on-the-screen.md	The whole walk	crates/pdf-syntax/src/lib.rs	bbed62054940b79e

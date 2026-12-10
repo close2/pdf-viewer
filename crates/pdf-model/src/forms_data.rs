@@ -76,7 +76,8 @@
 //! - **Table 252's `/Rename`** decides which fully qualified name a template's fields answer to
 //!   afterwards, and the clause says outright that the flag "does not define a renaming
 //!   algorithm". It is read here; the save renames the fields it carries onto a template page
-//!   by a rule of this program's (ADR 6157), and the values a `true` states are not applied.
+//!   by a rule of this program's (ADR 6157), and the values a `true` states are applied to those
+//!   copies, on the screen and in the save (ADR 6205).
 //! - **`/JavaScript`** (Table 248) is read into [`FormsData::scripts`] and is not on this list:
 //!   its scripts reach this document's fields and this viewer's state, which is the side of
 //!   `CLAUDE.md`'s script exclusion that is in scope, so `crate::view::ViewState::import` runs
@@ -787,8 +788,8 @@ pub struct FdfTemplate {
     /// the root fields that shall be imported (those with no ancestors in the field hierarchy)".
     ///
     /// *Imported*, which is into the target document — the same act §12.7.8.3.2 defines and the
-    /// same §12.7.4.2 names it matches on. Whether they may be applied is Table 252's `/Rename`
-    /// to decide, not this entry.
+    /// same §12.7.4.2 names it matches on. Which fields they land on is Table 252's `/Rename` to
+    /// decide, not this entry.
     pub fields: Vec<FdfField>,
     /// Table 252's `/Rename`, **default `true`**.
     ///
@@ -803,10 +804,11 @@ pub struct FdfTemplate {
     ///
     /// The `false` branch is exactly what [`crate::view::ViewState::import`] does — one value per
     /// name, applied to every widget of that name — and is applied. The `true` branch asks for
-    /// *new fields* under names this document does not have, which is a field tree this program
-    /// cannot write: `CLAUDE.md` rule 1 makes the document immutable and an edit a log beside it.
-    /// So a `true` is refused by name rather than applied as though it were a `false`, which
-    /// would put the template's values on fields the clause says to leave alone.
+    /// *new fields* under names this document does not have: the save writes them as copies of
+    /// the template's fields on the page it appends (ADR 6157), and the values `/Fields` states
+    /// are those copies' — held per appended page beside the document's own, drawn on that page
+    /// and written onto the copies (ADR 6205) — never the document's fields of the same name,
+    /// which the flag exists to leave alone.
     pub rename: bool,
 }
 

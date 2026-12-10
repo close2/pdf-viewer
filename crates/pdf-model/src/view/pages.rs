@@ -1,7 +1,7 @@
 //! Pages appended from templates (§12.7.8.3.3's `/Templates`) and the named-page files an import
 //! waits for, supplies or declines.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pdf_syntax::{Dictionary, Document, Name, Object, ObjectId};
 
@@ -30,16 +30,15 @@ impl ViewState {
     /// holds makes every one of its names a conflict with an existing field: `false` says "all
     /// fields with that name shall be updated", which is what an import already does, and `true`
     /// asks for new fields under new names, which [`ViewState::save`] writes as copies of the
-    /// template's fields on the page it writes (ADR 6157) and which this state does not hold
-    /// before then. The values a `true` states are therefore refused by name; applying them as
-    /// though the flag were `false` would put the template's values on the fields the flag
-    /// exists to leave alone.
+    /// template's fields on the page it writes (ADR 6157). The values a `true` states are those
+    /// copies', held per appended page by the template's own widget (`values_of_copies`, ADR
+    /// 6205); applying them as though the flag were `false` would put the template's values on
+    /// the fields the flag exists to leave alone.
     ///
-    /// Two refusals, each named rather than dropped, and one question. A `/TRef` naming no page
-    /// in either tree is a file asking for something the document does not contain, which is the
-    /// one case §12.7.7's own invariants cannot catch, and `/Rename` is the second, above. Table
-    /// 253's `/F` names a template in *another file*, which is held and asked of a host rather
-    /// than refused (ADR 1239).
+    /// A `/TRef` naming no page in either tree is a file asking for something the document does
+    /// not contain, which is the one case §12.7.7's own invariants cannot catch, and is refused by
+    /// name. Table 253's `/F` names a template in *another file*, which is held and asked of a
+    /// host rather than refused (ADR 1239).
     pub(super) fn append_templates(
         &mut self,
         document: &Document,
@@ -96,23 +95,25 @@ impl ViewState {
                     continue;
                 };
                 serving.push(id);
+                let values = if template.rename {
+                    self.values_of_copies(
+                        document,
+                        (id, &reference.name),
+                        &template.fields,
+                        &mut appearances,
+                        outcome,
+                    )
+                } else {
+                    BTreeMap::new()
+                };
+                outcome.widgets = outcome.widgets.saturating_add(values.len());
                 served.push(ServedTemplate {
                     page: id,
                     name: reference.name.clone(),
                     rename: template.rename,
+                    values,
                 });
-                if template.fields.is_empty() {
-                    continue;
-                }
-                if template.rename {
-                    outcome.refused.push(format!(
-                        "the template {}'s Table 252 /Rename is true, so its fields are saved \
-                         under new names where theirs conflict; the values this file states \
-                         for them are not applied to the renamed copies, so its {} field(s) \
-                         are not imported",
-                        reference.name,
-                        template.fields.len()
-                    ));
+                if template.fields.is_empty() || template.rename {
                     continue;
                 }
                 let (matched, unmatched) =
@@ -159,6 +160,33 @@ impl ViewState {
     #[must_use]
     pub fn appended_pages(&self) -> &[AppendedPage] {
         &self.appended
+    }
+
+    /// Page `offset` of [`Self::appended_pages`] as the interpreter draws it: §12.7.7's detached
+    /// page, marked as the appended page it is so that the values a renaming template stated for
+    /// that page's copies are the ones drawn (`Page::appended`, ADR 6205).
+    ///
+    /// A template page of this document is an object of it and one of a second file crossed as
+    /// a copy that names nothing of that file, so both are read as a detached page and neither
+    /// needs a `/Parent` (ADR 1239).
+    #[must_use]
+    pub fn appended_page(
+        &self,
+        document: &Document,
+        pages: &crate::page::Pages<'_>,
+        offset: usize,
+    ) -> Option<crate::page::Page> {
+        let held;
+        let dict = match self.appended.get(offset)? {
+            AppendedPage::Named(id) => {
+                held = document.get(*id);
+                held.as_dict()?
+            }
+            AppendedPage::Carried(page) => page,
+        };
+        let mut page = pages.detached(dict);
+        page.appended = Some(offset);
+        Some(page)
     }
 
     /// The file §12.7.8's import is waiting for, or `None` where it is waiting for none.
@@ -311,6 +339,96 @@ impl ViewState {
         outcome.widgets = outcome.widgets.saturating_add(1);
     }
 
+    /// Table 252's `/Fields` under `/Rename true`: the values of the fields this template brings
+    /// onto the page it is appended as, by the template's own widget each names (ADR 6205).
+    ///
+    /// The entry is "the root fields that shall be imported" from the template, and under `true`
+    /// what the template brings is a copy of each of its fields, renamed where the name
+    /// conflicts — so the values are the copies', and the document's own field of that name is
+    /// the one the flag exists to leave alone. The FDF file names them by the template's names,
+    /// because "the Rename flag does not define a renaming algorithm" and a file cannot name a
+    /// field by a name it cannot know; they are matched against the widgets on the template page
+    /// alone, by §12.7.4.2's name, with [`crate::forms_data::match_fields`] as every import is.
+    ///
+    /// Named rather than dropped: a field the template holds no widget of, an `/Opt` (which
+    /// this state carries per widget and the copies share the template's widget), and an
+    /// `/APRef` into a second file, which is answered by widget after the import and so would
+    /// reach the template's own.
+    fn values_of_copies<'a>(
+        &self,
+        document: &'a Document,
+        (template, name): (ObjectId, &str),
+        fields: &[crate::forms_data::FdfField],
+        appearances: &mut NamedPageAppearances<'a>,
+        outcome: &mut Imported,
+    ) -> BTreeMap<ObjectId, Import> {
+        let mut values = BTreeMap::new();
+        if fields.is_empty() {
+            return values;
+        }
+        let object = document.get(template);
+        let Some(page) = object.as_dict() else {
+            return values;
+        };
+        let on_template: BTreeSet<ObjectId> = crate::annotation::page_annots(document, page)
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Object::as_reference)
+            .collect();
+        // §12.7.4.2's table with the template page's omitted roots recovered, narrowed to the
+        // widgets on the template: a field of the document under the same name is not the copy.
+        let leaves = super::field_tree::widgets_on_page_by_field_name(document, page)
+            .iter()
+            .flat_map(|(field, widgets)| {
+                widgets
+                    .iter()
+                    .filter(|widget| on_template.contains(widget))
+                    .map(move |widget| (field.clone(), *widget))
+            })
+            .collect();
+        let table = crate::view::FieldTable::from_leaves(leaves);
+        let (matched, unmatched) = crate::forms_data::match_fields(fields, &table);
+        for field in unmatched {
+            outcome.refused.push(format!(
+                "the template {name}'s Table 252 /Rename is true, so its /Fields describe the \
+                 fields it brings, and it brings no field named {field}: not imported"
+            ));
+        }
+        for (widget, import) in matched {
+            let siblings = table
+                .values()
+                .find(|widgets| widgets.contains(&widget))
+                .map_or(&[][..], Vec::as_slice);
+            let mut awaiting = Vec::new();
+            let mut import = self.in_the_widgets_terms(
+                document,
+                widget,
+                siblings,
+                import,
+                (appearances, outcome, &mut awaiting),
+            );
+            if !awaiting.is_empty() {
+                outcome.refused.push(format!(
+                    "the template {name}'s field on object {} names an /APRef page in another \
+                     file, which is answered by widget after the import and would reach the \
+                     template's own: its copy keeps the appearance built from its value",
+                    widget.number
+                ));
+            }
+            if import.options.take().is_some() {
+                outcome.refused.push(format!(
+                    "the template {name}'s field on object {} states /Opt, which this reader \
+                     holds per widget and the renamed copy shares the template's widget: the \
+                     copy keeps the template's options",
+                    widget.number
+                ));
+            }
+            values.insert(widget, import);
+        }
+        values
+    }
+
     /// Table 252's `/Fields` applied with the template page they came with.
     ///
     /// The same three sentences [`Self::append_templates`] writes for a template of this
@@ -328,10 +446,13 @@ impl ViewState {
             return;
         }
         if rename {
+            // Under `true` the fields are the copies the template brings, and a page of a second
+            // file brings none: its annotations do not cross (ADR 1239), so there is no copy for
+            // a value to land on, and the document's own field is the one `true` leaves alone.
             outcome.refused.push(format!(
-                "the template {name}'s Table 252 /Rename is true, so its fields are saved under \
-                 new names where theirs conflict; the values this file states for them are not \
-                 applied to the renamed copies, so its {} field(s) are not imported",
+                "the template {name}'s Table 252 /Rename is true, so its /Fields describe the \
+                 fields it brings, and a template of another file brings none: its {} field(s) \
+                 are not imported",
                 fields.len()
             ));
             return;

@@ -219,6 +219,44 @@ impl ViewState {
         }
     }
 
+    /// [`Self::annotation_of`] for an annotation drawn on `page`, which differs from it on a page
+    /// an import appended: there a renaming template's `/Fields` state the values of that page's
+    /// copies of the template's fields (ADR 6205), and the widget drawn is the template's own,
+    /// shared by every page the template was appended as. The copy's statement stands over
+    /// whatever this state says of the template's widget, as the copy the save writes does.
+    #[must_use]
+    pub fn annotation_on(
+        &self,
+        page: &crate::page::Page,
+        annotation: Option<ObjectId>,
+    ) -> AnnotationView<'_> {
+        let mut view = self.annotation_of(annotation);
+        let copied = page
+            .appended
+            .zip(annotation)
+            .and_then(|(offset, widget)| self.copy_value(offset, widget));
+        if let Some(import) = copied {
+            view.value = FieldValue::Imported {
+                value: import.value.as_ref(),
+                flags: import.field_flags,
+                rich: import.rich_value.as_deref(),
+            };
+            view.flags =
+                (!import.annotation_flags.is_unchanged()).then_some(import.annotation_flags);
+            view.icon_fit = import.icon_fit.as_ref().or(view.icon_fit);
+            view.imported_appearance = import.appearance.as_ref();
+        }
+        view
+    }
+
+    /// What a renaming template's `/Fields` stated for `widget` on appended page `offset`.
+    fn copy_value(&self, offset: usize, widget: ObjectId) -> Option<&crate::forms_data::Import> {
+        self.served
+            .get(offset)?
+            .iter()
+            .find_map(|template| template.values.get(&widget))
+    }
+
     /// Sets whether a press, a keyboard and [`Self::set_field`] reach what the document marks
     /// read-only: `true` where the reader's level for
     /// [`crate::restriction::Operation::ChangeReadOnly`] is not `on`.

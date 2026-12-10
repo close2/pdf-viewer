@@ -572,8 +572,9 @@ every save: proceed or warn writes, ask holds the save for an answer, refuse wri
    template page an import added, written after the document's last page through the page-tree
    splice (`write_appended_pages`, ADR 6110) with copies of its annotations and its widgets'
    fields under the names Table 252's `/Rename` decides
-   (`crates/pdf-model/src/view/writing/template_widgets.rs`, ADR 6157):
-   `Written::appended_without` names what each was written without, and
+   (`crates/pdf-model/src/view/writing/template_widgets.rs`, ADR 6157), the values a renaming
+   template's `/Fields` stated written onto those copies with appearances built from them (ADR
+   6205): `Written::appended_without` names what each was written without, and
    `Written::unwritten_pages` counts a page the tree gave no place to. Where the form is a
    hybrid one, §K.2's "[t]he XFA field values shall be consistent with the corresponding V entries
    of the PDF field objects" makes the save replace the `datasets` packet's stream too, with each

@@ -4104,6 +4104,7 @@ mod tests {
     fn landscape(rotate: u16) -> Page {
         Page {
             id: None,
+            appended: None,
             dict: pdf_syntax::Dictionary::default(),
             resources: std::sync::Arc::default(),
             media_box: [0.0, 0.0, 400.0, 200.0],

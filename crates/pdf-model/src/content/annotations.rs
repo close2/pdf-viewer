@@ -74,9 +74,7 @@ impl Interpreter<'_> {
             entries.iter().any(|entry| {
                 let resolved = self.document.resolve(entry);
                 resolved.as_dict().is_some_and(|dict| {
-                    let view = entry
-                        .as_reference()
-                        .map_or_default(|id| self.view.annotation(id));
+                    let view = self.view.annotation_on(page, entry.as_reference());
                     crate::annotation::no_zoom_in_force(self.document, dict, view)
                 })
             })
@@ -224,7 +222,7 @@ impl Interpreter<'_> {
         // rather than about this annotation — §12.5.3's device and §12.5.6.22's media — and a
         // direct annotation dictionary is drawn onto the same one as the annotations beside it
         // (ADR 1179).
-        let view = self.view.annotation_of(id);
+        let view = self.view.annotation_on(page, id);
         if view.hidden_by_action == Some(true) {
             return;
         }
