@@ -1070,16 +1070,18 @@ fn fetched_material(fetched: &[FetchedRevocation]) -> pdf_signature::revocation:
 
 /// The certificates the store holds, then what a host fetched from an indirect list's
 /// `id-ad-caIssuers`: candidates for the list signer's validation to the same anchor, as the
-/// store's certificates are (ADR 4247).
+/// store's certificates are (ADR 4247). Parsed once for the document and lent to every
+/// validation of every signature (ADR 6008).
 fn candidates<'a>(
     stored: &'a [impl AsRef<[u8]>],
     fetched: &'a [FetchedRevocation],
-) -> Vec<&'a [u8]> {
-    stored
+) -> pdf_signature::signature::StoredCertificates<'a> {
+    let encodings: Vec<&'a [u8]> = stored
         .iter()
         .map(AsRef::as_ref)
         .chain(fetched_certificates(fetched))
-        .collect()
+        .collect();
+    pdf_signature::signature::StoredCertificates::read(&encodings)
 }
 
 /// The certificates a host fetched from `id-ad-caIssuers` locations, each as its DER encoding.
@@ -1116,9 +1118,10 @@ struct Asked<'a> {
     anchors: &'a pdf_signature::trust::TrustAnchors<'a>,
     /// §12.8.4's CRLs and OCSP responses, out of this document.
     material: &'a pdf_signature::revocation::Material<'a>,
-    /// §12.8.4's store's `/Certs`, as DER: candidates for the signer's path beside the signature's
-    /// own certificates, and where a listed signer's issuer may be (ADR 4160).
-    stored: &'a [&'a [u8]],
+    /// §12.8.4's store's `/Certs`, parsed once (ADR 6008): candidates for the signer's path
+    /// beside the signature's own certificates, and where a listed signer's issuer may be
+    /// (ADR 4160).
+    stored: &'a pdf_signature::signature::StoredCertificates<'a>,
     /// Section 6.1.1's input (b), and which instant it is depends on the document.
     ///
     /// ETSI EN 319 102-1 clause 5.5.4's best-signature-time: the reader's clock unless a token

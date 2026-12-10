@@ -442,12 +442,35 @@ fn a_program_stream_past_its_bound_is_refused_before_it_is_inflated() {
         );
         let document = file_of(vec![program]);
         let error = Function::parse(&document, &object_3()).expect_err("past the bound");
-        assert!(
-            format!("{error}").contains("did not decode within"),
-            "the refusal should name the bound, and said {error}"
+        assert_eq!(
+            error.bound(),
+            Some("colour/function-program-bytes"),
+            "the refusal names the bound, and said {error}"
         );
     })
     .assert_within_bounds();
+}
+
+/// **L05's bound, named.** A type 4 program of one instruction more than 2^16 is refused at the
+/// instruction bound as a cut of this reader's, by its class and on the document's channel, as the
+/// function tree's own bounds are, rather than as a malformed program (ADR 6010).
+#[test]
+fn a_program_past_the_instruction_bound_is_a_named_cut() {
+    let mut text = b"{ ".to_vec();
+    for _ in 0..=(1 << 16) {
+        text.extend_from_slice(b"0 ");
+    }
+    text.extend_from_slice(b"}");
+    let program = hostile_shapes::stream("/FunctionType 4 /Domain [0 1] /Range [0 1]", &text);
+    let document = file_of(vec![program]);
+    let error = Function::parse(&document, &object_3()).expect_err("past the bound");
+    assert_eq!(
+        error.bound(),
+        Some("colour/function-program-instructions"),
+        "said {error}"
+    );
+    let cuts: Vec<&str> = document.cuts().iter().map(|cut| cut.bound.name).collect();
+    assert_eq!(cuts, ["colour/function-program-instructions"]);
 }
 
 /// **L04.** A function-based shading whose program rolls a 998-deep stack 21 000 times costs
@@ -583,6 +606,107 @@ fn a_profile_refused_at_its_table_bound_is_reported_with_its_alternate() {
     );
     let cuts: Vec<&str> = document.cuts().iter().map(|cut| cut.bound.name).collect();
     assert_eq!(cuts, ["colour/icc-clut-entries"]);
+}
+
+/// A one-page file whose page names `space` as `/Cs1` and draws `content`, with `/Im1` and
+/// `/Sh1` as objects 6 and 7 and `rest` from 8 onwards; what the interpreter reports of it.
+fn drawn_with(space: &str, content: &str, rest: Vec<Vec<u8>>) -> Interpretation {
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << \
+          /ColorSpace << /Cs1 5 0 R >> /XObject << /Im1 6 0 R >> /Shading << /Sh1 7 0 R >> \
+          >> /Contents 4 0 R >>"
+            .to_vec(),
+        hostile_shapes::stream("", content.as_bytes()),
+        space.as_bytes().to_vec(),
+        hostile_shapes::stream(
+            "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 \
+             /ColorSpace /Cs1",
+            &[0x80, 0x80, 0x80],
+        ),
+        b"<< /ShadingType 2 /ColorSpace /Cs1 /Coords [0 0 10 0] \
+          /Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 1 1] /N 1 >> >>"
+            .to_vec(),
+    ];
+    objects.extend(rest);
+    let document =
+        Document::open(hostile_shapes::file(&objects, 1, "")).expect("the table is exact");
+    let page = Pages::new(&document).get(0).expect("page one");
+    pdf_model::interpret(&document, &page)
+}
+
+/// **L08's leftover, the image.** An image `XObject` whose `/ColorSpace` is a profile refused at
+/// `MAX_CLUT` is reported as a `cs` of the same space is: the bound and the `/Alternate` that
+/// stood in, where its refusal was left as a cut alone (§8.9.5.1, ADR 6009).
+#[test]
+fn an_images_profile_refused_at_its_bound_is_reported_with_its_alternate() {
+    let profile =
+        hostile_shapes::stream("/N 3 /Alternate /DeviceRGB", &profile_past_the_clut_bound());
+    let interpretation = drawn_with(
+        "[/ICCBased 8 0 R]",
+        "q 10 0 0 10 0 0 cm /Im1 Do Q",
+        vec![profile],
+    );
+    assert_eq!(
+        colour_space_notes(&interpretation),
+        [Some(Refusal {
+            refused: Refused::Profile,
+            bound: Some("colour/icc-clut-entries"),
+            fallback: Fallback::Alternate,
+        })]
+    );
+}
+
+/// **L08's leftover, the shading.** A `sh` whose shading's `/ColorSpace` is a profile refused at
+/// `MAX_CLUT` is reported with its bound and its `/Alternate` (Table 77, ADR 6009).
+#[test]
+fn a_shadings_profile_refused_at_its_bound_is_reported_with_its_alternate() {
+    let profile =
+        hostile_shapes::stream("/N 3 /Alternate /DeviceRGB", &profile_past_the_clut_bound());
+    let interpretation = drawn_with("[/ICCBased 8 0 R]", "/Sh1 sh", vec![profile]);
+    assert_eq!(
+        colour_space_notes(&interpretation),
+        [Some(Refusal {
+            refused: Refused::Profile,
+            bound: Some("colour/icc-clut-entries"),
+            fallback: Fallback::Alternate,
+        })]
+    );
+}
+
+/// **L08's leftover, a shading refused whole.** A `sh` whose `/ColorSpace` is a `Separation`
+/// whose tint transform passes the function budget is the space refused whole: reported as a
+/// colour space by its bound, not as a shading naming neither (§8.6.6.4, ADR 6009).
+#[test]
+fn a_shading_whose_space_is_refused_whole_is_reported_as_a_colour_space() {
+    let members = 4097;
+    let stitching = format!(
+        "<< /FunctionType 3 /Domain [0 1] /Functions [{}] /Bounds [{}] /Encode [{}] >>",
+        hostile_shapes::references(9, members),
+        (1..members)
+            .map(|at| format!(
+                "{:.6}",
+                f64::from(u32::try_from(at).expect("small")) / 4097.0
+            ))
+            .collect::<Vec<_>>()
+            .join(" "),
+        "0 1 ".repeat(members)
+    );
+    let member = b"<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 1 1] /N 1 >>".to_vec();
+    let interpretation = drawn_with(
+        "[/Separation /Spot /DeviceRGB 8 0 R]",
+        "/Sh1 sh",
+        vec![stitching.into_bytes(), member],
+    );
+    assert_eq!(
+        colour_space_notes(&interpretation),
+        [Some(Refusal {
+            refused: Refused::TintTransform,
+            bound: Some("colour/function-tree-functions"),
+            fallback: Fallback::Refused,
+        })]
+    );
 }
 
 /// **L08, the tint transform.** A `Separation` whose tint transform is a type 3 function of 4 097

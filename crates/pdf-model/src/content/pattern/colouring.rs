@@ -141,6 +141,11 @@ impl Interpreter<'_> {
                 limit: "max_mesh_refinement",
             });
         }
+        self.note_refused_space(
+            &definition.object,
+            "a shading pattern's shading",
+            &built.refused,
+        );
         // Table 77's `/Background` and `/AntiAlias` are kept for a stroke as for a fill: the wash
         // fills "the area to be painted" and the filter is of "the shading function", and
         // §8.7.4.1 names "S (stroke)" among the operators a shading pattern paints with. Every
@@ -182,6 +187,11 @@ impl Interpreter<'_> {
         }
         match self.build_shading(&pattern.definition, &wanted) {
             Ok(shading) => Paint::Shading(shading_with_alpha(&Arc::new(shading), alpha)),
+            Err(crate::shading::ShadingError::ColourSpace { refused }) => {
+                let object = pattern.definition.object.clone();
+                self.note_refused_space(&object, "a shading pattern's shading", &refused);
+                Paint::Shading(shading_with_alpha(&pattern.shading, alpha))
+            }
             Err(error) => {
                 self.note(Unsupported::Shading {
                     name: format!("a shading pattern's colours could not be rebuilt: {error}"),

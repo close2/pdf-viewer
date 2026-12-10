@@ -507,14 +507,14 @@ pub enum Qualification {
 
 /// Clause 4.4 for a signature's signing certificate at `at` — ETSI TS 119 172-4 REQ-4.4.2-01
 /// passes the best signature time — over the lists a host supplied, with the certificates the
-/// signature carries, then `stored`, §12.8.4's document security store's `/Certs` as DER, as the
-/// pool clause 4.3 builds paths through (§12.8.4.2 puts a certificate "not already present in the
-/// signature" there, ADR 4196).
+/// signature carries, then `stored`, §12.8.4's document security store's `/Certs` parsed once
+/// (ADR 6008), as the pool clause 4.3 builds paths through (§12.8.4.2 puts a certificate "not
+/// already present in the signature" there, ADR 4196).
 #[must_use]
 pub fn qualification(
     lists: &[TrustedList],
     signature: &Signature,
-    stored: &[&[u8]],
+    stored: &crate::signature::StoredCertificates<'_>,
     at: Instant,
 ) -> Qualification {
     let Some(der) = signature.signer_certificate() else {

@@ -83,8 +83,8 @@ mod collateral;
 mod legal_information;
 
 pub use collateral::{
-    MAX_STORE_ENTRIES, SecurityStore, StoreEntry, StoreRefusal, Vri, security_store,
-    security_store_entries,
+    MAX_STORE_BYTES, MAX_STORE_ENTRIES, MAX_STORE_REFERENCES, SecurityStore, StoreEntry,
+    StoreRefusal, Vri, security_store, security_store_entries,
 };
 pub use legal_information::{Legal, legal};
 
@@ -1574,7 +1574,14 @@ impl Signature {
         purpose: trust::Purpose,
         inputs: &trust::PathInputs,
     ) -> Trust {
-        self.trust_beside(&[], anchors, material, at, purpose, inputs)
+        self.trust_beside(
+            &StoredCertificates::none(),
+            anchors,
+            material,
+            at,
+            purpose,
+            inputs,
+        )
     }
 
     /// [`Self::trust_under`], with the certificates §12.8.4's document security store holds
@@ -1584,12 +1591,12 @@ impl Signature {
     /// already present in the signature, shall be stored in a document security store (DSS)" — so
     /// a certificate the path needs may be in the store alone, as the store's CRLs and OCSP
     /// responses already are in `material`. The one a listed end-entity signer's revocation is
-    /// asked through is such a certificate (ADR 4160). `stored` is the store's `/Certs`, as DER;
-    /// one that does not parse is not a candidate.
+    /// asked through is such a certificate (ADR 4160). `stored` is the store's `/Certs`, parsed
+    /// once for the document ([`StoredCertificates`], ADR 6008).
     #[must_use]
     pub fn trust_beside(
         &self,
-        stored: &[&[u8]],
+        stored: &StoredCertificates<'_>,
         anchors: &TrustAnchors<'_>,
         material: &crate::revocation::Material<'_>,
         at: Instant,
@@ -1612,7 +1619,7 @@ impl Signature {
     #[must_use]
     pub fn revocation_wanted(
         &self,
-        stored: &[&[u8]],
+        stored: &StoredCertificates<'_>,
         anchors: &TrustAnchors<'_>,
         material: &crate::revocation::Material<'_>,
         at: Instant,
@@ -1632,7 +1639,7 @@ impl Signature {
     /// path.
     fn validated_beside(
         &self,
-        stored: &[&[u8]],
+        stored: &StoredCertificates<'_>,
         anchors: &TrustAnchors<'_>,
         material: &crate::revocation::Material<'_>,
         at: Instant,
@@ -1695,7 +1702,7 @@ impl Signature {
     /// carry §12.8.3.3.2's attribute; §12.8.4's store is the only supply, and it is the caller's.
     fn chain_trust(
         &self,
-        stored: &[&[u8]],
+        stored: &StoredCertificates<'_>,
         anchors: &TrustAnchors<'_>,
         material: &crate::revocation::Material<'_>,
         at: Instant,
@@ -2448,22 +2455,117 @@ pub(crate) fn cms_trust(
     purpose: trust::Purpose,
     inputs: &trust::PathInputs,
 ) -> Trust {
-    cms_trust_beside(cms, &[], anchors, material, at, purpose, inputs).0
+    cms_trust_beside(
+        cms,
+        &StoredCertificates::none(),
+        anchors,
+        material,
+        at,
+        purpose,
+        inputs,
+    )
+    .0
+}
+
+/// §12.8.4's store's `/Certs`, and whatever a host fetched beside them, each parsed once: the
+/// candidate issuers every path validation of one document is offered beside a signature's own.
+///
+/// Read once per document and lent to every validation, because a validation runs several times
+/// for each of up to 1 024 signatures, and re-parsing the store and removing its
+/// duplicates pairwise each time made a store of a thousand certificates cost a quadratic number
+/// of whole-`tbsCertificate` comparisons per call (review 2499's G04, ADR 6008). Duplicates are
+/// removed here through a set of `tbsCertificate` encodings, the identity RFC 5280 section 6.1's
+/// "A certificate MUST NOT appear more than once in a prospective certification path" is
+/// compared by throughout [`crate::trust`]; an encoding that does not parse is not a candidate.
+#[derive(Debug, Clone, Default)]
+pub struct StoredCertificates<'c> {
+    /// Each distinct certificate, in the order the encodings were given.
+    certificates: Vec<x509::Certificate<'c>>,
+    /// Where in [`Self::certificates`] each `tbsCertificate` is.
+    positions: std::collections::HashMap<&'c [u8], usize>,
+}
+
+impl<'c> StoredCertificates<'c> {
+    /// No stored certificates: a document without a store, or a caller offering none.
+    #[must_use]
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// `encodings` parsed, each distinct certificate once, the first of each kept.
+    #[must_use]
+    pub fn read(encodings: &[&'c [u8]]) -> Self {
+        let mut stored = Self::default();
+        for encoding in encodings {
+            let Ok(certificate) = x509::parse(encoding) else {
+                continue;
+            };
+            if let std::collections::hash_map::Entry::Vacant(slot) =
+                stored.positions.entry(certificate.tbs)
+            {
+                slot.insert(stored.certificates.len());
+                stored.certificates.push(certificate);
+            }
+        }
+        stored
+    }
+
+    /// The certificates, each once.
+    #[must_use]
+    pub fn certificates(&self) -> &[x509::Certificate<'c>] {
+        &self.certificates
+    }
+
+    /// How many distinct certificates are held.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.certificates.len()
+    }
+
+    /// Whether none is.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.certificates.is_empty()
+    }
 }
 
 /// The candidates a path from `target` is built from: the certificates the signature carried, then
 /// `stored`, §12.8.4's store's (ADR 4160), each once and none the target itself.
+///
+/// Linear in the carried certificates' bytes and in the number stored: `stored` removed its own
+/// duplicates when it was read, so each carried certificate is looked up there once rather than
+/// compared against every one (ADR 6008).
 pub(crate) fn with_stored<'c>(
     carried: impl Iterator<Item = x509::Certificate<'c>>,
-    stored: &[&'c [u8]],
+    stored: &StoredCertificates<'c>,
     target: &x509::Certificate<'_>,
 ) -> Vec<x509::Certificate<'c>> {
-    let mut others: Vec<x509::Certificate<'c>> = Vec::new();
-    for candidate in carried.chain(stored.iter().filter_map(|entry| x509::parse(entry).ok())) {
-        if candidate.tbs != target.tbs && others.iter().all(|seen| seen.tbs != candidate.tbs) {
-            others.push(candidate);
+    let mut offered = vec![false; stored.len()];
+    let mut hold_back = |tbs: &[u8]| {
+        if let Some(&position) = stored.positions.get(tbs)
+            && let Some(slot) = offered.get_mut(position)
+        {
+            *slot = true;
         }
+    };
+    hold_back(target.tbs);
+    let mut seen: std::collections::HashSet<&'c [u8]> = std::collections::HashSet::new();
+    let mut others: Vec<x509::Certificate<'c>> = Vec::new();
+    for candidate in carried {
+        if candidate.tbs == target.tbs || !seen.insert(candidate.tbs) {
+            continue;
+        }
+        hold_back(candidate.tbs);
+        others.push(candidate);
     }
+    others.extend(
+        stored
+            .certificates
+            .iter()
+            .zip(&offered)
+            .filter(|(_, offered)| !**offered)
+            .map(|(certificate, _)| *certificate),
+    );
     others
 }
 
@@ -2471,7 +2573,7 @@ pub(crate) fn with_stored<'c>(
 /// ([`Signature::trust_beside`]).
 fn cms_trust_beside(
     cms: &SignedData<'_>,
-    stored: &[&[u8]],
+    stored: &StoredCertificates<'_>,
     anchors: &TrustAnchors<'_>,
     material: &crate::revocation::Material<'_>,
     at: Instant,
@@ -6934,7 +7036,8 @@ mod tests {
         let leaf = hex(hierarchy::GOOD_LEAF);
         let target = crate::x509::parse(&leaf).expect("the fixture leaf");
         let carried = [crate::x509::parse(&ca).expect("the fixture CA")];
-        let stored: [&[u8]; 4] = [&ca, &leaf, b"not a certificate", &ca];
+        let stored = super::StoredCertificates::read(&[&ca, &leaf, b"not a certificate", &ca]);
+        assert_eq!(stored.len(), 2, "the CA and the leaf, each once");
         let others = super::with_stored(carried.iter().copied(), &stored, &target);
         assert_eq!(others.len(), 1, "the CA once, from either place");
 
@@ -6943,6 +7046,43 @@ mod tests {
         assert_eq!(
             others.first().map(|found| found.tbs),
             carried.first().map(|ca| ca.tbs)
+        );
+    }
+
+    /// A thousand and twenty-four stored certificates of 64 KiB whose `tbsCertificate`s differ
+    /// only in their last two octets (review 2499's G04): each is parsed once for the document,
+    /// and the four validations a signature's report asks for each offer the candidates in time
+    /// linear in their number, where removing duplicates pairwise compared every pair to its end.
+    #[test]
+    fn a_thousand_stored_certificates_are_read_once_and_offered_in_linear_time() {
+        let mut padding = vec![0u8; 64 * 1024];
+        let encodings: Vec<Vec<u8>> = (0..1024u16)
+            .map(|index| {
+                let [high, low] = index.to_be_bytes();
+                if let [.., second, last] = padding.as_mut_slice() {
+                    (*second, *last) = (high, low);
+                }
+                crate::x509_built::certificate(&[0x01], "issuer", "subject", &padding)
+            })
+            .collect();
+        let target = crate::x509_built::certificate(&[0x02], "subject", "target", &[]);
+        let target = crate::x509::parse(&target).expect("the target parses");
+        let slices: Vec<&[u8]> = encodings.iter().map(Vec::as_slice).collect();
+        let started = std::time::Instant::now();
+        let stored = super::StoredCertificates::read(&slices);
+        assert_eq!(
+            stored.len(),
+            1024,
+            "every certificate is distinct and parses"
+        );
+        for _ in 0..4 {
+            let others = super::with_stored(std::iter::empty(), &stored, &target);
+            assert_eq!(others.len(), 1024);
+        }
+        let spent = started.elapsed();
+        assert!(
+            spent < std::time::Duration::from_secs(2),
+            "one read and four offers took {spent:?}"
         );
     }
 }

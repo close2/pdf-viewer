@@ -22,6 +22,7 @@ use rayon::slice::ParallelSliceMut as _;
 
 use crate::colour::{ColourSpace, Compositing, Conversion, GreyReading, Separations};
 use crate::function::{Function, Value};
+use crate::refusal::{Refusal, Refusals};
 
 /// The most cells a function-based shading's grid will carry, whatever the device asks for.
 ///
@@ -76,6 +77,16 @@ pub enum ShadingError {
     Malformed {
         /// What was wrong.
         detail: String,
+    },
+    /// Table 77's `/ColorSpace` was refused whole by the colour layer, which said why.
+    ///
+    /// Apart from [`Self::Malformed`] so that the interpreter reports the space as a colour space
+    /// with its reason, as it reports a `cs` operand's, rather than as a shading (review 2495's
+    /// L08, ADRs 5958 and 6009).
+    #[error("the shading's /ColorSpace was refused by the colour layer")]
+    ColourSpace {
+        /// What the colour layer refused on the way, in the order it refused them.
+        refused: Vec<Refusal>,
     },
 }
 
@@ -201,7 +212,7 @@ pub struct Cache {
     /// such a group is two spaces (ADR 2012). And by the resources' `/ColorSpace` entry, for
     /// the reason the type's own documentation gives: a reference to `/DeviceRGB` is remapped by
     /// the dictionary in force.
-    spaces: BTreeMap<SpaceKey, ColourSpace>,
+    spaces: BTreeMap<SpaceKey, (ColourSpace, Vec<Refusal>)>,
     /// Every `/Function` group stated by reference, parsed once for the cache's life; see
     /// [`Parsed`].
     functions: Parsed,
@@ -383,6 +394,8 @@ struct Built {
     /// §8.7.4.4's subdivision of this mesh stopped short of §10.7.3's tolerance; see
     /// [`Shaded::coarse`].
     coarse: bool,
+    /// What the colour layer refused reading the shading's colour space; see [`Shaded::refused`].
+    refused: Vec<Refusal>,
 }
 
 /// A built shading, and what a bound this program set cost it.
@@ -408,6 +421,11 @@ pub struct Shaded {
     /// are all of what the document states; what is coarser than asked is the colour between
     /// them.
     pub coarse: bool,
+    /// What the colour layer refused on the way to Table 77's `/ColorSpace` — a profile a bound
+    /// stopped, a tint transform it would not build — each with what stood in, for the
+    /// interpreter to report as it reports a `cs` operand's (review 2495's L08, ADRs 5958 and
+    /// 6009). Empty where the space was read whole.
+    pub refused: Vec<Refusal>,
 }
 
 impl Cache {
@@ -450,17 +468,25 @@ impl Cache {
                 },
                 truncated: built.truncated,
                 coarse: built.coarse,
+                refused: built.refused.clone(),
             });
         }
         let handed = self.handed(colour_spaces);
-        let space = self.space_of(document, object, (&handed, colour_spaces), colouring.into);
+        let refusals = Refusals::new();
+        let space = self.space_of(
+            document,
+            object,
+            (&handed, colour_spaces),
+            colouring.into,
+            &refusals,
+        );
         let built = kind_of(
             document,
             object,
             &handed,
             space,
             colouring,
-            &mut self.functions,
+            (&mut self.functions, &refusals),
         )?;
         self.mesh_bytes = self.mesh_bytes.saturating_add(mesh_bytes(&built.kind));
         if let Some(id) = key {
@@ -478,6 +504,7 @@ impl Cache {
             },
             truncated: built.truncated,
             coarse: built.coarse,
+            refused: built.refused,
         })
     }
 
@@ -500,13 +527,16 @@ impl Cache {
     /// `None` where there is nothing to remember — an inline space, or a name — and
     /// [`kind_of`] then parses it itself, which is what it did for every shading before this
     /// table existed. `resources` is the dictionary [`Self::colour_spaces_of`] handed the build,
-    /// with its entry's index.
+    /// with its entry's index. What the parse refused is remembered with the space and handed to
+    /// `refusals` at every build that reads it, so a second shading naming the same space
+    /// reports what the first did.
     fn space_of(
         &mut self,
         document: &Document,
         object: &Object,
         (resources, colour_spaces): (&Dictionary, usize),
         into: &Conversion,
+        refusals: &Refusals,
     ) -> Option<ColourSpace> {
         let dict = dictionary_of(document, object)?;
         let id = dict.get("ColorSpace")?.as_reference()?;
@@ -525,11 +555,20 @@ impl Cache {
             into.grey(),
             colour_spaces,
         );
-        if let Some(space) = self.spaces.get(&key) {
+        if let Some((space, refused)) = self.spaces.get(&key) {
+            for refusal in refused {
+                refusals.push(*refusal);
+            }
             return Some(space.clone());
         }
-        let space = into.parse_space(document, &Object::Reference(id), resources)?;
-        self.spaces.insert(key, space.clone());
+        let own = Refusals::new();
+        let space = into.parse_space_reporting(document, &Object::Reference(id), resources, &own);
+        let refused = own.take();
+        for refusal in &refused {
+            refusals.push(*refusal);
+        }
+        let space = space?;
+        self.spaces.insert(key, (space.clone(), refused));
         Some(space)
     }
 
@@ -592,13 +631,14 @@ pub fn build(
     resources: &Dictionary,
     transform: Transform,
 ) -> Result<Shaded, ShadingError> {
+    let refusals = Refusals::new();
     let built = kind_of(
         document,
         object,
         resources,
         None,
         Colouring::new(None, &Conversion::device()),
-        &mut Parsed::default(),
+        (&mut Parsed::default(), &refusals),
     )?;
     Ok(Shaded {
         shading: Shading {
@@ -609,6 +649,7 @@ pub fn build(
         },
         truncated: built.truncated,
         coarse: built.coarse,
+        refused: built.refused,
     })
 }
 
@@ -627,7 +668,7 @@ fn kind_of(
     resources: &Dictionary,
     space: Option<ColourSpace>,
     colouring: Colouring<'_>,
-    functions: &mut Parsed,
+    (functions, refusals): (&mut Parsed, &Refusals),
 ) -> Result<Built, ShadingError> {
     let resolved = document.resolve(object);
     let dict = match &resolved {
@@ -654,12 +695,24 @@ fn kind_of(
     let space = if let Some(space) = space {
         space
     } else {
-        colouring
-            .into
-            .parse_space(document, &document.get_key(&dict, "ColorSpace"), resources)
-            .ok_or_else(|| ShadingError::Malformed {
-                detail: "unsupported /ColorSpace".to_owned(),
-            })?
+        let parsed = colouring.into.parse_space_reporting(
+            document,
+            &document.get_key(&dict, "ColorSpace"),
+            resources,
+            refusals,
+        );
+        if let Some(space) = parsed {
+            space
+        } else {
+            let refused = refusals.take();
+            return Err(if refused.is_empty() {
+                ShadingError::Malformed {
+                    detail: "unsupported /ColorSpace".to_owned(),
+                }
+            } else {
+                ShadingError::ColourSpace { refused }
+            });
+        }
     };
     // ISO 32000-2 Table 77 makes the entry "any colour space except a Pattern space", and
     // §8.7.1 says why none can be: a `Pattern` space uses "pattern objects as the equivalent of
@@ -725,6 +778,7 @@ fn kind_of(
         anti_alias: filters && anti_alias(document, &dict),
         truncated,
         coarse,
+        refused: refusals.take(),
     })
 }
 

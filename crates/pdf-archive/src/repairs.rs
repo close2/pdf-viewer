@@ -366,6 +366,8 @@ pub static CUTS: &[&str] = &[
     "archive/optional-content-order-entries",
     "archive/separation-comparison-depth",
     "archive/separation-comparison-pairs",
+    "colour/function-program-bytes",
+    "colour/function-program-instructions",
     "colour/function-tree-functions",
     "colour/function-tree-values",
     "colour/icc-clut-entries",

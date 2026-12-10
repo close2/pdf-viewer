@@ -491,7 +491,7 @@ fn identity_issued(
 /// for the signing certificate with `TLS-Sti` [`CA_QC`] at the certificate's `notBefore`.
 ///
 /// Clause 4.3 builds paths through the certificates the signature carries, then `stored`, §12.8.4's
-/// document security store's `/Certs` as DER (§12.8.4.2, ADR 4196).
+/// document security store's `/Certs` parsed once (§12.8.4.2, ADRs 4196 and 6008).
 ///
 /// Empty where the signature names no certificate this reader can read, or the certificate states
 /// no validity.
@@ -499,7 +499,7 @@ fn identity_issued(
 pub fn qualified_issuers<'l>(
     lists: &'l [TrustedList],
     signature: &Signature,
-    stored: &[&[u8]],
+    stored: &crate::signature::StoredCertificates<'_>,
 ) -> Vec<(&'l TrustedList, Matching<'l>)> {
     let Some(der) = signature.signer_certificate() else {
         return Vec::new();
@@ -534,12 +534,12 @@ pub fn qualified_issuers<'l>(
 ///
 /// One entry per service rather than one set for all of them, so that the verdict can name the
 /// service whose identity the path ended at. `stored` is §12.8.4's document security store's
-/// `/Certs`, as DER, offered beside the signature's own ([`qualified_issuers`]).
+/// `/Certs`, parsed once, offered beside the signature's own ([`qualified_issuers`]).
 #[must_use]
 pub fn listed_anchors(
     lists: &[TrustedList],
     signature: &Signature,
-    stored: &[&[u8]],
+    stored: &crate::signature::StoredCertificates<'_>,
     best_signature_time: Instant,
 ) -> Vec<(Listing, Vec<Vec<u8>>)> {
     let mut anchors = Vec::new();

@@ -132,8 +132,15 @@ struct Raster {
     used: u64,
 }
 
-/// What is said of an image before it is drawn (`Interpreter::image_reports`), in its order.
-pub(crate) type ImageReports = [Option<String>; 4];
+/// What is said of an image before it is drawn (`Interpreter::image_reports`).
+#[derive(Debug, Clone)]
+pub(crate) struct ImageReports {
+    /// The sentences about its masks, its grid and its filter, in their order.
+    pub(crate) details: [Option<String>; 4],
+    /// What the colour layer refused reading its `/ColorSpace`, a function of the stream and of
+    /// the resources' `/ColorSpace` entry as the sentences are (review 2495's L08, ADR 6009).
+    pub(crate) refused: Vec<crate::refusal::Refusal>,
+}
 
 /// An image's reports, under the stream and the `/ColorSpace` entry they were read through.
 #[derive(Debug)]
@@ -342,10 +349,17 @@ impl DocumentMemo {
         reports: &ImageReports,
     ) {
         let bytes = reports
+            .details
             .iter()
             .flatten()
             .map(String::len)
-            .fold(size_of::<Reported>(), usize::saturating_add);
+            .fold(size_of::<Reported>(), usize::saturating_add)
+            .saturating_add(
+                reports
+                    .refused
+                    .len()
+                    .saturating_mul(size_of::<crate::refusal::Refusal>()),
+            );
         let budget = self.budget();
         let mut held = self.held();
         held.bind(document);

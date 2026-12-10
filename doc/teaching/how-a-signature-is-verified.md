@@ -338,8 +338,16 @@ says choosing them is a matter of policy (ADR 1039). **That sentence is this sta
    4059).
 2. **The path is built and validated, under bounds.** `crates/pdf-signature/src/trust.rs::validate_constrained`,
    which the signer's path reaches through `Signature::trust_beside`, searches depth-first from the signer's certificate upwards through the certificates the file
-   carries, bounded by `MAX_PATH_LENGTH`, `MAX_CANDIDATES` and `MAX_STEPS`, with no certificate
-   twice in one path. Each certificate is checked in section 6.1.3's lettering — its signature under
+   carries — the signature's own, then §12.8.4's store's `/Certs` (ADR 4160), which
+   `crates/pdf-signature/src/signature.rs::StoredCertificates` parses once per document, each
+   distinct certificate once, and lends to every validation of every signature (ADR 6008) —
+   bounded by `MAX_PATH_LENGTH`, `MAX_CANDIDATES` and `MAX_STEPS`, with no certificate
+   twice in one path. `MAX_STEPS` bounds two counts apart: the certificates the walks validate,
+   which is what a report calls *examined*, and the certificates placed on prospective paths, since
+   a search no anchor's name ever closes runs no walk at all. A candidate whose chain of names
+   reaches no anchor within the path's remaining length is not placed
+   (`crates/pdf-signature/src/trust.rs::reach`, names only, so it never prunes a path the walk
+   would accept; ADR 6005). Each certificate is checked in section 6.1.3's lettering — its signature under
    the working key (the same five families as stage 2), its validity period at the instant asked,
    its issuer name, `basicConstraints`, path length, `keyUsage` — and **a critical extension this
    reader does not recognise is a refusal** (step (o)). The policy tree of sections 6.1.2 to 6.1.5
@@ -353,7 +361,12 @@ says choosing them is a matter of policy (ADR 1039). **That sentence is this sta
    that should not.
 3. **Revocation comes from the file, and absence is never good.** RFC 5280 section 6.1.3 (a)(3) is
    answered from §12.8.4's document security store
-   (`crates/pdf-signature/src/signature/security_store.rs::security_store`, read once per document)
+   (`crates/pdf-signature/src/signature/security_store.rs::security_store`, read once per document,
+   each stream object decoded once however many `/VRI` entries name it, ADR 6006; each decode stops
+   at `der::MAX_VALUE`, the store's total at `MAX_STORE_BYTES` and its references at
+   `MAX_STORE_REFERENCES`, and what a bound stopped is named — `StoreRefusal::PastTheValueBound`,
+   `StoreRefusal::PastTheStoreBound`, `StoreRefusal::MoreEntriesThanRead` — rather than read,
+   ADR 6007)
    and from the signature's own `adbe-revocationInfoArchival` attribute
    (`crates/pdf-signature/src/revocation.rs::archived`). `crates/pdf-signature/src/revocation.rs::status`
    asks every applicable OCSP response and CRL about one certificate, and the path's search asks it
@@ -391,9 +404,10 @@ flowchart TD
     POLICYIN["Command::Trust: TrustPolicy, anchors, trusted lists and acceptance"]
     NONE["no anchor and no trusted list: Trust::NoAnchorSupplied, nothing more asked"]
     WHEN["BestSignatureTime: the clock, or the earliest proven moment<br/>timestamp.rs::chain, timestamp.rs::established"]
-    SEARCH["trust.rs::validate_constrained: depth-first, bounded<br/>MAX_PATH_LENGTH, MAX_CANDIDATES, MAX_STEPS"]
+    STOREDCERTS["StoredCertificates: the store's /Certs, parsed once per document<br/>ADR 6008"]
+    SEARCH["trust.rs::validate_constrained: depth-first, bounded<br/>MAX_PATH_LENGTH, MAX_CANDIDATES, MAX_STEPS over validations and placements<br/>pruned by reach, ADR 6005"]
     CHECKS["section 6.1.3 per certificate, the policy tree and the name constraints<br/>pdf-signature/src/trust/policies.rs and names.rs, ADR 2724; unknown critical extension refused"]
-    STORE["security_store.rs::security_store and revocation.rs::archived"]
+    STORE["security_store.rs::security_store and revocation.rs::archived<br/>each stream decoded once, under der::MAX_VALUE and MAX_STORE_BYTES, ADRs 6006, 6007"]
     REVOKE["revocation.rs::status, the worst over the path<br/>absence is Unknown, never Good"]
     ANSWER["Trust: Anchored, NoPathToAnyAnchor, Refused"]
 
@@ -401,6 +415,7 @@ flowchart TD
     POLICYIN -->|"empty"| NONE
     POLICYIN -->|"anchors or lists read"| WHEN --> SEARCH --> CHECKS --> ANSWER
     STORE --> REVOKE --> CHECKS
+    STORE --> STOREDCERTS --> SEARCH
 ```
 
 **Maintenance note.** Depends on: `crates/pdf-signature/src/trust.rs`,
@@ -408,12 +423,14 @@ flowchart TD
 `crates/pdf-signature/src/revocation.rs`,
 `crates/pdf-signature/src/signature/security_store.rs`, `crates/pdf-signature/src/timestamp.rs`,
 `crates/pdf-signature/src/trusted_list.rs` (`listed_anchors`),
-`crates/pdf-signature/src/signature.rs` (`trust`, `trust_beside`), `crates/viewer-core/src/notes.rs`
-(`signatures`, `verdicts`, `BestSignatureTime`'s use, `listed_or_local`),
+`crates/pdf-signature/src/signature.rs` (`trust`, `trust_beside`, `StoredCertificates`,
+`with_stored`), `crates/viewer-core/src/notes.rs`
+(`signatures`, `verdicts`, `BestSignatureTime`'s use, `listed_or_local`, `candidates`),
 `crates/viewer-core/src/command.rs` (`Trust`), `crates/viewer-host/src/policy.rs`,
 `crates/pdf-signature/src/verdict.rs` (`Anchored::listed`), ADR 1039, ADR 1067, ADR 1071, ADR 2724,
-ADR 2834, ADR 3939 and ADR 4059. Redraw it when anything here opens a socket, when a default anchor
-set appears, when name chaining stops being byte comparison, when the defaults the signer's path is
+ADR 2834, ADR 3939, ADR 4059, ADR 4160, ADR 6005, ADR 6006, ADR 6007 and ADR 6008. Redraw it when
+anything here opens a socket, when a default anchor set appears, when the store or its
+certificates start being read more than once per document, when name chaining stops being byte comparison, when the defaults the signer's path is
 asked under change, or when the instant is chosen by another rule.
 
 ## Stage 4 — the signer's policy (`pdf-signature`)

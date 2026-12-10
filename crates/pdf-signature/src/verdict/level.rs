@@ -247,10 +247,10 @@ pub struct Asked<'a, 'm> {
     pub timestamps: Timestamps,
     /// The set of applicability rules the host chose with its lists (clause 4.1).
     pub rules: Rules,
-    /// §12.8.4's document security store's `/Certs`, as DER: candidates beside the signature's
-    /// own, for clause 4.3's matching and for the path the validation builds alike (§12.8.4.2,
-    /// ADR 4196). Empty where the document has no store.
-    pub stored: &'a [&'a [u8]],
+    /// §12.8.4's document security store's `/Certs`, parsed once (ADR 6008): candidates beside
+    /// the signature's own, for clause 4.3's matching and for the path the validation builds alike
+    /// (§12.8.4.2, ADR 4196). Empty where the document has no store.
+    pub stored: &'a crate::signature::StoredCertificates<'a>,
 }
 
 /// The level of a [`Valid`] signature, or `None` where its path did not end at a listed service.

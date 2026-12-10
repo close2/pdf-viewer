@@ -301,7 +301,7 @@ fn a_locally_valid_signature_has_no_level() {
         material: &Material::none(),
         timestamps: Timestamps::None,
         rules: Rules::default(),
-        stored: &[],
+        stored: &crate::signature::StoredCertificates::none(),
     };
     assert_eq!(determine(valid, &asked), None);
 }
@@ -325,7 +325,12 @@ fn a_listed_path_valid_only_by_the_hosts_acceptance_is_not_total_passed() {
             .expect("the written list reads"),
     ];
     let at = crate::verdict::tests::AT;
-    let found = crate::trusted_list::listed_anchors(&lists, &signature, &[], at);
+    let found = crate::trusted_list::listed_anchors(
+        &lists,
+        &signature,
+        &crate::signature::StoredCertificates::none(),
+        at,
+    );
     let [(listing, identities)] = found.as_slice() else {
         panic!("one service issued the signer: {found:?}");
     };
@@ -356,7 +361,7 @@ fn a_listed_path_valid_only_by_the_hosts_acceptance_is_not_total_passed() {
         material: &Material::none(),
         timestamps: Timestamps::None,
         rules: Rules::default(),
-        stored: &[],
+        stored: &crate::signature::StoredCertificates::none(),
     };
     assert_eq!(
         determine(valid, &asked),
@@ -486,7 +491,12 @@ fn level_of(signature: &str, identity: &str, crl: Option<&str>, rules: Rules) ->
     let crls: Vec<&[u8]> = crl.iter().map(Vec::as_slice).collect();
     let material = Material::read(&crls, &[]);
     assert!(material.refused.is_empty(), "{:?}", material.refused);
-    let found = crate::trusted_list::listed_anchors(&lists, &signature, &[], LISTED_AT);
+    let found = crate::trusted_list::listed_anchors(
+        &lists,
+        &signature,
+        &crate::signature::StoredCertificates::none(),
+        LISTED_AT,
+    );
     let [(listing, identities)] = found.as_slice() else {
         panic!("one service issued the signer: {found:?}");
     };
@@ -530,7 +540,7 @@ fn level_of(signature: &str, identity: &str, crl: Option<&str>, rules: Rules) ->
             material: &material,
             timestamps: Timestamps::None,
             rules,
-            stored: &[],
+            stored: &crate::signature::StoredCertificates::none(),
         },
     )
 }
@@ -1075,7 +1085,7 @@ fn stored_level(with_store: bool) -> (Option<Level>, Qualification) {
         crate::verdict::tests::opened(crate::verdict::tests::fixtures::document(STORED_SIGNATURE));
     let root = crate::x509_fixtures::hex(STORED_ROOT);
     let intermediate = crate::x509_fixtures::hex(STORED_INTERMEDIATE);
-    let stored: [&[u8]; 1] = [&intermediate];
+    let stored = crate::signature::StoredCertificates::read(&[&intermediate]);
     let service = Written {
         identity: Some(&root),
         ..GRANTED_AT_LATER
@@ -1130,7 +1140,8 @@ fn stored_level(with_store: bool) -> (Option<Level>, Qualification) {
     let valid = verdict
         .valid()
         .expect("valid: each CRL lists nothing and was issued after the best signature time");
-    let stored: &[&[u8]] = if with_store { &stored } else { &[] };
+    let none = crate::signature::StoredCertificates::none();
+    let stored = if with_store { &stored } else { &none };
     let level = determine(
         valid,
         &Asked {

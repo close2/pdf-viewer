@@ -125,7 +125,12 @@ fn a_path_to_a_listed_service_carries_the_listing() {
     let list = TrustedList::read(list_xml("AT", &[("A provider", &[service])]).as_bytes())
         .expect("the written list reads");
     let lists = [list];
-    let found = listed_anchors(&lists, &signature, &[], AT);
+    let found = listed_anchors(
+        &lists,
+        &signature,
+        &crate::signature::StoredCertificates::none(),
+        AT,
+    );
     let [(listing, identities)] = found.as_slice() else {
         panic!("one service issued the signer: {found:?}");
     };
@@ -171,7 +176,13 @@ fn a_path_to_a_listed_service_carries_the_listing() {
         TrustedList::read(list_xml("AT", &[("A provider", &[GRANTED_AT_LATER])]).as_bytes())
             .expect("the written list reads");
     assert!(
-        listed_anchors(&[elsewhere], &signature, &[], AT).is_empty(),
+        listed_anchors(
+            &[elsewhere],
+            &signature,
+            &crate::signature::StoredCertificates::none(),
+            AT
+        )
+        .is_empty(),
         "a service whose identity issued nothing here is not the signer's"
     );
 }
@@ -194,7 +205,12 @@ fn a_listing_from_an_authenticated_list_carries_its_authentication() {
     };
     let reading = authenticated_reading(&[service]);
     assert!(reading.refused.is_empty(), "{:?}", reading.refused);
-    let found = listed_anchors(&reading.lists, &signature, &[], AT);
+    let found = listed_anchors(
+        &reading.lists,
+        &signature,
+        &crate::signature::StoredCertificates::none(),
+        AT,
+    );
     let [(listing, _)] = found.as_slice() else {
         panic!("one service issued the signer: {found:?}");
     };

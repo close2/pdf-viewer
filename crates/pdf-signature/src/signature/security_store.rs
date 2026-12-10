@@ -1,8 +1,11 @@
 //! Collateral validation material and object locations from the document security store.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use pdf_syntax::{Dictionary, Document, Object, ObjectId};
+use pdf_syntax::{Dictionary, Document, Object, ObjectId, Stream, StreamRefusal};
+
+use crate::der;
 
 /// §12.8.4.3's document security store: the material a later validation needs. Table 261.
 ///
@@ -51,6 +54,27 @@ pub struct SecurityStore {
 /// [`crate::trust::MAX_CANDIDATES`] is past anything a validation can consume.
 pub const MAX_STORE_ENTRIES: usize = 1024;
 
+/// How many references the whole store is read through: the three Table 261 arrays, and every
+/// `/VRI` entry's `/Cert`, `/CRL`, `/OCSP` and `/TS`, together.
+///
+/// [`MAX_STORE_ENTRIES`] bounds each array and each dictionary, and a thousand VRIs naming a
+/// thousand streams each is a million references from one array's bound (review 2499's G02,
+/// ADR 6006). Table 262 makes a VRI's arrays a selection of the store's own, so a real store names
+/// each stream a handful of times; sixty-four references for each entry one array may hold is past
+/// anything a producer writes, and past it the rest is refused by name rather than read.
+pub const MAX_STORE_REFERENCES: usize = 64 * MAX_STORE_ENTRIES;
+
+/// How many decoded bytes the whole store may hold.
+///
+/// Each stream is "one DER-encoded" value (Table 261) and is refused past [`der::MAX_VALUE`],
+/// the most this program's DER reader takes; this is the total across them, because 3 072
+/// streams at that figure are six gibibytes held before anything reads them (review 2499's G03,
+/// ADR 6007). A store holds a path's certificates and their revocation answers, tens of
+/// kilobytes each in practice; a quarter of a gibibyte is a hundred and twenty-eight values at
+/// the reader's own ceiling. Neither §12.8.4.3 nor Table 261 states a figure, so this is a bound
+/// on work over a stranger's file rather than a reading of the standard.
+pub const MAX_STORE_BYTES: usize = 256 * 1024 * 1024;
+
 /// What a document security store held that this reader would not take.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -71,9 +95,33 @@ pub enum StoreRefusal {
         /// Which entry of that array.
         index: usize,
     },
-    /// An array states more than [`MAX_STORE_ENTRIES`] entries, so some were not read.
+    /// An array states more than [`MAX_STORE_ENTRIES`] entries, or the store as a whole names
+    /// more than [`MAX_STORE_REFERENCES`], so some were not read.
     #[error("{key} of this document's security store states more entries than this reader takes")]
     MoreEntriesThanRead {
+        /// The Table 261 or Table 262 key whose array it was.
+        key: &'static str,
+    },
+    /// An array entry decodes past [`der::MAX_VALUE`], the most one DER value this reader takes,
+    /// so it was not decoded further.
+    #[error(
+        "{key}[{index}] of this document's security store decodes past the {} bytes one DER \
+         value may hold here",
+        der::MAX_VALUE
+    )]
+    PastTheValueBound {
+        /// The Table 261 or Table 262 key whose array it was in.
+        key: &'static str,
+        /// Which entry of that array.
+        index: usize,
+    },
+    /// The store's decoded streams reached [`MAX_STORE_BYTES`] before this array's entries, so
+    /// the rest of the array was not decoded.
+    #[error(
+        "{key} of this document's security store was not read past the store's {} bytes",
+        MAX_STORE_BYTES
+    )]
+    PastTheStoreBound {
         /// The Table 261 or Table 262 key whose array it was.
         key: &'static str,
     },
@@ -129,6 +177,13 @@ impl SecurityStore {
 }
 
 /// §12.8.4.3's `/DSS`, read.
+///
+/// Each stream object is decoded once however many arrays name it, and every reference to it
+/// shares that one decode (review 2499's G02, ADR 6006): Table 262 makes a VRI's arrays "an entry
+/// in the" store's own, so naming one stream many times is the shape the clause describes, and it
+/// may not cost a decode per name. Each decode stops at [`der::MAX_VALUE`] and the store's total
+/// at [`MAX_STORE_BYTES`] (G03, ADR 6007); what either bound stopped is named in
+/// [`SecurityStore::refused`].
 #[must_use]
 pub fn security_store(document: &Document) -> SecurityStore {
     let Ok(catalog) = document.catalog() else {
@@ -138,17 +193,20 @@ pub fn security_store(document: &Document) -> SecurityStore {
     let Some(dss) = dss.as_dict() else {
         return SecurityStore::default();
     };
-    let mut store = SecurityStore::default();
-    store.certificates = streams(document, dss, "Certs", &mut store.refused);
-    store.revocation_lists = streams(document, dss, "CRLs", &mut store.refused);
-    store.ocsp_responses = streams(document, dss, "OCSPs", &mut store.refused);
+    let mut reading = Reading::new(document);
+    let mut store = SecurityStore {
+        certificates: reading.streams(dss, "Certs"),
+        revocation_lists: reading.streams(dss, "CRLs"),
+        ocsp_responses: reading.streams(dss, "OCSPs"),
+        ..SecurityStore::default()
+    };
     if let Some(vri) = document.get_key(dss, "VRI").as_dict() {
         for (key, value) in vri.iter() {
             if key.as_bytes() == b"Type" {
                 continue;
             }
             if store.validation_information.len() >= MAX_STORE_ENTRIES {
-                store
+                reading
                     .refused
                     .push(StoreRefusal::MoreEntriesThanRead { key: "VRI" });
                 break;
@@ -156,23 +214,172 @@ pub fn security_store(document: &Document) -> SecurityStore {
             let Some(entry) = document.resolve(value).as_dict().cloned() else {
                 continue;
             };
+            let certificates = reading.streams(&entry, "Cert");
+            let revocation_lists = reading.streams(&entry, "CRL");
+            let ocsp_responses = reading.streams(&entry, "OCSP");
+            let timestamp = reading.timestamp(&entry);
             store.validation_information.push(Vri {
                 signature_digest: String::from_utf8_lossy(key.as_bytes()).into_owned(),
-                certificates: streams(document, &entry, "Cert", &mut store.refused),
-                revocation_lists: streams(document, &entry, "CRL", &mut store.refused),
-                ocsp_responses: streams(document, &entry, "OCSP", &mut store.refused),
+                certificates,
+                revocation_lists,
+                ocsp_responses,
                 created: document
                     .get_key(&entry, "TU")
                     .as_string()
                     .map(|bytes| String::from_utf8_lossy(bytes).into_owned()),
-                timestamp: document
-                    .get_key(&entry, "TS")
-                    .as_stream()
-                    .and_then(|stream| document.decoded_stream_data(stream)),
+                timestamp,
             });
         }
     }
+    store.refused = reading.refused;
     store
+}
+
+/// Why one stream of the store was not taken, remembered per object so a second reference to it
+/// costs no second decode.
+#[derive(Debug, Clone, Copy)]
+enum Declined {
+    /// [`StoreRefusal::StreamNotDecodable`].
+    NotDecodable,
+    /// [`StoreRefusal::PastTheValueBound`].
+    PastTheValueBound,
+}
+
+impl Declined {
+    /// The refusal this is, at `key[index]`.
+    const fn at(self, key: &'static str, index: usize) -> StoreRefusal {
+        match self {
+            Self::NotDecodable => StoreRefusal::StreamNotDecodable { key, index },
+            Self::PastTheValueBound => StoreRefusal::PastTheValueBound { key, index },
+        }
+    }
+}
+
+/// One read of the store: each object's decode, the bytes and references spent, and what was
+/// refused.
+struct Reading<'d> {
+    document: &'d Document,
+    /// Each referenced stream object's decode, or why there is none, by object.
+    decoded: HashMap<ObjectId, Result<Arc<[u8]>, Declined>>,
+    /// Decoded bytes held, against [`MAX_STORE_BYTES`].
+    held: usize,
+    /// References read, against [`MAX_STORE_REFERENCES`].
+    references: usize,
+    refused: Vec<StoreRefusal>,
+}
+
+impl<'d> Reading<'d> {
+    fn new(document: &'d Document) -> Self {
+        Self {
+            document,
+            decoded: HashMap::new(),
+            held: 0,
+            references: 0,
+            refused: Vec::new(),
+        }
+    }
+
+    /// One Table 261 or Table 262 array of streams, decoded, with what would not decode named.
+    fn streams(&mut self, dict: &Dictionary, key: &'static str) -> Vec<Arc<[u8]>> {
+        let document = self.document;
+        let entries = document.get_key(dict, key);
+        let Some(entries) = entries.as_array() else {
+            return Vec::new();
+        };
+        if entries.len() > MAX_STORE_ENTRIES {
+            self.refused.push(StoreRefusal::MoreEntriesThanRead { key });
+        }
+        let mut read = Vec::new();
+        for (index, entry) in entries.iter().take(MAX_STORE_ENTRIES).enumerate() {
+            if self.references >= MAX_STORE_REFERENCES {
+                self.refused.push(StoreRefusal::MoreEntriesThanRead { key });
+                break;
+            }
+            self.references = self.references.saturating_add(1);
+            let resolved = document.resolve(entry);
+            let Some(stream) = resolved.as_stream() else {
+                self.refused.push(StoreRefusal::NotAStream { key, index });
+                continue;
+            };
+            let object = match entry {
+                Object::Reference(object) => Some(*object),
+                _ => None,
+            };
+            match self.decode(object, stream) {
+                Some(Ok(bytes)) => read.push(bytes),
+                Some(Err(declined)) => self.refused.push(declined.at(key, index)),
+                None => {
+                    self.refused.push(StoreRefusal::PastTheStoreBound { key });
+                    break;
+                }
+            }
+        }
+        read
+    }
+
+    /// A VRI's `/TS`, "a stream containing" a timestamp token (Table 262), under the same memo
+    /// and bounds as the arrays; `None` where it is absent or was not taken, which is named.
+    fn timestamp(&mut self, entry: &Dictionary) -> Option<Arc<[u8]>> {
+        let value = entry.get("TS")?;
+        if self.references >= MAX_STORE_REFERENCES {
+            self.refused
+                .push(StoreRefusal::MoreEntriesThanRead { key: "TS" });
+            return None;
+        }
+        self.references = self.references.saturating_add(1);
+        let resolved = self.document.resolve(value);
+        let stream = resolved.as_stream()?;
+        let object = match value {
+            Object::Reference(object) => Some(*object),
+            _ => None,
+        };
+        match self.decode(object, stream) {
+            Some(Ok(bytes)) => Some(bytes),
+            Some(Err(declined)) => {
+                self.refused.push(declined.at("TS", 0));
+                None
+            }
+            None => {
+                self.refused
+                    .push(StoreRefusal::PastTheStoreBound { key: "TS" });
+                None
+            }
+        }
+    }
+
+    /// `stream`'s decode, once per `object`: the remembered answer where this read already has
+    /// one, and otherwise a decode under [`der::MAX_VALUE`] charged to [`MAX_STORE_BYTES`].
+    /// `None` where the store's total is spent, without decoding.
+    fn decode(
+        &mut self,
+        object: Option<ObjectId>,
+        stream: &Stream,
+    ) -> Option<Result<Arc<[u8]>, Declined>> {
+        if let Some(known) = object.and_then(|object| self.decoded.get(&object)) {
+            return Some(known.clone());
+        }
+        if self.held >= MAX_STORE_BYTES {
+            return None;
+        }
+        let answer = match self.document.decoded_within(stream, der::MAX_VALUE) {
+            // The document's memo may hand back a decode it already held whatever its length,
+            // so the bound is checked here too.
+            Ok(decoded) if decoded.data.len() > der::MAX_VALUE => Err(Declined::PastTheValueBound),
+            Ok(decoded) => Ok(decoded.data),
+            Err(StreamRefusal::Filter {
+                why: pdf_syntax::filter::FilterRefusal::TooLarge { .. },
+                ..
+            }) => Err(Declined::PastTheValueBound),
+            Err(_) => Err(Declined::NotDecodable),
+        };
+        if let Ok(bytes) = &answer {
+            self.held = self.held.saturating_add(bytes.len());
+        }
+        if let Some(object) = object {
+            self.decoded.insert(object, answer.clone());
+        }
+        Some(answer)
+    }
 }
 
 /// Where one of §12.8.4's material streams is, as the object the store names.
@@ -234,33 +441,4 @@ pub fn security_store_entries(document: &Document) -> Vec<StoreEntry> {
         }
     }
     entries
-}
-
-/// One Table 261 or Table 262 array of streams, decoded, with what would not decode named.
-fn streams(
-    document: &Document,
-    dict: &Dictionary,
-    key: &'static str,
-    refused: &mut Vec<StoreRefusal>,
-) -> Vec<Arc<[u8]>> {
-    let entries = document.get_key(dict, key);
-    let Some(entries) = entries.as_array() else {
-        return Vec::new();
-    };
-    if entries.len() > MAX_STORE_ENTRIES {
-        refused.push(StoreRefusal::MoreEntriesThanRead { key });
-    }
-    let mut read = Vec::new();
-    for (index, entry) in entries.iter().take(MAX_STORE_ENTRIES).enumerate() {
-        let resolved = document.resolve(entry);
-        let Some(stream) = resolved.as_stream() else {
-            refused.push(StoreRefusal::NotAStream { key, index });
-            continue;
-        };
-        match document.decoded_stream_data(stream) {
-            Some(bytes) => read.push(bytes),
-            None => refused.push(StoreRefusal::StreamNotDecodable { key, index }),
-        }
-    }
-    read
 }

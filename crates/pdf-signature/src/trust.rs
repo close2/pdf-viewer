@@ -101,10 +101,13 @@ pub const MAX_PATH_LENGTH: usize = 8;
 /// them at every level, so this is what keeps the product finite alongside [`MAX_STEPS`].
 pub const MAX_CANDIDATES: usize = 64;
 
-/// How many certificates the search will validate before giving up.
+/// How many certificates the search will validate before giving up, and how many it will place
+/// on prospective paths.
 ///
-/// The depth-first walk is bounded by [`MAX_PATH_LENGTH`] and [`MAX_CANDIDATES`] already; this is
-/// the belt to that pair of braces, and it is what a report means by "examined".
+/// Two counts under one bound. The certificates the walks validate are what a report means by
+/// "examined". The placements are counted apart, because a search no anchor's name ever closes
+/// runs no walk at all, and [`MAX_PATH_LENGTH`] and [`MAX_CANDIDATES`] alone admit sixty-four to
+/// the seventh of them, which is no bound (review 2499's G01, ADR 6005).
 pub const MAX_STEPS: usize = 256;
 
 /// RFC 5280 section 6.1.1 input (d): a CA this reader has been told to believe.
@@ -1009,6 +1012,7 @@ pub fn validate_constrained<'p, 'c: 'p>(
         .unwrap_or(&[]);
     let mut search = Search {
         candidates,
+        reach: reach(candidates, anchors),
         anchors,
         material,
         at,
@@ -1016,6 +1020,7 @@ pub fn validate_constrained<'p, 'c: 'p>(
         inputs: inputs.clone(),
         target: target.tbs,
         steps: 0,
+        placed: 0,
         first_refusal: None,
         revocation: Revocation::NotChecked,
         revocation_issued: None,
@@ -1059,6 +1064,48 @@ pub fn validate_constrained<'p, 'c: 'p>(
     }
 }
 
+/// For each candidate, by position, the fewest further certificates a path needs above it before
+/// its top is issued by one of `anchors`: none where an anchor's name is its issuer, and otherwise
+/// one more than the nearest candidate bearing its issuer's name as subject. `None` where no chain
+/// of names reaches an anchor within [`MAX_PATH_LENGTH`].
+///
+/// Names alone, without section 6.1's "MUST NOT appear more than once" and without any signature,
+/// so the figure is never larger than a real path's: a candidate it rules out could close no path
+/// the walk would accept, and the search prunes on it without losing one (review 2499's G01,
+/// ADR 6005). Relaxed once per possible path length, each pass over the candidates' pairs.
+fn reach(candidates: &[Certificate<'_>], anchors: &TrustAnchors<'_>) -> Vec<Option<usize>> {
+    let mut reach: Vec<Option<usize>> = candidates
+        .iter()
+        .map(|candidate| {
+            anchors
+                .anchors()
+                .iter()
+                .any(|anchor| anchor.name == candidate.issuer)
+                .then_some(0)
+        })
+        .collect();
+    for _ in 0..MAX_PATH_LENGTH {
+        let before = reach.clone();
+        for (candidate, more) in candidates.iter().zip(reach.iter_mut()) {
+            let above = candidates
+                .iter()
+                .zip(&before)
+                .filter(|(issuer, _)| issuer.subject == candidate.issuer)
+                .filter_map(|(_, known)| *known)
+                .min()
+                .map(|nearest| nearest.saturating_add(1));
+            *more = match (*more, above) {
+                (Some(held), Some(found)) => Some(held.min(found)),
+                (held, found) => held.or(found),
+            };
+        }
+        if reach == before {
+            break;
+        }
+    }
+    reach
+}
+
 /// The depth-first walk from the target certificate up towards an anchor.
 ///
 /// Two lifetimes: `'c` is the buffer the certificates were read out of and `'p` the borrow of the
@@ -1066,6 +1113,10 @@ pub fn validate_constrained<'p, 'c: 'p>(
 /// local.
 struct Search<'p, 'c: 'p> {
     candidates: &'p [Certificate<'c>],
+    /// For each of [`Self::candidates`], by position, how many more certificates a path needs
+    /// above it before its top is issued by an anchor, or `None` where no chain of names reaches
+    /// one ([`reach`]).
+    reach: Vec<Option<usize>>,
     anchors: &'p TrustAnchors<'c>,
     material: &'p Material<'c>,
     at: Instant,
@@ -1079,6 +1130,9 @@ struct Search<'p, 'c: 'p> {
     /// no-duplicates rule uses.
     target: &'c [u8],
     steps: usize,
+    /// How many candidates the search has placed on prospective paths, bounded by [`MAX_STEPS`]
+    /// apart from [`Self::steps`].
+    placed: usize,
     /// The first refusal any prospective path produced.
     ///
     /// The first rather than the last, and the distinction is worth the field name: a search that
@@ -1134,8 +1188,17 @@ impl<'p, 'c: 'p> Search<'p, 'c> {
         if path.len() >= MAX_PATH_LENGTH {
             return None;
         }
-        for candidate in self.candidates {
+        let candidates = self.candidates;
+        for (position, candidate) in candidates.iter().enumerate() {
             if candidate.subject != top.issuer {
+                continue;
+            }
+            // A candidate whose names lead to no anchor within the path's remaining length can
+            // close no path, so it is not placed: the walk below would never run above it.
+            let reach = self.reach.get(position).copied().flatten();
+            if reach.is_none_or(|more| {
+                path.len().saturating_add(1).saturating_add(more) > MAX_PATH_LENGTH
+            }) {
                 continue;
             }
             // "A certificate MUST NOT appear more than once in a prospective certification path."
@@ -1144,13 +1207,19 @@ impl<'p, 'c: 'p> Search<'p, 'c> {
             if path.iter().any(|held| held.tbs == candidate.tbs) {
                 continue;
             }
+            if self.placed >= MAX_STEPS {
+                return None;
+            }
+            // One certificate placed on a prospective path, counted whether or not a walk ever
+            // runs above it: a search no anchor's name closes is bounded by this count alone.
+            self.placed = self.placed.saturating_add(1);
             path.push(candidate);
             let found = self.extend(path);
             path.pop();
             if found.is_some() {
                 return found;
             }
-            if self.steps >= MAX_STEPS {
+            if self.steps >= MAX_STEPS || self.placed >= MAX_STEPS {
                 return None;
             }
         }
@@ -1201,6 +1270,7 @@ impl<'p, 'c: 'p> Search<'p, 'c> {
             for candidate in self.candidates.iter().filter(|held| held.subject == name) {
                 let mut inner = Search {
                     candidates: self.candidates,
+                    reach: reach(self.candidates, &only),
                     anchors: &only,
                     material: self.material,
                     at: self.at,
@@ -1211,6 +1281,7 @@ impl<'p, 'c: 'p> Search<'p, 'c> {
                     },
                     target: candidate.tbs,
                     steps: self.steps,
+                    placed: self.placed,
                     first_refusal: None,
                     revocation: Revocation::NotChecked,
                     revocation_issued: None,
@@ -1221,6 +1292,7 @@ impl<'p, 'c: 'p> Search<'p, 'c> {
                 };
                 let validated = inner.extend(&mut vec![candidate]).is_some();
                 self.steps = inner.steps;
+                self.placed = inner.placed;
                 if validated && matches!(inner.revocation, Revocation::Good { .. }) {
                     signers.push(CrlSigner {
                         name,

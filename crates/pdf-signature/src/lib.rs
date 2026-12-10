@@ -115,4 +115,6 @@ pub mod xml_signature;
 /// `pdf_signature::der` and `pdf_signature::x509` stay the paths the rest of the tree uses.
 pub use pdf_pki::{der, x509};
 #[cfg(test)]
+mod x509_built;
+#[cfg(test)]
 mod x509_fixtures;

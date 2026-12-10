@@ -192,6 +192,7 @@ impl Interpreter<'_> {
                         limit: "max_mesh_refinement",
                     });
                 }
+                self.note_refused_space(&object, &format!("/{label}"), &built.refused);
                 let shading = built.shading;
                 // Table 77's `/Background` "shall be applied only when the shading is used as
                 // part of a shading pattern, not when painted directly with the sh operator";
@@ -243,6 +244,9 @@ impl Interpreter<'_> {
                 {
                     self.implicit_overprint_group(state, mark);
                 }
+            }
+            Err(crate::shading::ShadingError::ColourSpace { refused }) => {
+                self.note_refused_space(&object, &format!("/{label}"), &refused);
             }
             Err(error) => self.note(Unsupported::Shading {
                 name: format!("/{label}: {error}"),

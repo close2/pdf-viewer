@@ -117,6 +117,16 @@ pdf_syntax::bound_classes! {
         "samples, spline coefficients and program instructions, per function tree one root names",
         "the function tree is refused whole, and what it colours is drawn as the reader draws \
          an unusable function";
+    /// Bytes one §7.10.5 program's stream decodes to ([`MAX_PROGRAM_BYTES`]).
+    FUNCTION_PROGRAM_BYTES = "colour/function-program-bytes",
+        "decoded bytes, per type 4 program",
+        "the program is refused, since a prefix of a program is a different program, and what it \
+         colours is drawn as the reader draws an unusable function";
+    /// Instructions one §7.10.5 program compiles to ([`MAX_INSTRUCTIONS`]).
+    FUNCTION_PROGRAM_INSTRUCTIONS = "colour/function-program-instructions",
+        "instructions, per type 4 program",
+        "the program is refused at the first instruction past the bound, and what it colours is \
+         drawn as the reader draws an unusable function";
 }
 
 /// What one call into the parser may spend, shared by every function it builds.
@@ -1231,15 +1241,33 @@ impl Function {
         })?;
         // A prefix of a program is a different program, so past the bound the stream is refused
         // rather than cut (review 2495's L03, ADR 5687).
-        let data = document
-            .decoded_within(stream, MAX_PROGRAM_BYTES)
-            .ok()
-            .map(|decoded| decoded.data)
-            .filter(|data| data.len() <= MAX_PROGRAM_BYTES)
-            .ok_or_else(|| FunctionError::Malformed {
-                detail: format!("the program did not decode within {MAX_PROGRAM_BYTES} bytes"),
-            })?;
-        let program = compile_postscript(&data)?;
+        // Past the bound it is this reader's cut, named as the function tree's bounds are; a
+        // chain that will not decode at all is the file's, and stays malformed (ADR 6010).
+        let data = match document.decoded_within(stream, MAX_PROGRAM_BYTES) {
+            Ok(decoded) if decoded.data.len() <= MAX_PROGRAM_BYTES => decoded.data,
+            Ok(decoded) => return Err(program_bytes_cut(document, decoded.data.len())),
+            Err(pdf_syntax::StreamRefusal::Filter {
+                why: pdf_syntax::filter::FilterRefusal::TooLarge { .. },
+                ..
+            }) => {
+                return Err(program_bytes_cut(
+                    document,
+                    MAX_PROGRAM_BYTES.saturating_add(1),
+                ));
+            }
+            Err(_) => {
+                return Err(FunctionError::Malformed {
+                    detail: format!("the program did not decode within {MAX_PROGRAM_BYTES} bytes"),
+                });
+            }
+        };
+        let program = compile_postscript(&data).inspect_err(|error| {
+            // The compiler holds no document, so the cut its bound made is recorded here, where
+            // one is (review 2495's L05, ADR 6010).
+            if error.bound() == Some(FUNCTION_PROGRAM_INSTRUCTIONS.name) {
+                document.record_cut(instructions_cut());
+            }
+        })?;
         budget.hold(document, program.len())?;
         // Before the fold rather than after it, and the order is load-bearing: `true 0 gt` is a
         // closed island, so folding replaces the whole departure with the one value this reading
@@ -3034,15 +3062,41 @@ const MAX_INSTRUCTIONS: usize = 1 << 16;
 
 /// Appends `instruction`, or refuses the program at the first instruction past
 /// [`MAX_INSTRUCTIONS`]: asked at every push rather than once the whole program had been compiled,
-/// which held every instruction of a refused program first (review 2495, L05; ADR 5810).
+/// which held every instruction of a refused program first (review 2495, L05; ADR 5810). The
+/// refusal is [`FUNCTION_PROGRAM_INSTRUCTIONS`]'s cut, a bound of this reader's named like the
+/// function tree's own rather than a malformed program (ADR 6010).
 fn push(out: &mut Vec<Instruction>, instruction: Instruction) -> Result<(), FunctionError> {
     if out.len() >= MAX_INSTRUCTIONS {
-        return Err(FunctionError::Malformed {
-            detail: format!("more than {MAX_INSTRUCTIONS} instructions exceeds the limit"),
-        });
+        return Err(FunctionError::from(instructions_cut()));
     }
     out.push(instruction);
     Ok(())
+}
+
+/// The cut a program's stream past [`MAX_PROGRAM_BYTES`] makes, `spent` bytes against it,
+/// recorded on `document`'s channel and returned as the refusal.
+fn program_bytes_cut(document: &Document, spent: usize) -> FunctionError {
+    // not a repair: counts of this reader's own bound, which saturate rather than wrap.
+    let cut = Cut {
+        bound: &FUNCTION_PROGRAM_BYTES,
+        at: Site::WholeFile,
+        spent: u64::try_from(spent).unwrap_or(u64::MAX),
+        limit: u64::try_from(MAX_PROGRAM_BYTES).unwrap_or(u64::MAX),
+    };
+    document.record_cut(cut);
+    FunctionError::from(cut)
+}
+
+/// The cut a program past [`MAX_INSTRUCTIONS`] makes: the instruction that did not fit charged
+/// against the bound, for the whole file as the function tree's bounds are.
+fn instructions_cut() -> Cut {
+    // not a repair: counts of this reader's own bound, which saturate rather than wrap.
+    Cut {
+        bound: &FUNCTION_PROGRAM_INSTRUCTIONS,
+        at: Site::WholeFile,
+        spent: u64::try_from(MAX_INSTRUCTIONS.saturating_add(1)).unwrap_or(u64::MAX),
+        limit: u64::try_from(MAX_INSTRUCTIONS).unwrap_or(u64::MAX),
+    }
 }
 
 /// Compiles until the closing brace of the current block.

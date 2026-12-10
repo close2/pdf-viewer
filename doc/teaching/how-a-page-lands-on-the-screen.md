@@ -244,7 +244,11 @@ Following the example:
   conversion of a colour to the device is not decided here but in `crates/pdf-colour`
   (`crates/pdf-colour/src/colour.rs::ColourSpace`, whose `to_rgb` (`crates/pdf-colour/src/colour/to_rgb.rs`) is the answer
   to §8.6's one question for every space). The split is deliberate: the interpreter is a question about *marks*,
-  `pdf-colour` a question about *colour* (see its crate documentation).
+  `pdf-colour` a question about *colour* (see its crate documentation). What `pdf-colour` refuses
+  of a space — a profile a bound stopped, a tint transform it would not build — comes back to the
+  interpreter and is noted, the same way whether the space was a `cs` operand's or the
+  `/ColorSpace` of an image or a shading
+  (`crates/pdf-model/src/content/colour.rs::note_refused_space`, ADR 6009).
 - `72 600 200 100 re` is, by Table 58, `x y m` and three `l`s and an `h`. The `Operator::Rectangle`
   arm of `crates/pdf-model/src/content/run/graphics.rs::run_path_construction_op` builds exactly those path commands into the current path in user space; nothing is
   drawn.
@@ -306,10 +310,11 @@ flowchart TD
 **Maintenance note.** Depends on: `crates/pdf-model/src/content.rs`,
 `crates/pdf-model/src/content/reader.rs`, `crates/pdf-model/src/content/run.rs` with `run/`,
 `crates/pdf-model/src/content/path.rs`, `crates/pdf-model/src/content/pattern.rs`,
+`crates/pdf-model/src/content/colour.rs`,
 `crates/pdf-model/src/content/colour_marks.rs`, `crates/pdf-model/src/content/marked.rs`,
 `crates/pdf-model/src/content/text.rs` with `text/`,
 `crates/pdf-colour/src/colour.rs` with `crates/pdf-colour/src/colour/`,
-`crates/pdf-render/src/display_list.rs`, ADR 1507 and ADR 0365.
+`crates/pdf-render/src/display_list.rs`, ADR 1507, ADR 0365 and ADR 6009.
 Redraw it when an operator family moves to another module, when `draw_mark` and the `draw` it ends
 in stop being the single way a mark reaches the list, or when a stage between the lexer and the loop appears. The table above
 is the part most likely to go stale first: `ls crates/pdf-model/src/content/` is its check.

@@ -148,7 +148,7 @@ impl Interpreter<'_> {
         {
             return reports;
         }
-        let reports = [
+        let details = [
             // A soft mask whose grid is not the image's is mapped onto the same unit square and
             // combined at output resolution (§11.6.5.2 Table 143). Two rasters are combined
             // instead — on the finer of the two grids where that grid can be built, and by the
@@ -176,6 +176,22 @@ impl Interpreter<'_> {
             // report beside the drawing: `image::ccitt_bound_below_its_height` has the reading.
             crate::image::ccitt_bound_below_its_height(document, stream),
         ];
+        // §8.9.5.1 Table 87's `/ColorSpace`, read for what the colour layer refuses of it — a
+        // profile a bound stopped, a tint transform it would not build — which the decode's own
+        // parse leaves only as a cut. Under a plain reading against `read`: what is refused is a
+        // function of the objects, not of the intent or the group the image is painted in, so the
+        // answer is the stream's and the entry's and the memo may hold it (ADR 6009).
+        let refusals = crate::refusal::Refusals::new();
+        let _space = crate::colour::ColourSpace::parse_under(
+            document,
+            &document.get_key(&stream.dict, "ColorSpace"),
+            &read,
+            crate::colour::Reading::new(None).reporting_to(&refusals),
+        );
+        let reports = crate::content::document_memo::ImageReports {
+            details,
+            refused: refusals.take(),
+        };
         if let Some(fonts) = across {
             fonts
                 .memo()
@@ -358,11 +374,13 @@ impl Interpreter<'_> {
             return;
         }
 
-        for detail in self.image_reports(image, resources).iter().flatten() {
+        let reports = self.image_reports(image, resources);
+        for detail in reports.details.iter().flatten() {
             self.note(Unsupported::Image {
                 name: format!("{name}: {detail}"),
             });
         }
+        self.note_refused_space(&Object::Stream(Arc::clone(stream)), name, &reports.refused);
         // §8.9.6.2 with §8.7.3.3: a stencil "does not specify colours; instead, it
         // designates places where the current colour is painted", and the current colour may
         // be a *pattern*, which is not a colour this or any other command can carry.

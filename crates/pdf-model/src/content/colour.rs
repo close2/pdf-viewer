@@ -494,6 +494,38 @@ impl Interpreter<'_> {
         self.take_colour_space(space, &initial, state, fill, false);
     }
 
+    /// Notes what the colour layer refused reading the `/ColorSpace` that `holder`'s dictionary
+    /// states — an image's or a shading's — as [`Interpreter::set_colour_space`] notes a `cs`
+    /// operand's, one entry per name and reason (review 2495's L08, ADRs 5958 and 6009).
+    ///
+    /// Named by the resource name where the entry is one, which is the name a `cs` of the same
+    /// space is noted under, and otherwise by `label`, the object that states it.
+    pub(super) fn note_refused_space(
+        &mut self,
+        holder: &Object,
+        label: &str,
+        refused: &[crate::refusal::Refusal],
+    ) {
+        if refused.is_empty() {
+            return;
+        }
+        let entry = match self.document.resolve(holder) {
+            Object::Dictionary(dict) => self.document.get_key(&dict, "ColorSpace"),
+            Object::Stream(stream) => self.document.get_key(&stream.dict, "ColorSpace"),
+            _ => Object::Null,
+        };
+        let name = match &entry {
+            Object::Name(name) => format!("/{}", String::from_utf8_lossy(name.as_bytes())),
+            _ => format!("{label}'s /ColorSpace"),
+        };
+        for refusal in refused {
+            self.note(Unsupported::ColourSpace {
+                name: name.clone(),
+                refusal: Some(*refusal),
+            });
+        }
+    }
+
     /// Puts a space into the graphics state, with §8.6.8's initial colour.
     ///
     /// Split out of [`Interpreter::set_colour_space`] so that a space answered from

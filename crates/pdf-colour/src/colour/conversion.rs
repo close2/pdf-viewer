@@ -378,11 +378,43 @@ impl Conversion {
             document,
             object,
             resources,
-            Reading::new(intent.as_ref())
-                .within_cmyk_group(cmyk_group.as_ref())
-                .under_separations(self.separations)
-                .under_grey(self.grey),
+            self.reading(intent.as_ref(), cmyk_group.as_ref()),
         )
+    }
+
+    /// [`Self::parse_space`], leaving what the colour layer refused on the way in `refusals`:
+    /// a shading's or an image's space is reported with its reason, as a `cs` operand's is
+    /// (review 2495's L08, ADRs 5958 and 6009).
+    #[must_use]
+    pub fn parse_space_reporting(
+        &self,
+        document: &Document,
+        object: &Object,
+        resources: &Dictionary,
+        refusals: &crate::refusal::Refusals,
+    ) -> Option<ColourSpace> {
+        let intent = self.output_intent();
+        let cmyk_group = self.cmyk_group();
+        ColourSpace::parse_under(
+            document,
+            object,
+            resources,
+            self.reading(intent.as_ref(), cmyk_group.as_ref())
+                .reporting_to(refusals),
+        )
+    }
+
+    /// The reading this conversion parses under, over its intent and group profiles as the
+    /// caller holds them.
+    fn reading<'r>(
+        &self,
+        intent: Option<&'r ColourSpace>,
+        cmyk_group: Option<&'r ColourSpace>,
+    ) -> Reading<'r> {
+        Reading::new(intent)
+            .within_cmyk_group(cmyk_group)
+            .under_separations(self.separations)
+            .under_grey(self.grey)
     }
 
     /// §10.4.2.4's pair as §11.7.5.3 applies it to this conversion's target: the state's own,

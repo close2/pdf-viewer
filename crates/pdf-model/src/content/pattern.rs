@@ -566,6 +566,10 @@ impl Interpreter<'_> {
                     built,
                 })))
             }
+            Err(crate::shading::ShadingError::ColourSpace { refused }) => {
+                self.note_refused_space(&definition.object, &format!("/{label}"), &refused);
+                None
+            }
             Err(error) => {
                 self.note(Unsupported::Shading {
                     name: format!("/{label}: {error}"),
