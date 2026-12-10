@@ -193,6 +193,7 @@ impl LoadedFont {
             agl_by_code: OnceLock::new(),
             hinting: OnceLock::new(),
             program_by_glyph: OnceLock::new(),
+            repaired: Box::default(),
         })
     }
 
@@ -429,6 +430,7 @@ impl LoadedFont {
             agl_by_code: OnceLock::new(),
             hinting: OnceLock::new(),
             program_by_glyph: OnceLock::new(),
+            repaired: Box::default(),
         })
     }
 }

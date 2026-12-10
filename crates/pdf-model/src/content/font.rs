@@ -954,6 +954,7 @@ impl Interpreter<'_> {
         self.note_cmap_truncation(&font);
         self.note_to_unicode_truncation(&font);
         self.note_supplied_widths(&font, name, true);
+        self.say_font_repairs(&font);
         self.fonts.insert(key.clone(), Some(font.clone()));
         Some(Some(font))
     }
@@ -1033,6 +1034,32 @@ impl Interpreter<'_> {
         }
     }
 
+    /// Says in this page's report each class of repair `pdf-font` logged loading the font
+    /// (review 2194's T04, ADR 6261).
+    ///
+    /// The document's channel heard of each once, where the font was loaded; the page that
+    /// selects the font draws what was repaired, so it says so as well, once a page, as every
+    /// other note here is said: at the first `Tf` of this page that selects the font, whether
+    /// it was loaded for this page or served from the cache that outlives it. Not logged again,
+    /// since the load logged it at the font's own site. Two classes are left out because the
+    /// page already says their fault in words of its own (ADR 6213's decision 3): the
+    /// `/ToUnicode` bound, as [`Self::note_to_unicode_truncation`]'s limit, and the unreadable
+    /// program, as the refusal that names the substitute face.
+    fn say_font_repairs(&mut self, font: &Font) {
+        /// The classes whose fault the page says in other words.
+        const SAID_OTHERWISE: [&pdf_syntax::RepairClass; 2] = [
+            &pdf_font::repair::TO_UNICODE_PAST_A_BOUND,
+            &pdf_font::repair::PROGRAM_UNREADABLE,
+        ];
+        if let Font::Program(program) = font {
+            for class in program.repaired() {
+                if !SAID_OTHERWISE.contains(class) {
+                    self.unsupported.repair(class);
+                }
+            }
+        }
+    }
+
     /// Says which of `pdf-font`'s `/ToUnicode` bounds cut one of this font's Unicode tables
     /// short.
     ///
@@ -1081,6 +1108,7 @@ impl Interpreter<'_> {
                 self.note_to_unicode_truncation(&font);
                 self.note_supplied_widths(&font, name, key.is_some());
                 self.note_missing_descriptor(&font, name, key.is_some());
+                self.say_font_repairs(&font);
                 Some(font)
             }
             // A Type 3 font has no program for `pdf-font` to read: its glyphs are content
@@ -1126,6 +1154,7 @@ impl Interpreter<'_> {
                     self.note_cmap_truncation(&font);
                     self.note_to_unicode_truncation(&font);
                     self.note_supplied_widths(&font, name, key.is_some());
+                    self.say_font_repairs(&font);
                     return self.kept(key, Some(font), true);
                 }
                 self.note(Unsupported::Font {
@@ -1146,6 +1175,7 @@ impl Interpreter<'_> {
                 // advances are this reader's layout, said like every other route's (ADR 2898).
                 if let Some(font) = &font {
                     self.note_supplied_widths(font, name, key.is_some());
+                    self.say_font_repairs(font);
                 }
                 font
             }

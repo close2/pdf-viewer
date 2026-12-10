@@ -218,8 +218,10 @@ name starts being answered from the machine in more than the one case above.
 `build_outline`, and it dispatches on the kind of program the face holds:
 
 - **A bare CFF** — the running example's face, and an embedded `/FontFile3` — goes to
-  `crates/pdf-font/src/cff.rs::draw`, which resolves the sub-font a CID-keyed program keeps for
-  the glyph and runs `read-fonts`' Type 2 charstring evaluator into a pen.
+  `draw_bare_cff`, which calls `crates/pdf-font/src/cff.rs::draw_unless_defect`: it resolves the
+  sub-font a CID-keyed program keeps for the glyph, refuses the glyph by name where its charstring
+  reaches a construction `read-fonts`' Type 2 evaluator draws wrong (ADR 4027, said in stage 3),
+  and otherwise runs the evaluator into a pen. A face this program substituted is not walked.
 - **A Type 1 program** goes to `crates/pdf-font/src/type1.rs::draw`, over the program parsed once
   when the font loaded.
 - **An `sfnt`** — TrueType's `glyf` or OpenType's `CFF ` table — goes to `skrifa`'s outline
@@ -313,8 +315,8 @@ with nothing to draw and for one whose program the evaluator stopped on, because
 for either; `outline_refusal` reads the *same* entry and tells them apart (ADR 2586). The one
 refusal that draws is a glyph the charstring interpreter would draw wrong: `outline` answers the
 font's `.notdef` in its place (ADR 4027), and `notdef_stand_in` is how the page learns it did. Principle 1
-is why the refusal is kept: before it was, a glyph stopped by stage 2's budget was counted with
-the glyphs a program describes as empty, and the page said something untrue about the file.
+is why the refusal is kept: a glyph stopped by stage 2's budget is not counted with the glyphs a
+program describes as empty, which would make the page say something untrue about the file.
 
 **The report is asked in `pdf-model`**, by
 `crates/pdf-model/src/content/text/show.rs::account_for_a_missing_mark`, only for a code that drew
@@ -339,6 +341,18 @@ how many glyphs were drawn so (ADR 3894): the redraw is said, not silent. And a 
 reached no dictionary is said before any glyph, at the start of
 `crates/pdf-model/src/content/text/show.rs::show_text`, from the text state's `owed_font_report`,
 whether the string is then not drawn or drawn in the reader's substitute (ADR 2550, ADR 2612).
+
+**A font's load has a second voice, in the page's other list.** Every class of repair `pdf-font`
+logged while it loaded the font — a `/Widths` holding a non-number, a `/Differences` it read past —
+is kept on the font (`LoadedFont::repaired`, gathered by `repair::logged_by` from what
+`repair::noted` logs), because a font is loaded once and drawn by many pages and the document's
+channel hears of it once. `crates/pdf-model/src/content/font.rs`'s `Interpreter::say_font_repairs`
+puts those classes into `Interpretation::repaired` wherever the page says its other per-font
+notes: after a fresh load, after the substitute for an unreadable program, after a metrics-only
+font, and when a font is served from the cache that outlives the page. The two whose fault this
+stage's sentences already say are left out — the unreadable program, as the refusal naming the
+substitute face, and the `/ToUnicode` bound, as a limit reached (ADR 6261). A Type 3 font says
+none.
 
 ```mermaid
 flowchart TD
@@ -372,8 +386,8 @@ flowchart TD
 `crates/pdf-font/src/loading/drawing.rs`, `crates/pdf-model/src/content/text/show.rs`,
 `crates/pdf-model/src/content/text.rs`, `crates/pdf-model/src/content.rs`,
 `crates/pdf-model/src/content/font.rs`, `crates/pdf-model/src/content/run/text_ops.rs`,
-`crates/pdf-font/src/loading/findings.rs` and ADRs 0808, 2550, 2586, 2612, 2880, 3067, 3894, 4027
-and 4487.
+`crates/pdf-font/src/loading/findings.rs`, `crates/pdf-font/src/repair.rs` and ADRs 0808, 2550,
+2586, 2612, 2880, 3067, 3894, 4027, 4487 and 6261.
 Redraw it when the cache gains an eviction or a second home, when a refusal stops being cached,
 or when the report's order of questions changes.
 
@@ -395,7 +409,9 @@ the dictionary states:
    `/MissingWidth` (`missing_width`), which `LoadedFont::advance` supplies as the default width —
    except that a font stating no descriptor has no `/MissingWidth` to read, so such a code takes
    the advance of the glyph the drawn face actually paints for it (`painted_glyph_widths`, ADR
-   3046).
+   3046). An array it cannot read as Table 109 states it — an element that is no number — is read
+   as far as it goes and logged as `font/widths-malformed`, which the font keeps and every page
+   selecting it says in its `repaired` (ADR 6261).
 2. **No `/Widths`, and one of §9.6.2.2's fourteen**, which Table 109 lets omit the array
    ("Required; optional in PDF 1.0-1.7 for the standard 14 fonts"): **the published metrics of the
    face it names** first — `crates/pdf-font/src/standard_metrics.rs::for_request` and its `width` by
@@ -466,7 +482,7 @@ flowchart TD
 `crates/pdf-font/src/metrics.rs`, `crates/pdf-font/src/standard_metrics.rs`,
 `crates/pdf-model/src/content/text/placement.rs`, `crates/pdf-model/src/content/text/show.rs`,
 `crates/pdf-font/src/loading/glyphs.rs`, `crates/pdf-font/src/loading/opening.rs`,
-`crates/pdf-font/src/loading.rs`, ADR 0007, ADR 2146, ADR 2687, ADR 2898, ADR 2942, ADR 3046 and
+`crates/pdf-font/src/loading.rs`, ADR 0007, ADR 2146, ADR 2687, ADR 2898, ADR 2942, ADR 3046, ADR 6261 and
 ADR 6021, which says why no file of the PDF/A crates is named here. Redraw it when the advance stops being a table built at load, when the order of the width
 sources changes, or when `LoadedFont::program_advance` starts being read by layout.
 

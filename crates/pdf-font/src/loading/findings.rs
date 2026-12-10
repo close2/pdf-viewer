@@ -7,6 +7,17 @@ use crate::cmap::{CMap, Code};
 use crate::tounicode;
 
 impl LoadedFont {
+    /// Every class of repair logged on the document's channel while this font was loaded, each
+    /// once, in [`pdf_syntax::RepairClass`]'s order (review 2194's T04, ADR 6261).
+    ///
+    /// A font is loaded once and drawn by many pages, so the channel hears of a repair once while
+    /// every page that selects the font draws what it repaired. The interpreter says these in the
+    /// report of each page whose `Tf` selects the font. Empty for a font read as written.
+    #[must_use]
+    pub fn repaired(&self) -> &[&'static pdf_syntax::RepairClass] {
+        &self.repaired
+    }
+
     /// Whether this font carries the document's metrics and no glyphs at all.
     ///
     /// True only for a font [`Self::metrics_only`] built. A caller that shows text through one

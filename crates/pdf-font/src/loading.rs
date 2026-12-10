@@ -1068,6 +1068,9 @@ pub struct LoadedFont {
     /// reaches this far — see [`LoadedFont::text_from_program`], which is the only reader and
     /// explains the choice the clause permits.
     program_by_glyph: OnceLock<BTreeMap<u16, char>>,
+    /// Every class of repair logged while this font was loaded, each once, in order
+    /// ([`Self::repaired`], ADR 6261).
+    repaired: Box<[&'static pdf_syntax::RepairClass]>,
 }
 
 impl std::fmt::Debug for LoadedFont {
@@ -1150,6 +1153,15 @@ impl LoadedFont {
     /// See [`FontError`]. Every failure names the font, because a page may use dozens and
     /// "unsupported font" without a name is not actionable.
     pub fn load(document: &Document, dict: &Dictionary, name: &str) -> Result<Self, FontError> {
+        let (loaded, repaired) =
+            crate::repair::logged_by(|| Self::load_logging(document, dict, name));
+        let mut font = loaded?;
+        font.repaired = repaired;
+        Ok(font)
+    }
+
+    /// [`Self::load`] without keeping what it logged.
+    fn load_logging(document: &Document, dict: &Dictionary, name: &str) -> Result<Self, FontError> {
         let subtype = document
             .get_key(dict, "Subtype")
             .as_name()
@@ -1221,7 +1233,9 @@ impl LoadedFont {
     /// next begins, so it has no displacement to offer.
     #[must_use]
     pub fn metrics_only(document: &Document, dict: &Dictionary, name: &str) -> Option<Self> {
-        let stated = StatedMetrics::read(document, dict, name)?;
+        let (stated, repaired) =
+            crate::repair::logged_by(|| StatedMetrics::read(document, dict, name));
+        let stated = stated?;
         Some(Self {
             data: Arc::from(Vec::new()),
             // No program was read, and every route that would consult this one is closed by
@@ -1261,6 +1275,7 @@ impl LoadedFont {
             agl_by_code: OnceLock::new(),
             hinting: OnceLock::new(),
             program_by_glyph: OnceLock::new(),
+            repaired,
         })
     }
 

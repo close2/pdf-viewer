@@ -151,6 +151,20 @@ const MAX_ANCESTORS: usize = 256;
 /// be a defect in this module, which [`LinearizeError::Unsettled`] names rather than a hang.
 const MAX_LAYOUT_PASSES: usize = 32;
 
+/// The objects §F.3.7's page walks may enter that an earlier page's walk already entered, summed
+/// over the pages (review 2490's N13, ADR 6262): 2^22.
+///
+/// Each page's walk keeps a set of what it entered, so one walk is at most every object once;
+/// what nothing bounded is the walks together, since an object two pages reach is entered by
+/// both. That is no defect — Table F.4's per-page entry lists a shared object identifier for
+/// each shared object the page references, so the walks' re-entries are the hint table's own
+/// size — but an assembly of `p` pages sharing a closure of `s` objects asks `p × s` of them, in
+/// time and in the closures [`Placement`] keeps. Not tuned to a corpus: at the sixteen bytes a
+/// closure keeps an entry, and as much again for the hint table's reference, 2^22 re-entries
+/// hold the writer under 128 MiB, and still admit four thousand pages each sharing a thousand
+/// objects, far past what a real document's pages share.
+const PAGE_WALK_REENTRIES: u64 = 1 << 22;
+
 /// §F.3.3: "The linearization parameter dictionary shall be entirely contained within the first
 /// 1024 bytes of the PDF file."
 const PARAMETERS_WITHIN: u64 = 1024;
@@ -223,6 +237,22 @@ pub enum LinearizeError {
     /// More objects, with the parameter dictionary and the hint stream, than `u32` numbers.
     #[error("Annex F: this assembly holds more objects than an object number can count")]
     TooManyObjects,
+    /// §F.3.7's page walks entered more objects already entered by an earlier page's walk than
+    /// this writer allows (ADR 6262).
+    ///
+    /// A refusal of the whole output rather than a shorter one: Table F.4's per-page entries
+    /// list every shared object a page references, and a hint table that listed only some would
+    /// misplace the pages it left out.
+    #[error(
+        "Annex F: the pages share their objects {reentries} times over, past this writer's \
+         {limit}"
+    )]
+    PageWalksPastAllowance {
+        /// The re-entries counted when the walks were refused.
+        reentries: u64,
+        /// The figure.
+        limit: u64,
+    },
     /// The layout did not reach a fixed point, which would be a defect in this module.
     #[error("Annex F: the linearised layout did not settle in {MAX_LAYOUT_PASSES} passes")]
     Unsettled,
@@ -935,7 +965,15 @@ fn write_linearized<W: Write>(
     };
     let version = header_version(version, form, protected.is_some()).max(LINEARIZATION_FLOOR);
     let graph = graph_of(objects);
-    let placement = place(&graph, root, info, &pages, plan.first_page, &dropped);
+    let placement = place(
+        &graph,
+        root,
+        info,
+        &pages,
+        plan.first_page,
+        &dropped,
+        PAGE_WALK_REENTRIES,
+    )?;
     let layout = lay_out(
         assembly,
         &graph,
@@ -1347,7 +1385,8 @@ fn place(
     pages: &[usize],
     first: usize,
     dropped: &[bool],
-) -> Placement {
+    reentries: u64,
+) -> Result<Placement, LinearizeError> {
     let count = graph.objects.len();
     // An object the push-down orphaned is claimed by nothing and written nowhere.
     let mut claimed: Vec<bool> = (0..count)
@@ -1443,6 +1482,11 @@ fn place(
     // `None`: reached by no other page; `Some(Some(p))`: by page `p` alone; `Some(None)`: by two
     // or more.
     let mut others: Vec<Option<Option<usize>>> = vec![None; count];
+    // What an earlier page's walk entered, and how often a later one entered it again, charged a
+    // page at a time: one walk enters each object at most once, so a charge after the walk runs
+    // past the figure by at most the object count (ADR 6262).
+    let mut entered_before = vec![false; count];
+    let mut charged: u64 = 0;
     for (at, page) in pages.iter().enumerate() {
         let stop = |target: usize| {
             target != *page
@@ -1454,6 +1498,19 @@ fn place(
                     || in_part4.get(target).copied().unwrap_or(true))
         };
         let closure = page_walk(graph, *page, &stop, &mut seen, &mut queued);
+        for (index, _) in &closure {
+            match entered_before.get_mut(*index) {
+                Some(entered) if *entered => charged = charged.saturating_add(1),
+                Some(entered) => *entered = true,
+                None => {}
+            }
+        }
+        if charged > reentries {
+            return Err(LinearizeError::PageWalksPastAllowance {
+                reentries: charged,
+                limit: reentries,
+            });
+        }
         for (index, _) in &closure {
             if at == first {
                 if let Some(flag) = first_reach.get_mut(*index) {
@@ -1824,7 +1881,7 @@ fn place(
     nine.push((None, rest));
 
     placement.nine = nine;
-    placement
+    Ok(placement)
 }
 
 /// Which objects the trailer's roots reach without passing through a page's `/Thumb`.
@@ -3643,7 +3700,7 @@ impl std::fmt::Write for Text<'_> {
 mod tests {
     use std::sync::Arc;
 
-    use super::{BitWriter, bits, graph_of};
+    use super::{BitWriter, LinearizeError, bits, graph_of, place};
     use crate::object::{Dictionary, Name, Object, ObjectId, Stream};
 
     /// A dictionary of `entries`.
@@ -3704,6 +3761,63 @@ mod tests {
             vec![false, false, true, false, true, false, false],
             "objects 3 and 5 are named by /EF and /RF; 6 states the type and is named by nothing"
         );
+    }
+
+    /// §F.3.7's walks of three pages sharing one `/Resources` of four objects enter its five
+    /// objects once for the first page and again for each other page: ten re-entries, admitted
+    /// at a figure of ten and refused by name at nine (review 2490's N13, ADR 6262).
+    #[test]
+    fn page_walks_that_share_a_closure_are_charged_for_each_page_after_the_first() {
+        let shared = 4_u32;
+        let pages = 3_u32;
+        // 1 the catalog, 2 the tree, 3 the resources, 4.. the shared states, then the pages.
+        let mut objects = vec![
+            Object::Dictionary(dict(vec![("Type", name("Catalog")), ("Pages", to(2))])),
+            Object::Dictionary(dict(vec![
+                ("Type", name("Pages")),
+                (
+                    "Kids",
+                    Object::Array((0..pages).map(|page| to(4 + shared + page)).collect()),
+                ),
+                ("Count", Object::Integer(i64::from(pages))),
+            ])),
+            Object::Dictionary(dict(vec![(
+                "ExtGState",
+                Object::Dictionary(dict(
+                    (0..shared)
+                        .map(|state| (["G0", "G1", "G2", "G3"][state as usize], to(4 + state)))
+                        .collect(),
+                )),
+            )])),
+        ];
+        objects.extend(
+            (0..shared).map(|_| Object::Dictionary(dict(vec![("LW", Object::Integer(1))]))),
+        );
+        objects.extend((0..pages).map(|_| {
+            Object::Dictionary(dict(vec![
+                ("Type", name("Page")),
+                ("Parent", to(2)),
+                ("Resources", to(3)),
+            ]))
+        }));
+        let count = objects.len();
+        let page_indices: Vec<usize> = (count - 3..count).collect();
+        let graph = graph_of(objects);
+        let dropped = vec![false; count];
+        let placed = |allowance| place(&graph, 0, None, &page_indices, 0, &dropped, allowance);
+        assert!(placed(10).is_ok(), "ten re-entries are within ten");
+        assert!(
+            matches!(
+                placed(9),
+                Err(LinearizeError::PageWalksPastAllowance { limit: 9, .. })
+            ),
+            "ten re-entries are past nine"
+        );
+    }
+
+    /// A name object.
+    fn name(text: &str) -> Object {
+        Object::Name(Name::new(text.as_bytes()))
     }
 
     /// §F.4.1: "this byte stream shall be treated as a bit stream, high-order bit first".

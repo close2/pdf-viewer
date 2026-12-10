@@ -144,8 +144,8 @@ reads the code back, `place_in_text_layer` builds the text rendering matrix and 
    splits a Type 3 font's itself, one byte per code.
 2. **The gap before the string becomes a space or a line break.** A content stream has
    positions, not words, so `crates/pdf-model/src/content/text/readback.rs::separate_text` reads the step
-   from where the last glyph left the pen to where this string starts, once per show operation and
-   before the string's first code is read (`show_text` calls it between `decode` and the loop over
+   from where the last glyph left the pen to where this string starts, once per string a show
+   operator names and before the string's first code is read (`show_text` calls it between `decode` and the loop over
    the codes): inside one string nothing but code 32 can state a word gap. The step is measured in text space
    (ADR 1490), because §9.4.4 says so of the displacement it is compared with:
 

@@ -183,9 +183,55 @@ pdf_syntax::bound_classes! {
 ///
 /// Cold: every caller is on a path a well-formed font never takes, so the common path costs the
 /// test that led here and nothing else.
+///
+/// The class is also kept for the font being loaded, where one is ([`logged_by`]).
 #[cold]
 pub(crate) fn noted(document: &Document, class: &'static RepairClass, at: Site) {
     document.record_repair(class, at);
+    LOADING.with_borrow_mut(|loading| {
+        if let Some(classes) = loading {
+            classes.insert(class);
+        }
+    });
+}
+
+std::thread_local! {
+    /// The classes [`noted`] has logged on this thread since the innermost [`logged_by`] began,
+    /// or `None` outside one.
+    ///
+    /// **Why a thread-local rather than a parameter.** A font is loaded once and drawn by many
+    /// pages, so the page that draws it learns of its repairs only if the loaded font carries
+    /// them (review 2194's T04, ADR 6261). Every reader that repairs already holds the document
+    /// and logs there; handing each of them a second sink as well would thread one more argument
+    /// through every reader between the loader and the site that repairs, each using it only to
+    /// pass it on. A load runs on one thread
+    /// from its start to its end, so the thread is exactly the extent of the load, and the
+    /// document's own log — shared by every thread drawing a page — is not: a diff of it would
+    /// take in another page's fonts, and would hear nothing from a second load of the same font,
+    /// since the log keeps one entry per class and site.
+    static LOADING: std::cell::RefCell<Option<std::collections::BTreeSet<&'static RepairClass>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `load` and hands back, beside its result, every class [`noted`] logged while it ran, each
+/// once, in [`RepairClass`]'s order (ADR 6261).
+///
+/// Nested: a load inside a load hands its classes to its own caller and to the outer one as
+/// well, since the outer font is built from what the inner one read.
+pub(crate) fn logged_by<T>(load: impl FnOnce() -> T) -> (T, Box<[&'static RepairClass]>) {
+    let outer =
+        LOADING.with_borrow_mut(|loading| loading.replace(std::collections::BTreeSet::new()));
+    let result = load();
+    // not a repair: no value of the file's — the set this function opened, which is always there.
+    let inner = LOADING
+        .with_borrow_mut(|loading| std::mem::replace(loading, outer))
+        .unwrap_or_default();
+    LOADING.with_borrow_mut(|loading| {
+        if let Some(outer) = loading {
+            outer.extend(inner.iter().copied());
+        }
+    });
+    (result, inner.into_iter().collect())
 }
 
 /// Where a repair of the entry `key` of `dict` is placed: the entry itself where the file writes
@@ -206,7 +252,24 @@ pub(crate) fn site(dict: &Dictionary, key: &str) -> Site {
 
 #[cfg(test)]
 mod tests {
-    use super::CLASSES;
+    use super::{CLASSES, logged_by, noted};
+
+    /// A load inside a load hands its classes to both, and a class logged outside every load is
+    /// kept by none (ADR 6261).
+    #[test]
+    fn a_nested_load_hands_its_classes_to_the_load_around_it() {
+        let document = pdf_syntax::Document::empty();
+        let at = pdf_syntax::Site::WholeFile;
+        noted(&document, &super::CMAP_DAMAGED, at);
+        let ((), outer) = logged_by(|| {
+            noted(&document, &super::WIDTHS_MALFORMED, at);
+            let ((), inner) = logged_by(|| noted(&document, &super::DIFFERENCES_MALFORMED, at));
+            assert_eq!(&*inner, [&super::DIFFERENCES_MALFORMED]);
+        });
+        let mut expected = [&super::WIDTHS_MALFORMED, &super::DIFFERENCES_MALFORMED];
+        expected.sort();
+        assert_eq!(&*outer, expected);
+    }
 
     /// Every name is this crate's, unique, and every clause is ISO 32000-2's.
     #[test]

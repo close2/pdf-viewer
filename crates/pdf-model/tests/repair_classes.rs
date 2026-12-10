@@ -1079,3 +1079,50 @@ fn an_appearance_with_resources_of_the_wrong_type_is_logged() {
     assert!(drawn("/Resources 5").contains(&repair::FORM_RESOURCES_NOT_A_DICTIONARY.name));
     assert!(!drawn("").contains(&repair::FORM_RESOURCES_NOT_A_DICTIONARY.name));
 }
+
+/// A font is loaded once and drawn by many pages, so a repair its load logged is said by every
+/// page that selects it with `Tf`, once a page, including a page served the font from the cache
+/// that outlives the page (review 2194's T04, ADR 6261). The twin whose `/Widths` holds only
+/// numbers (ISO 32000-2 §9.6.2.1, Table 109) says nothing.
+#[test]
+fn a_font_repair_is_said_by_every_page_that_selects_the_font() {
+    let said_per_page = |widths: &str| {
+        let operators = "BT /F1 12 Tf (AB) Tj /F1 10 Tf (A) Tj ET";
+        let page = |contents: usize| {
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents {contents} 0 R \
+                 /Resources << /Font << /F1 5 0 R >> >> >>"
+            )
+        };
+        let document = file(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_owned(),
+            page(6),
+            page(6),
+            format!(
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 65 \
+                 /LastChar 66 /Widths {widths} >>"
+            ),
+            format!(
+                "<< /Length {} >>\nstream\n{operators}\nendstream",
+                operators.len()
+            ),
+        ]);
+        let state = pdf_model::view::ViewState::of(&document);
+        let fonts = content::FontCache::new();
+        let pages = Pages::new(&document);
+        (0..2)
+            .map(|index| {
+                let page = pages.get(index).expect("the page is read");
+                content::interpret_with_fonts(&document, &page, &state, &fonts)
+                    .repaired
+                    .iter()
+                    .map(|class| class.name)
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    let malformed = pdf_font::repair::WIDTHS_MALFORMED.name;
+    assert_eq!(said_per_page("[500 /x]"), [[malformed], [malformed]]);
+    assert_eq!(said_per_page("[500 500]"), [[""; 0]; 2]);
+}

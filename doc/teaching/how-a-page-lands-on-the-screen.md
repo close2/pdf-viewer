@@ -283,6 +283,12 @@ it); each one's `Interpretation` is a pure function of the document, the page an
 call costs, never what it answers. Beside the list it says what the page could not draw
 (`unsupported`) and, apart from that, each departure from a clause it read past and drew all the
 same (`repaired`): a consumer that refuses a page with a mark missing reads the first alone (ADR 6213).
+`repaired` also carries each class of repair `pdf-font` logged loading a font the page selects
+with `Tf` (`LoadedFont::repaired`, said by `crates/pdf-model/src/content/font.rs`'s
+`Interpreter::say_font_repairs`), once a page, whether the font was loaded for this page or served
+from the cache that outlives it — which is what keeps the cache from changing the answer. The two
+classes the page already says in words of its own, an unreadable program and a `/ToUnicode`
+bound, are left out (ADR 6261).
 
 ```mermaid
 flowchart TD
@@ -316,9 +322,10 @@ flowchart TD
 `crates/pdf-model/src/content/path.rs`, `crates/pdf-model/src/content/pattern.rs`,
 `crates/pdf-model/src/content/colour.rs`,
 `crates/pdf-model/src/content/colour_marks.rs`, `crates/pdf-model/src/content/marked.rs`,
-`crates/pdf-model/src/content/text.rs` with `text/`,
+`crates/pdf-model/src/content/text.rs` with `text/`, `crates/pdf-model/src/content/font.rs`,
+`crates/pdf-font/src/loading/findings.rs`,
 `crates/pdf-colour/src/colour.rs` with `crates/pdf-colour/src/colour/`,
-`crates/pdf-render/src/display_list.rs`, ADR 1507, ADR 0365, ADR 6009, ADR 6174 and ADR 6213.
+`crates/pdf-render/src/display_list.rs`, ADR 1507, ADR 0365, ADR 6009, ADR 6174, ADR 6213 and ADR 6261.
 Redraw it when an operator family moves to another module, when `draw_mark` and the `draw` it ends
 in stop being the single way a mark reaches the list, or when a stage between the lexer and the loop appears. The table above
 is the part most likely to go stale first: `ls crates/pdf-model/src/content/` is its check.

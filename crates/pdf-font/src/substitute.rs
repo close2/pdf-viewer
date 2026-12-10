@@ -226,7 +226,11 @@ impl Style {
         {
             // Table 120's `/FontWeight` (1 to 1000 under Errata Collection 3) or `/FontStretch`
             // (one of its nine names), stated as no value the table admits, is read as absent.
-            document.record_repair(&crate::repair::DESCRIPTOR_STYLE_UNUSABLE, Site::WholeFile);
+            crate::repair::noted(
+                document,
+                &crate::repair::DESCRIPTOR_STYLE_UNUSABLE,
+                Site::WholeFile,
+            );
         }
         // not a repair: where nothing the file states gives a weight — an entry stated unusably is
         // logged above — the face is ranked at the normal 400, the documented end of this order.
@@ -238,6 +242,7 @@ impl Style {
                     .map(|bold| if bold { 700 } else { 400 })
             })
             .or_else(|| number("StemV").and_then(weight_from_stem))
+            // not a repair: the normal 400 the comment above this statement names.
             .unwrap_or(400);
         if descriptor.is_some_and(|d| flag(document, d, Flags::FORCE_BOLD)) {
             weight = weight.max(700);
@@ -852,7 +857,11 @@ fn panose(document: &Document, descriptor: &Dictionary) -> Option<crate::panose:
         Some(Some(panose)) => Some(panose),
         Some(None) => None,
         None => {
-            document.record_repair(&crate::repair::DESCRIPTOR_STYLE_UNUSABLE, Site::WholeFile);
+            crate::repair::noted(
+                document,
+                &crate::repair::DESCRIPTOR_STYLE_UNUSABLE,
+                Site::WholeFile,
+            );
             None
         }
     }

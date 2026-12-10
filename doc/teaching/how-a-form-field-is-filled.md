@@ -456,9 +456,9 @@ does not?
 The edit made the page stale, so the next frame interprets it again, and the page walk's stage 3
 draws the page's annotations after its content
 (`crates/pdf-model/src/content/annotations.rs::draw_annotations`, §12.5.5). For object 6,
-`crates/pdf-model/src/annotation.rs::decide` asks the view state about the widget
-(`ViewState::annotation`, an `AnnotationView` whose `value` is now `FieldValue::Edited`) and finds a
-stored appearance, stream 5, that shows the *old* value. §12.7.2 forbids drawing it:
+`draw_annotations` asks the view state about the widget (`ViewState::annotation_on`, which gathers
+`ViewState::annotation`'s `AnnotationView`, whose `value` is now `FieldValue::Edited`) and hands it
+to `crates/pdf-model/src/annotation.rs::decide`, which finds a stored appearance, stream 5, that shows the *old* value. §12.7.2 forbids drawing it:
 
 > If such an object defines an appearance stream, the appearance shall be consistent with the
 > object's current value as a field.
@@ -480,7 +480,10 @@ The text inside the pair is `crates/pdf-model/src/variable_text.rs::lay_out`, re
    interpretation loaded (ADR 1956), at most `LayoutFonts::KEPT` of them, a font past those loaded
    and not kept. A font an earlier layout loaded is found first; one `/DR` names by reference is
    then asked of the open document's `crates/pdf-model/src/content/font.rs::FontCache`
-   (`LayoutFonts::sharing`), so the appearance's own `Tf` later finds the same font (ADR 1974). A `/DA` font `/DR` does not define gets a stand-in and a report
+   (`LayoutFonts::sharing`), so the appearance's own `Tf` later finds the same font (ADR 1974). The loaded font carries the
+   classes of repair its load logged (`LoadedFont::repaired`), and the page that draws the
+   appearance says them in its `repaired` when that `Tf` selects the font, as for any font its
+   content selects (ADR 6261). A `/DA` font `/DR` does not define gets a stand-in and a report
    (ADR 0112), and the stand-in goes into the spliced stream's `/Resources` under that name. A
    value a person typed whose `/DA` names no face that can set it — no `Tf`, a font that will not
    load, a vertical writing mode — is set in `variable_text.rs::FALLBACK_FONT`, the compiled-in
@@ -502,7 +505,7 @@ committed (ADR 1604).
 flowchart TD
     STALE["the page is stale<br/>viewer-core/src/open/interpretation.rs::stale"]
     ANN["draw_annotations<br/>pdf-model/src/content/annotations.rs<br/>clause 12.5.5"]
-    DEC["annotation::decide asks the view state<br/>pdf-model/src/annotation.rs, pdf-model/src/view/annotations.rs<br/>FieldValue::Edited"]
+    DEC["annotation::decide is handed the view state's answer<br/>pdf-model/src/annotation.rs, pdf-model/src/view/annotations.rs<br/>FieldValue::Edited"]
     REGEN["the stored stream is stale: splice /Tx BMC to EMC<br/>appearance.rs::regenerates, regenerate<br/>clause 12.7.2, 12.7.4.3"]
     BUILD["no /AP: built whole<br/>appearance.rs::construct"]
     FMT["/F where a script formats<br/>appearance.rs Formatting<br/>ADR 1579"]
