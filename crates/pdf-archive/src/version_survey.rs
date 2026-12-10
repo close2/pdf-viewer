@@ -60,10 +60,12 @@
 //! ([`VersionSurvey::is_complete`]): an incomplete survey cannot say that nothing is past
 //! ISO 32000-1, so the converter keeps refusing such a file rather than guessing.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
-use pdf_spec::{GatedColumn, KeyPattern, KeySpec, ObjectSpec, PdfType, Requirement, Version};
+use pdf_spec::{
+    GatedColumn, GatedItem, KeyPattern, KeySpec, ObjectSpec, PdfType, Requirement, Version,
+};
 use pdf_syntax::{Dictionary, Document, Object, ObjectId};
 
 use crate::examination::Examination;
@@ -146,6 +148,8 @@ impl VersionSurvey {
             survey: Self::default(),
             tasks: Vec::new(),
             inside: false,
+            gates: HashMap::new(),
+            links: HashMap::new(),
         };
         if let Some(trailer) = pdf_spec::object("FileTrailer") {
             walk.tasks.push(Task::Typed {
@@ -233,6 +237,11 @@ struct Walk<'x, 'd> {
     /// through a PDF 2.0 key or link is that construct, and its own keys are not reported again
     /// (every key of a namespace dictionary is PDF 2.0's, and `/Namespaces` already said so).
     inside: bool,
+    /// [`pdf_spec::gated`]'s row for each key of each type, by the two definitions' addresses.
+    gates: HashMap<(usize, usize), &'static [GatedItem]>,
+    /// The types each key of each type links a value of each shape to, with whether the link is
+    /// gated past ISO 32000-1, by the definitions' addresses and [`shape`].
+    links: HashMap<(usize, usize, u8), Vec<Candidate>>,
 }
 
 impl Walk<'_, '_> {
@@ -322,7 +331,7 @@ impl Walk<'_, '_> {
         &mut self,
         owner: &'static ObjectSpec,
         key_text: &str,
-        key: &KeySpec,
+        key: &'static KeySpec,
         item: &Object,
         later: bool,
     ) {
@@ -341,7 +350,7 @@ impl Walk<'_, '_> {
                     .filter(|alternative| alternative.kind == PdfType::Name)
                     .flat_map(pdf_spec::TypeAlternative::value_items)
                     .any(|value| value.value == Some(text) && item_past(value))
-                    || gated_past(owner, key, GatedColumn::Values, text);
+                    || self.gated_past(owner, key, GatedColumn::Values, text);
                 if later {
                     self.found(Construct::Value {
                         object: owner.name,
@@ -363,42 +372,35 @@ impl Walk<'_, '_> {
     fn follow(
         &mut self,
         from: (&'static ObjectSpec, &str, bool),
-        key: &KeySpec,
+        key: &'static KeySpec,
         item: &Object,
         resolved: &Object,
     ) {
         let (owner, key_text, later) = from;
         let inside = self.inside || later;
-        let mut candidates: Vec<(&'static ObjectSpec, bool)> = Vec::new();
         for alternative in key.types {
-            match (alternative.kind, resolved) {
-                (PdfType::NameTree | PdfType::NumberTree, Object::Dictionary(_)) => {
-                    self.tasks.push(Task::Tree {
-                        node: item.clone(),
-                        links: alternative.links,
-                        numbers: alternative.kind == PdfType::NumberTree,
-                        inside,
-                    });
-                }
-                (PdfType::Dictionary, Object::Dictionary(_))
-                | (PdfType::Stream, Object::Stream(_))
-                | (PdfType::Array, Object::Array(_)) => {
-                    for link in alternative.link_items() {
-                        if link.extension {
-                            continue;
-                        }
-                        if let Some(spec) = link.value.and_then(pdf_spec::object)
-                            && fits(spec, resolved)
-                        {
-                            let gated = item_past(link)
-                                || gated_past(owner, key, GatedColumn::Links, spec.name);
-                            candidates.push((spec, gated));
-                        }
-                    }
-                }
-                _ => {}
+            if let (PdfType::NameTree | PdfType::NumberTree, Object::Dictionary(_)) =
+                (alternative.kind, resolved)
+            {
+                self.tasks.push(Task::Tree {
+                    node: item.clone(),
+                    links: alternative.links,
+                    numbers: alternative.kind == PdfType::NumberTree,
+                    inside,
+                });
             }
         }
+        let Some(shape) = shape(resolved) else {
+            return;
+        };
+        let address = (address_of(owner), address_of(key), shape);
+        let candidates = if let Some(candidates) = self.links.get(&address) {
+            candidates.clone()
+        } else {
+            let candidates = self.candidates(owner, key, resolved);
+            self.links.insert(address, candidates.clone());
+            candidates
+        };
         for (spec, gated) in choose(self.exam.document, &candidates, resolved) {
             if gated {
                 self.found(Construct::Object {
@@ -413,6 +415,62 @@ impl Walk<'_, '_> {
                 inside: inside || gated,
             });
         }
+    }
+
+    /// The types `key` of `owner` links a value of `resolved`'s shape to, each with whether the
+    /// link is gated past ISO 32000-1.
+    ///
+    /// A function of the two definitions and the value's shape alone, which is why [`Self::follow`]
+    /// keeps each answer: on `govdocs1-error-pdfs/error_set_1/499039.pdf` the lookups and the
+    /// allocation of the key's text were most of the walk's time (ADR 5822).
+    fn candidates(
+        &mut self,
+        owner: &'static ObjectSpec,
+        key: &'static KeySpec,
+        resolved: &Object,
+    ) -> Vec<Candidate> {
+        let mut candidates = Vec::new();
+        for alternative in key.types {
+            if !matches!(
+                (alternative.kind, resolved),
+                (PdfType::Dictionary, Object::Dictionary(_))
+                    | (PdfType::Stream, Object::Stream(_))
+                    | (PdfType::Array, Object::Array(_))
+            ) {
+                continue;
+            }
+            for link in alternative.link_items() {
+                if link.extension {
+                    continue;
+                }
+                if let Some(spec) = link.value.and_then(pdf_spec::object)
+                    && fits(spec, resolved)
+                {
+                    let gated = item_past(link)
+                        || self.gated_past(owner, key, GatedColumn::Links, spec.name);
+                    candidates.push((spec, gated));
+                }
+            }
+        }
+        candidates
+    }
+
+    /// Whether the model's `latest` revision gates this value or link of this key on a version
+    /// after ISO 32000-1 (`pdf_spec::gated`), the key's row looked up once.
+    fn gated_past(
+        &mut self,
+        owner: &'static ObjectSpec,
+        key: &'static KeySpec,
+        column: GatedColumn,
+        item: &str,
+    ) -> bool {
+        let gates = *self
+            .gates
+            .entry((address_of(owner), address_of(key)))
+            .or_insert_with(|| pdf_spec::gated(owner.name, &pattern_text(key.pattern)));
+        gates
+            .iter()
+            .any(|gate| gate.column == column && gate.item == item && gate.since > ISO_32000_1)
     }
 
     /// Reads one tree node: its kids as nodes, its leaves as the tree's links.
@@ -483,12 +541,19 @@ fn item_past(item: pdf_spec::Item<'_>) -> bool {
     !item.extension && item.since.is_some_and(|since| since > ISO_32000_1)
 }
 
-/// Whether the model's `latest` revision gates this value or link of this key on a version after
-/// ISO 32000-1 (`pdf_spec::gated`).
-fn gated_past(owner: &ObjectSpec, key: &KeySpec, column: GatedColumn, item: &str) -> bool {
-    pdf_spec::gated(owner.name, &pattern_text(key.pattern))
-        .iter()
-        .any(|gate| gate.column == column && gate.item == item && gate.since > ISO_32000_1)
+/// A model definition's address: the definitions are `static`, so it names one for the walk.
+fn address_of<T>(definition: &'static T) -> usize {
+    std::ptr::from_ref(definition).addr()
+}
+
+/// The shape a key's links are chosen by: a dictionary, a stream or an array; `None` otherwise.
+fn shape(value: &Object) -> Option<u8> {
+    match value {
+        Object::Dictionary(_) => Some(0),
+        Object::Stream(_) => Some(1),
+        Object::Array(_) => Some(2),
+        _ => None,
+    }
 }
 
 /// Whether a type is an array type, as the model writes one: named `ArrayOf...`, or every key
