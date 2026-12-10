@@ -319,7 +319,8 @@ fn page_font(bytes: &[u8]) -> (Document, Dictionary) {
 }
 
 /// One page whose content `shows` in a Type 3 font whose `/CharProcs` describes `/square` alone,
-/// its `/Encoding` the value `encoding`.
+/// its `/Encoding` the value `encoding`. Each `/Widths` entry is the glyph's own `d0` width, so the
+/// Type 3 width row (ISO 32000-1 Table 113, bound at part 2 by ADR 5856) asks nothing of it.
 fn a_type3_page(encoding: &str, shows: &str) -> Vec<u8> {
     let glyph = b"600 0 d0 0 0 500 500 re f";
     Conforming {
@@ -334,7 +335,7 @@ fn a_type3_page(encoding: &str, shows: &str) -> Vec<u8> {
             format!(
                 "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] \
                  /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs 7 0 R /Encoding {encoding} \
-                 /FirstChar 97 /LastChar 98 /Widths [600 700] /Resources << >> >>"
+                 /FirstChar 97 /LastChar 98 /Widths [600 600] /Resources << >> >>"
             ),
             "<< /square 8 0 R >>".to_owned(),
         ],

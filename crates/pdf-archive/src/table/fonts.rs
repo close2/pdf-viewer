@@ -374,7 +374,11 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
         id: "fonts/type3-glyph-procedures-state-their-width",
         asks: "A Type 3 font used for rendering shall have d0 or d1 operands in each glyph \
                procedure that agree with the width the font dictionary states.",
-        clauses: Clauses::only_four("6.2.10.5"),
+        // Part 2 through section 5.1: ISO 32000-1 9.6.5's Table 113 says of `d0`'s and `d1`'s
+        // horizontal displacement that it shall be consistent with the corresponding width in
+        // the font's Widths array, and a conforming PDF/A-2 file adheres to all of ISO 32000-1's
+        // requirements (ADR 5856).
+        clauses: Clauses::both("5.1", "6.2.10.5"),
         applies: Applies::Always,
         check: Check::Implemented(type3_glyph_procedures_state_their_width),
     },
@@ -449,6 +453,14 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
         clauses: Clauses::only_two("6.2.11.7.2"),
         applies: Applies::FromLevel(Level::U),
         check: Check::Implemented(to_unicode_present),
+    },
+    Requirement {
+        id: "fonts/to-unicode-maps-every-shown-code",
+        asks: "A ToUnicode CMap a font outside the clause's four exemptions carries shall map \
+               every character code a content stream shows with that font.",
+        clauses: Clauses::only_two("6.2.11.7.2"),
+        applies: Applies::FromLevel(Level::U),
+        check: Check::Implemented(to_unicode_maps_every_shown_code),
     },
     Requirement {
         id: "fonts/to-unicode-values-are-usable",
@@ -2732,8 +2744,16 @@ fn glyph_procedure_width(bytes: &[u8]) -> Option<(&'static str, f64)> {
     None
 }
 
-/// ISO 19005-4 section 6.2.10.5, second paragraph — part 4's own addition, which part 2 states
-/// nowhere.
+/// ISO 19005-4 section 6.2.10.5, second paragraph; ISO 19005-2 section 5.1, through ISO 32000-1
+/// 9.6.5's Table 113.
+///
+/// Part 4 states the rule in its own words. Part 2's section 6.2.11.5 does not reach a Type 3
+/// font — its subject is an embedded font program, which §9.9 makes a `FontFile` stream and a
+/// Type 3 font has none — but part 2's section 5.1 holds a conforming file to every requirement of
+/// ISO 32000-1, and that edition's Table 113 requires each operator's horizontal displacement to
+/// be consistent with the corresponding `/Widths` entry. Consistency is read with part 2's own
+/// measure from section 6.2.11.5, a thousandth of a unit, the only one either part states
+/// (ADR 5856).
 ///
 /// A Type 3 font states each glyph's width twice: in the font dictionary's `/Widths` array, and
 /// in the `d0` or `d1` operator its glyph procedure has to open with. The clause requires the two
@@ -3308,6 +3328,79 @@ fn to_unicode_present(exam: &Examination<'_>, findings: &mut Findings) {
     });
 }
 
+/// ISO 19005-2 section 6.2.11.7.2, the half [`to_unicode_present`] does not ask: what the map
+/// says.
+///
+/// The clause asks for a `ToUnicode` entry that maps the codes of at least every referenced glyph,
+/// so a map that is present and silent about a code the page shows meets the letter of
+/// the presence half and not the clause. The population is the codes the survey saw shown
+/// ([`crate::survey::SelectedFont::shown`]), in every rendering mode, as the clause says whatever
+/// the mode; a code the map states anything about, through a
+/// `usecmap` base included, is mapped ([`ToUnicode::states`]).
+///
+/// # The exemptions are the presence row's, asked of the dictionary without its map
+///
+/// [`to_unicode_owed`] answers "no" for any font that states a map, which is the presence
+/// question; the exemptions themselves are about the font's encoding, its subtype and its
+/// collection, none of which the map changes. So they are asked of the dictionary with the entry
+/// taken out, and a Type 1 or Type 3 font is reported only where a shown code selects a glyph name
+/// neither list holds, exactly as [`references_an_unlisted_glyph_name`] rules the second exemption
+/// out for the presence row. A font `pdf-font` cannot load is passed over: its codes cannot be
+/// read off the strings without it, and the direction of error here is to under-report.
+fn to_unicode_maps_every_shown_code(exam: &Examination<'_>, findings: &mut Findings) {
+    let document = exam.document;
+    let mut reported: BTreeSet<(Option<ObjectId>, u32)> = BTreeSet::new();
+    for used in exam.survey().fonts() {
+        let Object::Stream(stream) = document.get_key(&used.dict, "ToUnicode") else {
+            continue;
+        };
+        let mut bare = used.dict.clone();
+        bare.remove("ToUnicode");
+        match to_unicode_owed(document, &bare, EXEMPT_ORDERINGS) {
+            ToUnicodeOwed::No => continue,
+            ToUnicodeOwed::Owed => {}
+            ToUnicodeOwed::ByReferencedGlyphNames => {
+                if unlisted_glyph_name(
+                    document,
+                    &used.dict,
+                    &used.name,
+                    used.shown.keys().map(Vec::as_slice),
+                )
+                .is_none()
+                {
+                    continue;
+                }
+            }
+        }
+        let Some(bytes) = document.decoded_stream_data(&stream) else {
+            continue;
+        };
+        let map = ToUnicode::parse(&bytes);
+        let Ok(font) = LoadedFont::load(document, &used.dict, &used.name) else {
+            continue;
+        };
+        for text in used.shown.keys() {
+            for code in font.decode(text) {
+                if map.states(code) || !reported.insert((used.id, code.value())) {
+                    continue;
+                }
+                findings.record(
+                    used.id.map_or_else(
+                        || Where::page(used.page).named("ToUnicode"),
+                        |id| Where::object(id).named("ToUnicode"),
+                    ),
+                    format!(
+                        "code {} is shown with a {} font whose ToUnicode CMap maps it to no \
+                         Unicode value",
+                        code.value(),
+                        subtype(document, &used.dict).unwrap_or_default()
+                    ),
+                );
+            }
+        }
+    }
+}
+
 /// ISO 19005-2 section 6.2.11.7.2's last sentence, ISO 19005-4 section 6.2.10.7's last sentence.
 ///
 /// Both parts state this one as a `shall` — part 4 conditions it on a `/ToUnicode` being present at
@@ -3498,8 +3591,9 @@ fn states_any_actual_text(exam: &Examination<'_>) -> bool {
 /// - A marked-content identifier that reaches no structure element — no parent tree, no
 ///   `/StructParents`, an index past the array. The file may still be tagged in a way this
 ///   crate did not follow, and a validator that reported it would be inventing a failure.
-/// - A string shown under more sequences than the survey kept
-///   ([`crate::survey::Replacement::elided`]).
+/// - A showing past the identifiers the survey kept ([`crate::survey::Replacement::elided`]):
+///   it is not judged, though the kept showings are — each on its own, because each is a
+///   character the clause asks about (ADR 5858).
 /// - A showing enclosed by no marked-content sequence at all, in a file that states an
 ///   `ActualText` *somewhere*. §14.7.5.4 lets a structure element own whole objects as content
 ///   items rather than only marked-content sequences, and text drawn inside such an object is
@@ -3548,12 +3642,14 @@ fn actual_text_covers_private_use_characters(exam: &Examination<'_>, findings: &
             if held.is_empty() {
                 continue;
             }
-            if !replacement.identifiers.is_empty()
-                && !replacement.elided
-                && !replacement
-                    .identifiers
-                    .iter()
-                    .any(|(page, mcid)| reaches_replacement_text(exam, &mut trees, *page, *mcid))
+            // Each identifier is one showing of the string, and the clause asks about every
+            // character, so one showing no replacement text covers is the finding — whatever
+            // the other showings had, and however many the survey dropped past its bound, since
+            // a kept prefix can establish a failure and cannot hide one (ADR 5858).
+            if replacement
+                .identifiers
+                .iter()
+                .any(|(page, mcid)| !reaches_replacement_text(exam, &mut trees, *page, *mcid))
             {
                 marked.extend(held.iter().copied());
             }
@@ -3699,9 +3795,9 @@ mod tests {
     use pdf_syntax::Document;
 
     use super::{
-        Findings, actual_text_covers_private_use_characters, actual_text_states_no_private_use,
-        cid_system_info_agrees_with_the_cmap, cid_to_gid_map_present,
-        cidfonttype0_glyphs_selected_by_cid, cmap_embedded_or_predefined,
+        Findings, REQUIREMENTS, actual_text_covers_private_use_characters,
+        actual_text_states_no_private_use, cid_system_info_agrees_with_the_cmap,
+        cid_to_gid_map_present, cidfonttype0_glyphs_selected_by_cid, cmap_embedded_or_predefined,
         compact_font_reals_state_a_number, consistent, descendant_fonts_holds_one_cidfont,
         embedded_cmap_states_its_own_write_mode, encoding_cmap_maps_codes_to_cids,
         font_dictionary_states_type_font, font_programs_embedded,
@@ -3709,8 +3805,8 @@ mod tests {
         no_notdef_glyph_shown, non_symbolic_truetype_differences_are_listed_names,
         non_symbolic_truetype_uses_a_standard_encoding, private_use_codes,
         simple_font_states_its_widths, symbolic_truetype_states_no_encoding, table_124_rows,
-        to_unicode_present, to_unicode_values_are_usable, type3_glyph_procedures_state_their_width,
-        widths_array_covers_character_range,
+        to_unicode_maps_every_shown_code, to_unicode_present, to_unicode_values_are_usable,
+        type3_glyph_procedures_state_their_width, widths_array_covers_character_range,
     };
 
     #[test]
@@ -4925,6 +5021,48 @@ mod tests {
         );
     }
 
+    /// ISO 19005-2 section 6.2.11.7.2: the `ToUnicode` a font outside the exemptions carries maps
+    /// the codes of at least every referenced glyph, so a code the page shows and the map
+    /// states nothing about is reported, however much else the map states (ADR 5855).
+    #[test]
+    fn a_to_unicode_cmap_maps_every_code_the_page_shows() {
+        fn composite(ordering: &str, mapped: &str) -> Document {
+            let map = format!(
+                "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n\
+                 {count} beginbfchar\n{mapped}endbfchar\n",
+                count = mapped.lines().count()
+            );
+            page_with(
+                "BT /F1 12 Tf <00410042> Tj ET",
+                &format!(
+                    "5 0 obj\n<< /Type /Font /Subtype /Type0 /BaseFont /F /Encoding /Identity-H \
+                     /DescendantFonts [7 0 R] /ToUnicode 6 0 R >>\nendobj\n\
+                     6 0 obj\n<< /Length {} >>\nstream\n{map}\nendstream\nendobj\n\
+                     7 0 obj\n<< /Type /Font /Subtype /CIDFontType2 /BaseFont /F /CIDSystemInfo \
+                     << /Registry (Adobe) /Ordering ({ordering}) /Supplement 0 >> >>\nendobj\n",
+                    map.len()
+                ),
+            )
+        }
+        let short = composite("Identity", "<0041> <0041>\n");
+        let found = findings(&short, to_unicode_maps_every_shown_code);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("66"), "{found:?}");
+        let whole = composite("Identity", "<0041> <0041>\n<0042> <0042>\n");
+        assert_eq!(
+            findings(&whole, to_unicode_maps_every_shown_code),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            findings(
+                &composite("Japan1", "<0041> <0041>\n"),
+                to_unicode_maps_every_shown_code
+            ),
+            Vec::<String>::new(),
+            "a font the clause exempts owes no map, so a partial one owes nothing either"
+        );
+    }
+
     #[test]
     fn a_cmap_whose_two_write_modes_disagree_is_reported() {
         /// A `CMap` stream whose program states `wmode` and whose dictionary states `stated`.
@@ -5414,6 +5552,20 @@ mod tests {
         assert!(fallback[0].contains("selects CID 0"), "{fallback:?}");
     }
 
+    /// ISO 19005-2 section 5.1: ISO 32000-1's Table 113 binds a part 2 file, so the Type 3 width
+    /// row is held at part 2 as at part 4 (ADR 5856). The witness is `6-3-6-t01-fail-a`, whose
+    /// `/Widths [0 0]` disagree with its procedures' `1000` and `800`.
+    #[test]
+    fn the_type3_width_row_binds_both_parts() {
+        let row = REQUIREMENTS
+            .iter()
+            .find(|row| row.id == "fonts/type3-glyph-procedures-state-their-width")
+            .expect("the row is in the table");
+        for target in [Target::Two(Level::B), Target::Four(Flavour::Plain)] {
+            assert!(row.binds(target), "{target:?}");
+        }
+    }
+
     #[test]
     fn a_type3_glyphs_two_stated_widths_are_compared_in_text_space() {
         assert_eq!(
@@ -5714,6 +5866,39 @@ mod tests {
         assert!(
             findings(&unknown, actual_text_covers_private_use_characters).is_empty(),
             "a property list this crate cannot read is not a file it may report against"
+        );
+    }
+
+    /// ISO 19005-2 section 6.2.11.7.3 asks about every character: the same string shown twice,
+    /// once inside an element stating the entry and once inside one stating none, is reported
+    /// for the second showing. The witness is `102924` at 2a, whose code 131 is shown under
+    /// thirty sequences, none of whose elements states an entry (ADR 5858).
+    #[test]
+    fn each_showing_of_a_private_use_character_is_judged_on_its_own() {
+        let program = "1 beginbfchar\n<41> <e020>\nendbfchar\n";
+        let stream = "BT /F1 12 Tf /Span << /MCID 0 >> BDC (A) Tj EMC \
+                      /Span << /MCID 1 >> BDC (A) Tj EMC ET";
+        let file = document(&format!(
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R >>\nendobj\n\
+             2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+             3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /StructParents 0 \
+             /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n\
+             4 0 obj\n<< /Length {length} >>\nstream\n{stream}\nendstream\nendobj\n\
+             5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica \
+             /ToUnicode 7 0 R >>\nendobj\n\
+             6 0 obj\n<< /Type /StructTreeRoot /K [8 0 R 10 0 R] /ParentTree 9 0 R >>\nendobj\n\
+             7 0 obj\n<< /Length {mapped} >>\nstream\n{program}\nendstream\nendobj\n\
+             8 0 obj\n<< /Type /StructElem /S /Span /P 6 0 R /Pg 3 0 R /ActualText (ab) >>\n\
+             endobj\n\
+             9 0 obj\n<< /Nums [0 [8 0 R 10 0 R]] >>\nendobj\n\
+             10 0 obj\n<< /Type /StructElem /S /Span /P 6 0 R /Pg 3 0 R >>\nendobj\n",
+            length = stream.len(),
+            mapped = program.len(),
+        ));
+        assert_eq!(
+            findings(&file, actual_text_covers_private_use_characters).len(),
+            1,
+            "the second showing is covered by nothing"
         );
     }
 

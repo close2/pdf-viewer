@@ -1667,6 +1667,7 @@ static READINGS: &[Reading] = &[
                     "file-structure/hexadecimal-string-holds-only-digits",
                     "file-structure/ascii-data-ends-at-its-end-of-data-marker",
                     "fonts/font-maps-read-as-written",
+                    "fonts/type3-glyph-procedures-state-their-width",
                     "file-structure/page-tree-node-kids-is-an-array",
                     "file-structure/page-tree-root-states-no-parent",
                     "file-structure/page-tree-kids-name-dictionaries",
@@ -2834,7 +2835,10 @@ static READINGS: &[Reading] = &[
                 says: "every font dictionary, whatever its rendering mode, states a ToUnicode \
                        CMap stream mapping the codes of at least the referenced glyphs to \
                        Unicode, unless the font falls under one of four named exemptions",
-                carried: Carried::By(&["fonts/to-unicode-present"]),
+                carried: Carried::By(&[
+                    "fonts/to-unicode-present",
+                    "fonts/to-unicode-maps-every-shown-code",
+                ]),
             },
             Sentence {
                 says: "every Unicode value a ToUnicode CMap states is greater than zero and is \

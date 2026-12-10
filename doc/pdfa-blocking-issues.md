@@ -80,6 +80,21 @@ programs share.
 | `issue19326` | 4 | 6.2.8.3, 6.2.7.3 (JPEG 2000) | the codestream header, filed upstream as veraPDF-library #1666 | veraPDF's (below) |
 | `issue14462_reduced` | 4 | 6.2.11.4.1-1 | the program is measured whole; veraPDF fails inside its Private dictionary (ADR 3375) | the document's: the program's own content |
 | `PDFBOX-3148-2-fuzzed` | 4 | 6.2.4.3-4 (DeviceGray) | the widget appearance is `ASCII85Decode` data with no `~>`: this reader decodes `/Tx `, veraPDF `/Tx B` | ours: new row at section 5.1, §7.4.3's end-of-data marker; the stream is written as the bytes decoded, loss `ascii-data-as-decoded`, and veraPDF passes all four (ADRs 3462, 3473) |
+| `isartor-6-7-8-t02-fail-a`, `-c` | 4 | 6.6.2.3.3-1 (container) | the container's own prefix (`-a`) and its shape, a `Seq` (`-c`), were not held to section 6.6.2.3.3's `pdfaExtension` and Table 2's bag | ours: the container row holds both (ADR 5853) |
+| `isartor-6-7-8-t02-fail-d` | 4 | 6.6.2.3.1-1, -2 (XMPProperty) | a property its namespace's description does not list was taken as described | ours: a description describes what Table 3's list names (ADR 5854) |
+| fifteen 2u sources (census in ADR 5855) | 15 | 6.2.11.7.2-1 (Glyph) | a `/ToUnicode` present was not asked whether it maps the codes shown | ours: new row `fonts/to-unicode-maps-every-shown-code` (ADR 5855) |
+| `029016` | 1 | 6.2.11.7.2-1 (Glyph, Type 3) | the presence row did not rule the Type 3 exemption out; why is not established | ours, open (ADR 5855) |
+| `6-3-6-t01-fail-a` | 1 | 6.2.11.5-1 (Type 3) | part 2's section 5.1 through ISO 32000-1 Table 113, not section 6.2.11.5 | ours: the Type 3 width row binds part 2; veraPDF cites the wrong clause (ADR 5856) |
+| `Rosen--Caring-Work` | 1 | 6.7.3.4-1 (Artifact) | a type PDF 2.0 added was accepted as standard at part 2 | ours: section 6.7.3.4 names ISO 32000-1's list (ADR 5857) |
+| `102924` | 1 | 6.2.11.7.3-1 (Glyph) | a string shown under more sequences than the survey keeps was not judged | ours: each showing judged (ADR 5858) |
+| `6-2-5-t03-fail-b`, `-t03-pass-b`, `-t05-fail-a`, `-b`, `-c` | 14 | 6.2.5-6 (PDHalftone) | §10.6.5.6 makes `Red`, `Green`, `Blue` primary components; part 4's provision withdrawn by erratum #314 | veraPDF's (ADR 5859 item 1) |
+| `6-10-t01-pass-b`, `7.10-t01-fail-a` | 6 | 6.9-1 (PDOCConfig) | the key is present; no clause asks for a non-empty name | veraPDF's (ADR 5859 item 2) |
+| `preEnc_20141025_105451`, `isartor-6-1-11-t02-fail-a` | 4 | part 4 6.9-1 (EmbeddedFile) | part 4 states no MIME rule; Table 44 asks `/Subtype` of an associated file only | veraPDF's (ADR 5859 item 3) |
+| `6-2-3-3-t03-fail-b` | 2 | part 4 6.2.4.3-3 (Type 3 `k`) | §7.8.3 has the font inherit the page's `/DefaultCMYK` | veraPDF's (ADR 5859 item 4) |
+| `6-2-4-3-t02-fail-a` | 1 | part 4 6.2.4.3-2 (3D stream) | Annex B.2.3 admits any 3D colour space | veraPDF's (ADR 5859 item 5) |
+| `6-7-2-1-t01-fail-e` | 1 | part 4 6.7.2.1-5 (UTF-16) | no standard here names the packet's encoding | veraPDF's (ADR 5859 item 6) |
+| `7.1-t05-fail-c`, `7.18.8-t01-fail-a` | 5 | 6.6.2.3.2-1 (extra field) | no clause closes Table 3's field set | the standard is silent; this tree does not close it (ADR 5859) |
+| `6-2-4-4-t02-pass-a` | 2 | part 4 6.2.4.2-3 (`/Process`) | section 6.2.4.4 extends 6.2.4.2 to the alternate space by name, not to the process space | the standard is silent (ADR 5859) |
 
 Session 2214's census of its own kept outputs, with the CJK pack: 5497 written as conforming,
 veraPDF 1.30.3 failed 46 outputs of 14 documents over 14 rules, 12 unfinished, the list round 2210's;

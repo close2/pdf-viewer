@@ -56,7 +56,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use pdf_model::Pages;
-use pdf_model::structure::{Child, MarkInfo, StandardType, Tree};
+use pdf_model::structure::{Child, MarkInfo, StandardNamespace, StandardType, Tree};
 use pdf_syntax::walk::WALK_ENTRIES;
 use pdf_syntax::{Allowance, Depth, Dictionary, Document, Mode, Object, ObjectId, Walk};
 
@@ -65,7 +65,7 @@ use crate::finding::{Findings, Where};
 use crate::repairs;
 use crate::requirement::{Applies, Check, Clauses, Requirement};
 use crate::table::states;
-use crate::target::{Flavour, Level};
+use crate::target::{Flavour, Level, Target};
 
 /// The rows this module contributes, which `super::TRANCHES` concatenates.
 pub(super) static REQUIREMENTS: &[Requirement] = &[
@@ -350,9 +350,13 @@ fn structure_tree_root(exam: &Examination<'_>, findings: &mut Findings) {
 /// - An element stating no type at all is passed over. Table 355 of the base standard makes the
 ///   entry required, but that is a different requirement from this one, and reporting it here
 ///   would put a finding under a clause that is not about it.
-/// - A type PDF 2.0 added is accepted for a part 2 file, though ISO 19005-2's base document does
-///   not define it; the alternative is refusing a document over the edition of the base standard
-///   this tree owns, which `crate::target::Part::Two` already names as the limitation it is.
+///
+/// **A type PDF 2.0 added is not standard in a part 2 file.** Section 6.7.3.4 names the list it
+/// means — a standard type as ISO 32000-1:2008's 14.8.4 defines one — and the types of
+/// [`StandardType::since_pdf_2_0`] (`DocumentFragment`, `Aside`, `Title`, `FENote`, `Sub`, `Em`,
+/// `Strong`, `Artifact`, and a heading past `H6`) are in no table of that edition, so a part 2
+/// file has to role-map them like any other name. A part 4 file is read in the namespace the
+/// element ends in, as below (ADR 5857).
 ///
 /// **And the eleven types only the PDF 1.7 namespace defines are standard**, which is not a
 /// leniency: they are ISO 32000-1's own, the base document part 2 names, and ISO 32000-2
@@ -366,6 +370,7 @@ fn role_map_terminates_at_a_standard_type(exam: &Examination<'_>, findings: &mut
     let Some(tree) = Tree::of(document) else {
         return;
     };
+    let part_two = matches!(exam.target, Target::Two(_));
     for (_, child) in tree.walk(document).items {
         let Child::Element(element) = child else {
             continue;
@@ -373,11 +378,19 @@ fn role_map_terminates_at_a_standard_type(exam: &Examination<'_>, findings: &mut
         let Some(role) = tree.role(document, &element) else {
             continue;
         };
-        if !standard_structure_element(&tree, document, &element) {
-            findings.record(
+        match tree.standard_role(document, &element) {
+            None => findings.record(
                 Where::file().named(role),
                 "a structure type is mapped to no standard structure type",
-            );
+            ),
+            Some(kind) if part_two && !kind.defined_in(StandardNamespace::Pdf1_7) => {
+                findings.record(
+                    Where::file().named(role),
+                    "a structure type is mapped to a type PDF 2.0 added, which ISO 32000-1's \
+                     14.8.4 does not define",
+                );
+            }
+            Some(_) => {}
         }
     }
 }
@@ -1721,6 +1734,29 @@ mod tests {
              5 0 obj\n<< /Type /StructElem /S /Chapter /P 4 0 R >>\nendobj\n",
         );
         assert_eq!(found(role_map_terminates_at_a_standard_type, &unmapped), 1);
+    }
+
+    /// ISO 19005-2 section 6.7.3.4 names ISO 32000-1's 14.8.4 as the list of standard types, so
+    /// a type PDF 2.0 added is mapped like any other name at part 2 and is standard at part 4. The
+    /// witness is `Rosen--Caring-Work` at 2a: an `/S /Artifact` element and no role map
+    /// (ADR 5857).
+    #[test]
+    fn a_type_pdf_2_0_added_is_not_standard_at_part_2() {
+        let artifact = document(
+            " /StructTreeRoot 4 0 R",
+            "4 0 obj\n<< /Type /StructTreeRoot /K [5 0 R] >>\nendobj\n\
+             5 0 obj\n<< /Type /StructElem /S /Artifact /P 4 0 R >>\nendobj\n",
+        );
+        let at = |target| {
+            let mut findings = Findings::default();
+            role_map_terminates_at_a_standard_type(
+                &Examination::new(&artifact, target),
+                &mut findings,
+            );
+            findings.seen()
+        };
+        assert_eq!(at(Target::Two(Level::A)), 1);
+        assert_eq!(at(Target::Four(Flavour::Plain)), 0);
     }
 
     /// ISO 32000-2 §14.8.6.1 makes the PDF 1.7 namespace the default one, and Annex M lists the

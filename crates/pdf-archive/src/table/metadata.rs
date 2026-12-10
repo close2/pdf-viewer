@@ -1342,6 +1342,8 @@ fn identification_declares_flavour_f(exam: &Examination<'_>, findings: &mut Find
 
 /// ISO 19005-2 section 6.6.2.3.3's five namespaces: the container schema and its four value types.
 const EXTENSION_URI: &str = "http://www.aiim.org/pdfa/ns/extension/";
+/// The container schema's required prefix, ISO 19005-2 section 6.6.2.3.3's sentence above Table 2.
+const EXTENSION_PREFIX: &str = "pdfaExtension";
 /// The Schema value type's field namespace, ISO 19005-2 section 6.6.2.3.3 Table 3.
 const SCHEMA_URI: &str = "http://www.aiim.org/pdfa/ns/schema#";
 /// The Property value type's field namespace, Table 4.
@@ -2525,14 +2527,12 @@ pub fn undescribed_schemas(packet: &[u8], described: Option<&[u8]>) -> Vec<Undes
         return Vec::new();
     };
     let inherited = described.and_then(|bytes| Xmp::parse_detail(bytes).ok());
-    let mut known = inherited.as_deref().map_or_default(described_schemas);
-    known.extend(described_schemas(&properties));
     let mut named = inherited.as_deref().map_or_default(described_properties);
     named.extend(described_properties(&properties));
     let mut out: Vec<UndescribedSchema> = Vec::new();
     for property in &properties {
         let namespace = &property.name.namespace;
-        if !needs_a_description(property, &known, &named) {
+        if !needs_a_description(property, &named) {
             continue;
         }
         let described = UndescribedProperty {
@@ -3037,13 +3037,11 @@ fn described_properties(properties: &[XmpProperty]) -> Vec<(String, String)> {
 /// schema complying with section 6.6.2.3.2, so two kinds of property need a description: one in a
 /// namespace no predefined schema owns, and one in a predefined namespace under a local name the
 /// predefined schema does not define — the `xmpTPg:HasVisibleTransparency` an editor writes
-/// beside the five properties the Paged-Text schema has. The first is described by naming its
-/// namespace; the second by naming itself, since the namespace's own properties need nothing.
-fn needs_a_description(
-    property: &XmpProperty,
-    namespaces: &[String],
-    named: &[(String, String)],
-) -> bool {
+/// beside the five properties the Paged-Text schema has. Either is described only by a
+/// description listing it by name: Table 3's `pdfaSchema:property` is the list of a schema's
+/// properties, so naming a namespace describes the properties listed under it and no others
+/// (ADR 5854), and a predefined namespace's own properties need nothing.
+fn needs_a_description(property: &XmpProperty, named: &[(String, String)]) -> bool {
     let namespace = &property.name.namespace;
     if namespace.is_empty() || defined_by_iso_19005(namespace) {
         return false;
@@ -3055,7 +3053,12 @@ fn needs_a_description(
                     .iter()
                     .any(|(uri, local)| uri == namespace && *local == property.name.local)
         }
-        None => !namespaces.iter().any(|uri| uri == namespace),
+        // A description of the namespace describes the properties it lists and no others:
+        // Table 3's `pdfaSchema:property` is the list of the schema's properties, so a name it
+        // does not list is a property no schema the packet holds defines (ADR 5854).
+        None => !named
+            .iter()
+            .any(|(uri, local)| uri == namespace && *local == property.name.local),
     }
 }
 
@@ -3103,7 +3106,7 @@ fn extension_schemas_embedded(exam: &Examination<'_>, findings: &mut Findings) {
         let mut named = inherited_names.clone();
         named.extend(described_properties(properties));
         for property in properties {
-            if !needs_a_description(property, &described, &named) {
+            if !needs_a_description(property, &named) {
                 continue;
             }
             let namespace = &property.name.namespace;
@@ -3114,6 +3117,11 @@ fn extension_schemas_embedded(exam: &Examination<'_>, findings: &mut Findings) {
                      the catalog's describes it",
                     spelled(property),
                     schema.name
+                ),
+                None if described.iter().any(|uri| uri == namespace) => format!(
+                    "the packet states {}, which the extension schema describing {namespace} \
+                     does not list among its properties",
+                    spelled(property)
                 ),
                 None => format!(
                     "the packet states {}, whose schema {namespace} is neither predefined nor \
@@ -3743,12 +3751,14 @@ fn describes(kind: &CustomType) -> String {
     format!("{} in {}", names.join(", "), kind.namespace)
 }
 
-/// The namespace and required prefix of each of section 6.6.2.3.3's four value types.
+/// The namespace and required prefix of section 6.6.2.3.3's container schema and of each of its four
+/// value types.
 ///
 /// The tables' own, stated once: `SCHEMA_TYPE` and the three beside it are what a finding is
 /// written from, and this is the same four pairs in the shape a writer that respells a packet
 /// takes them in.
-pub const REQUIRED_PREFIXES: [(&str, &str); 4] = [
+pub const REQUIRED_PREFIXES: [(&str, &str); 5] = [
+    (EXTENSION_URI, EXTENSION_PREFIX),
     (SCHEMA_URI, SCHEMA_TYPE.prefix),
     (PROPERTY_URI, PROPERTY_TYPE.prefix),
     (TYPE_URI, TYPE_TYPE.prefix),
@@ -3761,6 +3771,21 @@ fn container_faults(properties: &[XmpProperty]) -> Vec<ContainerField> {
     for property in properties {
         if property.name.namespace != EXTENSION_URI || property.name.local != "schemas" {
             continue;
+        }
+        // Section 6.6.2.3.3 names `pdfaExtension` as the container's required prefix, which
+        // section 6.6.2.2 makes load-bearing; the namespace, the name and the bag are the
+        // producer's, so the fault is a misspelling a writer can correct (ADR 5853).
+        if property.prefix != EXTENSION_PREFIX {
+            faults.push(ContainerField {
+                named: format!("{EXTENSION_PREFIX}:schemas"),
+                complaint: format!(
+                    "the extension schema container is spelled with the prefix {} where section \
+                     6.6.2.3.3 requires {EXTENSION_PREFIX}",
+                    short(&property.prefix)
+                ),
+                misspelled: true,
+                restated: None,
+            });
         }
         let Some(schemas) = property.value.array() else {
             faults.push(ContainerField {
@@ -3775,6 +3800,20 @@ fn container_faults(properties: &[XmpProperty]) -> Vec<ContainerField> {
             });
             continue;
         };
+        // Table 2 types the container a bag; an ordered array holds the same descriptions under
+        // a shape the table does not give it (ADR 5853).
+        if !matches!(property.value, Detail::Bag(_)) {
+            faults.push(ContainerField {
+                named: format!("{EXTENSION_PREFIX}:schemas"),
+                complaint: format!(
+                    "the extension schema container states {} where Table 2 gives it a bag of \
+                     schema descriptions",
+                    shaped(&property.value)
+                ),
+                misspelled: false,
+                restated: None,
+            });
+        }
         for schema in schemas {
             check_schema(schema, &mut faults);
         }
@@ -4968,6 +5007,27 @@ mod tests {
         assert_eq!(found(extension_schema_container_fields, &described), 0);
     }
 
+    /// ISO 19005-2 section 6.6.2.3.1 by way of section 6.6.2.3.2, for a namespace nothing
+    /// predefines: a description of the namespace describes the properties its
+    /// `pdfaSchema:property` lists, and a property it does not list uses no schema at all.
+    ///
+    /// The witness is `isartor-6-7-8-t02-fail-d`, whose description of
+    /// `http://www.acme.com/ns/email/1/` lists `Receive-Date` and whose packet states
+    /// `Delivery-Date` (ADR 5854).
+    #[test]
+    fn a_described_namespace_describes_only_the_properties_it_lists() {
+        let unlisted = schema_packet(
+            "ex",
+            "http://example.test/ns/",
+            &format!("<ex:Serial>17</ex:Serial>\n<ex:Batch>4</ex:Batch>\n{DESCRIPTION}"),
+        );
+        assert_eq!(found(extension_schemas_embedded, &document(&unlisted)), 1);
+        let listed = undescribed_schemas(unlisted.as_bytes(), None);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].properties.len(), 1);
+        assert_eq!(listed[0].properties[0].local, "Batch");
+    }
+
     /// A complete extension schema description of `http://example.test/ns/`, with every field of
     /// ISO 19005-2 section 6.6.2.3.3's four tables.
     const DESCRIPTION: &str = r#"<pdfaExtension:schemas><rdf:Bag><rdf:li rdf:parseType="Resource">
@@ -5025,6 +5085,46 @@ mod tests {
             5,
             "all five of Table 3's fields are spelled with a prefix the table does not name"
         );
+    }
+
+    /// ISO 19005-2 section 6.6.2.3.3: the container schema's own property is spelled with the
+    /// prefix the subclause requires, `pdfaExtension`, as its four value types' fields are.
+    ///
+    /// The witness is `isartor-6-7-8-t02-fail-a`, whose container is `pdfaExt:schemas` under the
+    /// right namespace (ADR 5853).
+    #[test]
+    fn the_container_is_spelled_with_the_prefix_the_subclause_requires() {
+        let renamed = schema_packet("ex", "http://example.test/ns/", DESCRIPTION)
+            .replace("xmlns:pdfaExtension=", "xmlns:pdfaExt=")
+            .replace("pdfaExtension:", "pdfaExt:");
+        assert_eq!(
+            found(extension_schema_container_fields, &document(&renamed)),
+            1
+        );
+        let faults = extension_container_fields(renamed.as_bytes());
+        assert_eq!(faults.len(), 1);
+        assert!(
+            faults[0].misspelled,
+            "the namespace and the bag are the producer's"
+        );
+    }
+
+    /// ISO 19005-2 section 6.6.2.3.3's Table 2 types the container a bag of schema descriptions,
+    /// so an ordered array is not the container the table describes. The witness is
+    /// `isartor-6-7-8-t02-fail-c`, whose `pdfaExtension:schemas` is an `rdf:Seq` (ADR 5853).
+    #[test]
+    fn the_container_is_a_bag() {
+        let ordered = DESCRIPTION
+            .replace(
+                "<pdfaExtension:schemas><rdf:Bag>",
+                "<pdfaExtension:schemas><rdf:Seq>",
+            )
+            .replace(
+                "</rdf:Bag></pdfaExtension:schemas>",
+                "</rdf:Seq></pdfaExtension:schemas>",
+            );
+        let file = document(&schema_packet("ex", "http://example.test/ns/", &ordered));
+        assert_eq!(found(extension_schema_container_fields, &file), 1);
     }
 
     /// ISO 19005-2 section 6.6.2.3.3's Table 4: a property's category is a closed choice of
