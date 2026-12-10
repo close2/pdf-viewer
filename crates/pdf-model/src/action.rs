@@ -82,7 +82,8 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use pdf_syntax::{Dictionary, Document, Name, Object, ObjectId};
+use pdf_syntax::walk::WALK_ENTRIES;
+use pdf_syntax::{Allowance, Dictionary, Document, Name, Object, ObjectId, Site};
 
 use crate::article::Bead;
 use crate::destination::Destination;
@@ -1662,6 +1663,8 @@ pub fn read(document: &Document, entry: &Object) -> Vec<Action> {
         out: Vec::new(),
         path: BTreeSet::new(),
         visits: 0,
+        entries: Allowance::new(&crate::repair::ACTION_ARRAY_ENTRIES, WALK_ENTRIES),
+        cut: false,
     };
     walk.push(document, entry);
     walk.out
@@ -1684,6 +1687,16 @@ struct Walk {
     path: BTreeSet<ObjectId>,
     /// Occurrences visited so far, against [`MAX_VISITS`].
     visits: usize,
+    /// The array entries the actions read, over the whole flattening (review 2497's D07,
+    /// ADR 6118).
+    ///
+    /// [`MAX_ACTIONS`] and [`MAX_VISITS`] count actions, and one array of a million references
+    /// named by every action of a chain is read once per action: the unit an attacker repeats is
+    /// the walk, so the walk holds the allowance, and each action's array is charged its length
+    /// before it is read ([`stated_entries`]).
+    entries: Allowance,
+    /// Whether [`Self::entries`] refused a charge, which ends the walk where it is.
+    cut: bool,
 }
 
 impl Walk {
@@ -1697,7 +1710,7 @@ impl Walk {
     /// skipped. A *direct* action dictionary has no identity to record; it also cannot be part
     /// of a cycle, because nothing can refer back to it.
     fn push(&mut self, document: &Document, entry: &Object) {
-        if self.out.len() >= MAX_ACTIONS || self.visits >= MAX_VISITS {
+        if self.cut || self.out.len() >= MAX_ACTIONS || self.visits >= MAX_VISITS {
             return;
         }
         self.visits = self.visits.saturating_add(1);
@@ -1712,8 +1725,21 @@ impl Walk {
         };
         let resolved = document.resolve(entry);
         if let Some(dict) = resolved.as_dict() {
-            if let Some(action) = one(document, dict) {
+            // The bound is asked before the action is read, so an action whose arrays the
+            // allowance cannot carry is not performed in part: changing half the groups a
+            // `SetOCGState` names, or resetting half the fields, is no action the file stated.
+            let at = entered.map_or(Site::WholeFile, Site::Object);
+            if let Err(cut) = self.entries.charge(stated_entries(document, dict), at) {
+                document.record_cut(cut);
+                self.cut = true;
+            } else if let Some(action) = one(document, dict) {
                 self.out.push(action);
+            }
+            if self.cut {
+                if let Some(id) = entered {
+                    self.path.remove(&id);
+                }
+                return;
             }
 
             // "The value is either a single action dictionary or an array of action
@@ -1734,6 +1760,25 @@ impl Walk {
             self.path.remove(&id);
         }
     }
+}
+
+/// How many array entries [`one`] will read out of `dict`: the length of the one array each of
+/// the three actions that read an array holds — Table 217's `/State`, Table 214's `/T` and the
+/// `/Fields` of Tables 239 and 241 — and nothing for the rest, which read no array of the file's
+/// length. Asked before [`one`] reads them, so [`Walk::entries`] is the bound on what is built.
+fn stated_entries(document: &Document, dict: &Dictionary) -> u64 {
+    let key = match document.get_key(dict, "S").as_name().map(Name::as_bytes) {
+        Some(b"SetOCGState") => "State",
+        Some(b"Hide") => "T",
+        Some(b"ResetForm" | b"SubmitForm") => "Fields",
+        _ => return 0,
+    };
+    // not a repair: an entry that is no array is read as no entries by the action's own reader,
+    // and a length past `u64` is charged as the most a charge can be, which the allowance refuses.
+    document
+        .get_key(dict, key)
+        .as_array()
+        .map_or(0, |items| u64::try_from(items.len()).unwrap_or(u64::MAX))
 }
 
 /// Reads one action dictionary, without its `/Next`.
@@ -2105,10 +2150,7 @@ fn index_or_logged(document: &Document, index: i64) -> Option<usize> {
 /// reader is handed no object to name, so the repair is placed at the file.
 #[cold]
 pub(crate) fn action_entry_unusable(document: &Document) {
-    document.record_repair(
-        &crate::repair::ACTION_ENTRY_UNUSABLE,
-        pdf_syntax::Site::WholeFile,
-    );
+    document.record_repair(&crate::repair::ACTION_ENTRY_UNUSABLE, Site::WholeFile);
 }
 
 /// One element of `/T`, in either of the two forms Table 214 gives an element.

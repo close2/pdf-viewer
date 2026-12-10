@@ -53,7 +53,15 @@ pub(crate) const MAX_ATTRIBUTES: usize = 64;
 /// signing certificate" — and permits a whole chain beside it. This bounds the one `Vec` a file's
 /// contents size in this module; a signature carrying more has a certificate past the bound
 /// ignored, which makes the signer *unmatched* rather than wrongly matched.
-const MAX_CERTIFICATES: usize = 64;
+///
+/// It is a bound on what is *read*, not on what is *searched*, and the two are kept apart: a kept
+/// entry costs a few words of slice, and the expensive work over the list — signature checks on a
+/// path — is bounded by [`crate::trust::MAX_CANDIDATES`] only after the candidates are chosen by
+/// name. So this bound is the store's per array
+/// ([`crate::signature::MAX_STORE_ENTRIES`]) rather than the search's, and
+/// sixty-four unrelated certificates listed before the issuer do not push it out of the
+/// signature's own list (review 2499's G10b, ADR 6117).
+const MAX_CERTIFICATES: usize = crate::signature::MAX_STORE_ENTRIES;
 
 /// `id-aa-timeStampToken`, RFC 3161 Appendix A's signature timestamp attribute — 1.2.840.113549.1.9.16.2.14.
 ///
@@ -2626,6 +2634,56 @@ mod tests {
         out.push(u8::try_from(contents.len()).unwrap_or(0));
         out.extend_from_slice(contents);
         out
+    }
+
+    /// One value with the given identifier and contents, in X.690 section 8.1.3's definite form,
+    /// long where the contents need it.
+    fn definite(identifier: u8, contents: &[u8]) -> Vec<u8> {
+        let mut out = vec![identifier];
+        match u8::try_from(contents.len()) {
+            Ok(short) if short < 0x80 => out.push(short),
+            _ => {
+                let octets = u32::try_from(contents.len())
+                    .expect("the fixtures are small")
+                    .to_be_bytes();
+                let first = octets.iter().position(|octet| *octet != 0).unwrap_or(3);
+                let length = &octets[first..];
+                out.push(0x80 | u8::try_from(length.len()).expect("at most four octets"));
+                out.extend_from_slice(length);
+            }
+        }
+        out.extend_from_slice(contents);
+        out
+    }
+
+    /// A "certs-only" message (RFC 5280 section 4.2.2.1) whose `certificates` are `entries`.
+    fn certificates_message(entries: &[Vec<u8>]) -> Vec<u8> {
+        let mut oid = vec![0x06, u8::try_from(super::ID_SIGNED_DATA.len()).unwrap_or(0)];
+        oid.extend_from_slice(super::ID_SIGNED_DATA);
+        let signed = definite(0x30, &definite(0xA0, &entries.concat()));
+        definite(0x30, &[oid, definite(0xA0, &signed)].concat())
+    }
+
+    /// Review 2499's G10b (ADR 6117): the list is read under the store's bound, not the path
+    /// search's, so a sixty-fifth certificate — the issuer, behind sixty-four unrelated ones — is
+    /// kept for the search to choose by name; past the read bound the rest is still ignored.
+    #[test]
+    fn a_sixty_fifth_certificate_is_kept_and_the_read_bound_still_holds() {
+        let unrelated = primitive(0x30, &[0x05, 0x00]);
+        let issuer = primitive(0x30, &[0x01, 0x01, 0xFF]);
+        let mut entries = vec![unrelated.clone(); crate::trust::MAX_CANDIDATES];
+        entries.push(issuer.clone());
+        let message = certificates_message(&entries);
+        let kept = super::certificates_only(&message).expect("a certs-only message");
+        assert_eq!(kept.len(), crate::trust::MAX_CANDIDATES + 1);
+        assert_eq!(
+            kept.last().map(pdf_pki::der::Value::encoding),
+            Some(&issuer[..])
+        );
+        let past = vec![unrelated; super::MAX_CERTIFICATES + 1];
+        let message = certificates_message(&past);
+        let kept = super::certificates_only(&message).expect("a certs-only message");
+        assert_eq!(kept.len(), super::MAX_CERTIFICATES);
     }
 
     /// The one thing this module exists to find, found.

@@ -571,3 +571,65 @@ fn a_hit_at_the_end_of_a_long_comb_costs_what_a_hit_at_its_start_does() {
     print!("{}", outcome.stderr);
     outcome.assert_within_bounds();
 }
+
+/// Review 2496's B13 (ADR 6119): 2048 FDF fields all named `x`, each naming one shared `/Opt` of
+/// 64 strings, matched to a document whose field `x` has 64 widgets. §12.7.8.3.2 matches each
+/// field to every widget of its name, and each pair copied the field's `/Opt`: 131 072 copies of
+/// 4 KiB of text, about 760 MB from a file of a few kilobytes. Priced before a pair is built, the
+/// values are refused whole and the cut is named.
+#[test]
+fn fields_of_one_name_matched_to_many_widgets_are_priced_before_they_are_copied() {
+    const FIELDS: usize = 2048;
+    const WIDGETS: u32 = 64;
+    let outcome = hostile_shapes::in_a_child(counted(), || {
+        let mut options = String::new();
+        for index in 0..64 {
+            let _ = write!(options, "({index:064}) ");
+        }
+        let fields = "<< /T (x) /Opt 3 0 R >> ".repeat(FIELDS);
+        let objects = vec![
+            b"<< /FDF << /Fields 2 0 R >> >>".to_vec(),
+            format!("[{fields}]").into_bytes(),
+            format!("[{options}]").into_bytes(),
+        ];
+        let document = pdf_syntax::Document::open(hostile_shapes::file(&objects, 1, ""))
+            .expect("the file opens");
+        let data = pdf_model::forms_data::FormsData::read(&document).expect("an FDF file");
+        assert_eq!(data.fields.len(), FIELDS, "every field is read");
+        let widgets: pdf_model::view::FieldTable = [(
+            "x".to_owned(),
+            (10..10 + WIDGETS)
+                .map(|number| pdf_syntax::ObjectId::new(number, 0))
+                .collect(),
+        )]
+        .into_iter()
+        .collect();
+        let matched = pdf_model::forms_data::match_to_document(&data, &widgets);
+        assert!(matched.pairs.is_empty(), "no value is imported in part");
+        assert_eq!(
+            matched.cut.map(|cut| cut.bound.name),
+            Some("model/fdf-matched-bytes")
+        );
+    });
+    outcome.assert_within_bounds();
+}
+
+/// The control: one field of each name matched to its widgets is imported.
+#[test]
+fn a_field_matched_to_each_of_its_widgets_is_imported() {
+    let objects = vec![b"<< /FDF << /Fields [<< /T (x) /V (v) /Opt [(a) (b)] >>] >> >>".to_vec()];
+    let document =
+        pdf_syntax::Document::open(hostile_shapes::file(&objects, 1, "")).expect("the file opens");
+    let data = pdf_model::forms_data::FormsData::read(&document).expect("an FDF file");
+    let widgets: pdf_model::view::FieldTable = [(
+        "x".to_owned(),
+        (10..74)
+            .map(|number| pdf_syntax::ObjectId::new(number, 0))
+            .collect(),
+    )]
+    .into_iter()
+    .collect();
+    let matched = pdf_model::forms_data::match_to_document(&data, &widgets);
+    assert_eq!(matched.pairs.len(), 64);
+    assert!(matched.cut.is_none());
+}

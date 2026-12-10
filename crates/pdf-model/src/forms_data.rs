@@ -169,6 +169,17 @@ const MAX_TEMPLATES: u64 = 16 * MAX_PAGES;
 /// reader.
 const MAX_TEXT_BYTES: u64 = 16 * 1024 * 1024;
 
+/// Bytes the field values of one import may hold once matched, each field's held once per widget
+/// of its name ([`match_to_document`]; review 2496's B13, ADR 6119).
+///
+/// `MAX_FIELDS` bounds the fields and `MAX_TEXT_BYTES` their text, both per file, and
+/// neither bounds the product with the document's widgets: one name stated 2^16 times, each
+/// with a long `/Opt`, met by a field of a thousand widgets, is 6.5×10^7 copies. A valid import
+/// states each name once and holds each field's text once per widget, so four times the most
+/// text one file decodes admits every such import a form could be the target of. A choice of
+/// this program's, not a figure the standard states.
+pub const MAX_MATCHED_BYTES: u64 = 4 * MAX_TEXT_BYTES;
+
 /// Most FDF files read out of Table 246's `/EmbeddedFDFs`, counted over the whole nesting.
 ///
 /// The standard states no number here and nothing it requires a reader to carry states one
@@ -1986,19 +1997,70 @@ pub struct Import {
 /// a caller applying them in turn leaves the later file's statement about a widget standing.
 /// That is what importing a nesting *is* — each embedded file is an FDF, and the clause's
 /// replacing sentence is about a field rather than about a file. ADR 1185.
+///
+/// **The values are refused whole where their pairs would hold more than
+/// [`MAX_MATCHED_BYTES`]**, priced before one is built: an import of half a form's values is no
+/// statement the file made (ADR 6119).
 #[must_use]
-pub fn match_to_document(
-    data: &FormsData,
-    widgets: &crate::view::FieldTable,
-) -> (Vec<(ObjectId, Import)>, Vec<String>) {
-    let mut matched = Vec::new();
-    let mut unmatched = Vec::new();
-    for file in data.files() {
-        let (found, missing) = match_fields(&file.fields, widgets);
-        matched.extend(found);
-        unmatched.extend(missing);
+pub fn match_to_document(data: &FormsData, widgets: &crate::view::FieldTable) -> Matched {
+    let files = data.files();
+    // The bound is asked before anything is copied: the price is the widgets each field is
+    // matched to times what its import holds, summed without building one pair.
+    let price = files
+        .iter()
+        .flat_map(|file| &file.fields)
+        .map(|field| {
+            let widgets = widgets.get(&field.name).map_or(0, Vec::len);
+            // not a repair: a count past `u64` is priced at the most a price can be, which the
+            // allowance refuses; no value of the file is substituted.
+            u64::try_from(widgets)
+                .unwrap_or(u64::MAX)
+                .saturating_mul(held_bytes(field))
+        })
+        .fold(0_u64, u64::saturating_add);
+    let mut held = Allowance::new(&repair::FDF_MATCHED_BYTES, MAX_MATCHED_BYTES);
+    if let Err(cut) = held.charge(price, Site::WholeFile) {
+        return Matched {
+            pairs: Vec::new(),
+            unmatched: Vec::new(),
+            cut: Some(cut),
+        };
     }
-    (matched, unmatched)
+    let mut matched = Matched::default();
+    for file in files {
+        let (found, missing) = match_fields(&file.fields, widgets);
+        matched.pairs.extend(found);
+        matched.unmatched.extend(missing);
+    }
+    matched
+}
+
+/// What one field's [`Import`] holds beyond what it shares: the import itself, and the `/Opt`
+/// strings and `/RV` text it copies, which are owned where the field's `/V`, `/AP`, `/MK` and
+/// actions are shared values.
+fn held_bytes(field: &FdfField) -> u64 {
+    // not a repair: a size past `u64` is priced at the most a price can be, which the allowance
+    // refuses; no value of the file is substituted.
+    let width = |bytes: usize| u64::try_from(bytes).unwrap_or(u64::MAX);
+    let options = field.options.iter().flatten().fold(0_u64, |sum, option| {
+        sum.saturating_add(width(size_of::<String>().saturating_add(option.len())))
+    });
+    width(size_of::<Import>())
+        .saturating_add(options)
+        .saturating_add(width(field.rich_value.as_ref().map_or(0, String::len)))
+}
+
+/// [`match_to_document`]'s answer: each widget paired with the import it takes, in the order an
+/// import applies them, and the names that matched nothing — or, where the pairs would hold more
+/// than [`MAX_MATCHED_BYTES`], neither, and the cut that says so (ADR 6119).
+#[derive(Debug, Default)]
+pub struct Matched {
+    /// Each widget and what it imports, in order.
+    pub pairs: Vec<(ObjectId, Import)>,
+    /// Fully qualified names the file states that the document has no field for.
+    pub unmatched: Vec<String>,
+    /// The bound that refused the field values whole, where one did.
+    pub cut: Option<pdf_syntax::Cut>,
 }
 
 /// The same pairing over one list of fields, which §12.7.8 states in two places.
@@ -2550,8 +2612,13 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let (matched, unmatched) = match_to_document(&data, &widgets);
+        let Matched {
+            pairs: matched,
+            unmatched,
+            cut,
+        } = match_to_document(&data, &widgets);
         assert!(unmatched.is_empty(), "{unmatched:?}");
+        assert!(cut.is_none(), "{cut:?}");
         let values: Vec<_> = matched
             .iter()
             .map(|(id, import)| {
@@ -2668,7 +2735,7 @@ mod tests {
         let widgets: crate::view::FieldTable = [("logo".to_owned(), vec![ObjectId::new(7, 0)])]
             .into_iter()
             .collect();
-        let (matched, _) = match_to_document(&data, &widgets);
+        let matched = match_to_document(&data, &widgets).pairs;
         assert_eq!(
             matched[0]
                 .1

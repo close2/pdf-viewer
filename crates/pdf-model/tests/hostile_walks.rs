@@ -170,3 +170,47 @@ fn a_structure_destination_dag_is_searched_once_per_element() {
     });
     outcome.assert_within_bounds();
 }
+
+/// Review 2497's D07 (ADR 6118): a page-open chain of 255 `SetOCGState` actions, each naming one
+/// shared `/State` array of 2^17 entries, a name and its references. Table 217 makes each action change the groups its
+/// array names, so the chain states 2^17 changes 255 times over; read per action, that is 3.3×10^7
+/// changes built from a file of about a mebibyte. The walk holds one allowance of array entries
+/// (`model/action-array-entries`, 2^20): eight actions are read whole, the ninth is not performed
+/// in part, and the cut is named.
+#[test]
+fn a_shared_array_named_by_every_action_of_a_chain_is_read_under_one_allowance() {
+    let bounds = Bounds::new(Duration::from_secs(20), 256 << 20).counted_by(
+        crate::counting_allocator::count_from_here,
+        crate::counting_allocator::peak,
+    );
+    let outcome = hostile_shapes::in_a_child(bounds, || {
+        let state = format!("[/OFF {}]", hostile_shapes::references(4, (1 << 17) - 1)).into_bytes();
+        let next = hostile_shapes::references(7, 254);
+        let document = document(
+            "",
+            "/AA << /O 5 0 R >>",
+            vec![
+                format!("<< /S /SetOCGState /State 6 0 R /Next [{next}] >>").into_bytes(),
+                state,
+                b"<< /S /SetOCGState /State 6 0 R >>".to_vec(),
+            ],
+        );
+        let page = document.resolve(&Object::Reference(ObjectId::new(3, 0)));
+        let page = page.as_dict().expect("page one");
+        let actions =
+            pdf_model::action::for_page(&document, page, pdf_model::action::PageTrigger::Open);
+        assert_eq!(
+            actions.len(),
+            8,
+            "eight arrays of 2^17 entries are the allowance's 2^20"
+        );
+        assert!(
+            document
+                .cuts()
+                .iter()
+                .any(|cut| cut.bound.name == "model/action-array-entries"),
+            "the cut is named"
+        );
+    });
+    outcome.assert_within_bounds();
+}

@@ -233,7 +233,8 @@ ASN.1, so this stage is mostly about bounds.
    that region asks first. The tolerance has the RFC's boundary, not the reader's.
 3. **The container, read for what the questions need.** `crates/pdf-signature/src/cms.rs::signed_data`
    makes a `SignedData` of slices: the encapsulated content and its type, the certificates (at most
-   `MAX_CERTIFICATES`), the first `SignerInfo`'s digest and signature algorithms, its signed and
+   `MAX_CERTIFICATES`, the store's bound per array: a bound on what is read, while the searches that
+   check signatures over the list choose by name before their own, ADR 6117), the first `SignerInfo`'s digest and signature algorithms, its signed and
    unsigned attributes, its signature value, and the `message-digest` stage 1 compared. A value
    may hold several `SignerInfo`s: the first is the one read, and the rest are counted
    (`SignedData::signers`). Nothing here is a trust decision.
@@ -305,8 +306,8 @@ flowchart TD
 `crates/pdf-signature/src/dsa.rs`, `crates/pdf-signature/src/ecdsa.rs` and
 `crates/pdf-signature/src/eddsa.rs`, `crates/pdf-pki/src/bigint.rs`,
 `crates/pdf-signature/src/ed448.rs`, `crates/pdf-pki/src/ec/brainpool_p512.rs`,
-`crates/viewer-core/src/notes.rs` (`verdicts`), ADR 0215, ADR 0229, ADR 0532, ADR 1385, ADR 1386 and
-ADR 3157. Redraw it when the order of `authenticity_of`'s steps changes, when a family or a curve
+`crates/viewer-core/src/notes.rs` (`verdicts`), ADR 0215, ADR 0229, ADR 0532, ADR 1385, ADR 1386,
+ADR 3157 and ADR 6117. Redraw it when the order of `authenticity_of`'s steps changes, when a family or a curve
 is added, or when `der.rs` starts allocating.
 
 ## Stage 3 — the certification path, revocation and the instant (`pdf-signature`, `viewer-core`)
@@ -503,7 +504,9 @@ document itself.
    points are not the anchors a host supplies for stage 3: the host decides whom the reader
    believes, the policy decides which hierarchies the agreement admits (ADR 1076). So
    `crates/pdf-signature/src/policy_rules/certification_path.rs` builds the signer's path a second
-   time, through `trust::validate_constrained`, to each trust point the policy states, under that point's
+   time, through `trust::validate_constrained`, over every certificate the signature carries — the
+   candidates chosen by name before the search's bound, as in stage 3, so certificates listed first
+   cannot push the issuer out (ADR 6117) — to each trust point the policy states, under that point's
    own `pathLenConstraint`, acceptable policies and name constraints (ADRs 2714, 2724), and holds
    the path's certificate requirements and algorithm constraints against it. A time-stamp trust
    condition is evaluated the same way from the time-stamping authority's certificate; the
@@ -554,8 +557,8 @@ flowchart TD
 `crates/pdf-signature/src/policy_rules/signer_attributes.rs`, `crates/pdf-pki/src/der.rs`,
 `crates/pdf-signature/src/trust.rs` (`validate_constrained`), `crates/viewer-core/src/command.rs`
 (`PolicyCopy`), `crates/viewer-core/src/viewer/navigation.rs`, ADR 1219, ADR 1738, ADR 2560,
-ADR 2580, ADR 2604, ADR 2624, ADR 2644, ADR 2710, ADR 2714, ADR 2720, ADR 2724, ADR 2787 and
-ADR 6054. Redraw
+ADR 2580, ADR 2604, ADR 2624, ADR 2644, ADR 2710, ADR 2714, ADR 2720, ADR 2724, ADR 2787,
+ADR 6054 and ADR 6117. Redraw
 it when a fourth syntax is read, when a fetched copy stops being held to the stored copy's binding,
 or when a broken constraint stops withholding the verdict of stage 5.
 

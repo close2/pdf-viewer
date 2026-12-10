@@ -82,12 +82,23 @@ impl ViewState {
         data: &crate::forms_data::FormsData,
     ) -> Imported {
         let table = widgets_by_field_name(document);
-        let (matched, unmatched) = crate::forms_data::match_to_document(data, &table);
+        let crate::forms_data::Matched {
+            pairs: matched,
+            unmatched,
+            cut,
+        } = crate::forms_data::match_to_document(data, &table);
         let mut outcome = Imported {
             widgets: matched.len(),
             unmatched,
             ..Imported::default()
         };
+        if let Some(cut) = cut {
+            outcome.refused.push(format!(
+                "the field values were not imported: matched to this document's widgets they \
+                 would hold {} bytes, past the {} an import may ({})",
+                cut.spent, cut.limit, cut.bound.name
+            ));
+        }
         let mut named = NamedPageAppearances::default();
         let mut awaiting = Vec::new();
         self.import_matched(

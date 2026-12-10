@@ -634,3 +634,34 @@ fn a_filtered_or_unrelated_listed_anchor_ends_no_path() {
     );
     assert_eq!(found.found, Found::NoChain);
 }
+
+/// Review 2499's G10b (ADR 6117): sixty-four certificates of another hierarchy listed between the
+/// signer's and the intermediate's do not push the intermediate out of the search. RFC 5280
+/// section 6.1 leaves how a path is built to the implementation, so which of the carried
+/// certificates a program considers first may not decide whether the path that the trust point
+/// starts (TR 102 272 clause 6.6.1) is found; the unrelated ones name nobody on it.
+#[test]
+fn unrelated_certificates_listed_first_do_not_push_the_issuer_out_of_the_search() {
+    let held = hierarchy();
+    let other = unrelated();
+    let mut signed = cms(&held.signer, &held.intermediate);
+    let intermediate = signed.certificates.pop().expect("the intermediate");
+    signed.certificates.extend(std::iter::repeat_n(
+        value(&other),
+        crate::trust::MAX_CANDIDATES,
+    ));
+    signed.certificates.push(intermediate);
+    let found = search(&trees(vec![point(&held.root)]), &signed, &at(WITHIN));
+    assert_eq!(
+        found.found,
+        Found::Reached {
+            length: 2,
+            unprocessed: Vec::new(),
+            evaluated: Vec::new(),
+            policies: None,
+            mandated: None,
+            through_list: None,
+        },
+        "the intermediate is carried, so the path signer, intermediate, trust point exists"
+    );
+}

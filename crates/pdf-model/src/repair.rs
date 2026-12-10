@@ -412,6 +412,11 @@ pdf_syntax::bound_classes! {
     FDF_FIELD_TREE_ENTRIES = "model/fdf-field-tree-entries",
         "field dictionaries entered, per outermost FDF file",
         "the field dictionaries of the /Fields trees past the allowance are not read";
+    /// Bytes one FDF file's field values would hold matched to a document's widgets, each field's
+    /// once per widget of its name (review 2496, B13; ADR 6119).
+    FDF_MATCHED_BYTES = "model/fdf-matched-bytes",
+        "bytes held by the matched field values, per outermost FDF file",
+        "no field value of the file is imported";
     /// Fields an FDF file yields, over its `/Fields`, its templates' and its embedded files'
     /// (review 2496, B03).
     FDF_FIELDS = "model/fdf-fields",
@@ -445,6 +450,11 @@ pdf_syntax::bound_classes! {
         "decoded bytes of embedded FDF streams, per outermost FDF file",
         "the embedded FDF file whose bytes would pass the allowance, and the ones after it, are \
          not read";
+    /// Array entries the actions of one `/Next` tree read: Table 217's `/State`, Table 214's `/T`
+    /// and the `/Fields` of Tables 239 and 241 (review 2497, D07; ADR 6118).
+    ACTION_ARRAY_ENTRIES = "model/action-array-entries",
+        "array entries read into actions, per flattening of one action and its /Next tree",
+        "the action whose arrays would pass the allowance, and every action after it, is not performed";
     /// Objects entered reading one configuration's §8.11.4.3 `/Order` (review 2491, Q05).
     OPTIONAL_CONTENT_ORDER_ENTRIES = "model/optional-content-order-entries",
         "groups and arrays entered, per reading of one /Order",

@@ -581,11 +581,13 @@ fn search_target(
     };
     // The certificates the signature carries, and nothing else: a path the policy's full-path
     // requirement reads is the one the signature itself holds, unless a trust point mandates its
-    // own, which [`pool`] puts in their place.
+    // own, which [`pool`] puts in their place. All of them, as [`crate::cms`] kept them: the
+    // search chooses its candidates by name before its own bound ([`trust::validate_constrained`]),
+    // and a cut here in file order would let unrelated certificates listed first push the issuer
+    // out before that choice (review 2499's G10b, ADR 6117).
     let carried: Vec<(&[u8], Certificate<'_>)> = cms
         .certificates
         .iter()
-        .take(trust::MAX_CANDIDATES)
         .filter_map(|value| x509::read(*value).ok().map(|read| (value.encoding(), read)))
         .collect();
     let listed = listed_points(trees, lists, &target, &carried);
@@ -777,7 +779,7 @@ fn listed_points<'r>(
             .flatten()
             .filter_map(|encoding| x509::parse(encoding).ok())
             .collect();
-        let issuers: Vec<&[u8]> = std::iter::once(target.issuer)
+        let issuers: std::collections::HashSet<&[u8]> = std::iter::once(target.issuer)
             .chain(carried.iter().map(|(_, read)| read.issuer))
             .chain(mandated.iter().map(|read| read.issuer))
             .collect();

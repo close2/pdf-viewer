@@ -556,13 +556,19 @@ fn issuer<'a>(
 ) -> Result<(Value<'a>, Certificate<'a>), Result<Invalid, Undecided>> {
     let mut named = false;
     let mut unverified = None;
-    for value in cms.certificates.iter().take(trust::MAX_CANDIDATES) {
-        let Ok(certificate) = x509::read(*value) else {
-            continue;
-        };
-        if certificate.subject != read.issuer {
-            continue;
-        }
+    // The signature checks are what is bounded, so the certificates are chosen by the issuer's
+    // name first and ones with another subject never use up the bound (ADR 6054, ADR 6117).
+    let named_issuers = cms
+        .certificates
+        .iter()
+        .filter_map(|value| {
+            x509::read(*value)
+                .ok()
+                .map(|certificate| (value, certificate))
+        })
+        .filter(|(_, certificate)| certificate.subject == read.issuer)
+        .take(trust::MAX_CANDIDATES);
+    for (value, certificate) in named_issuers {
         named = true;
         match crate::certificate_signature::verify(
             read.info,

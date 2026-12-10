@@ -224,3 +224,18 @@ fn what_this_program_cannot_decide_is_named_not_guessed() {
 }
 
 mod revocation_tests;
+
+/// Review 2499's G10b (ADR 6117): RFC 5755 section 5 item 2's issuer is found by the issuer's
+/// name, so certificates of another subject listed before the authority's do not use up the
+/// signature checks it is bounded by and push the authority out.
+#[test]
+fn certificates_of_another_subject_listed_first_do_not_hide_the_authority() {
+    let held = held();
+    let tree = trees(&[&held.authority_root]);
+    let mut carried: Vec<&[u8]> = vec![&held.root; trust::MAX_CANDIDATES];
+    carried.push(&held.authority);
+    assert_eq!(
+        judged(AC, &held, &carried, Some(&tree), WITHIN, None),
+        Outcome::Valid
+    );
+}
