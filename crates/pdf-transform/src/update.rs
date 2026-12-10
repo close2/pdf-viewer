@@ -1891,7 +1891,7 @@ pub(crate) fn information_dictionary(mut base: Dictionary, entries: &[InfoEntry]
 /// proves. §14.3.3's own EXAMPLE prints both container shapes. One table for the three writers
 /// that state these entries — `archive`, `update` and `merge` — so that none of them can name an
 /// entry's counterpart differently from the others.
-pub(crate) const TABLE_349: &[(&str, &str, &str, &str, xmp::Form)] = &[
+pub const TABLE_349: &[(&str, &str, &str, &str, xmp::Form)] = &[
     ("Title", xmp::DC, "dc", "title", xmp::Form::Alternative),
     ("Author", xmp::DC, "dc", "creator", xmp::Form::Ordered),
     (

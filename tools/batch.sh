@@ -395,7 +395,7 @@ gates() {
     run t2-script_corpus_engine tools/bounded.sh --data 8 --tree 12 -- \
         cargo test --profile gates -p pdf-script --features engine --test script_corpus -- --ignored --nocapture
     run t2-jpeg2000       cargo test --profile gates -p pdf-model --test jpeg2000 -- --nocapture
-    run t2-transform-gate cargo test --profile gates -p pdf-transform --test gate -- --ignored --nocapture
+    run t2-transform-gate cargo test --profile gates -p quorra-transform --test gate -- --ignored --nocapture
     run t2-on_disk        cargo test --profile gates -p pdf-syntax --test on_disk -- --ignored --nocapture
     # `release`, not `gates`: the bands in `doc/checks/turn-path.toml` are a claim about the
     # profile a person runs, and the gate prints without judging under any other (ADR 1513).

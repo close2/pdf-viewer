@@ -45,7 +45,7 @@
 //!    that `--`. `cargo build -p pdf-sandbox --bins` is cargo's line and `--bins` is cargo's flag,
 //!    whoever prints it; `cargo +nightly build --release --bin quorra --unit-graph` is cargo's
 //!    too, all of it, which is why the rule is not "the last binary named"; and in `cargo run -p
-//!    pdf-transform --bin quorra-transform -- archive --remedy-sites` the `--` hands the rest to
+//!    quorra-transform --bin quorra-transform -- archive --remedy-sites` the `--` hands the rest to
 //!    ours.
 //!
 //! **Attribution outside a command span is by crate.** A message a program prints is written in

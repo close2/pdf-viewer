@@ -125,7 +125,7 @@ pub(crate) use pdf_syntax::serialize::copy_closure;
 /// One more than `pdf_syntax::Limits::DEFAULT`'s `max_depth`, so that every object the parser
 /// admitted has its references reached; the serializer's own rewrite depth is the same number
 /// for the same reason.
-pub(crate) const MAX_WALK_DEPTH: usize = pdf_syntax::serialize::MAX_CLOSURE_DEPTH;
+pub const MAX_WALK_DEPTH: usize = pdf_syntax::serialize::MAX_CLOSURE_DEPTH;
 
 /// One document rewritten smaller.
 #[derive(Debug, Clone, PartialEq)]
@@ -491,7 +491,7 @@ fn linearization_plan(
 ///
 /// [`Refusal::Reconstructed`], which is RFC 0002 section 4.4's exit 4: this program *reads* such
 /// a document, and it is the writer that declines.
-pub(crate) fn catalog_of(document: &Document) -> Result<ObjectId, Refusal> {
+pub fn catalog_of(document: &Document) -> Result<ObjectId, Refusal> {
     document
         .trailer()
         .get("Root")
@@ -557,7 +557,7 @@ pub(crate) fn refuse_a_source_a_copy_would_carry_broken(
 /// [`Refusal::Reconstructed`], naming which of the two clauses the document does not satisfy —
 /// RFC 0002 section 4.4's exit 4 rather than its 2, because this tree reads and draws such a
 /// document and it is the *writer* that declines.
-pub(crate) fn refuse_a_document_only_recovery_reads(
+pub fn refuse_a_document_only_recovery_reads(
     document: &Document,
     root: ObjectId,
 ) -> Result<(), Refusal> {

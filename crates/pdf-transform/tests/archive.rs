@@ -33,6 +33,14 @@ use std::fmt::Write as _;
 mod scratch_dir;
 use scratch_dir::ScratchDir;
 
+#[path = "archive/shared.rs"]
+mod shared;
+use shared::{
+    Conforming, PRESS, Packet, a_derive_configuration, a_document_whose_stream_names_a_url,
+    a_part_four_document_with_an_attachment, a_resolve_configuration, a_stand_in_converter, holds,
+    identification, paints_in_device_cmyk, plan_from, stream,
+};
+
 use pdf_archive::{Flavour, Level, Outcome, Target, Verdict};
 use pdf_syntax::object::ObjectId;
 use pdf_syntax::{Document, Limits};
@@ -42,269 +50,6 @@ use pdf_transform::archive::{
 };
 use pdf_transform::tool::ToolOutputs;
 use pdf_transform::{Budget, Exit, MemorySinks, Policy, Source};
-
-/// The XMP identification packet each part requires of a conforming file.
-///
-/// ISO 19005-4 section 6.7.3 asks for `pdfaid:part` 4 and `pdfaid:rev`, the four-digit year of
-/// the revision, with no conformance property for the plain profile; ISO 19005-2 section 6.6.4
-/// asks for `pdfaid:part` 2 and `pdfaid:conformance`, one of A, B or U. The two parts differ in
-/// this and in the header's version, which is why the fixture is built per target rather than
-/// once.
-fn identification(target: Target) -> String {
-    let claim = match target.part() {
-        pdf_archive::Part::Two => {
-            "<pdfaid:part>2</pdfaid:part>\n<pdfaid:conformance>B</pdfaid:conformance>"
-        }
-        pdf_archive::Part::Four => "<pdfaid:part>4</pdfaid:part>\n<pdfaid:rev>2020</pdfaid:rev>",
-    };
-    let mut packet = String::new();
-    packet.push_str("<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n");
-    packet.push_str("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n");
-    packet.push_str("<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n");
-    packet.push_str("<rdf:Description rdf:about=\"\" ");
-    packet.push_str("xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\">\n");
-    packet.push_str(claim);
-    packet.push_str("\n</rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>");
-    packet
-}
-
-/// A document that conforms to PDF/A-4, with a place to put one violation.
-///
-/// Five objects: §7.7.2's catalog, §7.7.3's page tree, one page, its content stream and
-/// §14.3.2's metadata stream. The header is §7.5.2's two lines — "The PDF file begins with the
-/// 5 characters `%PDF-`" and the four bytes "whose codes are 128 or greater" — and the trailer
-/// carries §14.4's `/ID`, which ISO 19005-4 section 6.1.3 requires.
-#[derive(Debug)]
-struct Conforming {
-    /// The part and level the fixture is built to conform to.
-    ///
-    /// It decides the XMP identification packet and the header's version, and nothing else:
-    /// every other entry below satisfies both parts.
-    target: Target,
-    /// Entries added to the catalog dictionary.
-    catalog: String,
-    /// Entries added to the page dictionary.
-    page: String,
-    /// The page's §7.8.3 resource dictionary, written between its angle brackets.
-    ///
-    /// Separate from [`Self::page`] because the page always states one — ISO 19005 section 6.2.2
-    /// requires a content stream that references anything to have a resource dictionary
-    /// explicitly associated with it — and a second `/Resources` appended after the first would
-    /// be a duplicate key rather than an addition.
-    resources: String,
-    /// Objects 6 and up, each written as its body.
-    objects: Vec<String>,
-    /// The numbers of further page objects among [`Self::objects`], listed after the first page.
-    ///
-    /// Every page the fixture holds draws the one content stream, object 4.
-    more_pages: Vec<usize>,
-    /// Objects after those, each written as its body, for one that is not text.
-    ///
-    /// An embedded font program is bytes rather than a string, and splicing it into the built
-    /// file afterwards would leave every cross-reference offset past it wrong. So it is a body
-    /// like any other and the offsets are taken once, after everything is in place.
-    binary_objects: Vec<Vec<u8>>,
-    /// The page's content stream, dictionary and data.
-    contents: Option<(String, Vec<u8>)>,
-    /// What §14.3.2's metadata stream holds, and whether the catalog names it.
-    metadata: Packet,
-    /// The header line, where a test wants a wrong one.
-    header: Option<&'static str>,
-    /// §14.3.3's document information dictionary, written between its angle brackets.
-    ///
-    /// `None` is a trailer stating no `/Info` at all, which is what every other fixture wants:
-    /// ISO 19005-4 section 6.1.3 forbids the entry, so a fixture carrying one is testing that
-    /// rule rather than the rule it was written for.
-    info: Option<String>,
-}
-
-/// What the fixture's §14.3.2 metadata stream holds.
-///
-/// Three cases rather than a string, because a conversion has to be tested against all three: the
-/// packet that already conforms, a producer's packet claiming something else, and a catalog that
-/// names no metadata stream at all.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Packet {
-    /// The identification packet the fixture's own target requires.
-    Identification,
-    /// A packet the test wrote.
-    Stated(String),
-    /// The stream is written and the catalog does not name it, so the document states none.
-    Unnamed,
-}
-
-impl Default for Conforming {
-    /// PDF/A-4, which `doc/questions/A46` puts first.
-    fn default() -> Self {
-        Self {
-            target: Target::Four(Flavour::Plain),
-            catalog: String::new(),
-            page: String::new(),
-            resources: String::new(),
-            objects: Vec::new(),
-            more_pages: Vec::new(),
-            binary_objects: Vec::new(),
-            contents: None,
-            header: None,
-            metadata: Packet::Identification,
-            info: None,
-        }
-    }
-}
-
-/// A content stream that names every resource a fixture declares.
-///
-/// **A document that declares a resource its content stream never names does not exercise the
-/// requirement it was written for.** ISO 19005 section 6.2.2's last sentence exempts a named
-/// resource nothing references, which the validator sees through `Examination`'s reachability
-/// answer (ADR 1021 section 7) — so a fixture whose page drew nothing at all would not fail the
-/// requirement it is about. Rather than a line in each, the builder draws what the fixture
-/// declares: a fixture that states `contents`
-/// itself is untouched, and one that states only `resources` gets the operators §8.2's Table 50
-/// gives for selecting each kind.
-///
-/// The parse is a fixture's, not a reader's: it takes the name after each category's `<<` in the
-/// order they appear, which is all the shapes in this file have. A category it does not know is
-/// skipped rather than guessed at — a fixture needing one states its own `contents`.
-fn draws(resources: &str) -> Vec<u8> {
-    let mut drawn = String::new();
-    for (category, operators) in [
-        ("/XObject", ("q ", " Do Q\n")),
-        ("/ExtGState", ("", " gs\n")),
-        ("/ColorSpace", ("", " cs 0 sc\n")),
-        ("/Font", ("BT ", " 12 Tf (a) Tj ET\n")),
-    ] {
-        let Some(after) = resources.split_once(category).map(|(_, after)| after) else {
-            continue;
-        };
-        let Some(inside) = after.split_once("<<").map(|(_, inside)| inside) else {
-            continue;
-        };
-        for name in inside
-            .split_whitespace()
-            .take_while(|word| *word != ">>")
-            .filter(|word| word.starts_with('/'))
-            .take(1)
-        {
-            drawn.push_str(operators.0);
-            drawn.push_str(name);
-            drawn.push_str(operators.1);
-        }
-    }
-    drawn.into_bytes()
-}
-
-impl Conforming {
-    /// The fixture built to a part 2 target, which needs its own identification and header.
-    fn part_two() -> Self {
-        Self {
-            target: Target::Two(Level::B),
-            header: Some("%PDF-1.7"),
-            ..Self::default()
-        }
-    }
-
-    /// The bytes.
-    fn build(&self) -> Vec<u8> {
-        let (content_dict, content_data) = self
-            .contents
-            .clone()
-            .unwrap_or_else(|| (String::new(), draws(&self.resources)));
-        let names_metadata = if self.metadata == Packet::Unnamed {
-            ""
-        } else {
-            "/Metadata 5 0 R"
-        };
-        let mut bodies: Vec<Vec<u8>> = vec![
-            format!(
-                "<< /Type /Catalog /Pages 2 0 R {names_metadata} {} >>",
-                self.catalog
-            )
-            .into_bytes(),
-            format!(
-                "<< /Type /Pages /Kids [3 0 R{}] /Count {} >>",
-                self.more_pages
-                    .iter()
-                    .fold(String::new(), |mut kids, page| {
-                        // Writing into a `String` cannot fail.
-                        let _ = write!(kids, " {page} 0 R");
-                        kids
-                    }),
-                self.more_pages.len().saturating_add(1)
-            )
-            .into_bytes(),
-            format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << {} >> \
-                 /Contents 4 0 R {} >>",
-                self.resources, self.page
-            )
-            .into_bytes(),
-            stream(
-                &format!("{content_dict} /Length {}", content_data.len()),
-                &content_data,
-            ),
-            {
-                let packet = match &self.metadata {
-                    Packet::Stated(packet) => packet.clone(),
-                    Packet::Identification | Packet::Unnamed => identification(self.target),
-                };
-                stream(
-                    &format!("/Type /Metadata /Subtype /XML /Length {}", packet.len()),
-                    packet.as_bytes(),
-                )
-            },
-        ];
-        for object in &self.objects {
-            bodies.push(object.clone().into_bytes());
-        }
-        bodies.extend(self.binary_objects.iter().cloned());
-        // Last, so that every fixture naming an object by number goes on naming the same one.
-        let info = self.info.as_ref().map(|entries| {
-            bodies.push(format!("<< {entries} >>").into_bytes());
-            bodies.len()
-        });
-
-        let mut out: Vec<u8> = Vec::new();
-        out.extend_from_slice(self.header.unwrap_or("%PDF-2.0").as_bytes());
-        out.extend_from_slice(b"\n%\xe2\xe3\xcf\xd3\n");
-        let mut offsets = Vec::new();
-        for (index, body) in bodies.iter().enumerate() {
-            offsets.push(out.len());
-            out.extend_from_slice(format!("{} 0 obj\n", index.saturating_add(1)).as_bytes());
-            out.extend_from_slice(body);
-            out.extend_from_slice(b"\nendobj\n");
-        }
-        let start = out.len();
-        let size = bodies.len().saturating_add(1);
-        out.extend_from_slice(format!("xref\n0 {size}\n").as_bytes());
-        out.extend_from_slice(b"0000000000 65535 f \n");
-        for offset in &offsets {
-            out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
-        }
-        // §14.4: the identifier is "[a] permanent identifier based on the contents of the
-        // file at the time it was originally created". Any two equal strings satisfy the clause for
-        // a file created here; what matters to these tests is that the entry is present.
-        let identifier = "1D3A4B5C6D7E8F90A1B2C3D4E5F60718";
-        let names_info = info.map_or_else(String::new, |at| format!("/Info {at} 0 R"));
-        out.extend_from_slice(
-            format!(
-                "trailer\n<< /Size {size} /Root 1 0 R {names_info} \
-                 /ID [<{identifier}> <{identifier}>] >>\n\
-                 startxref\n{start}\n%%EOF\n"
-            )
-            .as_bytes(),
-        );
-        out
-    }
-}
-
-/// One stream object's body: §7.3.8.1's dictionary, keyword, data and `endstream`.
-fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
-    let mut out = format!("<< {dict} >>\nstream\n").into_bytes();
-    out.extend_from_slice(data);
-    out.extend_from_slice(b"\nendstream");
-    out
-}
 
 /// §7.4.4.2's LZW encoding of `data`, using literal codes only.
 ///
@@ -427,13 +172,6 @@ fn decision(report: &Converted, requirement: &str) -> Decision {
         .find(|decided| decided.requirement == requirement)
         .unwrap_or_else(|| panic!("{requirement} was not among the requirements that failed"))
         .decision
-}
-
-/// Opens a converted file and holds it to the target again, independently of the verb.
-fn holds(bytes: &[u8], target: Target) -> pdf_archive::Report {
-    let document = Document::open_with_limits(bytes.to_vec(), Limits::DEFAULT)
-        .expect("a converted document opens");
-    pdf_archive::check(&document, target)
 }
 
 #[test]
@@ -3017,11 +2755,6 @@ const ASSUMED_INKS_PROFILE: &str =
 /// filling operations", so this content selects the space the colour subclauses restrict.
 fn paints_in_device_rgb() -> (String, Vec<u8>) {
     (String::new(), b"1 0 0 rg 0 0 10 10 re f".to_vec())
-}
-
-/// A page that paints in `DeviceCMYK`: §8.6.8's `k`, the operator only a CMYK profile licenses.
-fn paints_in_device_cmyk() -> (String, Vec<u8>) {
-    (String::new(), b"0 0 0 1 k 0 0 10 10 re f".to_vec())
 }
 
 /// A page that paints in **both** device spaces, which one destination profile cannot license.
@@ -8392,70 +8125,6 @@ fn a_url_is_named_as_a_url_rather_than_as_a_file_name() {
     );
 }
 
-#[test]
-fn the_command_line_program_reads_a_file_beside_the_document_and_refuses_everything_else() {
-    // The two-pass shape end to end: a first pass names what it needs, `quorra-transform` reads
-    // what `doc/adr/1155`'s rule permits, and the second pass writes the file. The same run shows
-    // the rule refusing a specification of more than one component, because both streams are in
-    // one document and only one of them is resolvable.
-    let scratch = ScratchDir::new("quorra-remedy-external");
-    let outside = stream(
-        "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << >> /F (logo.dat) \
-         /Length 0",
-        b"",
-    );
-    let elsewhere = stream(
-        "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << >> \
-         /F (../secrets/logo.dat) /Length 0",
-        b"",
-    );
-    let source = Conforming {
-        resources: "/XObject << /Fm0 6 0 R /Fm1 7 0 R >>".to_owned(),
-        objects: vec![
-            String::from_utf8(outside).expect("ascii"),
-            String::from_utf8(elsewhere).expect("ascii"),
-        ],
-        ..Conforming::default()
-    }
-    .build();
-    let at = scratch.join("in.pdf");
-    std::fs::write(&at, &source).expect("the source");
-    std::fs::write(
-        scratch.join("logo.dat"),
-        b"% the file this stream pointed at\n",
-    )
-    .expect("the file the document names");
-    let out = scratch.join("out.pdf");
-
-    let run = std::process::Command::new(env!("CARGO_BIN_EXE_quorra-transform"))
-        .args([
-            "archive",
-            at.to_str().expect("utf-8"),
-            "--to",
-            "4",
-            "--resolve-external-data",
-            "-o",
-            out.to_str().expect("utf-8"),
-        ])
-        .output()
-        .expect("the program runs");
-    let said = String::from_utf8_lossy(&run.stderr).into_owned();
-    // One stream is resolvable and one is not, so the requirement stays refused and no file is
-    // written — which is the whole preparation's rule: a half-embedded document still fails.
-    assert!(
-        said.contains("takes the 34 byte(s)"),
-        "the file beside the document is read: {said}"
-    );
-    assert!(
-        said.contains("component(s)"),
-        "the specification reaching out of the directory is refused by the rule: {said}"
-    );
-    assert!(
-        !out.exists(),
-        "one stream unresolved, so nothing is written"
-    );
-}
-
 // ---------------------------------------------------------------------------------------------
 // Departures — `doc/rfc/0007` section 4.7, the owner's XML-attachment case (`A60`).
 //
@@ -8648,36 +8317,6 @@ fn the_departure_does_not_cover_a_non_xml_attachment() {
 // (`doc/pdf-a-mitigations.md` section 0.2). The request is data, the caller executes it, and a
 // recorded result replays it with nothing spawned.
 // ---------------------------------------------------------------------------------------------
-
-/// A PDF/A-4 document carrying one attachment that is not a PDF.
-///
-/// Object 6 is §7.11.3's file specification and object 7 its §7.11.4 embedded file stream; the
-/// catalog names it in both §7.11.4's `/EmbeddedFiles` tree and §14.13's `/AF` array. Everything
-/// ISO 19005-4 section 6.9 asks of the specification is stated, so the **one** requirement this
-/// document fails is that the embedded file itself conform to a part of ISO 19005 — which is
-/// exactly the site `doc/pdf-a-mitigations.md` section 11 makes `derive`'s flagship.
-fn a_part_four_document_with_an_attachment(subtype: Option<&str>) -> Vec<u8> {
-    let data = b"name,amount\ninvoice,1\n";
-    let filespec = "<< /Type /Filespec /F (rows.csv) /UF (rows.csv) /AFRelationship /Data \
-                    /EF << /F 7 0 R >> >>"
-        .to_owned();
-    let stated = subtype.map_or_else(String::new, |name| format!(" /Subtype /{name}"));
-    let embedded = stream(
-        &format!(
-            "/Type /EmbeddedFile{stated} /Params << /Size {} >> /Length {}",
-            data.len(),
-            data.len()
-        ),
-        data,
-    );
-    Conforming {
-        catalog: "/Names << /EmbeddedFiles << /Names [(rows.csv) 6 0 R] >> >> /AF [6 0 R]"
-            .to_owned(),
-        objects: vec![filespec, String::from_utf8(embedded).expect("ascii")],
-        ..Conforming::default()
-    }
-    .build()
-}
 
 // ---------------------------------------------------------------------------------------------
 // ISO 19005-2 sections 6.4.1, 6.4.2 and 6.8, ISO 19005-4 sections 6.4.1, 6.4.2 and 6.9 —
@@ -9182,39 +8821,6 @@ fn an_embedded_file_the_target_does_not_admit_is_taken_out_of_the_document() {
     );
 }
 
-/// A stand-in for a real converter, shipped by this test as a shell script.
-///
-/// **Said plainly, because `CLAUDE.md` principle 1 asks it**: nothing on the machine this suite
-/// runs on turns a CSV into a PDF/A, so the program exercised end to end here is one this test
-/// writes. What it proves is everything the seam owes — the request is built from the document,
-/// the caller runs it, the bytes come back, the media type the tool promised is checked, the
-/// attachment in the output is what the tool made, and the report and the packet say so. What it
-/// does not prove is that `soffice` works, which is not this project's to prove.
-///
-/// The script reads the attachment on standard input, as `doc/rfc/0007` section 4.1 requires of
-/// document-derived bytes, and writes the PDF it converts to on standard output.
-fn a_stand_in_converter(at: &std::path::Path, produces: &[u8]) -> std::path::PathBuf {
-    let script = at.join("convert");
-    std::fs::write(at.join("convert.pdf"), produces).expect("the recorded output");
-    std::fs::write(
-        &script,
-        "#!/bin/sh\n# A stand-in converter: read the attachment, write the PDF it becomes.\n\
-         cat > /dev/null\ncat \"$0.pdf\"\n",
-    )
-    .expect("the script");
-    script
-}
-
-/// A configuration naming one `derive` site and the tool it runs, as an operator would write it.
-fn a_derive_configuration(site: &str, script: &std::path::Path) -> String {
-    format!(
-        "[site.{site:?}]\nremedy = \"derive\"\ntool = \"stand-in\"\non-failure = \"stop\"\n\n\
-         [tool.stand-in]\nprogram = \"/bin/sh\"\nargs = [{:?}]\nexpects = \"application/pdf\"\n\
-         timeout = \"30s\"\noutput-limit = \"16MiB\"\n",
-        script.to_string_lossy()
-    )
-}
-
 /// Applies an archive plan, answering the report and the output where one was written.
 fn convert_with_plan(bytes: &[u8], plan: &ArchivePlan) -> (Converted, Option<Vec<u8>>) {
     let sinks = MemorySinks::new();
@@ -9228,34 +8834,6 @@ fn convert_with_plan(bytes: &[u8], plan: &ArchivePlan) -> (Converted, Option<Vec
     .expect("the conversion applies");
     let output = sinks.into_outputs().pop().map(|(_, bytes)| bytes);
     (report, output)
-}
-
-/// An archive plan carrying a configuration's derivations, supplies and preservations.
-fn plan_from(text: &str, target: Target) -> ArchivePlan {
-    let config = pdf_transform::archive::Configuration::read(text, target).expect("it reads");
-    ArchivePlan {
-        source: 0,
-        names: "out.pdf".parse().expect("a pattern"),
-        target,
-        authorised: Authorisations::default(),
-        profile: None,
-        press: None,
-        substitute_fonts: true,
-        supplied_fonts: std::collections::BTreeMap::new(),
-        cjk_pack: None,
-        lgc_pack: None,
-        departures: Vec::new(),
-        claim_conformance: false,
-        forms: FormAnswers::default(),
-        derivations: config.derivations(target),
-        supplies: config.supplies(target),
-        preservations: config.preservations(target),
-        annotation_flags: config.annotation_flags,
-        resolutions: config.resolutions(target),
-        tool_outputs: ToolOutputs::new(),
-        external_data: std::collections::BTreeMap::new(),
-        clock: pdf_transform::archive::Clock::System,
-    }
 }
 
 #[test]
@@ -9675,105 +9253,6 @@ fn a_tool_that_fails_leaves_the_requirement_refused_and_the_report_says_what_hap
         pdf_transform::archive::DerivedOutcome::Failed(_)
     ));
     assert!(matches!(decision(&report, site), Decision::Refused(_)));
-}
-
-#[test]
-fn one_command_converts_a_document_whose_configuration_names_a_tool() {
-    // **The owner's sentence, made true.** `A54`'s doubt was that "a normal user would expect it
-    // just to happen", and this is the whole of the answer: one command, a configuration naming a
-    // program, and the file is written. `apply` still starts nothing — the program between the two
-    // passes is started by `quorra-transform`'s own loop through the shared executor, which is the
-    // only code in this tree that spawns a process.
-    let scratch = ScratchDir::new("quorra-remedy-one-command");
-    let derived = Conforming::default().build();
-    let script = a_stand_in_converter(&scratch, &derived);
-    let site = "embedded-files/embedded-file-is-itself-pdfa-in-the-plain-profile";
-    let source = scratch.join("in.pdf");
-    std::fs::write(
-        &source,
-        a_part_four_document_with_an_attachment(Some("text#2Fcsv")),
-    )
-    .expect("the source");
-    let config = scratch.join("remedies.toml");
-    std::fs::write(&config, a_derive_configuration(site, &script)).expect("the configuration");
-    let out = scratch.join("out.pdf");
-
-    let run = std::process::Command::new(env!("CARGO_BIN_EXE_quorra-transform"))
-        .args([
-            "archive",
-            source.to_str().expect("utf-8"),
-            "--to",
-            "4",
-            "--config",
-            config.to_str().expect("utf-8"),
-            "-o",
-            out.to_str().expect("utf-8"),
-        ])
-        .output()
-        .expect("the program runs");
-    let said = String::from_utf8_lossy(&run.stderr).into_owned();
-    assert!(
-        run.status.success(),
-        "the conversion exited {:?}: {said}",
-        run.status.code()
-    );
-    // `doc/questions/A56`: the warning is printed where the operator meets the tool.
-    assert!(
-        said.contains("this runs a program you chose, on a document you did not write"),
-        "the warning is said before the program runs: {said}"
-    );
-    assert!(
-        said.contains("this is derived, not original"),
-        "and the report says what the archive now is: {said}"
-    );
-    let written = std::fs::read(&out).expect("the file was written");
-    assert_eq!(
-        holds(&written, Target::Four(Flavour::Plain)).verdict(),
-        Verdict::Conforms,
-        "and it is held to the target"
-    );
-}
-
-/// 2397-C03 and A1412: a tool this program cannot even attempt — here because the directory the
-/// executor makes for it cannot be made — is this program unable to run, status 6, and not the
-/// operator's arguments: no usage text above it.
-#[test]
-fn a_tool_that_cannot_be_attempted_is_status_six_and_no_usage() {
-    let scratch = ScratchDir::new("quorra-remedy-unattempted");
-    let derived = Conforming::default().build();
-    let script = a_stand_in_converter(&scratch, &derived);
-    let site = "embedded-files/embedded-file-is-itself-pdfa-in-the-plain-profile";
-    let source = scratch.join("in.pdf");
-    std::fs::write(
-        &source,
-        a_part_four_document_with_an_attachment(Some("text#2Fcsv")),
-    )
-    .expect("the source");
-    let config = scratch.join("remedies.toml");
-    std::fs::write(&config, a_derive_configuration(site, &script)).expect("the configuration");
-    let out = scratch.join("out.pdf");
-    let run = std::process::Command::new(env!("CARGO_BIN_EXE_quorra-transform"))
-        .args([
-            "archive",
-            source.to_str().expect("utf-8"),
-            "--to",
-            "4",
-            "--config",
-            config.to_str().expect("utf-8"),
-            "-o",
-            out.to_str().expect("utf-8"),
-        ])
-        .env("TMPDIR", scratch.join("no-such-directory"))
-        .output()
-        .expect("the program runs");
-    let said = String::from_utf8_lossy(&run.stderr).into_owned();
-    assert_eq!(run.status.code(), Some(6), "{said}");
-    assert!(!said.contains("usage:"), "no usage text: {said}");
-    assert!(
-        said.contains("working directory"),
-        "the cause is named: {said}"
-    );
-    assert!(!out.exists(), "no file is written");
 }
 
 /// Every Liberation Sans advance for the codes `/WinAnsiEncoding` gives 32 to 126, in thousandths.
@@ -12784,38 +12263,6 @@ fn a_subset_tag_does_not_hide_the_font_an_operator_named() {
 // operator's own program. ADR 1209, into the seam ADR 1199 built.
 // ------------------------------------------------------------------------------------------
 
-/// A PDF/A-4 document whose one form `XObject` keeps its data at a URL.
-///
-/// §7.11.5 makes `/FS` `/URL` the one file system PDF defines, under which `/F` "is not a file
-/// specification string, but a uniform resource locator". Nothing in this program fetches one,
-/// which is why it is the case a declared tool answers.
-fn a_document_whose_stream_names_a_url(url: &str, metadata: Packet) -> Vec<u8> {
-    let outside = stream(
-        "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << >> /F 7 0 R /Length 0",
-        b"",
-    );
-    Conforming {
-        resources: "/XObject << /Fm0 6 0 R >>".to_owned(),
-        objects: vec![
-            String::from_utf8(outside).expect("ascii"),
-            format!("<< /Type /Filespec /FS /URL /F ({url}) >>"),
-        ],
-        metadata,
-        ..Conforming::default()
-    }
-    .build()
-}
-
-/// A configuration answering the external-data site with a fetching tool.
-fn a_resolve_configuration(program: &str, args: &str) -> String {
-    format!(
-        "[site.\"file-structure/no-external-stream-data\"]\nremedy = \"preserve\"\n\
-         tool = \"fetch\"\non-failure = \"stop\"\n\n\
-         [tool.fetch]\nprogram = {program:?}\nargs = [{args}]\n\
-         expects = \"application/octet-stream\"\ntimeout = \"30s\"\noutput-limit = \"16MiB\"\n"
-    )
-}
-
 #[test]
 fn a_url_named_stream_asks_for_the_fetch_and_hands_the_program_the_specification() {
     // **`doc/questions/A54`'s shape, at this site.** `apply` opens no path and no socket, so the
@@ -13064,82 +12511,6 @@ fn a_media_box_outside_the_limit_keeps_the_catalogues_none() {
     assert!(
         because.sentence().contains("MediaBox"),
         "and the refusal names the entry it could not remove: {because:?}"
-    );
-}
-
-#[test]
-fn one_command_fetches_what_a_locator_names_and_writes_it_into_the_stream() {
-    // **The two-pass shape end to end at this site.** `apply` opens no path and no socket; the
-    // program between the passes is started by `quorra-transform`'s own loop through the shared
-    // executor, and the bytes land in the plan exactly as `--resolve-external-data`'s do
-    // (`doc/adr/1199`, `doc/adr/1209`).
-    //
-    // The stand-in fetcher is a shell script this test writes, for `a_stand_in_converter`'s
-    // reason: nothing on the machine this suite runs on resolves a `file:` locator, and what is
-    // proved here is the seam rather than somebody's fetcher. It reads the specification on
-    // standard input — where §7.11.5's locator travels, because `doc/rfc/0007` section 4.1 keeps
-    // everything document-derived out of the argument vector — and writes the bytes back.
-    let scratch = ScratchDir::new("quorra-remedy-resolve-external");
-    let data = scratch.join("logo.dat");
-    std::fs::write(&data, b"% what the locator pointed at\n").expect("the file");
-    let script = scratch.join("fetch");
-    std::fs::write(
-        &script,
-        format!(
-            "#!/bin/sh\n# A stand-in fetcher: read the specification, write what it names.\n\
-             cat > \"$0.spec\"\ncat {:?}\n",
-            data.to_string_lossy()
-        ),
-    )
-    .expect("the script");
-    let source = scratch.join("in.pdf");
-    std::fs::write(
-        &source,
-        a_document_whose_stream_names_a_url("file:///logo.dat", Packet::Unnamed),
-    )
-    .expect("the source");
-    let config = scratch.join("remedies.toml");
-    std::fs::write(
-        &config,
-        a_resolve_configuration("/bin/sh", &format!("{:?}", script.to_string_lossy())),
-    )
-    .expect("the configuration");
-    let out = scratch.join("out.pdf");
-
-    let run = std::process::Command::new(env!("CARGO_BIN_EXE_quorra-transform"))
-        .args([
-            "archive",
-            source.to_str().expect("utf-8"),
-            "--to",
-            "4",
-            "--config",
-            config.to_str().expect("utf-8"),
-            "-o",
-            out.to_str().expect("utf-8"),
-        ])
-        .output()
-        .expect("the program runs");
-    let said = String::from_utf8_lossy(&run.stderr).into_owned();
-    assert!(
-        run.status.success(),
-        "the conversion exited {:?}: {said}",
-        run.status.code()
-    );
-    let handed = std::fs::read_to_string(format!("{}.spec", script.display()))
-        .expect("the specification reached the program");
-    assert_eq!(
-        handed, "file:///logo.dat",
-        "the locator the document wrote is what the program was handed"
-    );
-    let written = std::fs::read(&out).expect("the file was written");
-    assert_eq!(
-        holds(&written, Target::Four(Flavour::Plain)).verdict(),
-        Verdict::Conforms,
-        "and what was written is held to the target"
-    );
-    assert!(
-        String::from_utf8_lossy(&written).contains("% what the locator pointed at"),
-        "with the fetched bytes inside the file"
     );
 }
 
@@ -17136,9 +16507,6 @@ fn a_group_blending_in_device_rgb_beside_a_cmyk_intent_takes_the_default_too() {
     is_icc_rgb(&document, &default_rgb(&document));
 }
 
-/// The shipped press profile, standing in for the one an operator supplies for their press.
-const PRESS: &[u8] = include_bytes!("../../../data/icc/GRACoL2006_Coated1v2.icc");
-
 /// A fixture whose own `OutputIntents` names the shipped sRGB profile, written as objects 6 and 7.
 fn with_its_own_rgb_intent(fixture: Conforming, page: &str, content: &str) -> Vec<u8> {
     let mut hex = String::new();
@@ -18556,8 +17924,6 @@ mod layout_from_this_viewer;
 mod lgc_pack;
 #[path = "archive/media_clips.rs"]
 mod media_clips;
-#[path = "archive/or_else_to.rs"]
-mod or_else_to;
 #[path = "archive/parent_tree.rs"]
 mod parent_tree;
 #[path = "archive/state_fonts.rs"]
@@ -19364,52 +18730,6 @@ fn threshold_transfer_under_pdf_a_two_requires_separate_loss_authorisation() {
             );
         }
     }
-}
-
-/// An archive asked for output protection is refused rather than written plain: ISO 19005's
-/// `file-structure/no-encryption` keeps `/Encrypt` out of the PDF/A output, and a caller that
-/// asked for protection and received none would have been told nothing.
-///
-/// The library's converter entry takes no protection at all (ADR 5725), so the command line is
-/// the one place the question can still be put, and it is refused there as a usage error, with
-/// nothing written.
-#[test]
-fn an_archive_given_output_protection_is_refused_rather_than_written_plain() {
-    let scratch = ScratchDir::new("quorra-archive-protected");
-    let source = scratch.join("in.pdf");
-    std::fs::write(&source, Conforming::default().build()).expect("the source");
-    let out = scratch.join("out.pdf");
-    let run = |protected: bool| {
-        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_quorra-transform"));
-        command.args(["archive", "--to", "4"]);
-        if protected {
-            command.args(["--encrypt-owner-fd", "0"]);
-        }
-        command
-            .args([
-                source.to_str().expect("utf-8"),
-                "-o",
-                out.to_str().expect("utf-8"),
-            ])
-            .output()
-            .expect("the program runs")
-    };
-    let refused = run(true);
-    let said = String::from_utf8_lossy(&refused.stderr).into_owned();
-    assert_eq!(refused.status.code(), Some(1), "{said}");
-    assert!(
-        said.contains("apply to split, merge, pages, optimize and redact"),
-        "{said}"
-    );
-    assert!(!out.exists(), "nothing is written");
-    // The control: the same command with no protection converts.
-    let converted = run(false);
-    assert!(
-        converted.status.success(),
-        "{}",
-        String::from_utf8_lossy(&converted.stderr)
-    );
-    assert!(out.exists(), "the unprotected archive is written");
 }
 
 #[path = "archive/ascii_data_as_decoded.rs"]

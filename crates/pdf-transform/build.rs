@@ -1,15 +1,18 @@
 //! Stamps this crate's confined protocol with the sources on both ends of its pipe, for its
-//! greeting to carry (ADR 4123, `confined-transport/build_stamp.rs`), and delay-loads, for
-//! `quorra-transform-worker` alone, the libraries the worker imports and never calls (ADRs 5437,
-//! 5478, `windows-sandbox/delay_load.rs`).
+//! greeting to carry (ADR 4123, `confined-transport/build_stamp.rs`): this crate's own, where the
+//! encoders and decoders are, and `quorra-transform`'s, where the broker and the worker that speak
+//! them are (ADR 5829).
 
 #[path = "../confined-transport/build_stamp.rs"]
+#[expect(
+    dead_code,
+    reason = "`emit` is the one-crate stamp; this crate's pipe has an end in the crate above it"
+)]
 mod build_stamp;
 
-#[path = "../windows-sandbox/delay_load.rs"]
-mod delay_load;
-
 fn main() -> Result<(), String> {
-    delay_load::delay_unused_imports("quorra-transform-worker");
-    build_stamp::emit(std::path::Path::new(env!("CARGO_MANIFEST_DIR")))
+    build_stamp::emit_with(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+        &["quorra-transform"],
+    )
 }

@@ -23,9 +23,9 @@ const CALLERS: [&str; 7] = [
     "pdf-media-worker/src/bin/pdf-media-worker.rs",
     "pdf-sandbox/src/bin/pdf-sandbox-worker.rs",
     "pdf-script-worker/src/bin/pdf-script-worker.rs",
-    "pdf-transform/src/bin/quorra-transform-worker.rs",
     "pdf-vfs/src/bin/pdf-vfs-worker.rs",
     "quorra-sound/src/bin/quorra-sound.rs",
+    "quorra-transform/src/bin/quorra-transform-worker.rs",
     "viewer-confined/src/bin/pdf-view-worker.rs",
 ];
 

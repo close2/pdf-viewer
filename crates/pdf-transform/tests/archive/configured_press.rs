@@ -12,11 +12,9 @@
 
 use super::*;
 
-/// The configured press of these tests (`data/icc/PROVENANCE.md`'s last section).
-const INKS: &[u8] = include_bytes!("../../../../data/icc/quorra-assumed-inks.icc");
-
-/// The shipped sRGB profile, a monitor profile over RGB: an ICC profile that is no press.
-const SRGB: &[u8] = include_bytes!("../../../../data/icc/sRGB2014.icc");
+#[path = "configured_press/shared.rs"]
+mod shared;
+use shared::{INKS, SRGB, cmyk_without_an_intent, destination_profile};
 
 /// The row part 4 fails for a `DeviceCMYK` use beside the file's own RGB intent.
 const PART_FOUR_ROW: &str =
@@ -30,16 +28,6 @@ fn press_assumed() -> Authorisations {
     let mut authorised = Authorisations::default();
     authorised.authorise(Loss::PressAssumed);
     authorised
-}
-
-/// A part 2 file with no output intent that paints in `DeviceCMYK` alone, so the one intent a
-/// conversion adds is a CMYK one (`doc/adr/1153`).
-fn cmyk_without_an_intent() -> Vec<u8> {
-    Conforming {
-        contents: Some(paints_in_device_cmyk()),
-        ..Conforming::part_two()
-    }
-    .build()
 }
 
 /// A part 4 file with its own RGB intent that paints one black in `DeviceCMYK`.
@@ -69,25 +57,6 @@ fn converted(
     )
     .expect("the conversion applies");
     (report, sinks.into_outputs().pop().map(|(_, bytes)| bytes))
-}
-
-/// The decoded destination profile of the output's first output intent.
-fn destination_profile(output: &[u8]) -> Vec<u8> {
-    let document = Document::open_with_limits(output.to_vec(), Limits::DEFAULT).expect("it opens");
-    let catalog = document.catalog().expect("a catalog");
-    let intents = document.get_key(&catalog, "OutputIntents");
-    let first = intents
-        .as_array()
-        .and_then(|intents| intents.first())
-        .map(|intent| document.resolve(intent))
-        .and_then(|intent| intent.as_dict().cloned())
-        .expect("an output intent");
-    let profile = document.get_key(&first, "DestOutputProfile");
-    let stream = profile.as_stream().expect("a profile stream");
-    document
-        .decoded_stream_data(stream)
-        .expect("it decodes")
-        .to_vec()
 }
 
 #[test]
@@ -336,131 +305,4 @@ fn a_file_that_is_no_press_the_target_admits_is_refused_by_its_sentence() {
         "{}",
         sentence(&iccmax, four)
     );
-}
-
-/// The command line, run in `at`, with what it printed on each stream.
-fn run_in(at: &std::path::Path, arguments: &[&str]) -> (bool, String, String) {
-    let run = std::process::Command::new(env!("CARGO_BIN_EXE_quorra-transform"))
-        .current_dir(at)
-        .args(arguments)
-        .output()
-        .expect("the program runs");
-    (
-        run.status.success(),
-        String::from_utf8_lossy(&run.stdout).into_owned(),
-        String::from_utf8_lossy(&run.stderr).into_owned(),
-    )
-}
-
-/// A scratch directory holding `in.pdf` and `company/press.toml` naming `company/<press>`.
-fn a_company(name: &str, press: &str, bytes: &[u8]) -> ScratchDir {
-    let scratch = ScratchDir::new(&format!("quorra-remedy-{name}"));
-    std::fs::write(scratch.join("in.pdf"), cmyk_without_an_intent()).expect("the source");
-    let company = scratch.join("company");
-    std::fs::create_dir_all(&company).expect("the company's directory");
-    std::fs::write(
-        company.join("press.toml"),
-        format!("[profile]\nbase = \"as-if-printed\"\npress = \"{press}\"\n"),
-    )
-    .expect("the configuration");
-    std::fs::write(company.join(press), bytes).expect("the press");
-    std::fs::write(scratch.join("gracol.icc"), PRESS).expect("the flag's profile");
-    scratch
-}
-
-#[test]
-fn the_command_line_reads_the_press_beside_its_configuration_and_the_flag_outranks_it() {
-    let scratch = a_company("press-beside", "inks.icc", INKS);
-    // Run from the scratch directory, so `inks.icc` resolves only against the configuration's own.
-    let (ok, said, warned) = run_in(
-        &scratch,
-        &[
-            "archive",
-            "in.pdf",
-            "--to",
-            "2b",
-            "--config",
-            "company/press.toml",
-            "-o",
-            "out.pdf",
-        ],
-    );
-    assert!(ok, "{said}\n{warned}");
-    assert!(
-        warned.contains("names the press company/inks.icc") && warned.contains("copyright tag"),
-        "{warned}"
-    );
-    assert!(
-        warned.contains("the press your configuration names"),
-        "{said}\n{warned}"
-    );
-    let output = std::fs::read(scratch.join("out.pdf")).expect("written");
-    assert_eq!(destination_profile(&output), INKS);
-
-    let (ok, said, warned) = run_in(
-        &scratch,
-        &[
-            "archive",
-            "in.pdf",
-            "--to",
-            "2b",
-            "--config",
-            "company/press.toml",
-            "--output-intent-profile",
-            "gracol.icc",
-            "-o",
-            "flag.pdf",
-        ],
-    );
-    assert!(ok, "{said}\n{warned}");
-    let output = std::fs::read(scratch.join("flag.pdf")).expect("written");
-    assert_eq!(destination_profile(&output), PRESS);
-}
-
-#[test]
-fn the_command_line_refuses_a_press_it_cannot_use_naming_the_file() {
-    let scratch = a_company("press-refused", "srgb.icc", SRGB);
-    let (ok, _, warned) = run_in(
-        &scratch,
-        &[
-            "archive",
-            "in.pdf",
-            "--to",
-            "2b",
-            "--config",
-            "company/press.toml",
-            "-o",
-            "out.pdf",
-        ],
-    );
-    assert!(!ok);
-    assert!(
-        warned.contains("[profile] press names company/srgb.icc")
-            && warned.contains("this one is a mntr profile over RGB"),
-        "{warned}"
-    );
-    std::fs::write(
-        scratch.join("company/press.toml"),
-        "[profile]\nbase = \"as-if-printed\"\npress = \"missing.icc\"\n",
-    )
-    .expect("the configuration");
-    let (ok, _, warned) = run_in(
-        &scratch,
-        &[
-            "archive",
-            "in.pdf",
-            "--to",
-            "2b",
-            "--config",
-            "company/press.toml",
-            "-o",
-            "out.pdf",
-        ],
-    );
-    assert!(!ok);
-    assert!(
-        warned.contains("[profile] press names company/missing.icc, which cannot be read"),
-        "{warned}"
-    );
-    assert!(!scratch.join("out.pdf").exists());
 }

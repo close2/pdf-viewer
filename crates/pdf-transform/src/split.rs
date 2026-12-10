@@ -168,7 +168,7 @@ const MAX_ANCESTORS: usize = 64;
 /// Written out rather than derived, because the table is the only place the standard says which
 /// entries are inheritable and §7.7.3.3 makes that list closed: "\[a]ttributes that are not
 /// explicitly identified in the table as inheritable shall not be inherited."
-pub(crate) const INHERITABLE: [&str; 4] = ["Resources", "MediaBox", "CropBox", "Rotate"];
+pub const INHERITABLE: [&str; 4] = ["Resources", "MediaBox", "CropBox", "Rotate"];
 
 /// The catalog entries a piece carries, because a page drawn without them draws differently.
 ///
@@ -538,7 +538,7 @@ impl Host for Piece<'_> {
 ///
 /// Unresolved because sharing is worth keeping: a hundred pages under one `/Pages` node with one
 /// indirect `/Resources` become a hundred pages naming one object, not a hundred copies.
-pub(crate) fn inherited(document: &Document, page: ObjectId, key: &str) -> Option<Object> {
+pub fn inherited(document: &Document, page: ObjectId, key: &str) -> Option<Object> {
     // The reference itself, not what it resolves to: `Document::get_key_of` resolves, and an
     // ancestor is reached by walking references rather than by holding one node at a time.
     let parent = document
@@ -551,7 +551,7 @@ pub(crate) fn inherited(document: &Document, page: ObjectId, key: &str) -> Optio
 
 /// [`inherited`] for a page that is not an object of its own, starting at the node its `/Parent`
 /// names.
-pub(crate) fn inherited_from(document: &Document, parent: ObjectId, key: &str) -> Option<Object> {
+pub fn inherited_from(document: &Document, parent: ObjectId, key: &str) -> Option<Object> {
     let mut at = parent;
     let mut seen = BTreeSet::new();
     for _ in 0..MAX_ANCESTORS {

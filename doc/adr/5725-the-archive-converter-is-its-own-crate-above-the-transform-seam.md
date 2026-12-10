@@ -78,3 +78,34 @@ drawn) is the conversion's alone and moved with the other two because it is the 
 reading; it goes back with the converter at step 5 if nothing else has taken it by then. The
 cost not yet priced is compile time: one crate of this size becomes two, and the gate is the
 build of the touched `-p` set before and after step 5.
+
+## Step 5, planned (session 2703)
+
+Steps 3 and 4 are ADR 5829. What the move takes, counted on the tree they left:
+
+- **The source**: `crates/pdf-transform/src/archive/` (135 files, `find … -name '*.rs' | wc -l`)
+  becomes `crates/pdf-archive-convert/src/`, `mod.rs` its `lib.rs`. The rewrite is the one round
+  2703's scratch crate already compiled: `crate::archive::` reads `crate::`, `crate::archive` in a
+  `pub(in …)` reads `crate`, every other `crate::` reads `pdf_transform::`; the
+  `include_bytes!`/`include_str!` paths lose one `../` (the crate sits one directory shallower).
+  `lib.rs` loses `pub mod archive;`, and the dependencies only the converter takes (`pdf-font`'s
+  and `skrifa`'s uses are to be counted then) move with it.
+- **The tests**: `tests/archive.rs` and `tests/archive/` (81 files, the shared fixtures among
+  them), `archive_corpus.rs`, `archive_external_components_spec_audit.rs`,
+  `archive_machine_face_renamed.rs`, `archive_unconsidered.txt`, `profiles.rs` and
+  `profiles/shared.rs`; and those that name `pdf_transform::archive` among other things —
+  `encrypted_sources.rs`, `annexes_d_f_i_spec_audit.rs`, `pdf_ua_claim.rs` — split by test, a
+  converter test going, a seam test staying. The examples `archive_census.rs`,
+  `archive_unbuilt.rs` and `r1175_separation_pixels.rs`. `quorra-transform`'s tests change only
+  the `#[path]` of the fixtures they include.
+- **The callers**: `quorra-transform`, `viewer-host`, `viewer-ffi` and `viewer-core` (comments)
+  read `pdf_archive_convert::` where they read `pdf_transform::archive::`.
+- **The records that name paths**: the ledger's code paths — 195 by
+  `grep -o 'pdf-transform/src/archive[^"]*' doc/conformance/ledger.toml | wc -l`, on 95 rows —
+  and 20 documents outside `doc/adr`, `doc/history` and `doc/reviews` (`grep -rlo
+  'pdf-transform/src/archive' doc --include=*.md`), the PDF/A teaching walk among them; the
+  `-p pdf-transform --test archive_corpus` lines in `tools/state.sh`, `tools/round.sh`,
+  `doc/todo/02`, `doc/todo/66` and `doc/todo/72`, and the CI workflow's two pack jobs
+  (`--test archive -- --ignored cjk_pack`, `lgc_pack`); `doc/crate-map.md`'s two rows.
+- **The proof**: the multiset of moved lines, the rewritten prefixes and include paths excepted,
+  and round 2697's 356-command comparison of the binary before and after.

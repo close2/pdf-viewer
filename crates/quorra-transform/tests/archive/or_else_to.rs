@@ -4,6 +4,9 @@
 //! The first target is PDF/A-2a, which an untagged page can only meet by being given a structure
 //! tree, and inventing one is inventing semantics the converter will not (`doc/pdf-a-conversion-limits.md`
 //! section 5.1, `doc/rfc/0006` section 5.7); the second is PDF/A-2b, which the same page meets.
+//!
+//! Every test starts the program, so the file lives with the program: `CARGO_BIN_EXE_` names only a
+//! package's own binaries (ADR 5725's fourth step).
 
 use super::*;
 use std::path::Path;

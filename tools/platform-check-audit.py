@@ -144,7 +144,7 @@ def main():
         assert result.returncode == 64, (args, result)
     missing = copy.deepcopy(packages)
     for selected in missing.values():
-        selected.remove('pdf-transform')
+        selected.remove('quorra-transform')
     rejected(lambda: coverage(snapshot, platforms, missing, metadata), 'missing transform package')
     rejected(lambda: coverage(snapshot, platforms[1:], packages, metadata), 'missing platform target')
     wrong = copy.deepcopy(platforms)

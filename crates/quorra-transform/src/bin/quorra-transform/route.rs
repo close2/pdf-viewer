@@ -85,7 +85,7 @@ fn confined(here: &mut Here, arguments: &Arguments, given: &[String]) -> u8 {
             Err(missing) => {
                 here.say(&format!(
                 "error: the confined worker `{WORKER_PROGRAM}` {missing} — build it with `cargo \
-                 build -p pdf-transform --bins`, name it with ${WORKER_PATH_VARIABLE}, or run \
+                 build -p quorra-transform --bins`, name it with ${WORKER_PATH_VARIABLE}, or run \
                  with --in-process, which parses the document in this process, unconfined\n"
             ));
                 return Exit::CouldNotRun.code();

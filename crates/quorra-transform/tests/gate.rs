@@ -28,6 +28,7 @@
               measurement is printed rather than written down"
 )]
 
+#[path = "../../pdf-transform/tests/support/mod.rs"]
 mod support;
 
 use std::collections::BTreeSet;

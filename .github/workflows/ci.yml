@@ -510,7 +510,7 @@ jobs:
       # it. One `cargo test` over the five, so that one feature set builds their graph.
       - name: The confined workers' tests, run on Windows
         if: runner.os == 'Windows'
-        run: cargo test --no-fail-fast -p viewer-confined -p pdf-transform -p pdf-vfs -p pdf-media-worker -p pdf-projfs --test confined --test video --test projected --test provider
+        run: cargo test --no-fail-fast -p viewer-confined -p quorra-transform -p pdf-vfs -p pdf-media-worker -p pdf-projfs --test confined --test video --test projected --test provider
 
   # The .NET interop layer for a Windows-native host (RFC 0010 step N0, ADR 2054): compiled, because
   # no gate of the tree compiles it -- the machine the gates run on has no .NET SDK -- and

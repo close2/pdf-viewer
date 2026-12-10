@@ -434,7 +434,7 @@ taken at several sites, which the profile answers differently.
 The cells are a join of four instruments, each of which re-counts its own part:
 
 ```sh
-cargo run -q -p pdf-transform --bin quorra-transform -- archive --remedy-sites --to <target> [--config doc/profiles/<p>.toml]
+cargo run -q -p quorra-transform --bin quorra-transform -- archive --remedy-sites --to <target> [--config doc/profiles/<p>.toml]
 python3 -I -B doc/pdfa-blocking-issues/rank.py census.log --repository . --render <quorra-transform>
 grep -n 'check: Check::' crates/pdf-archive/src/table/*.rs
 grep -n '=> "' crates/pdf-transform/src/archive/decision.rs   # the loss words

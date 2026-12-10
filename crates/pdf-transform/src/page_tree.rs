@@ -50,16 +50,16 @@ use crate::Refusal;
 
 /// How deep a walk goes before it stops, `pdf_model`'s `MAX_TREE_DEPTH` and `crate::update`'s
 /// bound for the same tree.
-const MAX_DEPTH: usize = 64;
+pub const MAX_DEPTH: usize = 64;
 
 /// How many nodes a walk visits before it stops, `pdf_model`'s own bound over the same tree.
-const MAX_NODES_VISITED: usize = 1 << 20;
+pub const MAX_NODES_VISITED: usize = 1 << 20;
 
 /// Why a page tree's `/Count` or `/Kids` is not restated, in the two kinds of *no* the
 /// conversion reports them as: `archive::decision::Because` takes each by the variant of the
 /// same name, and the verbs that carry every node as they stand read either as a refusal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum NotRestated {
+pub enum NotRestated {
     /// No restatement is built for this shape: a failing node written inside its parent, past
     /// the walk's bounds, or with a child of neither kind beside it.
     NotBuiltYet(&'static str),
@@ -88,7 +88,7 @@ enum Held {
 /// # Errors
 ///
 /// [`Refusal::Reconstructed`] naming the node and the entry Table 30 makes required.
-pub(crate) fn refuse_a_page_tree_no_reader_can_walk(
+pub fn refuse_a_page_tree_no_reader_can_walk(
     document: &Document,
     root: ObjectId,
 ) -> Result<(), Refusal> {
@@ -101,7 +101,7 @@ pub(crate) fn refuse_a_page_tree_no_reader_can_walk(
 /// # Errors
 ///
 /// [`Refusal::Reconstructed`] naming the node whose `/Kids` is missing or not an array.
-pub(crate) fn refuse_a_page_tree_node_with_no_children(
+pub fn refuse_a_page_tree_node_with_no_children(
     document: &Document,
     root: ObjectId,
 ) -> Result<(), Refusal> {
@@ -122,7 +122,7 @@ pub(crate) fn refuse_a_page_tree_node_with_no_children(
 /// # Errors
 ///
 /// [`Refusal::Reconstructed`] naming how many pages the scan found.
-pub(crate) fn refuse_a_page_tree_reaching_none_of_the_pages_drawn(
+pub fn refuse_a_page_tree_reaching_none_of_the_pages_drawn(
     document: &Document,
 ) -> Result<(), Refusal> {
     match pdf_model::Pages::new(document).found_by_scanning() {
@@ -360,7 +360,7 @@ fn child(document: &Document, kid: &Object) -> Child {
 /// file places and does not hold: the two kinds of child that is no dictionary, told apart because
 /// they answer a stated page count differently (`doc/adr/2596`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct ChildrenNotHeld {
+pub struct ChildrenNotHeld {
     /// Entries that are no reference (a direct `null`, a number), or a reference to an object
     /// number the cross-reference information gives no place for, which ISO 32000-2 §7.3.10 makes
     /// a reference to the null object.
@@ -371,10 +371,10 @@ pub(crate) struct ChildrenNotHeld {
     /// Such an entry is no leaf, so it is no page: Table 30's `/Count` is the number of leaf
     /// nodes, and the `/Kids` arrays are what "definitively determines the number of descendant
     /// pages". A `/Count` that counted one counted a page nobody wrote.
-    pub(crate) naming_nothing: usize,
+    pub naming_nothing: usize,
     /// Entries naming an object the cross-reference information places, which this reader reads
     /// as no dictionary there: a child the producer wrote and the file does not hold.
-    pub(crate) not_held: usize,
+    pub not_held: usize,
 }
 
 /// Counts the page tree's children that are no dictionary, by kind, walking every node the
@@ -386,7 +386,7 @@ pub(crate) struct ChildrenNotHeld {
 /// A walk that reaches a bound stops there and counts what it reached; a child it did not reach
 /// is counted in neither field, so the caller's shortfall stays a page not held, which is the
 /// louder answer.
-pub(crate) fn children_not_held(document: &Document) -> ChildrenNotHeld {
+pub fn children_not_held(document: &Document) -> ChildrenNotHeld {
     let mut counted = ChildrenNotHeld::default();
     let Some(root) = document
         .catalog()
@@ -452,9 +452,9 @@ const NOT_REACHED: &str = "the requirement failed, and this conversion's walk of
 
 /// The page tree nodes whose `/Count` is restated, and the count each states.
 #[derive(Debug, Default)]
-pub(crate) struct RestatedCounts {
+pub struct RestatedCounts {
     /// The number of descendant leaves, by node, in the source's numbering.
-    pub(crate) at: BTreeMap<ObjectId, i64>,
+    pub at: BTreeMap<ObjectId, i64>,
 }
 
 /// Every node whose `/Count` is no integer or an integer other than its leaves, with the number of leaves this reader walks beneath
@@ -471,7 +471,7 @@ pub(crate) struct RestatedCounts {
 /// [`NotRestated::NotBuiltYet`] where a failing node is written inside its parent or lies past the
 /// walk's bounds, and [`NotRestated::TheFence`] where one is reached by two routes with different
 /// counts beneath it.
-pub(crate) fn restated(document: &Document) -> Result<RestatedCounts, NotRestated> {
+pub fn restated(document: &Document) -> Result<RestatedCounts, NotRestated> {
     let root = document
         .catalog()
         .ok()
@@ -526,17 +526,17 @@ const NO_NODE_RESTATED: &str = "the requirement failed, and this conversion's wa
 /// The page tree nodes restated where Table 30 rules out what the producer wrote and the
 /// standard itself says what the entry is without it.
 #[derive(Debug, Default)]
-pub(crate) struct RestatedNodes {
+pub struct RestatedNodes {
     /// Each node whose `/Kids` lists an entry naming no object, with its `/Kids` written without
     /// those entries, in the source's numbering.
-    pub(crate) kids: BTreeMap<ObjectId, Vec<Object>>,
+    pub kids: BTreeMap<ObjectId, Vec<Object>>,
     /// The root, where it states `/Parent`.
-    pub(crate) root_parent: Option<ObjectId>,
+    pub root_parent: Option<ObjectId>,
 }
 
 impl RestatedNodes {
     /// The `/Kids` written at `id`, where it is restated.
-    pub(crate) fn kids_at(&self, id: ObjectId) -> Option<&[Object]> {
+    pub fn kids_at(&self, id: ObjectId) -> Option<&[Object]> {
         self.kids.get(&id).map(Vec::as_slice)
     }
 }
@@ -572,7 +572,7 @@ impl RestatedNodes {
 ///
 /// [`NotRestated::NotBuiltYet`] where a node needing either restatement is written inside the catalog
 /// or inside its parent's `/Kids`, or where the walk reached no node to restate.
-pub(crate) fn restated_nodes(document: &Document) -> Result<RestatedNodes, NotRestated> {
+pub fn restated_nodes(document: &Document) -> Result<RestatedNodes, NotRestated> {
     let mut out = RestatedNodes::default();
     let Some(root) = document
         .catalog()

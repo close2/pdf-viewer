@@ -8,6 +8,13 @@
 
 use super::*;
 
+#[path = "recovered/shared.rs"]
+mod shared;
+use shared::{
+    TARGETS, corpus, page_count_findings, refused_under_every_profile_with_the_checker_s_sentence,
+    shipped_profiles,
+};
+
 /// A whole file of the numbered objects (the first is object 1), with a classic cross-reference
 /// table and the trailer entries `trailer` states beside `/Size`.
 fn file(objects: &[&str], trailer: &str) -> Vec<u8> {
@@ -87,8 +94,6 @@ fn first_page(document: &Document) -> pdf_syntax::object::Dictionary {
         .expect("a first page")
         .dict
 }
-
-const TARGETS: [Target; 2] = [Target::Two(Level::B), Target::Four(Flavour::Plain)];
 
 #[test]
 fn a_root_naming_no_dictionary_is_written_as_a_catalog_and_a_page_tree() {
@@ -262,18 +267,6 @@ fn the_shipped_profiles_authorise_it_and_the_others_do_not() {
                 "{profile} {target}"
             );
         }
-    }
-}
-
-/// The path of a document of the corpora under `doc/`, or `None` where the submodule is not
-/// checked out (such a test passes and says so, as `doc/environment.md` describes).
-fn corpus(path: &str) -> Option<Vec<u8>> {
-    let full = format!("{}/../../{path}", env!("CARGO_MANIFEST_DIR"));
-    if let Ok(bytes) = std::fs::read(&full) {
-        Some(bytes)
-    } else {
-        eprintln!("{path} is not checked out; not checked");
-        None
     }
 }
 
@@ -1249,78 +1242,6 @@ fn as_if_printed_and_the_two_stating_profiles_take_a_page_not_held() {
     }
 }
 
-/// Every profile `doc/profiles` ships, by name, with its text.
-fn shipped_profiles() -> Vec<(String, String)> {
-    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/../../doc/profiles");
-    let mut profiles: Vec<(String, String)> = std::fs::read_dir(directory)
-        .expect("doc/profiles")
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "toml")
-        })
-        .map(|path| {
-            let name = path
-                .file_stem()
-                .expect("a file name")
-                .to_string_lossy()
-                .into_owned();
-            (name, std::fs::read_to_string(&path).expect("profile"))
-        })
-        .collect();
-    profiles.sort();
-    profiles
-}
-
-/// The checker's findings at the row `file-structure/page-tree-holds-a-page-it-counts`.
-fn page_count_findings(source: &[u8], target: Target) -> Vec<String> {
-    let document = Document::open_with_limits(source.to_vec(), Limits::DEFAULT).expect("it opens");
-    pdf_archive::check(&document, target)
-        .judgements
-        .into_iter()
-        .filter(|judgement| judgement.id == "file-structure/page-tree-holds-a-page-it-counts")
-        .flat_map(|judgement| match judgement.outcome {
-            Outcome::Failed { places, .. } => {
-                places.into_iter().map(|finding| finding.what).collect()
-            }
-            _ => Vec::new(),
-        })
-        .collect()
-}
-
-/// A775: a source whose root counts `stated` pages and which holds none of them is refused under
-/// every shipped profile with the one sentence the checker fails it with.
-fn refused_under_every_profile_with_the_checker_s_sentence(source: &[u8]) -> String {
-    let document = Document::open_with_limits(source.to_vec(), Limits::DEFAULT).expect("it opens");
-    let sentence = pdf_archive::NoPageHeld::of(&document)
-        .expect("the shape under test holds none of its pages")
-        .to_string();
-    for target in TARGETS {
-        assert_eq!(
-            page_count_findings(source, target),
-            vec![sentence.clone()],
-            "{target}: the checker's finding is the converter's sentence"
-        );
-        for (name, text) in shipped_profiles() {
-            let configuration =
-                pdf_transform::archive::Configuration::read(&text, target).expect("it reads");
-            let mut plan = plan_from(&text, target);
-            plan.authorised = configuration.authorisations(target);
-            let refusal = pdf_transform::archive::convert(
-                &plan,
-                &[&Source::new(source.to_vec())],
-                &MemorySinks::new(),
-                &Policy::default(),
-                &Budget::default(),
-            )
-            .expect_err("no archive of a document holding none of its pages is written");
-            assert_eq!(refusal.to_string(), sentence, "{name} {target}");
-        }
-    }
-    sentence
-}
-
 #[test]
 fn a_document_holding_none_of_the_pages_it_states_is_refused_by_name_under_every_profile() {
     // A775 (Reading 2): the root's /Count of 1 and a kid the cross-reference information places
@@ -1351,48 +1272,6 @@ fn a_document_holding_some_of_the_pages_it_states_is_not_refused_for_holding_non
         let output = written(&report, output);
         let document = Document::open_with_limits(output, Limits::DEFAULT).expect("it opens");
         assert_eq!(pdf_model::Pages::new(&document).len(), 12, "{target}");
-    }
-}
-
-#[test]
-fn t02_03_006_is_refused_by_name_with_exit_4_and_the_checker_s_sentence() {
-    // The corpus witness of A775: `T02-03_006_page-object-missing`'s root states /Count 1 and its
-    // one kid is placed where object 3 sits. The program's own exit status is RFC 0002 section
-    // 4.4's 4, "we declined", and nothing is written.
-    let path =
-        "doc/corpora/format-corpus/pdf-handbuilt-test-corpus/T02-03_006_page-object-missing.pdf";
-    let Some(source) = corpus(path) else {
-        return;
-    };
-    let sentence = refused_under_every_profile_with_the_checker_s_sentence(&source);
-    assert!(
-        sentence.starts_with(
-            "page-not-held: its page tree root's /Count states 1 page and the \
-             file holds 0 of them"
-        ),
-        "{sentence}"
-    );
-    let directory = ScratchDir::new("r-t02-03-006");
-    std::fs::write(directory.join("in.pdf"), &source).expect("the source is written");
-    for profile in ["as-if-printed", "state-every-loss"] {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_quorra-transform"))
-            .args([
-                "archive",
-                "in.pdf",
-                "--to",
-                "2b",
-                "--profile",
-                profile,
-                "-o",
-                "out.pdf",
-            ])
-            .current_dir(&directory)
-            .output()
-            .expect("the program runs");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(4), "{profile}: {stderr}");
-        assert!(stderr.contains(&sentence), "{profile}: {stderr}");
-        assert!(!directory.join("out.pdf").exists(), "{profile}");
     }
 }
 

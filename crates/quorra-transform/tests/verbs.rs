@@ -13,6 +13,7 @@
               skipped test says so"
 )]
 
+#[path = "../../pdf-transform/tests/support/mod.rs"]
 mod support;
 
 use std::collections::BTreeSet;

@@ -526,7 +526,7 @@ section_fixed() {
 section_transform() {
     run "the transform suite (RFC 0002 section 12's floor, and inventories held to the document)" \
         '^transform:' \
-        walk clock -- cargo test --profile gates -p pdf-transform --test gate -- --ignored --nocapture
+        walk clock -- cargo test --profile gates -p quorra-transform --test gate -- --ignored --nocapture
 }
 
 # RFC 0002 section 9's walk for the writer: every corpus document the suite opens, a file
@@ -762,7 +762,7 @@ section_confined() {
     # and four corpus documents where the corpus is checked out.
     run "the transform suite's worker: confined, and every verb's bytes the in-process route's" \
         '^transform-worker: confined|^test result' \
-        walk small -- cargo test --profile gates -p pdf-transform --test confined -- --nocapture --test-threads 1
+        walk small -- cargo test --profile gates -p quorra-transform --test confined -- --nocapture --test-threads 1
 }
 
 # The mitigation catalogue's own gap, which `doc/todo/66` names as an instrument gap rather than
@@ -793,7 +793,7 @@ section_remedies() {
     # `pdf_archive::Target::ALL` is counted without this script being edited: `--to ""` is refused
     # with a sentence naming every one of them.
     local target listing code trailer targets profile answered name absent
-    targets=$(cargo run -q -p pdf-transform --bin quorra-transform -- \
+    targets=$(cargo run -q -p quorra-transform --bin quorra-transform -- \
         archive --remedy-sites --to '' 2>&1 |
         sed -n 's/^error: --to .*: the targets are //p' | tr -d ',')
     if [ -z "$targets" ]; then
@@ -802,7 +802,7 @@ section_remedies() {
         return 0
     fi
     for target in $targets; do
-        listing=$(cargo run -q -p pdf-transform --bin quorra-transform -- \
+        listing=$(cargo run -q -p quorra-transform --bin quorra-transform -- \
             archive --remedy-sites --to "$target" 2>&1)
         code=$?
         if [ $code -ne 0 ]; then
@@ -829,7 +829,7 @@ section_remedies() {
     for profile in doc/profiles/*.toml; do
         name=$(basename "$profile" .toml)
         for target in $targets; do
-            listing=$(cargo run -q -p pdf-transform --bin quorra-transform -- \
+            listing=$(cargo run -q -p quorra-transform --bin quorra-transform -- \
                 archive --remedy-sites --to "$target" --config "$profile" 2>&1)
             answered=$(printf '%s\n' "$listing" |
                 sed -n 's/^\([0-9]* of [0-9]*\) sites answered with a remedy not carried out yet.*/\1/p')

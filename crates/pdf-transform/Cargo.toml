@@ -1,6 +1,6 @@
 [package]
 name = "pdf-transform"
-description = "Derives files from documents this tree can read — pages as images, embedded images, embedded files — over one plan-and-sinks seam, and the command-line program that is its first consumer."
+description = "Derives files from documents this tree can read — pages as images, embedded images, embedded files — over one plan-and-sinks seam; the command-line program that is its first consumer is `quorra-transform`'s (ADR 5725)."
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -30,14 +30,11 @@ repository.workspace = true
 # glyph-name route to a character — is a reading this tree has already made once. A
 # converter deriving it a second time would be a second reading of the same clauses.
 [dependencies]
-# The suite's own process split (ADR 2140, `doc/questions/A02`): the worker binary talks to its
-# broker over `confined-transport`'s wire and confines itself with `pdf-sandbox`'s lockdown (named
-# below), the two crates `pdf-vfs`'s worker already stands on.
+# The suite's own process split (ADR 2140, `doc/questions/A02`): `confined.rs` is the wire the
+# worker binary (`quorra-transform`'s, ADR 5725) talks to its broker over, on `confined-transport`,
+# and the worker confines itself with `pdf-sandbox`'s lockdown (named below), the two crates
+# `pdf-vfs`'s worker already stands on.
 confined-transport.workspace = true
-# The first statement of the worker this crate builds closes the descriptors it inherited; the
-# close and its one `unsafe` are that crate's, so the program has none of its own (ADRs 1945, 3361,
-# 3378).
-inherited-descriptors.workspace = true
 pdf-archive.workspace = true
 pdf-font.workspace = true
 pdf-model.workspace = true

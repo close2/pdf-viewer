@@ -49,7 +49,7 @@ pub(super) const MEDIA: Worker = Worker {
 pub(super) const TRANSFORM: Worker = Worker {
     program: "quorra-transform-worker",
     variable: "QUORRA_TRANSFORM_WORKER",
-    package: "pdf-transform",
+    package: "quorra-transform",
 };
 
 /// `pdf-view-worker`, which holds a confined window's document, interpreter and rasteriser (ADR

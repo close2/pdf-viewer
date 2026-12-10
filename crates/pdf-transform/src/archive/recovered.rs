@@ -371,7 +371,7 @@ fn build(
     assembly.set_root(catalog_at);
     // Direct or indirect (`information`, ADR 3719).
     let carried = crate::information::carry(document, |info| {
-        crate::optimize::copy_closure(&mut assembly, document, info, true).map(Some)
+        pdf_syntax::serialize::copy_closure(&mut assembly, document, info, true).map(Some)
     })
     .and_then(|carried| carried.map(|info| info.place(&mut assembly)).transpose())
     .map_err(assembly_error)?;
@@ -754,7 +754,7 @@ fn carry(
                 Object::Null
             } else {
                 Object::Reference(
-                    crate::optimize::copy_closure(assembly, document, *id, true)
+                    pdf_syntax::serialize::copy_closure(assembly, document, *id, true)
                         .map_err(|error| Refusal::Assembly(error.to_string()))?,
                 )
             }

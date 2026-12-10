@@ -1976,7 +1976,6 @@ name = "pdf-transform"
 version = "0.1.0"
 dependencies = [
  "confined-transport",
- "inherited-descriptors",
  "kurbo",
  "pdf-archive",
  "pdf-font",

@@ -11,7 +11,8 @@
 //!
 //! **What it covers**: every `.rs` file of the crate's own `src`, where its encoders and
 //! decoders and both its ends are, and of `confined-transport`'s `src`, the framing under every
-//! protocol. A comment edited in either changes the stamp too, which costs one rebuild of the
+//! protocol — and, through `emit_with`, of a sibling crate that holds one end of the pipe (ADR
+//! 5829). A comment edited in any of them changes the stamp too, which costs one rebuild of the
 //! worker beside the host and is the price of not asking a person to decide which edits change
 //! a wire. **What it does not cover**: the compiler and the profile, as in ADR 0458, and the
 //! crates whose types a protocol carries, whose changes reach the wire only through an edit to
@@ -66,13 +67,32 @@ fn sources(root: &Path) -> Result<Vec<PathBuf>, String> {
 /// A directory or a file that cannot be read, or a source root that holds no Rust: a stamp of
 /// nothing would describe no build.
 pub(crate) fn emit(manifest: &Path) -> Result<(), String> {
-    let roots = [
-        ("src", manifest.join("src")),
+    emit_with(manifest, &[])
+}
+
+/// As [`emit`], and over the `src` of each sibling crate `also` names as well: where one end of
+/// the pipe lives in a crate above the one whose protocol it speaks — `quorra-transform`'s worker
+/// over `pdf-transform::confined` — that end's sources are as much the build as the encoders are
+/// (ADR 5829). The crate's own two roots go in first and under the same names, so a crate that
+/// names no sibling has the stamp it had.
+///
+/// # Errors
+///
+/// As [`emit`]'s.
+pub(crate) fn emit_with(manifest: &Path, also: &[&str]) -> Result<(), String> {
+    let mut roots = vec![
+        ("src".to_owned(), manifest.join("src")),
         (
-            "confined-transport/src",
+            "confined-transport/src".to_owned(),
             manifest.join("../confined-transport/src"),
         ),
     ];
+    roots.extend(also.iter().map(|sibling| {
+        (
+            format!("{sibling}/src"),
+            manifest.join("..").join(sibling).join("src"),
+        )
+    }));
     let mut hash = FNV_OFFSET;
     for (name, root) in &roots {
         println!("cargo::rerun-if-changed={}", root.display());

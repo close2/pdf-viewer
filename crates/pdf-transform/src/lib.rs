@@ -56,12 +56,12 @@ pub mod confined;
 pub mod executor;
 pub(crate) mod form_subset;
 pub mod images;
-pub(crate) mod information;
+pub mod information;
 pub mod json;
 pub mod merge;
 pub mod optimize;
 pub mod optimize_images;
-pub(crate) mod page_tree;
+pub mod page_tree;
 pub mod pages;
 pub mod pattern;
 pub mod range;
@@ -1093,7 +1093,7 @@ pub struct Accessibility {
 
 impl Report {
     /// Records `settlement` for `output`, where the source claimed anything.
-    pub(crate) fn settled(
+    pub fn settled(
         &mut self,
         source: usize,
         output: &str,

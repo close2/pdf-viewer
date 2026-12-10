@@ -23,7 +23,7 @@ const MAX_DEPTH: usize = 64;
 
 /// How a source's trailer states its information dictionary.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Information {
+pub enum Information {
     /// An indirect reference to an object that is a dictionary.
     Indirect(ObjectId),
     /// The dictionary itself, written in the trailer.
@@ -32,7 +32,7 @@ pub(crate) enum Information {
 
 impl Information {
     /// The dictionary, resolved.
-    pub(crate) fn dictionary(&self, document: &Document) -> Dictionary {
+    pub fn dictionary(&self, document: &Document) -> Dictionary {
         match self {
             Self::Indirect(id) => document.get(*id).as_dict().cloned().unwrap_or_default(),
             Self::Direct(dict) => dict.clone(),
@@ -43,7 +43,7 @@ impl Information {
 /// The information dictionary `document`'s trailer states, direct or indirect; `None` where it
 /// states none, or names an object that is not a dictionary (§7.3.10 makes a reference to a
 /// missing object a null, and a null states no dictionary).
-pub(crate) fn stated(document: &Document) -> Option<Information> {
+pub fn stated(document: &Document) -> Option<Information> {
     match document.trailer().get("Info")? {
         Object::Reference(id) => document
             .get(*id)
@@ -57,7 +57,7 @@ pub(crate) fn stated(document: &Document) -> Option<Information> {
 
 /// The information dictionary as the output will hold it, before it has a number.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Carried {
+pub enum Carried {
     /// The source's indirect dictionary, already copied to this number.
     Placed(ObjectId),
     /// The source's direct dictionary, with every reference in it in the output's numbering.
@@ -71,7 +71,7 @@ impl Carried {
     /// # Errors
     ///
     /// [`AssemblyError::TooManyObjects`] where the new object has no number left.
-    pub(crate) fn place(self, assembly: &mut Assembly<'_>) -> Result<ObjectId, AssemblyError> {
+    pub fn place(self, assembly: &mut Assembly<'_>) -> Result<ObjectId, AssemblyError> {
         match self {
             Self::Placed(id) => Ok(id),
             Self::Restated(dict) => assembly.add(Object::Dictionary(dict)),
@@ -88,7 +88,7 @@ impl Carried {
 /// # Errors
 ///
 /// Whatever `copy` answers.
-pub(crate) fn carry<E>(
+pub fn carry<E>(
     document: &Document,
     mut copy: impl FnMut(ObjectId) -> Result<Option<ObjectId>, E>,
 ) -> Result<Option<Carried>, E> {

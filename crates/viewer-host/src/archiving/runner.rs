@@ -329,7 +329,7 @@ impl Converter {
             Err(missing) => {
                 lines.push(format!(
                     "cannot convert: the confined worker {WORKER_PROGRAM} is {missing}, and this \
-                     library converts nowhere else — build it with `cargo build -p pdf-transform \
+                     library converts nowhere else — build it with `cargo build -p quorra-transform \
                      --bins`, or name it with ${WORKER_PATH_VARIABLE} (ADR 4553)"
                 ));
                 return nothing(asked, lines);
@@ -510,7 +510,7 @@ fn unconfined_question(missing: &str) -> crate::restriction::Question {
     crate::restriction::Question {
         reasons: format!(
             "The confined worker {WORKER_PROGRAM} that converts to ISO 19005 is {missing} — build \
-             it with `cargo build -p pdf-transform --bins`, or name it with \
+             it with `cargo build -p quorra-transform --bins`, or name it with \
              ${WORKER_PATH_VARIABLE}. Without it the conversion would run in this window's own \
              process, unconfined: the document's bytes would reach the converter with this \
              window's files and network, and it could not be stopped."

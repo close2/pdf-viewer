@@ -13,7 +13,7 @@
 //!
 //! | face | where the loop goes |
 //! |---|---|
-//! | the command-line program | `src/bin/quorra-transform.rs`, `carry_out_the_requests` — **built** |
+//! | the command-line program | `quorra-transform`'s `src/bin/quorra-transform.rs`, `carry_out_the_requests` — **built** |
 //! | the KIO worker | `crates/pdf-vfs`'s commit path, beside its own `pdf_transform::apply` call |
 //! | the FUSE filesystem | the same, through `pdf-vfs`: `pdf-fuse` holds no `apply` of its own |
 //!

@@ -114,7 +114,7 @@ flowchart TD
 `crates/pdf-archive/src/lib.rs`, `crates/pdf-transform/src/archive/decision.rs`,
 `crates/pdf-transform/src/archive/prepare.rs`, `crates/pdf-transform/src/archive/rewrite.rs`,
 `crates/pdf-transform/src/archive/settle.rs`, `crates/pdf-transform/src/archive/report.rs`,
-`crates/pdf-transform/src/bin/quorra-transform.rs`, ADR 0947, ADR 2502, ADR 2596 and ADR 2670.
+`crates/quorra-transform/src/bin/quorra-transform.rs`, ADR 0947, ADR 2502, ADR 2596 and ADR 2670.
 Redraw it when a stage is added
 or two merge — RFC 0014's ordered answer is the first candidate — when an output is written without
 being validated again, or when `apply` starts a process of its own. The rule it draws — **nothing is
@@ -135,7 +135,7 @@ converter asks, so its answer can be written down in advance**, in a file. That 
    from `doc/profiles/` by `include_str!`, so a profile named by its name works wherever the program
    is installed, and the command line and a window offer the same list (ADR 1954;
    `crates/viewer-host/src/archiving.rs` is the window's side). `--config <file>` names the
-   operator's own instead; `crates/pdf-transform/src/bin/quorra-transform.rs::configuration_text`
+   operator's own instead; `crates/quorra-transform/src/bin/quorra-transform.rs::configuration_text`
    reads one or the other and refuses both at once. A window offers the operator's own profiles
    beside the shipped ones from a directory a host names (`archiving.rs::offer_profiles_from`):
    `crates/pdf-transform/src/archive/profiles.rs::operators_profiles` reads its `.toml` files when the
@@ -175,7 +175,7 @@ converter asks, so its answer can be written down in advance**, in a file. That 
    the file), the tools they declare, the `press` the profile names by path, and `unbuilt` — the
    sites the profile answers with a remedy this version does not carry out, which
    the command line names on its error stream so an operator sees the intent was read.
-   `crates/pdf-transform/src/bin/quorra-transform.rs::archive_plan` folds them, and each
+   `crates/quorra-transform/src/bin/quorra-transform.rs::archive_plan` folds them, and each
    `--authorise` flag, into one `crates/pdf-transform/src/archive/mod.rs::ArchivePlan`.
 
 The example's profile answers two of the invoice's sites. Both are `discard`:
@@ -216,7 +216,7 @@ flowchart TD
 
 **Maintenance note.** Depends on: `crates/pdf-transform/src/archive/profiles.rs`,
 `crates/pdf-transform/src/archive/config.rs`, `crates/pdf-transform/src/archive/toml.rs`,
-`crates/pdf-transform/src/bin/quorra-transform.rs`, `crates/viewer-host/src/archiving.rs`,
+`crates/quorra-transform/src/bin/quorra-transform.rs`, `crates/viewer-host/src/archiving.rs`,
 `crates/pdf-transform/src/archive/config/steps.rs`, `crates/pdf-transform/src/archive/base.rs`,
 `doc/profiles/`, ADR 1942 and ADR 1954. Redraw it when a row carries out more than two steps per
 object, when a profile can state a `default` other than `stop`, when a remedy word joins `Kind`,
@@ -540,7 +540,7 @@ caller through `archive::Converted::conversion`, beside the seam's `Report`, whe
   action `converted` with its parameters — the font substituted for `F1` by the first pass, the
   image unsmoothed, and the font substituted for `Helv` by the second.
 
-**The caller's loop closes the walk.** `crates/pdf-transform/src/bin/quorra-transform.rs::convert`
+**The caller's loop closes the walk.** `crates/quorra-transform/src/bin/quorra-transform.rs::convert`
 applies the plan, and where `report.requested` names an external program a `derive` row declared,
 `carry_out_the_requests` runs each through `crates/pdf-transform/src/executor.rs::execute` — the one
 shared executor, also the window's — puts the results in the plan and applies again; where nothing is requested and the caller passed
@@ -553,7 +553,7 @@ error, 3 written with warnings, 4 refused with nothing written, 5 refused with s
 6 could not run. So `apply` never starts a process, and a pass handed a full set of
 recorded results is a pure function of its inputs. `--or-else-to` is the same caller asking for a
 second target only where the first refused. The binary itself runs the program confined, in
-`crates/pdf-transform/src/bin/quorra-transform-worker.rs`, with the plan crossing as its command
+`crates/quorra-transform/src/bin/quorra-transform-worker.rs`, with the plan crossing as its command
 line (ADR 2140).
 
 ```mermaid
@@ -580,8 +580,8 @@ flowchart TD
 
 **Maintenance note.** Depends on: `crates/pdf-transform/src/archive/report.rs`,
 `crates/pdf-transform/src/archive/prepare.rs`, `crates/pdf-model/src/xmp.rs`,
-`crates/pdf-transform/src/bin/quorra-transform.rs`, `crates/pdf-transform/src/executor.rs`,
-`crates/pdf-transform/src/bin/quorra-transform-worker.rs`, `crates/pdf-transform/src/lib.rs`
+`crates/quorra-transform/src/bin/quorra-transform.rs`, `crates/pdf-transform/src/executor.rs`,
+`crates/quorra-transform/src/bin/quorra-transform-worker.rs`, `crates/pdf-transform/src/lib.rs`
 (`Exit`, `Report::exit`), `crates/pdf-transform/src/archive/profiles.rs`, ADR 0927 and ADR 2140. Redraw it
 when an exit status joins or leaves, when a
 field joins the report without joining both its forms, when the statement page
@@ -638,8 +638,8 @@ the image's six bytes and the cross-reference table a file needs. Convert it, an
 with no profile:
 
 ```sh
-cargo run -p pdf-transform --bin quorra-transform -- archive doc/teaching/fixtures/invoice.pdf --to 2b --profile as-if-printed -o invoice-2b.pdf
-cargo run -p pdf-transform --bin quorra-transform -- archive doc/teaching/fixtures/invoice.pdf --to 2b -o invoice-refused.pdf
+cargo run -p quorra-transform --bin quorra-transform -- archive doc/teaching/fixtures/invoice.pdf --to 2b --profile as-if-printed -o invoice-2b.pdf
+cargo run -p quorra-transform --bin quorra-transform -- archive doc/teaching/fixtures/invoice.pdf --to 2b -o invoice-refused.pdf
 ```
 
 The first exits 0, writes `invoice-2b.pdf` and prints stage 5's report on the error stream, from
@@ -647,4 +647,4 @@ The first exits 0, writes `invoice-2b.pdf` and prints stage 5's report on the er
 to PDF/A-2b again and conforms, over 149 requirements* and the sixteen not checked; veraPDF's
 `--flavour 2b` finds the output compliant. The second exits 4, writes nothing, and prints the
 `refused: graphics/image-interpolation-is-off` line [The running example](#the-running-example)
-quotes. The binary is `crates/pdf-transform/src/bin/quorra-transform.rs`.
+quotes. The binary is `crates/quorra-transform/src/bin/quorra-transform.rs`.

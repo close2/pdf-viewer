@@ -4298,7 +4298,6 @@ name = "pdf-transform"
 version = "0.1.0"
 dependencies = [
  "confined-transport",
- "inherited-descriptors",
  "kurbo",
  "md-5",
  "pdf-archive",
@@ -4794,6 +4793,25 @@ version = "0.1.0"
 dependencies = [
  "cpal",
  "inherited-descriptors",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "quorra-transform"
+version = "0.1.0"
+dependencies = [
+ "confined-transport",
+ "inherited-descriptors",
+ "pdf-archive",
+ "pdf-font",
+ "pdf-model",
+ "pdf-render",
+ "pdf-sandbox",
+ "pdf-syntax",
+ "pdf-transform",
+ "png",
+ "rayon",
+ "render-cpu",
  "thiserror 2.0.21",
 ]
 

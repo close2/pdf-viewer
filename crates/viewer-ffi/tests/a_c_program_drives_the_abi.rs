@@ -283,7 +283,7 @@ fn a_c_program_opens_a_document_turns_a_page_asks_a_query_and_gets_pixels() {
     // The worker `quorra_archive` converts in, named to the program because the program is not
     // beside it (ADR 4553).
     let transform_worker = artifacts
-        .executable("pdf-transform", "quorra-transform-worker", &[])
+        .executable("quorra-transform", "quorra-transform-worker", &[])
         .expect("the matching transform worker is built");
     let program = private.join("quorra_open_a_page");
     let compiled = Command::new(&cc)
