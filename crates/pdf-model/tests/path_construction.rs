@@ -14,7 +14,9 @@
 //! is implemented.
 //!
 //! These assert against the display list rather than pixels, because what the clauses
-//! describe is the path's own contents.
+//! describe is the path's own contents. So do the two rules a path object is read under that
+//! are not §8.5's: §8.2's graphics objects, which a stream may end inside, and §8.3.3's matrix,
+//! which positions the path.
 
 #![expect(
     clippy::expect_used,
@@ -442,6 +444,57 @@ fn a_clip_the_stream_ends_on_is_reported() {
         vec![Unsupported::Operator {
             operator: "W* without a path-painting operator after it".to_owned(),
         }]
+    );
+}
+
+/// A text object the stream ends inside is reported by name. ISO 32000-2 §8.2 has a text object
+/// end with `ET` (Figure 9), and its NOTE 2 allows a reader to process a stream that breaks the
+/// rules; what the stream drew is kept, and the break is not invisible.
+#[test]
+fn a_text_object_the_stream_ends_inside_is_reported() {
+    assert_eq!(
+        reports("0 0 10 10 re f BT 10 10 Td"),
+        vec![Unsupported::Operator {
+            operator: "BT without ET".to_owned(),
+        }]
+    );
+    assert_eq!(
+        reports("BT 10 10 Td ET"),
+        vec![],
+        "a closed text object is not reported"
+    );
+}
+
+/// ISO 32000-2 §8.3.3: a rotation by an angle q is the matrix whose second element is sin q and
+/// whose third is its negation, and it turns the coordinate system's axes counter-clockwise. A
+/// quarter turn as `cm` states it, with a translation: the new x axis points up the page and the
+/// new y axis to the left. Swapping the two middle operands, or their signs, turns it the other way.
+#[test]
+fn a_rotation_by_cm_turns_the_axes_counter_clockwise() {
+    let document = Document::open(fixture("0 1 -1 0 50 0 cm 0 0 m 10 0 l S"))
+        .expect("the fixture is a valid PDF");
+    let page = pdf_model::Pages::new(&document).get(0).expect("page one");
+    let list = pdf_model::interpret(&document, &page).display_list;
+    let transforms: Vec<_> = list
+        .commands()
+        .iter()
+        .filter_map(|command| match command {
+            Command::Stroke { transform, .. } => Some(*transform),
+            _ => None,
+        })
+        .collect();
+    let [transform] = transforms.as_slice() else {
+        panic!("the fixture strokes one path, and painted {transforms:?}");
+    };
+    assert_eq!(
+        transform.apply(at(10.0, 0.0)),
+        at(50.0, 10.0),
+        "x turns to point up"
+    );
+    assert_eq!(
+        transform.apply(at(0.0, 10.0)),
+        at(40.0, 0.0),
+        "y turns to point left"
     );
 }
 

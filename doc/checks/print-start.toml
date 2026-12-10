@@ -39,15 +39,14 @@ why = "the two-core end: a start the person who pressed print waits through, on 
 [[machine]]
 name = "github-windows-latest"
 # CI's runner, `windows-latest`, a release build; `vector-page.pdf`, one page, a dry run, with the
-# restricted token (ADR 5221). Run 48170096597 (`ci/round-2627-1`, 2026-12-08) is the first to reach
-# the start's loop. Its first start after the link took 14.5 ms in `created` and is not judged; the
-# second and third, the positions the step judges: profile 0.503 and 0.488 ms, created 2.575 and
-# 2.507, hello 4.546 and 4.324. Two starts of one run on one runner's processor: the next run
-# whose start falls outside is read against these before the band moves (ADR 5223 rule 6).
-# Run 48214178139 (`ci/round-2635-1`) read `hello` at 5.446 and 5.521: the worker had come to import
-# three libraries only a decoder's start names, 2.4 ms of `hello` on the notebook (A2138). It
-# delay-loads them and its `hello` is back where it was, so the row stays (ADR 5349).
-profile_ms = 0.41 .. 0.61
-created_ms = 2.13 .. 3.09
-hello_ms = 3.67 .. 5.46
+# restricted token (ADR 5221). The first start after the link (14.5 to 75.7 ms in `created`) is not
+# judged. The band is rule 3 over the eight warm starts, the second and third, of four runs
+# (A2153, ADR 5661): 48170096597 (`ci/round-2627-1`, 2026-12-08), 48196934793, 48267884990 and
+# 48288009995 (2026-12-09). Profile 0.387 to 0.507 ms, created 1.837 to 2.575, hello 3.191 to
+# 4.546: the smallest of each are run 48288009995's, on a runner a fifth faster than the other
+# three's, which is the spread of GitHub's pool rather than a change in the worker, so both ends are
+# its readings and the upper ends, the first run's, did not move.
+profile_ms = 0.32 .. 0.61
+created_ms = 1.56 .. 3.09
+hello_ms = 2.71 .. 5.46
 why = "the gate every merge's CI runs"
