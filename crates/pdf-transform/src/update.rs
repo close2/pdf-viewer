@@ -598,14 +598,19 @@ fn count_of(document: &Document, node: ObjectId) -> i64 {
 /// not do; and it is an allocation a hostile file chooses the size of, which principle 3 does
 /// not permit. `/Kids` holds references a file states and a file can state a cycle, so the depth
 /// is what stops one.
+///
+/// **Every entry is counted, a dictionary or not** (`doc/adr/5646`): an entry naming no
+/// dictionary reaches no page, and counted only where it was a dictionary, a root of `k`
+/// references to one node of `m` references to no object would cost `k × m` against a budget
+/// that never moved.
 fn leaves_under(document: &Document, node: ObjectId, visited: &mut usize, depth: usize) -> i64 {
+    *visited = visited.saturating_add(1);
     if depth > MAX_ANCESTRY || *visited > MAX_NODES_VISITED {
         return 0;
     }
     let Some(dict) = document.get(node).as_dict().cloned() else {
         return 0;
     };
-    *visited = visited.saturating_add(1);
     let Some(kids) = document
         .get_key(&dict, "Kids")
         .as_array()
@@ -2201,4 +2206,46 @@ fn carried_ids(
         ids.push(id);
     }
     Ok(ids)
+}
+
+#[cfg(test)]
+mod tests {
+    use pdf_syntax::{Document, Limits, ObjectId};
+
+    use super::leaves_under;
+
+    /// Every `/Kids` entry the count reads is counted against the node budget, a dictionary or
+    /// not, so the calls are bounded by it (`doc/adr/5646`): a root of three references to one
+    /// node of three references to no object is thirteen calls, and thirteen counted.
+    #[test]
+    fn every_entry_the_count_reads_is_counted() {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 3 0 R 3 0 R] /Count 0 >>",
+            "<< /Type /Pages /Parent 2 0 R /Kids [99 0 R 99 0 R 99 0 R] /Count 0 >>",
+        ];
+        let mut bytes = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(bytes.len());
+            bytes.extend_from_slice(
+                format!("{} 0 obj\n{object}\nendobj\n", index.saturating_add(1)).as_bytes(),
+            );
+        }
+        let xref = bytes.len();
+        bytes.extend_from_slice(b"xref\n0 4\n0000000000 65535 f \n");
+        for offset in offsets {
+            bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        bytes.extend_from_slice(
+            format!("trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+        let document = Document::open_with_limits(bytes, Limits::DEFAULT).expect("it opens");
+        let mut visited = 0_usize;
+        assert_eq!(
+            leaves_under(&document, ObjectId::new(2, 0), &mut visited, 0),
+            0
+        );
+        assert_eq!(visited, 1 + 3 + 3 * 3);
+    }
 }

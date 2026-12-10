@@ -2272,7 +2272,9 @@ pub(super) fn convert(
     // §14.4: a conversion rewrites this document rather than making another, so its permanent
     // identifier "shall not change" (ADR 3971).
     assembly.set_permanent_identifier(pdf_syntax::serialize::permanent_identifier(document));
-    let mut replaced: Vec<(ObjectId, Object)> = Vec::new();
+    // Keyed by object so that the walk's lookup of each queued object is a logarithm of what the
+    // conversion changed rather than a scan of it (`doc/adr/5647`).
+    let mut replaced: BTreeMap<ObjectId, Object> = BTreeMap::new();
     let mapped = walk(&rewriter, &mut assembly, root, &mut replaced, &mut applied)
         .map_err(|error| Refusal::Assembly(error.to_string()))?;
     assembly.set_root(mapped);
@@ -2524,7 +2526,7 @@ fn the_information_dictionary(
     rewriter: &Rewriter<'_>,
     assembly: &mut Assembly<'_>,
     prepared: &Prepared,
-    replaced: &mut Vec<(ObjectId, Object)>,
+    replaced: &mut BTreeMap<ObjectId, Object>,
     applied: &mut BTreeMap<Rewrite, usize>,
 ) -> Result<(), Refusal> {
     // Direct or indirect (`information`, ADR 3719): `prepare` reads the entry through
@@ -2714,7 +2716,7 @@ fn walk(
     rewriter: &Rewriter<'_>,
     assembly: &mut Assembly<'_>,
     start: ObjectId,
-    replaced: &mut Vec<(ObjectId, Object)>,
+    replaced: &mut BTreeMap<ObjectId, Object>,
     applied: &mut BTreeMap<Rewrite, usize>,
 ) -> Result<ObjectId, pdf_syntax::AssemblyError> {
     let mut queue: VecDeque<ObjectId> = VecDeque::new();
@@ -2722,9 +2724,8 @@ fn walk(
         .ok_or(pdf_syntax::AssemblyError::TooManyObjects)?;
     while let Some(id) = queue.pop_front() {
         let value = replaced
-            .iter()
-            .find(|(placed, _)| *placed == id)
-            .map_or_else(|| rewriter.document.get(id), |(_, value)| value.clone());
+            .get(&id)
+            .map_or_else(|| rewriter.document.get(id), Object::clone);
         reach(rewriter, assembly, &value, 0, replaced, applied, &mut queue)?;
     }
     Ok(first)
@@ -2738,7 +2739,7 @@ fn enter(
     rewriter: &Rewriter<'_>,
     assembly: &mut Assembly<'_>,
     id: ObjectId,
-    replaced: &mut Vec<(ObjectId, Object)>,
+    replaced: &mut BTreeMap<ObjectId, Object>,
     applied: &mut BTreeMap<Rewrite, usize>,
     queue: &mut VecDeque<ObjectId>,
 ) -> Result<Option<ObjectId>, pdf_syntax::AssemblyError> {
@@ -2758,7 +2759,7 @@ fn enter(
                 .removed_structure
                 .edit(rewriter.document, id, dict, false);
         }
-        replaced.push((id, rewriter.define_in_added(id, added, applied)));
+        replaced.insert(id, rewriter.define_in_added(id, added, applied));
         queue.push_back(id);
         return Ok(Some(placed));
     }
@@ -2780,7 +2781,7 @@ fn enter(
         }
         Rewritten::Changed(changed) => {
             let placed = assembly.replace(0, id)?;
-            replaced.push((id, changed));
+            replaced.insert(id, changed);
             queue.push_back(id);
             Ok(Some(placed))
         }
@@ -2793,7 +2794,7 @@ fn reach(
     assembly: &mut Assembly<'_>,
     value: &Object,
     depth: usize,
-    replaced: &mut Vec<(ObjectId, Object)>,
+    replaced: &mut BTreeMap<ObjectId, Object>,
     applied: &mut BTreeMap<Rewrite, usize>,
     queue: &mut VecDeque<ObjectId>,
 ) -> Result<(), pdf_syntax::AssemblyError> {

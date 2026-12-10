@@ -159,7 +159,8 @@ fn restate_direct_fonts(
             }
         }
     };
-    let changed = super::sites::fonts_inside_edited(holder, &edit, &[]).is_some();
+    let changed =
+        super::sites::fonts_inside_edited(holder, &edit, &super::fonts::NO_DIRECT_FONTS).is_some();
     let (taken, failed) = found.into_inner();
     *restated = taken;
     if let Some(why) = failed {

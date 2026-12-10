@@ -1718,7 +1718,11 @@ fn blend_mode(document: &Document, annotation: &Dictionary) -> Option<String> {
 }
 
 /// Reads one of Table 166's opacity entries, clamped to the range it states.
-fn opacity(document: &Document, annotation: &Dictionary, key: &'static str) -> Option<f32> {
+pub(crate) fn opacity(
+    document: &Document,
+    annotation: &Dictionary,
+    key: &'static str,
+) -> Option<f32> {
     // Table 166 gives `/CA` and `/ca` a number from 0.0 to 1.0: one outside the range is read as
     // the nearer end, and one of another type as absent, each logged as
     // `ANNOTATION_ENTRY_UNUSABLE`.

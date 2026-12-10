@@ -192,6 +192,9 @@ pub(super) struct Refiled {
     /// The program streams that held a font collection, each now the one face its descriptor
     /// names, as a whole stream (ADR 2343).
     pub(super) faces: BTreeMap<ObjectId, Object>,
+    /// Every `Type0` font of the file by the descendant it names, searched once, at the first
+    /// re-keying (`doc/adr/5647`).
+    parents: Option<glyph_indices::Parents>,
 }
 
 impl Refiled {
@@ -711,7 +714,8 @@ fn retype(
                 let glyphs =
                     pdf_font::embedding::glyph_count(program, pdf_font::substitute::Format::Sfnt)
                         .ok_or(Because::NotBuiltYet(NOT_COUNTED))?;
-                let rekeyed = glyph_indices::rekey(document, font, glyphs, spare)?;
+                let rekeyed =
+                    glyph_indices::rekey(document, font, glyphs, spare, &mut out.parents)?;
                 out.encodings.extend(rekeyed.encodings.iter());
                 out.rekeyed.insert(font, rekeyed);
             }

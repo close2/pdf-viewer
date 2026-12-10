@@ -564,6 +564,130 @@ fn every_string_read(used: &SelectedFont) -> Result<(), Because> {
     }
 }
 
+/// Why a face or a program is not asked only about the codes the survey kept.
+const SHOWN_NOT_ALL_ASKED: &str = "this document draws more distinct text than this conversion's \
+     survey keeps, and the survey kept only part of what this font showed, so a face or a program \
+     asked only about the codes it saw could leave a code drawn later reaching no glyph or at a \
+     width the program does not state; ISO 19005-2 sections 6.2.11.5 and 6.2.11.8 and ISO 19005-4 \
+     sections 6.2.10.5 and 6.2.10.9 ask that of every code shown";
+
+/// Refuses a route that asks a whole face, or the file's own program, about the codes `used`
+/// showed — for a glyph, for a width or for a vertical advance — where the survey did not keep
+/// every string it showed (`doc/adr/5645`).
+///
+/// # Errors
+///
+/// [`Because::NotBuiltYet`] with [`SHOWN_NOT_ALL_ASKED`].
+fn every_code_asked(used: &SelectedFont) -> Result<(), Because> {
+    if used.shown_complete {
+        Ok(())
+    } else {
+        Err(Because::NotBuiltYet(SHOWN_NOT_ALL_ASKED))
+    }
+}
+
+/// The fonts written directly inside a resource dictionary that this conversion writes out as
+/// objects of their own, each with the object, found again by value.
+///
+/// **Found by a digest, then by equality.** The rewrite meets every direct font of the file and
+/// asks whether it is one of these; compared with each in turn, a file of `n` direct fonts of which
+/// `k` are written out costs `n × k` comparisons of whole dictionaries (`doc/adr/5647`). The digest
+/// is computed over the same parts equality reads, so two equal dictionaries share it.
+#[derive(Debug, Default)]
+pub(super) struct DirectFonts {
+    /// Each font as the file wrote it, and the object it is written out as, in the order met.
+    written: Vec<(Dictionary, ObjectId)>,
+    /// The positions in `written` of the fonts of each digest.
+    by_digest: BTreeMap<u64, Vec<usize>>,
+}
+
+/// No font written out, for a conversion that substitutes none.
+pub(super) static NO_DIRECT_FONTS: DirectFonts = DirectFonts {
+    written: Vec::new(),
+    by_digest: BTreeMap::new(),
+};
+
+impl DirectFonts {
+    /// Records that `font` is written out as `at`.
+    pub(super) fn push(&mut self, font: Dictionary, at: ObjectId) {
+        let position = self.written.len();
+        self.by_digest
+            .entry(digest_of(&font))
+            .or_default()
+            .push(position);
+        self.written.push((font, at));
+    }
+
+    /// Whether no font is written out.
+    pub(super) fn is_empty(&self) -> bool {
+        self.written.is_empty()
+    }
+
+    /// Each font and the object it is written out as, in the order met.
+    pub(super) fn iter(&self) -> std::slice::Iter<'_, (Dictionary, ObjectId)> {
+        self.written.iter()
+    }
+
+    /// The object `font` is written out as, where it is one of these.
+    pub(super) fn find(&self, font: &Dictionary) -> Option<ObjectId> {
+        self.by_digest
+            .get(&digest_of(font))?
+            .iter()
+            .filter_map(|position| self.written.get(*position))
+            .find(|(written, _)| written == font)
+            .map(|(_, at)| *at)
+    }
+}
+
+/// A digest of `font` that two equal dictionaries share.
+fn digest_of(font: &Dictionary) -> u64 {
+    use std::hash::{Hash, Hasher};
+
+    /// How deep the digest reads; past it, values add only their kind, which equal values share.
+    const DEPTH: usize = 16;
+
+    fn value(object: &Object, depth: usize, state: &mut std::collections::hash_map::DefaultHasher) {
+        std::mem::discriminant(object).hash(state);
+        if depth > DEPTH {
+            return;
+        }
+        let deeper = depth.saturating_add(1);
+        match object {
+            Object::Null | Object::Stream(_) => {}
+            Object::Boolean(flag) => flag.hash(state),
+            Object::Integer(integer) => integer.hash(state),
+            // Adding zero makes `-0.0` the `0.0` it equals.
+            Object::Real(real) => (real + 0.0).to_bits().hash(state),
+            Object::String(bytes) => bytes.hash(state),
+            Object::Name(name) => name.hash(state),
+            Object::Array(items) => {
+                items.len().hash(state);
+                for item in items.iter() {
+                    value(item, deeper, state);
+                }
+            }
+            Object::Dictionary(dict) => dictionary(dict, deeper, state),
+            Object::Reference(id) => id.hash(state),
+        }
+    }
+
+    fn dictionary(
+        dict: &Dictionary,
+        depth: usize,
+        state: &mut std::collections::hash_map::DefaultHasher,
+    ) {
+        dict.len().hash(state);
+        for (key, entry) in dict.iter() {
+            key.hash(state);
+            value(entry, depth, state);
+        }
+    }
+
+    let mut state = std::collections::hash_map::DefaultHasher::new();
+    dictionary(font, 0, &mut state);
+    state.finish()
+}
+
 /// The font programs to embed, and the fonts they belong to.
 #[derive(Debug, Default)]
 pub(super) struct Substitutes {
@@ -591,7 +715,7 @@ pub(super) struct Substitutes {
     /// Each font written directly inside a resource dictionary that gains entries, and the object
     /// it is written out as, entries included; the rewriter puts a reference to that object where
     /// the dictionary stood (`doc/adr/2162`).
-    pub(super) direct: Vec<(Dictionary, ObjectId)>,
+    pub(super) direct: DirectFonts,
     /// The program stream each shipped face was written to, so that one document's fonts naming
     /// the same face share one copy of it.
     pub(super) programs: BTreeMap<&'static str, ObjectId>,
@@ -700,7 +824,7 @@ impl Substitutes {
     /// dictionary inherited by many pages is many selections of the same value; it is written out
     /// once, and every place it stood is given the one reference (`doc/adr/2162`).
     fn wrote_out(&self, used: &SelectedFont) -> bool {
-        used.id.is_none() && self.direct.iter().any(|(written, _)| *written == used.dict)
+        used.id.is_none() && self.direct.find(&used.dict).is_some()
     }
 }
 
@@ -1111,6 +1235,7 @@ fn shown_heights(
     font: &LoadedFont,
     used: &SelectedFont,
 ) -> Result<BTreeMap<u16, (f32, Option<f32>)>, Because> {
+    every_code_asked(used)?;
     let mut heights: BTreeMap<u16, (f32, Option<f32>)> = BTreeMap::new();
     for text in used.shown.keys() {
         for code in font.decode(text) {
@@ -1148,6 +1273,9 @@ fn shown_widths(
     used: &SelectedFont,
     set_aside: &[u8],
 ) -> Result<BTreeMap<u16, (f32, Option<f32>)>, Because> {
+    // A width past the survey's prefix is never compared, so a restatement cut from the prefix
+    // could leave a shown glyph disagreeing (`doc/adr/5645`).
+    every_code_asked(used)?;
     let mut widths: BTreeMap<u16, (f32, Option<f32>)> = BTreeMap::new();
     for text in used.shown.keys() {
         for code in font.decode(text) {
@@ -2168,7 +2296,7 @@ pub(super) fn gains(
         Object::Name(Name::new(&b"Font"[..])),
     );
     substitutes.written.insert(at, Object::Dictionary(written));
-    substitutes.direct.push((used.dict.clone(), at));
+    substitutes.direct.push(used.dict.clone(), at);
     Ok(())
 }
 
@@ -2447,6 +2575,9 @@ fn face_widths(
     used: &SelectedFont,
     (splittable, empty_allowed): (&[u8], bool),
 ) -> Result<FaceWidths, Because> {
+    // A code past the survey's prefix is never asked of the face, so one the face lacks would
+    // reach `.notdef` and one whose width disagrees would go unrestated (`doc/adr/5645`).
+    every_code_asked(used)?;
     let mut widths: BTreeMap<u16, f32> = BTreeMap::new();
     let mut route = MetricRoute::FaceMetrics;
     let mut splits: Vec<(u8, u16, f32)> = Vec::new();
@@ -3255,7 +3386,7 @@ mod tests {
     use pdf_syntax::object::{Dictionary, ObjectId};
     use pdf_syntax::{Document, Limits};
 
-    use super::{SHOWN_NOT_ALL_READ, Table124};
+    use super::{Face, SHOWN_NOT_ALL_ASKED, SHOWN_NOT_ALL_READ, Table124};
     use crate::archive::decision::Because;
 
     /// A one-page file whose object 3 is `font`, and that font's dictionary.
@@ -3329,5 +3460,47 @@ mod tests {
             subset.map(|subset| subset.is_some()),
             Err(Because::NotBuiltYet(SHOWN_NOT_ALL_READ))
         );
+    }
+
+    /// ISO 19005-2 sections 6.2.11.5 and 6.2.11.8: the whole shipped face is asked for a glyph
+    /// and a width of each code the survey saw, so a font whose shown strings it kept only part
+    /// of is refused, and the same font with all of them read is answered (`doc/adr/5645`).
+    #[test]
+    fn the_whole_face_is_not_asked_about_part_of_what_was_shown() {
+        let (document, dict) = one_font(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 65 \
+                      /LastChar 65 /Widths [667] >>",
+        );
+        let font = LoadedFont::metrics_only(&document, &dict, "F1").expect("its metrics read");
+        let face = Face::Shipped(
+            pdf_font::standard::shipped_face(&document, &dict, "F1").expect("Helvetica is shipped"),
+        );
+        let asked = |complete| {
+            super::face_widths(&font, &face, &showing(&dict, b"A", complete), (&[], false))
+        };
+        assert_eq!(
+            asked(false).err(),
+            Some(Because::NotBuiltYet(SHOWN_NOT_ALL_ASKED))
+        );
+        assert!(asked(true).is_ok());
+    }
+
+    /// ISO 19005-2 section 6.2.11.5: the file's own program is compared with the dictionary's
+    /// widths and vertical advances over the codes the survey saw, so a prefix is refused rather
+    /// than compared (`doc/adr/5645`).
+    #[test]
+    fn the_files_own_program_is_not_compared_over_part_of_what_was_shown() {
+        let (document, dict) = one_font(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 65 \
+                      /LastChar 65 /Widths [667] >>",
+        );
+        let font = LoadedFont::metrics_only(&document, &dict, "F1").expect("its metrics read");
+        let refused = Some(Because::NotBuiltYet(SHOWN_NOT_ALL_ASKED));
+        let prefix = showing(&dict, b"A", false);
+        assert_eq!(super::shown_widths(&font, &prefix, &[]).err(), refused);
+        assert_eq!(super::shown_heights(&font, &prefix).err(), refused);
+        let whole = showing(&dict, b"A", true);
+        assert!(super::shown_widths(&font, &whole, &[]).is_ok());
+        assert!(super::shown_heights(&font, &whole).is_ok());
     }
 }

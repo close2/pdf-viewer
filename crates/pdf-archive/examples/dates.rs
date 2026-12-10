@@ -21,14 +21,25 @@
     reason = "an example whose whole product is a census a person reads"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use pdf_archive::{Examination, Level, Target, dates_stated, iso_8601};
 use pdf_syntax::{Document, FileBytes, Object};
 
-/// Every `.pdf` under a directory, symbolic links followed, sorted so that two runs print alike.
-fn documents(root: &Path, out: &mut Vec<PathBuf>) {
+/// Every `.pdf` under a directory, symbolic links followed, sorted so that two runs print alike,
+/// each directory entered once.
+///
+/// A link may name a directory the walk is already inside — a checkout of the veraPDF corpus has
+/// held one naming its own root — and following it again would count every document once more
+/// for each time the system resolves the loop, so a directory is known by its canonical path.
+fn documents(root: &Path, entered: &mut BTreeSet<PathBuf>, out: &mut Vec<PathBuf>) {
+    let Ok(canonical) = std::fs::canonicalize(root) else {
+        return;
+    };
+    if !entered.insert(canonical) {
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
@@ -43,7 +54,7 @@ fn documents(root: &Path, out: &mut Vec<PathBuf>) {
             continue;
         };
         if metadata.is_dir() {
-            documents(&path, out);
+            documents(&path, entered, out);
         } else if path.extension().is_some_and(|extension| extension == "pdf") {
             out.push(path);
         }
@@ -65,8 +76,9 @@ fn main() {
         if named.is_empty() { tracked() } else { named }
     };
     let mut files = Vec::new();
+    let mut entered = BTreeSet::new();
     for root in &roots {
-        documents(root, &mut files);
+        documents(root, &mut entered, &mut files);
     }
 
     let (mut opened, mut packets, mut values, mut empty) = (0usize, 0usize, 0usize, 0usize);

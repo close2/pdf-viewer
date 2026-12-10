@@ -37,18 +37,25 @@
 //! reference its own `/Pg`, so the two halves are described as one division of content even where
 //! they fall on two pages.
 //!
-//! The grouping element is a child of the structure tree root rather than of anything the producer
-//! wrote. Table 354 admits that in as many words — `/K` is "\[t]he immediate child or children of
-//! the structure tree root", "either a dictionary representing a single structure element or an
-//! array of such dictionaries" — and it is the smallest edit there is: one entry of one dictionary
-//! the producer wrote, and not one of the producer's own elements touched.
+//! The grouping element is a child of the structure tree root where the root holds anything but
+//! one `Document` element. Table 354 admits that in as many words — `/K` is "\[t]he immediate child
+//! or children of the structure tree root", "either a dictionary representing a single structure
+//! element or an array of such dictionaries" — and it is the smallest edit there is: one entry of
+//! one dictionary the producer wrote, and not one of the producer's own elements touched.
 //!
-//! Annex L's Table L.2 is not the nesting rule these elements answer to, and the reason is
-//! §14.8.6.1's: the annex governs "the standard structure namespace for PDF 2.0", an element with
-//! no `/NS` entry is in the *default* standard structure namespace, and that clause makes the
-//! default namespace the PDF 1.7 one. These elements state no `/NS`, so they are read under
-//! ISO 32000-1:2008 clause 14.8 — which is the edition ISO 19005-2 section 6.7.2.1 requires a
-//! Level A file to meet anyway.
+//! **Where the root's one child is a `Document`, the grouping element goes inside it**, in that
+//! element's own namespace (`doc/adr/5649`). A root of one `Document` is a shape the producer chose
+//! and a standard can require — ISO 14289-2 requires it of every PDF/UA-2 file — and a second child
+//! beside it would break the file's claim for an edit that needs no such place. Table L.2 admits a
+//! `Part` inside a `Document` and a `P` inside a `Part`, so the elements state the `Document`'s
+//! `/NS` and answer to the same table it does.
+//!
+//! Anywhere else these elements state no `/NS`, and Annex L's Table L.2 is not the nesting rule
+//! they answer to, for §14.8.6.1's reason: the annex governs "the standard structure namespace for
+//! PDF 2.0", an element with no `/NS` entry is in the *default* standard structure namespace, and
+//! that clause makes the default namespace the PDF 1.7 one. They are read under ISO 32000-1:2008
+//! clause 14.8 — which is the edition ISO 19005-2 section 6.7.2.1 requires a Level A file to meet
+//! anyway.
 
 use pdf_syntax::Document;
 use pdf_syntax::object::{Dictionary, Name, Object, ObjectId};
@@ -364,6 +371,8 @@ impl Planned {
     ) -> Result<(Described, Vec<(ObjectId, Object)>), Because> {
         let mut written: Vec<(ObjectId, Object)> = Vec::new();
         let mut tops: Vec<Object> = Vec::new();
+        let (holder, namespace) =
+            the_one_document(document, self.root).unwrap_or((self.root, None));
         // The element each line was written as, in the layout's own shape, so that the parent-tree
         // arrays below can be indexed by the same two positions the layout used. A line that set
         // no marks — a blank one the producer wrote — has no element, because there is no content
@@ -379,7 +388,7 @@ impl Planned {
                     continue;
                 }
                 let line_at = take(document, spare)?;
-                written.push((line_at, paragraph(group_at, line)));
+                written.push((line_at, paragraph(group_at, namespace.as_ref(), line)));
                 kids.push(Object::Reference(line_at));
                 of_this_group.push(Some(line_at));
             }
@@ -387,7 +396,7 @@ impl Planned {
             if kids.is_empty() {
                 continue;
             }
-            written.push((group_at, grouping(self.root, kids)));
+            written.push((group_at, grouping(holder, namespace.as_ref(), kids)));
             tops.push(Object::Reference(group_at));
         }
         let carries_rebuilt = carry && !self.rebuilt.is_empty();
@@ -410,6 +419,7 @@ impl Planned {
         Ok((
             Described {
                 root: self.root,
+                holder,
                 tops,
                 next_key: self.next_key,
                 site: self.site,
@@ -453,15 +463,42 @@ fn take(document: &Document, spare: &mut Spare) -> Result<ObjectId, Because> {
         .ok_or(Because::NotBuiltYet(super::preserve::NO_SPARE_OBJECT))
 }
 
-/// Table 365's `Part`: the grouping element one preserved object's lines hang from.
-fn grouping(root: ObjectId, kids: Vec<Object>) -> Object {
+/// The root's one child where it is a `Document` element, and the `/NS` it states, if any.
+///
+/// The root's `/K` names it by reference, alone or as an array's one member; a `Document` written
+/// inline is not an object an edit can reach without writing the producer's element out anew.
+fn the_one_document(document: &Document, root: ObjectId) -> Option<(ObjectId, Option<Object>)> {
+    let root = document.get(root);
+    let stated = root.as_dict()?.get("K")?.clone();
+    let element = match document.resolve(&stated) {
+        Object::Array(items) => match items.as_ref() {
+            [only] => only.as_reference()?,
+            _ => return None,
+        },
+        _ => stated.as_reference()?,
+    };
+    let held = document.get(element);
+    let held = held.as_dict()?;
+    let is_document = document
+        .get_key(held, "S")
+        .as_name()
+        .is_some_and(|name| name.as_bytes() == b"Document");
+    is_document.then(|| (element, held.get("NS").cloned()))
+}
+
+/// Table 365's `Part`: the grouping element one preserved object's lines hang from, a child of
+/// `parent` and in `namespace` where one is given.
+fn grouping(parent: ObjectId, namespace: Option<&Object>, kids: Vec<Object>) -> Object {
     let mut dict = Dictionary::new();
     dict.insert(
         Name::new(&b"Type"[..]),
         Object::Name(Name::new(&b"StructElem"[..])),
     );
     dict.insert(Name::new(&b"S"[..]), Object::Name(Name::new(&b"Part"[..])));
-    dict.insert(Name::new(&b"P"[..]), Object::Reference(root));
+    if let Some(namespace) = namespace {
+        dict.insert(Name::new(&b"NS"[..]), namespace.clone());
+    }
+    dict.insert(Name::new(&b"P"[..]), Object::Reference(parent));
     dict.insert(Name::new(&b"K"[..]), Object::Array(kids.into()));
     Object::Dictionary(dict)
 }
@@ -471,7 +508,7 @@ fn grouping(root: ObjectId, kids: Vec<Object>) -> Object {
 /// Its children are Table 357's marked-content references rather than bare identifiers, and that
 /// is what lets one line be one element: a line the measure broke across a page boundary has two
 /// sequences on two pages, and only the reference form states a page of its own.
-fn paragraph(parent: ObjectId, line: &[Reference]) -> Object {
+fn paragraph(parent: ObjectId, namespace: Option<&Object>, line: &[Reference]) -> Object {
     let mut kids = Vec::new();
     for reference in line {
         let mut child = Dictionary::new();
@@ -489,6 +526,9 @@ fn paragraph(parent: ObjectId, line: &[Reference]) -> Object {
         Object::Name(Name::new(&b"StructElem"[..])),
     );
     dict.insert(Name::new(&b"S"[..]), Object::Name(Name::new(&b"P"[..])));
+    if let Some(namespace) = namespace {
+        dict.insert(Name::new(&b"NS"[..]), namespace.clone());
+    }
     dict.insert(Name::new(&b"P"[..]), Object::Reference(parent));
     dict.insert(Name::new(&b"K"[..]), Object::Array(kids.into()));
     Object::Dictionary(dict)
@@ -528,7 +568,9 @@ fn read_the_parent_tree(
 pub(super) struct Described {
     /// The structure tree root.
     root: ObjectId,
-    /// The grouping elements the root's `/K` gains.
+    /// The element whose `/K` gains the grouping elements: the root, or its one `Document`.
+    holder: ObjectId,
+    /// The grouping elements the holder's `/K` gains.
     tops: Vec<Object>,
     /// §14.7.5.4's `/ParentTreeNextKey`, past every key this conversion used.
     next_key: i64,
@@ -542,6 +584,21 @@ pub(super) struct Described {
 }
 
 impl Described {
+    /// Appends the grouping elements to the `/K` of `out`, the holder's dictionary.
+    fn extend_kids(&self, document: &Document, out: &mut Dictionary) {
+        // A `/K` naming one element by reference keeps the reference: resolving it would write the
+        // source's dictionary inline, past every rewrite of that object and beside the object
+        // itself, which its kids' `/P` still name.
+        let stated = out.get("K").cloned().unwrap_or(Object::Null);
+        let mut kids = match document.resolve(&stated) {
+            Object::Array(items) => items.to_vec(),
+            Object::Null => Vec::new(),
+            _ => vec![stated],
+        };
+        kids.extend(self.tops.iter().cloned());
+        out.insert(Name::new(&b"K"[..]), Object::Array(kids.into()));
+    }
+
     /// Applies whichever of the two edits this object is the site of.
     ///
     /// Answers whether the dictionary changed, which is what the rewrite counts a change by.
@@ -553,19 +610,10 @@ impl Described {
             // structure element or an array of such dictionaries." A root stating one dictionary
             // becomes a root stating an array of two; a root stating an array gains a member; a
             // root stating nothing states this conversion's alone.
-            // A rebuild alone adds no element, and the producer's `/K` is then left as written.
-            if !self.tops.is_empty() {
-                // A `/K` naming one element by reference keeps the reference: resolving it would
-                // write the source's dictionary inline, past every rewrite of that object and
-                // beside the object itself, which its kids' `/P` still name.
-                let stated = out.get("K").cloned().unwrap_or(Object::Null);
-                let mut kids = match document.resolve(&stated) {
-                    Object::Array(items) => items.to_vec(),
-                    Object::Null => Vec::new(),
-                    _ => vec![stated],
-                };
-                kids.extend(self.tops.iter().cloned());
-                out.insert(Name::new(&b"K"[..]), Object::Array(kids.into()));
+            // A rebuild alone adds no element, and the producer's `/K` is then left as written;
+            // so is a root whose one `Document` takes the elements instead.
+            if !self.tops.is_empty() && self.holder == self.root {
+                self.extend_kids(document, out);
             }
             out.insert(
                 Name::new(&b"ParentTreeNextKey"[..]),
@@ -577,6 +625,11 @@ impl Described {
                     Object::Dictionary(self.tree.clone()),
                 );
             }
+            changed = true;
+        }
+        if id == self.holder && self.holder != self.root && !self.tops.is_empty() {
+            // Table 355's `/K` of a structure element takes the same three shapes as the root's.
+            self.extend_kids(document, out);
             changed = true;
         }
         if self.site == Site::InItsOwnObject(id) {
@@ -603,10 +656,15 @@ mod tests {
     /// Nothing but the catalog and the root is read by [`Planned::of`], so the fixture holds no
     /// page; the appended pages' identifiers are numbers past every object it writes.
     fn tagged(tree: &str, next: i64, nodes: &[&str]) -> Document {
+        tagged_holding("[]", tree, next, nodes)
+    }
+
+    /// [`tagged`], with the root's `/K` stated as `kids`.
+    fn tagged_holding(kids: &str, tree: &str, next: i64, nodes: &[&str]) -> Document {
         use std::fmt::Write as _;
         let catalog = "<< /Type /Catalog /StructTreeRoot 2 0 R >>".to_owned();
         let root = format!(
-            "<< /Type /StructTreeRoot /K [] /ParentTree {tree} /ParentTreeNextKey {next} >>"
+            "<< /Type /StructTreeRoot /K {kids} /ParentTree {tree} /ParentTreeNextKey {next} >>"
         );
         let objects: Vec<&str> = [catalog.as_str(), root.as_str()]
             .into_iter()
@@ -654,6 +712,84 @@ mod tests {
             .iter()
             .filter_map(Object::as_integer)
             .collect()
+    }
+
+    /// The `Part` written among `written`.
+    fn the_part(written: &[(ObjectId, Object)]) -> Dictionary {
+        written
+            .iter()
+            .filter_map(|(_, element)| element.as_dict())
+            .find(|element| {
+                element
+                    .get("S")
+                    .and_then(Object::as_name)
+                    .is_some_and(|name| name.as_bytes() == b"Part")
+            })
+            .cloned()
+            .expect("a Part is written")
+    }
+
+    /// ISO 14289-2 requires a PDF/UA-2 file's root to hold one `Document`, so a root holding one
+    /// keeps it alone: the `Part` goes inside it, in its namespace, and the root's `/K` is left as
+    /// the producer wrote it (`doc/adr/5649`).
+    #[test]
+    fn a_root_of_one_document_keeps_it_alone_and_the_part_goes_inside() {
+        for kids in ["3 0 R", "[3 0 R]"] {
+            let document = tagged_holding(
+                kids,
+                "4 0 R",
+                0,
+                &[
+                    "<< /Type /StructElem /S /Document /P 2 0 R /NS 5 0 R /K [] >>",
+                    "<< /Nums [] >>",
+                    "<< /Type /Namespace /NS (http://iso.org/pdf2/ssn) >>",
+                ],
+            );
+            let (described, written) = described(&document).expect("it extends");
+            assert_eq!(described.holder, ObjectId::new(3, 0));
+            let part = the_part(&written);
+            assert_eq!(part.get("P"), Some(&Object::Reference(ObjectId::new(3, 0))));
+            assert_eq!(
+                part.get("NS"),
+                Some(&Object::Reference(ObjectId::new(5, 0)))
+            );
+            let mut root = document
+                .get(ObjectId::new(2, 0))
+                .as_dict()
+                .cloned()
+                .expect("the root");
+            let stated = root.get("K").cloned();
+            assert!(described.apply(&document, ObjectId::new(2, 0), &mut root));
+            assert_eq!(
+                root.get("K").cloned(),
+                stated,
+                "the root's /K is the producer's"
+            );
+            let mut element = Dictionary::new();
+            assert!(described.apply(&document, ObjectId::new(3, 0), &mut element));
+            assert_eq!(
+                element
+                    .get("K")
+                    .and_then(Object::as_array)
+                    .map(<[Object]>::len),
+                Some(1)
+            );
+        }
+        // Two children, or one that is no `Document`: the root takes the `Part`, as before.
+        for (kids, element) in [
+            (
+                "[3 0 R 3 0 R]",
+                "<< /Type /StructElem /S /Document /P 2 0 R /K [] >>",
+            ),
+            ("3 0 R", "<< /Type /StructElem /S /Sect /P 2 0 R /K [] >>"),
+        ] {
+            let document = tagged_holding(kids, "4 0 R", 0, &[element, "<< /Nums [] >>"]);
+            let (described, written) = described(&document).expect("it extends");
+            assert_eq!(described.holder, ObjectId::new(2, 0));
+            let part = the_part(&written);
+            assert_eq!(part.get("P"), Some(&Object::Reference(ObjectId::new(2, 0))));
+            assert_eq!(part.get("NS"), None);
+        }
     }
 
     #[test]

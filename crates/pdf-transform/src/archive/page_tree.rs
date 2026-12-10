@@ -41,7 +41,7 @@
 //! ([`refuse_a_page_tree_no_reader_can_walk`]): the restatement is an object rewrite, and theirs is
 //! a closure copy with no object rewritten.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pdf_syntax::Document;
 use pdf_syntax::object::{Object, ObjectId};
@@ -134,8 +134,7 @@ fn refuse(document: &Document, root: ObjectId, held: Held) -> Result<(), Refusal
         // `/Pages` is no node, and a direct one carries no object for this walk to name.
         return Ok(());
     };
-    let mut visited = 0_usize;
-    walk(document, pages, 0, &mut visited, held)?;
+    walk(document, pages, 0, &mut Walked::default(), held)?;
     if held == Held::KidsAndCount {
         refuse_a_count_other_than_its_leaves(document)?;
     }
@@ -176,22 +175,38 @@ fn refuse_a_count_other_than_its_leaves(document: &Document) -> Result<(), Refus
     Err(Refusal::Reconstructed(why))
 }
 
+/// What [`walk`] has seen: the nodes it has entered, and how many `/Kids` entries it has
+/// examined against [`MAX_NODES_VISITED`].
+///
+/// **Each node once, and every entry counted.** Both refusals are a property of one node, so a
+/// node `/Kids` names twice has nothing new to say the second time; walked again, a root of `k`
+/// references to one node of `m` entries costs `k × m`, which a file of `k + m` references
+/// chooses. Counting every entry rather than every dictionary is what bounds a `/Kids` of
+/// references to no object, which enters no node (`doc/adr/5646`).
+#[derive(Debug, Default)]
+struct Walked {
+    /// The nodes entered.
+    nodes: BTreeSet<ObjectId>,
+    /// The `/Kids` entries examined, the root counting as one.
+    examined: usize,
+}
+
 /// One node and the nodes below it.
 fn walk(
     document: &Document,
     node: ObjectId,
     depth: usize,
-    visited: &mut usize,
+    walked: &mut Walked,
     held: Held,
 ) -> Result<(), Refusal> {
-    if depth > MAX_DEPTH || *visited > MAX_NODES_VISITED {
+    walked.examined = walked.examined.saturating_add(1);
+    if depth > MAX_DEPTH || walked.examined > MAX_NODES_VISITED || !walked.nodes.insert(node) {
         return Ok(());
     }
     let value = document.get(node);
     let Some(dict) = value.as_dict() else {
         return Ok(());
     };
-    *visited = visited.saturating_add(1);
     let declares_a_node = document
         .get_key(dict, "Type")
         .as_name()
@@ -233,7 +248,10 @@ fn walk(
         refuse_what_no_conforming_reader_opens(document, node, kids)?;
     }
     for kid in kids.iter().filter_map(Object::as_reference) {
-        walk(document, kid, depth.saturating_add(1), visited, held)?;
+        if walked.examined > MAX_NODES_VISITED {
+            break;
+        }
+        walk(document, kid, depth.saturating_add(1), walked, held)?;
     }
     Ok(())
 }
@@ -257,11 +275,23 @@ fn refuse_what_no_conforming_reader_opens(
     node: ObjectId,
     kids: &[Object],
 ) -> Result<(), Refusal> {
-    let restatable = restatable(document, kids);
-    if let Some(at) = kids.iter().position(|kid| match child(document, kid) {
-        Child::NotHeld => true,
-        Child::NamingNothing => !restatable,
-        Child::Dictionary => false,
+    // Each object read once however often the array names it: a read is a copy of the kid, its
+    // own `/Kids` with it, and an array of `k` references to one node of `m` entries would
+    // otherwise copy `k × m` (`doc/adr/5646`).
+    let mut named = BTreeSet::new();
+    let distinct: Vec<(usize, &Object)> = kids
+        .iter()
+        .enumerate()
+        .filter(|(_, kid)| kid.as_reference().is_none_or(|id| named.insert(id)))
+        .collect();
+    let restatable = restatable(document, distinct.iter().map(|(_, kid)| *kid));
+    if let Some(at) = distinct.iter().find_map(|(at, kid)| {
+        let refused = match child(document, kid) {
+            Child::NotHeld => true,
+            Child::NamingNothing => !restatable,
+            Child::Dictionary => false,
+        };
+        refused.then_some(*at)
     }) {
         return Err(Refusal::Reconstructed(format!(
             "§7.7.3.2's Table 30 makes /Kids an array of the node's children, and entry {at} of \
@@ -293,8 +323,8 @@ enum Child {
 /// Only where they all are does removing the entries naming no object leave an array of children
 /// the row allows; otherwise the restatement would carry a child of neither kind into the archive,
 /// and the source is declined for the structure this reader recovered (ADR 3905).
-fn restatable(document: &Document, kids: &[Object]) -> bool {
-    kids.iter().all(|kid| {
+fn restatable<'a>(document: &Document, mut kids: impl Iterator<Item = &'a Object>) -> bool {
+    kids.all(|kid| {
         let value = document.resolve(kid);
         let Some(dict) = value.as_dict() else {
             return true;
@@ -355,7 +385,7 @@ pub(super) fn children_not_held(document: &Document) -> ChildrenNotHeld {
         return counted;
     };
     let mut examined = 0_usize;
-    let mut walked = std::collections::BTreeSet::new();
+    let mut walked = BTreeSet::new();
     let mut pending = vec![(root, 0_usize)];
     while let Some((node, depth)) = pending.pop() {
         if depth > MAX_DEPTH || !walked.insert(node) {
@@ -541,7 +571,7 @@ pub(super) fn restated_nodes(document: &Document) -> Result<RestatedNodes, Becau
         return Err(Because::NotBuiltYet(NO_NODE_RESTATED));
     };
     let mut visited = 0_usize;
-    let mut walked = std::collections::BTreeSet::new();
+    let mut walked = BTreeSet::new();
     let mut pending = vec![(root, 0_usize)];
     while let Some((entry, depth)) = pending.pop() {
         if depth > MAX_DEPTH || visited > MAX_NODES_VISITED {
@@ -579,7 +609,7 @@ pub(super) fn restated_nodes(document: &Document) -> Result<RestatedNodes, Becau
             .collect();
         if kept.len() != kids.len() {
             let id = id.ok_or(Because::NotBuiltYet(NODE_WRITTEN_INSIDE_ITS_HOLDER))?;
-            if !restatable(document, kids) {
+            if !restatable(document, kids.iter()) {
                 return Err(Because::NotBuiltYet(A_CHILD_OF_NEITHER_KIND));
             }
             out.kids.insert(id, kept.clone());
@@ -688,8 +718,8 @@ mod tests {
     use pdf_syntax::{Document, Limits, ObjectId};
 
     use super::{
-        refuse_a_page_tree_no_reader_can_walk, refuse_a_page_tree_node_with_no_children, restated,
-        restated_nodes,
+        Held, Walked, refuse_a_page_tree_no_reader_can_walk,
+        refuse_a_page_tree_node_with_no_children, restated, restated_nodes, walk,
     };
     use crate::Refusal;
     use crate::archive::decision::Because;
@@ -1010,5 +1040,32 @@ mod tests {
             PAGE,
         ];
         assert!(matches!(nodes(&direct), Err(Because::NotBuiltYet(_))));
+    }
+
+    /// A root of `k` references to one node of `m` references to no object is `k + m + 1`
+    /// entries of file, and the walk examines each once rather than `k × m` times
+    /// (`doc/adr/5646`). The node is entered once; every entry is examined.
+    #[test]
+    fn a_node_named_many_times_is_walked_once() {
+        let entries = |times: usize, reference: &str| vec![reference; times].join(" ");
+        let root = format!(
+            "<< /Type /Pages /Kids [{}] /Count 0 >>",
+            entries(200, "3 0 R")
+        );
+        let node = format!(
+            "<< /Type /Pages /Parent 2 0 R /Kids [{}] /Count 0 >>",
+            entries(200, "99 0 R")
+        );
+        let document = file(&[CATALOG, &root, &node]);
+        for held in [Held::KidsOnly, Held::KidsAndCount] {
+            let mut walked = Walked::default();
+            assert!(walk(&document, ObjectId::new(2, 0), 0, &mut walked, held).is_ok());
+            assert_eq!(
+                walked.nodes.len(),
+                3,
+                "the root, the node and the object it names"
+            );
+            assert_eq!(walked.examined, 1 + 200 + 200);
+        }
     }
 }

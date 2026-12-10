@@ -274,11 +274,66 @@ pub fn for_annotation_in(
         // nothing is what its own entries state, and an empty form `XObject` says exactly that.
         // not a repair: an annotation that draws nothing gets the empty content this program built,
         // not a value the file states.
-        stream: form_xobject(rect, resources, built.content.unwrap_or_default()),
+        stream: {
+            let (resources, content) =
+                with_the_annotations_opacity(document, annotation, resources, built.content);
+            form_xobject(rect, resources, content)
+        },
         drawn,
         owed,
         stood_in,
     })
+}
+
+/// The resource name under which [`with_the_annotations_opacity`] files its graphics state.
+const OPACITY_STATE: &[u8] = b"AnnotationOpacity";
+
+/// A stream written into a file carries the annotation's own opacity, which the viewer applies
+/// outside a construction it draws itself.
+///
+/// ISO 32000-2 §12.5.2's Table 166 says `/CA` "shall not be used if the annotation has an
+/// appearance stream ... in that case, the appearance stream shall specify any transparency". So
+/// once the stream is the annotation's `/AP`, every reader draws it without `/CA` and `/ca`,
+/// and the opacity they stated goes into the stream itself, as §8.4.5's Table 57 `/CA` and `/ca`
+/// of a graphics state selected before the first mark (`doc/adr/5648`). Read as the viewer reads
+/// them: `/ca` absent takes `/CA`'s value, and each defaults to 1.0, where nothing is written.
+fn with_the_annotations_opacity(
+    document: &Document,
+    annotation: &Dictionary,
+    mut resources: Dictionary,
+    content: Option<Vec<u8>>,
+) -> (Dictionary, Vec<u8>) {
+    // not a repair: an annotation that draws nothing gets the empty content this program built,
+    // not a value the file states.
+    let content = content.unwrap_or_default();
+    let stroke = crate::annotation::opacity(document, annotation, "CA");
+    let fill = crate::annotation::opacity(document, annotation, "ca").or(stroke);
+    // not a repair: Table 166's own default of 1.0 for an absent entry.
+    let (stroke, fill) = (stroke.unwrap_or(1.0), fill.unwrap_or(1.0));
+    if content.is_empty() || (stroke >= 1.0 && fill >= 1.0) {
+        return (resources, content);
+    }
+    let mut state = Dictionary::new();
+    state.insert(
+        Name::new(b"Type".to_vec()),
+        Object::Name(Name::new(b"ExtGState".to_vec())),
+    );
+    state.insert(Name::new(b"CA".to_vec()), Object::Real(f64::from(stroke)));
+    state.insert(Name::new(b"ca".to_vec()), Object::Real(f64::from(fill)));
+    // not a repair: the resources of a stream this program built; a construction files at most
+    // its own `Mul` there, so the name is free.
+    let mut states = resources
+        .get("ExtGState")
+        .and_then(Object::as_dict)
+        .cloned()
+        .unwrap_or_default();
+    states.insert(Name::new(OPACITY_STATE.to_vec()), Object::Dictionary(state));
+    resources.insert(Name::new(b"ExtGState".to_vec()), Object::Dictionary(states));
+    let mut selected = b"/".to_vec();
+    selected.extend_from_slice(OPACITY_STATE);
+    selected.extend_from_slice(b" gs\n");
+    selected.extend_from_slice(&content);
+    (resources, selected)
 }
 
 /// Table 178's and Table 181's `/IT`: what a producer says an annotation is *for*.
@@ -7574,4 +7629,89 @@ fn dictionary_entry(
         document.record_repair(class, pdf_syntax::Site::WholeFile);
     }
     Dictionary::new()
+}
+
+#[cfg(test)]
+mod opacity_tests {
+    use pdf_syntax::{Document, Limits, Object, ObjectId};
+
+    use super::{SubsetNames, for_annotation_in};
+
+    /// The written stream of a Square whose dictionary is `entries`, its resources and content.
+    fn written(entries: &str) -> (pdf_syntax::Dictionary, Vec<u8>) {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [] /Count 0 >>".to_owned(),
+            format!(
+                "<< /Type /Annot /Subtype /Square /Rect [0 0 100 100] /IC [1 0 0] /C [0 0 1] \
+                 {entries} >>"
+            ),
+        ];
+        let mut bytes = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(bytes.len());
+            bytes.extend_from_slice(
+                format!("{} 0 obj\n{object}\nendobj\n", index.saturating_add(1)).as_bytes(),
+            );
+        }
+        let xref = bytes.len();
+        bytes.extend_from_slice(b"xref\n0 4\n0000000000 65535 f \n");
+        for offset in offsets {
+            bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        bytes.extend_from_slice(
+            format!("trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+        let document = Document::open_with_limits(bytes, Limits::DEFAULT).expect("it opens");
+        let annotation = document
+            .get(ObjectId::new(3, 0))
+            .as_dict()
+            .cloned()
+            .expect("object 3 is the annotation");
+        let built = for_annotation_in(&document, &annotation, &mut SubsetNames::default())
+            .expect("a square is constructed");
+        let Object::Stream(stream) = built.stream else {
+            panic!("the construction is a stream");
+        };
+        let resources = stream
+            .dict
+            .get("Resources")
+            .and_then(Object::as_dict)
+            .cloned()
+            .expect("the form states its resources");
+        (resources, stream.data.to_vec())
+    }
+
+    /// The `/CA` and `/ca` the written stream's graphics state states, where it has one.
+    fn stated(resources: &pdf_syntax::Dictionary) -> Option<(f64, f64)> {
+        let state = resources
+            .get("ExtGState")?
+            .as_dict()?
+            .get("AnnotationOpacity")?
+            .as_dict()?
+            .clone();
+        Some((state.get("CA")?.as_number()?, state.get("ca")?.as_number()?))
+    }
+
+    /// ISO 32000-2 Table 166: `/CA` "shall not be used if the annotation has an appearance stream;
+    /// in that case, the appearance stream shall specify any transparency", and an absent `/ca`
+    /// takes `/CA`'s value. The stream written for a file selects that opacity before its first
+    /// mark (`doc/adr/5648`).
+    #[test]
+    fn a_written_appearance_carries_the_annotations_opacity() {
+        let (resources, content) = written("/CA 0.5");
+        assert_eq!(stated(&resources), Some((0.5, 0.5)));
+        assert!(content.starts_with(b"/AnnotationOpacity gs\n"));
+
+        let (resources, _) = written("/CA 0.5 /ca 0.25");
+        assert_eq!(stated(&resources), Some((0.5, 0.25)));
+
+        // Opaque, stated or by default: nothing is written.
+        for entries in ["/CA 1", ""] {
+            let (resources, content) = written(entries);
+            assert_eq!(stated(&resources), None);
+            assert!(!content.starts_with(b"/AnnotationOpacity"));
+        }
+    }
 }

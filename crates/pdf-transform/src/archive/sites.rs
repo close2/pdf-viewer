@@ -36,6 +36,7 @@ use pdf_syntax::object::{Dictionary, Name, Object, ObjectId};
 use pdf_syntax::{Document, Version};
 
 use super::decision::Because;
+use super::fonts::DirectFonts;
 use super::prepare::Spare;
 use super::signatures::Site;
 
@@ -1269,8 +1270,10 @@ pub(super) fn font_types(
             let resolved = document.get(*holder);
             let dict = dictionary_of(&resolved)
                 .ok_or(Because::NotBuiltYet(FONT_TYPE_IN_ANOTHER_OBJECT))?;
-            typed = typed
-                .saturating_add(typed_fonts(document, dict, &[], 0).map_or(0, |(_, count)| count));
+            typed = typed.saturating_add(
+                typed_fonts(document, dict, &super::fonts::NO_DIRECT_FONTS, 0)
+                    .map_or(0, |(_, count)| count),
+            );
         }
         if placed.len() != reported || typed != reported {
             return Err(Because::NotBuiltYet(FONT_TYPE_IN_ANOTHER_OBJECT));
@@ -1289,7 +1292,7 @@ pub(super) fn font_types(
 pub(super) fn typed_fonts(
     document: &Document,
     dict: &Dictionary,
-    written_out: &[(Dictionary, ObjectId)],
+    written_out: &DirectFonts,
     depth: usize,
 ) -> Option<(Dictionary, usize)> {
     let typed = |font: &Dictionary| {
@@ -1328,7 +1331,7 @@ pub(super) fn mapped_cid_fonts(
         );
         Some(font)
     };
-    direct_fonts_edited(dict, &mapped, &[], 0)
+    direct_fonts_edited(dict, &mapped, &super::fonts::NO_DIRECT_FONTS, 0)
 }
 
 /// `dict` with `edit` applied to every font written directly inside it, found where
@@ -1337,7 +1340,7 @@ pub(super) fn mapped_cid_fonts(
 pub(super) fn fonts_inside_edited(
     dict: &Dictionary,
     edit: &dyn Fn(&Dictionary) -> Option<Dictionary>,
-    written_out: &[(Dictionary, ObjectId)],
+    written_out: &DirectFonts,
 ) -> Option<(Dictionary, usize)> {
     direct_fonts_edited(dict, edit, written_out, 0)
 }
@@ -1354,7 +1357,7 @@ pub(super) fn fonts_inside_edited(
 fn direct_fonts_edited(
     dict: &Dictionary,
     edit: &dyn Fn(&Dictionary) -> Option<Dictionary>,
-    written_out: &[(Dictionary, ObjectId)],
+    written_out: &DirectFonts,
     depth: usize,
 ) -> Option<(Dictionary, usize)> {
     if depth >= MAX_FONT_WALK_DEPTH {
@@ -1401,7 +1404,7 @@ fn direct_fonts_edited(
 fn elements_edited<'a>(
     elements: impl Iterator<Item = &'a Object>,
     edit: &dyn Fn(&Dictionary) -> Option<Dictionary>,
-    written_out: &[(Dictionary, ObjectId)],
+    written_out: &DirectFonts,
     depth: usize,
 ) -> Option<(Vec<Object>, usize)> {
     let mut edited = 0_usize;
@@ -1412,7 +1415,7 @@ fn elements_edited<'a>(
             out.push(element.clone());
             continue;
         };
-        if written_out.iter().any(|(source, _)| source == font) {
+        if written_out.find(font).is_some() {
             out.push(element.clone());
             edited = edited.saturating_add(1);
             continue;
@@ -1439,7 +1442,7 @@ fn elements_edited<'a>(
 fn edited_inside(
     value: &Object,
     edit: &dyn Fn(&Dictionary) -> Option<Dictionary>,
-    written_out: &[(Dictionary, ObjectId)],
+    written_out: &DirectFonts,
     depth: usize,
 ) -> Option<(Object, usize)> {
     match value {

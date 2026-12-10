@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use pdf_syntax::object::{Dictionary, Name, Object, ObjectId};
 
+use super::super::fonts::{DirectFonts, NO_DIRECT_FONTS};
 use super::super::sites;
 use super::super::sites::{RELATIVE_COLORIMETRIC, RENDERING_INTENTS};
 use super::{Entry, Rewrite, Rewriter, count, resources_with_default, with_default};
@@ -278,7 +279,7 @@ impl Rewriter<'_> {
         }
         let Some(direct) = self
             .substitutes
-            .map(|substitutes| substitutes.direct.as_slice())
+            .map(|substitutes| &substitutes.direct)
             .filter(|direct| !direct.is_empty())
         else {
             return false;
@@ -959,7 +960,7 @@ impl Rewriter<'_> {
         let written_out = self
             .substitutes
             .filter(|_| self.wants(Rewrite::SubstituteFontProgram))
-            .map_or(&[][..], |substitutes| substitutes.direct.as_slice());
+            .map_or(&NO_DIRECT_FONTS, |substitutes| &substitutes.direct);
         if sites.holders.contains(&id)
             && let Some((typed, fonts)) = sites::typed_fonts(self.document, out, written_out, 0)
         {
@@ -1074,7 +1075,7 @@ impl Rewriter<'_> {
             let written_out = self
                 .substitutes
                 .filter(|_| self.wants(Rewrite::SubstituteFontProgram))
-                .map_or(&[][..], |substitutes| substitutes.direct.as_slice());
+                .map_or(&NO_DIRECT_FONTS, |substitutes| &substitutes.direct);
             let document = self.document;
             let edit = |font: &Dictionary| {
                 super::super::font_maps::direct_as_read(document, font).map(|read| {
@@ -1245,11 +1246,7 @@ impl Rewriter<'_> {
 const DIRECT_FONT_DEPTH: usize = 32;
 
 /// Every font of `direct` found inside `dict`, replaced by a reference to its object; the count.
-fn referenced_in_dictionary(
-    dict: &mut Dictionary,
-    direct: &[(Dictionary, ObjectId)],
-    depth: usize,
-) -> usize {
+fn referenced_in_dictionary(dict: &mut Dictionary, direct: &DirectFonts, depth: usize) -> usize {
     let entries: Vec<(Name, Object)> = dict
         .iter()
         .map(|(name, value)| (name.clone(), value.clone()))
@@ -1267,14 +1264,14 @@ fn referenced_in_dictionary(
 
 /// [`referenced_in_dictionary`] for one value: the value itself where it is one of the fonts, and
 /// what it holds otherwise.
-fn referenced_in(value: &mut Object, direct: &[(Dictionary, ObjectId)], depth: usize) -> usize {
+fn referenced_in(value: &mut Object, direct: &DirectFonts, depth: usize) -> usize {
     if depth > DIRECT_FONT_DEPTH {
         return 0;
     }
     if let Object::Dictionary(dict) = &*value
-        && let Some((_, at)) = direct.iter().find(|(font, _)| font == dict)
+        && let Some(at) = direct.find(dict)
     {
-        *value = Object::Reference(*at);
+        *value = Object::Reference(at);
         return 1;
     }
     match value {

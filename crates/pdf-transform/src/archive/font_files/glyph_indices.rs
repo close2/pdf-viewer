@@ -119,6 +119,7 @@ pub(super) fn rekey(
     descendant: ObjectId,
     glyphs: u16,
     spare: &mut Spare,
+    parents: &mut Option<Parents>,
 ) -> Result<Rekeyed, Because> {
     let Object::Dictionary(dict) = document.get(descendant) else {
         return Err(Because::NotBuiltYet(NOT_LOADED));
@@ -133,7 +134,9 @@ pub(super) fn rekey(
     {
         return Err(Because::NotBuiltYet(CID_SET));
     }
-    let parents = parents(document, descendant)?;
+    let parents = parents
+        .get_or_insert_with(|| Parents::of(document))
+        .of_descendant(descendant)?;
     let Some((first, _)) = parents.first() else {
         return Err(Because::NotBuiltYet(PARENT_NOT_AN_OBJECT));
     };
@@ -174,69 +177,110 @@ pub(super) fn rekey(
     Ok(out)
 }
 
-/// Every `Type0` font naming `descendant`, with the writing mode its identity encoding states.
+/// Every `Type0` font of the file, by the descendant it names, with the writing mode its identity
+/// encoding states.
 ///
 /// Every object is searched, and a `Type0` font found anywhere but as an object of its own
-/// refuses: leaving one font's encoding as it was would show other glyphs through it.
-fn parents(document: &Document, descendant: ObjectId) -> Result<Vec<(ObjectId, i64)>, Because> {
-    let mut out = Vec::new();
-    for number in document.xref().object_numbers() {
-        let id = document.defined_id(number);
-        let object = document.get(id);
-        if let Object::Dictionary(dict) = &object
-            && names_descendant(document, dict, descendant)
-        {
-            let mode = match document.get_key(dict, "Encoding").as_name() {
-                Some(name) if name.as_bytes() == b"Identity-H" => 0,
-                Some(name) if name.as_bytes() == b"Identity-V" => 1,
-                _ => return Err(Because::NotBuiltYet(NOT_AN_IDENTITY)),
-            };
-            out.push((id, mode));
-            for (_, value) in dict.iter() {
-                if nested_parent(document, value, descendant, 0) {
-                    return Err(Because::NotBuiltYet(PARENT_NOT_AN_OBJECT));
-                }
-            }
-        } else if nested_parent(document, &object, descendant, 0) {
-            return Err(Because::NotBuiltYet(PARENT_NOT_AN_OBJECT));
-        }
-    }
-    Ok(out)
+/// refuses its descendant: leaving one font's encoding as it was would show other glyphs through
+/// it. **One search for the whole conversion**, made at the first re-keying: searched once a
+/// descendant, a file of `n` objects with `k` re-keyed fonts cost `n × k` (`doc/adr/5647`).
+#[derive(Debug, Default)]
+pub(in crate::archive) struct Parents {
+    /// For each descendant a `Type0` font names, its parents in object order, or the first
+    /// refusal the search met for it.
+    by_descendant: BTreeMap<ObjectId, Result<Vec<(ObjectId, i64)>, Because>>,
 }
 
-/// Whether `dict` is a font whose `/DescendantFonts` names `descendant`.
-fn names_descendant(document: &Document, dict: &Dictionary, descendant: ObjectId) -> bool {
+impl Parents {
+    /// Searches every object of `document` once.
+    fn of(document: &Document) -> Self {
+        let mut found = Self::default();
+        for number in document.xref().object_numbers() {
+            let id = document.defined_id(number);
+            let object = document.get(id);
+            let mut nested = Vec::new();
+            if let Object::Dictionary(dict) = &object {
+                let named = descendants_named(document, dict);
+                if !named.is_empty() {
+                    let mode = match document.get_key(dict, "Encoding").as_name() {
+                        Some(name) if name.as_bytes() == b"Identity-H" => Ok(0),
+                        Some(name) if name.as_bytes() == b"Identity-V" => Ok(1),
+                        _ => Err(Because::NotBuiltYet(NOT_AN_IDENTITY)),
+                    };
+                    for descendant in named {
+                        found.record(descendant, mode.map(|mode| (id, mode)));
+                    }
+                }
+                for (_, value) in dict.iter() {
+                    nested_parents(document, value, 0, &mut nested);
+                }
+            } else {
+                nested_parents(document, &object, 0, &mut nested);
+            }
+            for descendant in nested {
+                found.record(descendant, Err(Because::NotBuiltYet(PARENT_NOT_AN_OBJECT)));
+            }
+        }
+        found
+    }
+
+    /// Adds one parent of `descendant`, or the refusal that ends its search; the first refusal
+    /// stands, as the search that stopped at it answered.
+    fn record(&mut self, descendant: ObjectId, parent: Result<(ObjectId, i64), Because>) {
+        let held = self
+            .by_descendant
+            .entry(descendant)
+            .or_insert_with(|| Ok(Vec::new()));
+        match (held, parent) {
+            (Ok(parents), Ok(parent)) => parents.push(parent),
+            (held @ Ok(_), Err(refusal)) => *held = Err(refusal),
+            (Err(_), _) => {}
+        }
+    }
+
+    /// The `Type0` fonts naming `descendant`, each with its writing mode.
+    fn of_descendant(&self, descendant: ObjectId) -> Result<Vec<(ObjectId, i64)>, Because> {
+        self.by_descendant
+            .get(&descendant)
+            .cloned()
+            .unwrap_or_else(|| Ok(Vec::new()))
+    }
+}
+
+/// The objects `dict`'s `/DescendantFonts` names.
+fn descendants_named(document: &Document, dict: &Dictionary) -> Vec<ObjectId> {
     document
         .get_key(dict, "DescendantFonts")
         .as_array()
-        .is_some_and(|fonts| {
-            fonts
-                .iter()
-                .any(|font| font.as_reference() == Some(descendant))
+        .map_or_else(Vec::new, |fonts| {
+            fonts.iter().filter_map(Object::as_reference).collect()
         })
 }
 
-/// Whether a dictionary written inside `object` names `descendant` as a descendant font.
-fn nested_parent(document: &Document, object: &Object, descendant: ObjectId, depth: usize) -> bool {
+/// Every descendant a dictionary written inside `object` names, into `named`.
+fn nested_parents(document: &Document, object: &Object, depth: usize, named: &mut Vec<ObjectId>) {
     if depth > MAX_DEPTH {
-        return false;
+        return;
     }
     let deeper = depth.saturating_add(1);
     match object {
         Object::Dictionary(dict) => {
-            names_descendant(document, dict, descendant)
-                || dict
-                    .iter()
-                    .any(|(_, value)| nested_parent(document, value, descendant, deeper))
+            named.extend(descendants_named(document, dict));
+            for (_, value) in dict.iter() {
+                nested_parents(document, value, deeper, named);
+            }
         }
-        Object::Stream(stream) => stream
-            .dict
-            .iter()
-            .any(|(_, value)| nested_parent(document, value, descendant, deeper)),
-        Object::Array(items) => items
-            .iter()
-            .any(|item| nested_parent(document, item, descendant, deeper)),
-        _ => false,
+        Object::Stream(stream) => {
+            for (_, value) in stream.dict.iter() {
+                nested_parents(document, value, deeper, named);
+            }
+        }
+        Object::Array(items) => {
+            for item in items.iter() {
+                nested_parents(document, item, deeper, named);
+            }
+        }
+        _ => {}
     }
 }
 

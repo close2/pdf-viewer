@@ -113,7 +113,7 @@ pub(super) fn keep_their_own_descriptors(
         let mut written = font.clone();
         written.insert(Name::new(&b"FontDescriptor"[..]), Object::Reference(copy));
         substitutes.written.insert(at, Object::Dictionary(written));
-        substitutes.direct.push((font, at));
+        substitutes.direct.push(font, at);
     }
     Ok(())
 }
@@ -156,10 +156,7 @@ fn collect_inline(
 /// Whether the conversion already writes this directly-written font out as an object of its own:
 /// a font it embedded into, whose entries it chose.
 fn the_conversion_writes(substitutes: &Substitutes, font: &Dictionary) -> bool {
-    substitutes
-        .direct
-        .iter()
-        .any(|(written, _)| written == font)
+    substitutes.direct.find(font).is_some()
 }
 
 /// The producer's descriptor, written again as an object of its own, and where.

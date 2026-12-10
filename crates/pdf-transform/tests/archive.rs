@@ -11126,13 +11126,18 @@ fn a_page_appended_to_a_tagged_document_is_described_in_its_structure_tree() {
     let appended = model.get(1).expect("the appended page");
     let at = appended.id.expect("the appended page is an object");
 
-    // The producer's own top-level element is still the first child, and this conversion's
-    // grouping element is beside it: Table 354 admits "either a dictionary representing a single
-    // structure element or an array of such dictionaries", and nothing of the producer's changed.
+    // The producer's own top-level element is a `Document`, and still the root's only child:
+    // this conversion's grouping element goes inside it, its last child, so a root a standard
+    // requires to hold one `Document` keeps holding one (`doc/adr/5649`).
     let tops = tree.children(&document, None);
-    assert_eq!(tops.len(), 2, "the root gained one child: {tops:?}");
-    let pdf_model::structure::Child::Element(group) = &tops[1] else {
-        panic!("the new child is a structure element: {:?}", tops[1]);
+    assert_eq!(tops.len(), 1, "the root keeps its one child: {tops:?}");
+    let pdf_model::structure::Child::Element(producers) = &tops[0] else {
+        panic!("the producer's child is a structure element: {:?}", tops[0]);
+    };
+    assert_eq!(tree.role(&document, producers).as_deref(), Some("Document"));
+    let inside = tree.children(&document, Some(producers));
+    let Some(pdf_model::structure::Child::Element(group)) = inside.last() else {
+        panic!("the Document's last child is a structure element: {inside:?}");
     };
     assert_eq!(
         tree.role(&document, group).as_deref(),
@@ -19290,16 +19295,27 @@ fn threshold_screen_authorisation_preserves_active_transfer_in_pdf_a_four() {
     // Type2 C0=1,C1=0,N=1 maps each literal 0.25 component to 0.75 (191/255).
     assert_eq!(threshold_transfer_pixel(&source), [191, 191, 191, 255]);
     let (report, output) = convert(&source, target, only_screen);
-    // Part4's erratum #314 removes the transfer prohibition. It does not authorize losing
-    // the producer's color mapping. A converter may preserve it or refuse this combination.
-    if let Some(output) = output {
-        assert_eq!(
-            threshold_transfer_pixel(&output),
-            [191, 191, 191, 255],
-            "Loss::Halftone promises screen appearance is unchanged: {}",
-            conversion(&report).render()
-        );
-    }
+    // ISO 19005-4's erratum #314 removes the transfer prohibition, and does not authorise losing
+    // the producer's colour mapping: writing the halftone Default under `Loss::Halftone` alone
+    // would lose it, so the conversion refuses the halftone by name rather than write the
+    // [64, 64, 64] the control shows (`doc/adr/2998`). Pinned, so that a converter that drops the
+    // mapping fails here, and one that learns to keep it fails here too and is read again.
+    assert!(
+        output.is_none(),
+        "the screen authorisation alone converts nothing: {}",
+        conversion(&report).render()
+    );
+    let answer = decision(&report, "graphics/halftone-type-is-one-or-five");
+    assert!(
+        matches!(answer, Decision::Refused(_)),
+        "the halftone is refused, not replaced: {answer:?}"
+    );
+    assert!(
+        conversion(&report)
+            .render()
+            .contains("carries a transfer function"),
+        "and the refusal names the transfer function it keeps"
+    );
 }
 
 #[test]

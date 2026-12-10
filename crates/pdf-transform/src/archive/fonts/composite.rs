@@ -286,6 +286,8 @@ fn shown_widths(
     program: &[u8],
     format: Format,
 ) -> Result<(BTreeMap<u16, f32>, MetricRoute), Because> {
+    // A CID past the survey's prefix is never asked of the program (`doc/adr/5645`).
+    super::every_code_asked(used)?;
     let glyphs = pdf_font::embedding::glyph_count(program, format)
         .ok_or(Because::NotBuiltYet(super::SUPPLIED_FACE_NOT_READ))?;
     let mut widths: BTreeMap<u16, f32> = BTreeMap::new();
@@ -408,3 +410,45 @@ const CMAP_NOT_REMOVED: &str = "ISO 32000-2 §9.9.1 requires that a TrueType pro
 const SHARED_DESCRIPTOR_PROGRAMS_DIFFER: &str = "two composite fonts share a FontDescriptor but \
     require different prepared programs; attaching the later program would discard the earlier \
     font's proved metrics. Separate descendant descriptors are not built yet, so neither is written";
+
+#[cfg(test)]
+mod tests {
+    use pdf_font::LoadedFont;
+    use pdf_font::substitute::Format;
+
+    use super::super::SHOWN_NOT_ALL_ASKED;
+    use super::super::tests::{one_font, showing};
+    use crate::archive::decision::Because;
+
+    /// ISO 19005-2 sections 6.2.11.5 and 6.2.11.8: a supplied composite program is asked for the
+    /// CID and the width of each code the survey saw, so a prefix is refused before the program
+    /// is read, and the whole record goes on to the program — here bytes that are not one
+    /// (`doc/adr/5645`).
+    #[test]
+    fn a_supplied_program_is_not_asked_about_part_of_what_was_shown() {
+        let (document, dict) = one_font(
+            "<< /Type /Font /Subtype /Type0 /BaseFont /Supplied /Encoding /Identity-H \
+             /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Supplied \
+             /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> \
+             /DW 1000 >>] >>",
+        );
+        let font = LoadedFont::metrics_only(&document, &dict, "F1").expect("its metrics read");
+        let asked = |complete| {
+            super::shown_widths(
+                &font,
+                &showing(&dict, b"\x00\x01", complete),
+                b"",
+                Format::Sfnt,
+            )
+            .err()
+        };
+        assert_eq!(
+            asked(false),
+            Some(Because::NotBuiltYet(SHOWN_NOT_ALL_ASKED))
+        );
+        assert_eq!(
+            asked(true),
+            Some(Because::NotBuiltYet(super::super::SUPPLIED_FACE_NOT_READ))
+        );
+    }
+}
