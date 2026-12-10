@@ -531,6 +531,53 @@ fn zero_sized_text_neither_marks_nor_clips() {
     );
 }
 
+/// The first glyph's transform for a content stream: where it is put and how large it is.
+fn first_glyph(content: &str) -> pdf_render::Transform {
+    interpret(content)
+        .display_list
+        .commands()
+        .iter()
+        .find_map(|command| match command {
+            Command::Fill { transform, .. } | Command::Stroke { transform, .. } => Some(*transform),
+            _ => None,
+        })
+        .expect("the fixture's Helvetica is compiled in, so a glyph is drawn")
+}
+
+/// §9.2.2: "When executed for the first time after BT, Td shall establish the text position in
+/// the current user coordinate system", and what a `Tf` of 12 produces "is not a 12-point glyph,
+/// but rather a 12-unit glyph, where the unit size shall be that of the text space at the time
+/// the glyphs are rendered on the page" — its EXAMPLE 3 scales the text space and the glyph
+/// with it.
+#[test]
+fn the_first_td_places_the_text_and_the_size_is_in_text_space_units() {
+    let twelve = first_glyph("BT /F1 12 Tf 30 40 Td (A) Tj ET");
+    assert_eq!(
+        (twelve.e, twelve.f),
+        (30.0, 40.0),
+        "the first Td is the position"
+    );
+
+    let twenty_four = first_glyph("BT /F1 24 Tf 30 40 Td (A) Tj ET");
+    assert!(
+        (twenty_four.a - 2.0 * twelve.a).abs() < 1e-6
+            && (twenty_four.d - 2.0 * twelve.d).abs() < 1e-6,
+        "the size is the scale factor: {twelve:?} at 12, {twenty_four:?} at 24"
+    );
+
+    let scaled_space = first_glyph("2 0 0 2 0 0 cm BT /F1 12 Tf 15 20 Td (A) Tj ET");
+    assert_eq!(
+        (scaled_space.e, scaled_space.f),
+        (30.0, 40.0),
+        "Td's operands are in the current user space"
+    );
+    assert!(
+        (scaled_space.a - twenty_four.a).abs() < 1e-6
+            && (scaled_space.d - twenty_four.d).abs() < 1e-6,
+        "a 12-unit glyph in a text space twice the size is the 24-unit glyph: {scaled_space:?}"
+    );
+}
+
 /// §9.3.1 NOTE: "Negative text font size is permitted."
 ///
 /// It draws the glyph upside down and advances leftwards, both of which fall out of the

@@ -154,8 +154,8 @@ impl Form {
 ///
 /// NOTE 1 says what the construct is for — "to allow indirect objects other than streams to be
 /// stored more compactly by using the facilities provided by stream compression filters" — and
-/// [`ObjectStreams::Disable`] is what every writer in this tree did until RFC 0002's `optimize`:
-/// correct, and larger than the 1.5 source it was derived from.
+/// [`ObjectStreams::Disable`] writes without them: correct, and larger than a 1.5 source it was
+/// derived from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObjectStreams {
     /// Every object at the outermost file level, as §7.5.3 writes them.
@@ -461,7 +461,7 @@ pub(crate) enum Slot {
 /// to 32 the same way, and of position 10 it says "PDF writers shall always set this bit to 1
 /// to ensure compatibility with PDF readers following earlier specifications".
 ///
-/// So [`Access::flags`] states those eleven bits itself and this struct names only the seven a
+/// So [`Access::flags`] states those twenty-five bits itself and this struct names only the seven a
 /// caller decides. [`Access::ALL`] grants every one of them, which is what a file gets when a
 /// caller wants a password on a document and no restrictions in it.
 #[expect(
