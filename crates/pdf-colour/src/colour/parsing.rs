@@ -7,6 +7,11 @@ use pdf_syntax::{Dictionary, Document, Name, Object};
 use super::entries::{icc_range, narrow, numbers, white_point};
 use super::{ColourSpace, MAX_DEPTH, Reading};
 
+/// The largest maximum index an `Indexed` table is read for: ISO 32000-2 §8.6.6.3, "hival shall
+/// be no greater than 255, which is the integer required to index a table with 8-bit index
+/// values" (ADR 5808).
+const MAX_HIVAL: usize = 255;
+
 impl ColourSpace {
     /// Resolves a colour space object.
     ///
@@ -298,6 +303,9 @@ impl ColourSpace {
     }
 
     /// Reads an `Indexed` space: a base space, a maximum index, and a palette.
+    ///
+    /// The table is read to `m x (hival + 1)` bytes and no further, hival taken at most
+    /// [`MAX_HIVAL`] (ISO 32000-2 §8.6.6.3; ADR 5808).
     fn parse_indexed(
         document: &Document,
         items: &[Object],
@@ -330,9 +338,20 @@ impl ColourSpace {
         )
         .ok()?;
         let table = items.get(3).map(|item| document.resolve(item))?;
+        // §8.6.6.3: "The colour table shall be indexed by integers in the range 0 to hival", and
+        // an index outside it "shall be adjusted to the nearest value within that range", so no
+        // byte past m x (hival + 1) is ever read, and none is decoded or scaled: a lookup stream
+        // that inflates to a gibibyte was a 4 GiB table (review 2491, Q10; ADR 5808). "hival
+        // shall be no greater than 255" sets the length read for a larger one; how such a table
+        // is reported is review 2333's K03.
+        let components = base.components().max(1);
+        let usable = components.saturating_mul(high.min(MAX_HIVAL).saturating_add(1));
         let bytes = match &table {
-            Object::String(bytes) => bytes.clone(),
-            Object::Stream(stream) => document.decoded_stream_data(stream)?,
+            Object::String(bytes) => bytes.get(..usable).unwrap_or(bytes).to_vec(),
+            Object::Stream(stream) => {
+                let decoded = document.decoded_prefix(stream, usable).ok()?.data;
+                decoded.get(..usable).unwrap_or(&decoded).to_vec()
+            }
             _ => return None,
         };
         // §8.6.6.3: "Each byte shall be an unsigned integer in the range 0 to 255 that shall
@@ -344,7 +363,6 @@ impl ColourSpace {
         // is every space but `Lab`. `issue2761.pdf` indexes into a `Lab` base and drew a
         // black square where four renderers draw a pale grey gradient: its lightest entry is
         // L = 253, which is 0.99 as a fraction and 99 out of 100 as a lightness.
-        let components = base.components().max(1);
         let scaled: Vec<f32> = bytes
             .chunks(components)
             .flat_map(|entry| {

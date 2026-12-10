@@ -41,8 +41,8 @@ mod sources;
 
 pub use cache::DecodedStreamCache;
 use cache::DecodedStreams;
-pub use decoding::MalformedChain;
-pub(crate) use decoding::chain_of;
+pub use decoding::{MAX_FILTER_STAGES, MalformedChain};
+pub(crate) use decoding::{chain_of, stated_stages};
 use encryption::EmbeddedFileStreams;
 pub use encryption::StreamRole;
 pub(crate) use encryption::is_signature_dictionary;

@@ -15,7 +15,7 @@
 
 use pdf_syntax::filter::FilterRefusal;
 use pdf_syntax::serialize::flate_encode;
-use pdf_syntax::{Document, Limits, ObjectId, StreamRefusal};
+use pdf_syntax::{Document, Limits, MAX_FILTER_STAGES, ObjectId, StreamRefusal};
 
 /// What each stage of the three-stage chain emits.
 const STAGE: usize = 4 * 1024 * 1024;
@@ -99,4 +99,58 @@ fn a_chain_whose_stages_together_pass_the_bound_is_refused_though_each_fits() {
 #[test]
 fn a_chain_whose_stages_together_fit_decodes_whole() {
     assert_eq!(decode_under(STAGE * 4), Ok(STAGE));
+}
+
+/// A file whose object 4 names `stages` `ASCIIHexDecode` stages over the hex of nothing.
+fn chain_of_stages(stages: usize) -> Document {
+    let filter = vec!["/AHx"; stages].join(" ");
+    let bytes = file_with_stream(&format!("/Filter [{filter}]"), b">");
+    Document::open(bytes).expect("the file is well formed")
+}
+
+/// **A `/Filter` naming more stages than [`MAX_FILTER_STAGES`] is refused by name, on the whole
+/// route and on the pumped one, and the cut is on the document's channel** (review 2490, N07; ADR
+/// 5805). The plant is one stage past the bound, so a reader that runs the chain however long it
+/// is decodes it to nothing and hands that back as a whole decode.
+#[test]
+fn a_chain_past_the_stage_bound_is_refused_before_any_stage_runs() {
+    let document = chain_of_stages(MAX_FILTER_STAGES + 1);
+    let object = document.get(ObjectId::new(4, 0));
+    let stream = object.as_stream().expect("object 4 is the stream");
+    let past = |refusal: &StreamRefusal| {
+        matches!(refusal, StreamRefusal::Cut(cut)
+            if cut.bound.name == "syntax/filter-chain-stages"
+                && cut.limit == u64::try_from(MAX_FILTER_STAGES).expect("64 fits")
+                && cut.spent == cut.limit + 1)
+    };
+    let whole = document.decoded_stream_data_reported(stream);
+    assert!(
+        whole.as_ref().is_err_and(past),
+        "the whole route ran the chain: {whole:?}"
+    );
+    let pumped = document.stream_source(stream);
+    assert!(
+        pumped.as_ref().is_err_and(past),
+        "the pumped route ran the chain: {:?}",
+        pumped.map(|_| ())
+    );
+    assert!(
+        document
+            .cuts()
+            .iter()
+            .any(|cut| cut.bound.name == "syntax/filter-chain-stages"),
+        "the cut is not on the channel"
+    );
+}
+
+/// The control: a chain at the bound is run.
+#[test]
+fn a_chain_at_the_stage_bound_is_run() {
+    let document = chain_of_stages(MAX_FILTER_STAGES);
+    let object = document.get(ObjectId::new(4, 0));
+    let stream = object.as_stream().expect("object 4 is the stream");
+    assert!(!matches!(
+        document.decoded_stream_data_reported(stream),
+        Err(StreamRefusal::Cut(_))
+    ));
 }

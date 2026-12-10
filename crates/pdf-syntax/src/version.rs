@@ -22,7 +22,14 @@ use std::fmt;
 
 use crate::Document;
 use crate::object::{Object, ObjectId};
+use crate::repair::Site;
 use crate::xref::Location;
+
+/// The cross-reference entries [`Document::version`] may copy into earlier revisions' tables, all
+/// of them together: twice the most one table holds, so that reading every revision's catalog
+/// costs at most twice the table reading the file built (ADR 5806). Chosen, not read from the
+/// standard, which bounds neither revisions nor their tables.
+const REVISION_TABLE_ENTRIES: u64 = 2 * (crate::xref::MAX_XREF_ENTRIES as u64);
 
 /// The version of the specification a file says it conforms to: `1.7`, `2.0`.
 ///
@@ -153,6 +160,21 @@ impl Document {
     /// table — which is the newest revision always, and every earlier one that did not touch the
     /// catalog.
     fn stated_versions(&self) -> Vec<Version> {
+        self.stated_versions_within(REVISION_TABLE_ENTRIES)
+    }
+
+    /// [`Self::stated_versions`], copying at most `allowance` cross-reference entries into the
+    /// tables of earlier revisions (ADR 5806).
+    ///
+    /// **A revision's catalog that is not this document's own is read through a document built
+    /// over a copy of that revision's table**, and a file may state 1024 revisions over a table of
+    /// 2^23 entries, each moving `/Root`: a thousand copies of the largest table (review 2490,
+    /// N10). The copies are charged by their entries, and past the allowance no earlier catalog
+    /// is read: the cut is recorded on this document's channel, so a version answered without
+    /// them says it was not read whole.
+    fn stated_versions_within(&self, allowance: u64) -> Vec<Version> {
+        let mut copied = crate::Allowance::new(&crate::repair::REVISION_TABLE_ENTRIES, allowance);
+        let mut exhausted = false;
         let mut stated = Vec::new();
         let mut previous: Option<(ObjectId, Option<Location>)> = None;
         crate::xref::walk_revisions(self.bytes(), self.limits(), |table| {
@@ -172,6 +194,16 @@ impl Document {
                         };
                         self.get_key(&dict, "Version")
                     } else {
+                        if exhausted {
+                            return;
+                        }
+                        // not a repair: a table's length saturates, past the allowance either way.
+                        let entries = u64::try_from(table.len()).unwrap_or(u64::MAX);
+                        if let Err(cut) = copied.charge(entries, Site::WholeFile) {
+                            self.record_cut(cut);
+                            exhausted = true;
+                            return;
+                        }
                         let revision = self.as_of(table.clone());
                         let Some(dict) = revision.get(id).as_dict().cloned() else {
                             return;
@@ -256,6 +288,33 @@ mod tests {
             previous = Some(section_at);
         }
         Document::open(out.into_bytes()).expect("the fixture is a document")
+    }
+
+    /// **The tables copied to read earlier revisions' catalogs are charged, and past the
+    /// allowance no earlier catalog is read and the cut is recorded** (review 2490, N10; ADR
+    /// 5806). Every update here rewrites the catalog, so each earlier revision's is read through a
+    /// copy of its table; the plant is an allowance of one entry rather than a file of 2^24, so
+    /// that the test is small on a shared machine.
+    #[test]
+    fn earlier_revisions_tables_are_copied_under_one_allowance() {
+        let document = updated("%PDF-1.4", &["/Version /2.0", "", ""]);
+        assert_eq!(
+            document.stated_versions_within(u64::MAX),
+            vec![Version { major: 2, minor: 0 }],
+            "with room, the first revision's catalog is read"
+        );
+        assert_eq!(document.cuts(), Vec::new());
+        assert_eq!(
+            document.stated_versions_within(1),
+            Vec::new(),
+            "past the allowance, no earlier catalog is read"
+        );
+        let cuts = document.cuts();
+        assert!(
+            cuts.iter()
+                .any(|cut| cut.bound.name == "syntax/revision-table-entries" && cut.limit == 1),
+            "the cut is not on the channel: {cuts:?}"
+        );
     }
 
     /// One revision is the case every other test in this module builds, and it reads the same

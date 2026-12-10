@@ -1585,10 +1585,12 @@ pub struct Pumping {
 }
 
 impl Pumping {
-    /// The chain, or `None` where there is no stage to run.
+    /// The chain, or `None` where there is no stage to run or more than
+    /// [`crate::MAX_FILTER_STAGES`] of them: a [`Pump`] allocates a link for every stage but the
+    /// last, so the bound on what it allocates is held where the chain is made (ADR 5805).
     #[must_use]
     pub fn of(stages: Vec<Stage>) -> Option<Self> {
-        if stages.is_empty() {
+        if stages.is_empty() || stages.len() > crate::MAX_FILTER_STAGES {
             None
         } else {
             Some(Self { stages })

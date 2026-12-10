@@ -6,7 +6,7 @@ use super::{DecodedStreamCache, Document, StreamRefusal, read, write};
 use crate::filter::Decoded;
 use crate::object::{Dictionary, Name, Object, Stream};
 use crate::parser::Limits;
-use crate::repair::{self, Site};
+use crate::repair::{self, Cut, Site};
 use crate::shared_bytes::SharedBytes;
 
 impl Document {
@@ -139,9 +139,7 @@ impl Document {
         stream: &Stream,
         limits: Limits,
     ) -> Result<Decoded, StreamRefusal> {
-        let chain = self
-            .stated_chain(&stream.dict)
-            .map_err(StreamRefusal::Chain)?;
+        let chain = self.stated_chain(&stream.dict)?;
         self.decoded_chain(stream, chain, limits)
     }
 
@@ -395,14 +393,18 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// [`MalformedChain`] where `/Filter` or `/DecodeParms` is stated in a form Table 5 does not
-    /// admit — see [`chain_of`].
-    pub(crate) fn stated_chain(&self, dict: &Dictionary) -> Result<Chain, MalformedChain> {
+    /// [`StreamRefusal::Chain`] where `/Filter` or `/DecodeParms` is stated in a form Table 5
+    /// does not admit — see [`chain_of`] — and [`StreamRefusal::Cut`] where `/Filter` names more
+    /// stages than [`MAX_FILTER_STAGES`], before any of them is read (ADR 5805).
+    pub(crate) fn stated_chain(&self, dict: &Dictionary) -> Result<Chain, StreamRefusal> {
         let filter = self.get_key(dict, "Filter");
+        self.stages_within_bound(&filter)?;
         let parms = self.get_key(dict, "DecodeParms");
-        let chain = chain_of(&filter, &parms, |object| self.resolve(object)).inspect_err(|_| {
-            self.record_repair(&repair::STREAM_DATA_UNDECODABLE, Site::WholeFile);
-        })?;
+        let chain = chain_of(&filter, &parms, |object| self.resolve(object))
+            .inspect_err(|_| {
+                self.record_repair(&repair::STREAM_DATA_UNDECODABLE, Site::WholeFile);
+            })
+            .map_err(StreamRefusal::Chain)?;
         // Table 5: an array of parameters "shall" match the array of filters entry for entry, and
         // a single dictionary goes with a single filter; `chain_of` pairs either as far as it
         // can.
@@ -424,9 +426,33 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// [`MalformedChain`], as there.
-    pub(crate) fn filter_chain(&self, dict: &Dictionary) -> Result<Vec<Vec<u8>>, MalformedChain> {
-        filter_names(&self.get_key(dict, "Filter"), |object| self.resolve(object))
+    /// [`StreamRefusal`], as there.
+    pub(crate) fn filter_chain(&self, dict: &Dictionary) -> Result<Vec<Vec<u8>>, StreamRefusal> {
+        let filter = self.get_key(dict, "Filter");
+        self.stages_within_bound(&filter)?;
+        filter_names(&filter, |object| self.resolve(object)).map_err(StreamRefusal::Chain)
+    }
+
+    /// Refuses a `/Filter` naming more stages than [`MAX_FILTER_STAGES`], and records the cut on
+    /// this document's channel (ADR 5805).
+    ///
+    /// Asked of the array's length before any element is resolved or copied, so the refusal costs
+    /// nothing a longer array makes larger.
+    fn stages_within_bound(&self, filter: &Object) -> Result<(), StreamRefusal> {
+        let stages = stated_stages(filter);
+        if stages <= MAX_FILTER_STAGES {
+            return Ok(());
+        }
+        let cut = Cut {
+            bound: &repair::FILTER_CHAIN_STAGES,
+            at: Site::WholeFile,
+            // not a repair: a length that does not fit in u64 saturates, and is past the bound
+            // whichever figure it is read as.
+            spent: u64::try_from(stages).unwrap_or(u64::MAX),
+            limit: MAX_FILTER_STAGES_U64,
+        };
+        self.record_cut(cut);
+        Err(StreamRefusal::Cut(cut))
     }
 
     /// `parms` with each indirect value replaced by the object it names, streams excepted.
@@ -444,6 +470,31 @@ impl Document {
             parms.insert(key, value);
         }
         parms
+    }
+}
+
+/// The most stages one `/Filter` chain may name, past which no stage of it is run (ADR 5805).
+///
+/// ISO 32000-2 §7.3.8.2 and Table 5 set no length on `/Filter`, so this figure is a choice and not
+/// a reading. It is argued from what a stage costs: the pumped route allocates a window of
+/// [`crate::filter::Pump`]'s link and a decoder engine for every stage but the last, so without a
+/// cap a file of 2^20 three-byte names asks for gibibytes before a byte is decoded (review 2490,
+/// N07). Table 6 names ten standard filters, and §7.4.1's own cascades are two stages long; a
+/// chain of 64 has repeated a decoder dozens of times, which no producer's encoder needs, and
+/// its links come to half a mebibyte.
+pub const MAX_FILTER_STAGES: usize = 64;
+
+/// [`MAX_FILTER_STAGES`] as the figure a [`Cut`] carries.
+const MAX_FILTER_STAGES_U64: u64 = MAX_FILTER_STAGES as u64;
+
+/// How many stages a `/Filter` value names, read from its shape alone: an array its length, a
+/// name one, and an absent entry none. A value of any other type names one malformed entry, which
+/// [`filter_names`] refuses by name.
+pub(crate) fn stated_stages(filter: &Object) -> usize {
+    match filter {
+        Object::Null => 0,
+        Object::Array(items) => items.len(),
+        _ => 1,
     }
 }
 

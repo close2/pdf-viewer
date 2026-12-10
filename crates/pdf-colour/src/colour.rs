@@ -2087,6 +2087,36 @@ mod tests {
         assert_eq!((clamped.r, clamped.g, clamped.b), (0.0, 0.0, 1.0));
     }
 
+    /// **An `Indexed` table is read to m x (hival + 1) bytes and no further** (ISO 32000-2
+    /// §8.6.6.3; review 2491, Q10; ADR 5808). A lookup stream of a mebibyte under hival 1 was a
+    /// table of a mebibyte of floats; the finding's plant was a gibibyte.
+    #[test]
+    fn an_indexed_table_is_read_no_further_than_hival() {
+        let length = 1 << 20;
+        let mut bytes = format!("%PDF-1.7\n1 0 obj\n<< /Length {length} >>\nstream\n").into_bytes();
+        bytes.extend(std::iter::repeat_n(b'7', length));
+        bytes.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Size 2 >>\n");
+        let document = Document::open(bytes).expect("a document with a lookup stream");
+        let name = |word: &str| Object::Name(Name::new(word.as_bytes()));
+        let space = ColourSpace::parse(
+            &document,
+            &Object::Array(
+                vec![
+                    name("Indexed"),
+                    name("DeviceRGB"),
+                    Object::Integer(1),
+                    Object::Reference(pdf_syntax::ObjectId::new(1, 0)),
+                ]
+                .into(),
+            ),
+            &Dictionary::new(),
+        );
+        let Some(ColourSpace::Indexed { lookup, high, .. }) = space else {
+            panic!("§8.6.6.3 states the space: {space:?}");
+        };
+        assert_eq!((lookup.len(), high), (6, 1));
+    }
+
     /// A space's alpha is the alpha its conversion gives, whatever the colour.
     ///
     /// [`ColourSpace::rgb_alpha`] answers without converting, so it is a second reading of

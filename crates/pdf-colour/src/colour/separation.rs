@@ -9,6 +9,10 @@ use super::{ColourSpace, Reading, Separations, Tints};
 use crate::function::Function;
 use crate::icc::Rendering;
 
+/// The most colourants §10.8.3's simulation combines in one `NChannel` space; a space naming more
+/// keeps its tint transform (ADR 5811).
+const MAX_SIMULATED_COLOURANTS: usize = 32;
+
 impl ColourSpace {
     /// §8.6.6.5's process dictionary, where it answers for **every** component of the space:
     /// the process `/ColorSpace` and which tint supplies each of its components.
@@ -215,6 +219,20 @@ impl ColourSpace {
     /// dictionary may name that same profile outright. §8.6.5.5's Table 67 admits four ICC
     /// data colour spaces and `CMYK` is the only one with four components, so the channel
     /// count tells them apart here (trap 6).
+    /// Whether this is one of §8.6.6's special families — `Pattern`, `Indexed`, `Separation` or
+    /// `DeviceN` — which ISO 32000-2 §8.6.6.4 denies a `Separation` space as its alternate.
+    fn is_special(&self) -> bool {
+        matches!(
+            self,
+            Self::Pattern { .. }
+                | Self::Indexed { .. }
+                | Self::Separation { .. }
+                | Self::Simulated { .. }
+                | Self::AllColourants
+                | Self::NoColourant { .. }
+        )
+    }
+
     fn is_cmyk_process(space: &Self) -> bool {
         match space {
             Self::Cmyk => true,
@@ -343,8 +361,22 @@ impl ColourSpace {
             return None;
         }
 
+        // The simulation's own bound (ADR 5811): past it the space keeps its tint transform, as
+        // a space whose conditions below fail does. ISO 32000-2 Annex C records that earlier
+        // versions recommended "the maximum number of colourants or tint components in a single
+        // DeviceN colour space … be limited to 32", and this one states no limit; the figure is
+        // this reader's, under principle 3, and it costs no picture: the alternate draws it.
+        if names.len() > MAX_SIMULATED_COLOURANTS {
+            return None;
+        }
         let stated = document.get_key(attributes, "Colorants");
         let colorants = stated.as_dict();
+        // Each colourant's entry is parsed once, whichever components name it, and without the
+        // simulation: an entry is one `Separation` space, so nothing in it is simulated, and an
+        // alternate parsed under the simulation fanned out again at every level of `MAX_DEPTH`
+        // (review 2495, L06).
+        let entry_reading = reading.under_separations(Separations::Alternate);
+        let mut parsed: Vec<(&[u8], Self)> = Vec::new();
 
         let mut from = process
             .as_ref()
@@ -381,14 +413,28 @@ impl ColourSpace {
             if !(is_name(0, b"Separation") && is_name(1, name)) {
                 return None;
             }
+            if let Some((_, space)) = parsed.iter().find(|(seen, _)| *seen == name.as_slice()) {
+                spots.push(Some(space.clone()));
+                continue;
+            }
             let space = Self::parse_at(
                 document,
                 &entry,
                 resources,
-                reading,
+                entry_reading,
                 depth.saturating_add(1),
             )?;
+            // §8.6.6.4: a `Separation` space's alternate "may be any device or CIE-based colour
+            // space but may not be another special colour space ( Pattern, Indexed, Separation,
+            // or DeviceN )". An entry whose alternate is one states no separation the simulation
+            // can combine, and the space reverts as it does where the entry is missing.
+            if let Self::Separation { alternate, .. } = &space
+                && alternate.is_special()
+            {
+                return None;
+            }
             any_spot = true;
+            parsed.push((name.as_slice(), space.clone()));
             spots.push(Some(space));
         }
         if !any_spot {

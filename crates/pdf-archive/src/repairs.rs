@@ -386,7 +386,9 @@ pub static CUTS: &[&str] = &[
     "model/structure-destination-entries",
     "model/visibility-expression-depth",
     "model/visibility-expression-entries",
+    "syntax/filter-chain-stages",
     "syntax/refused-decode-bytes",
+    "syntax/revision-table-entries",
     "syntax/tree-key-bytes",
     "syntax/tree-pairs",
 ];

@@ -503,6 +503,17 @@ crate::bound_classes! {
         "bytes decoded by filter chains that were then refused, per document",
         "no filter chain not already decoded is run, and each stream asked for after it is \
          refused by name";
+    /// Stages one §7.4 `/Filter` chain names, per stream (review 2490, N07; ADR 5805).
+    FILTER_CHAIN_STAGES = "syntax/filter-chain-stages",
+        "stages named by one stream's /Filter",
+        "no stage of the stream's chain is run, and the stream is refused by name";
+    /// Cross-reference entries copied into earlier revisions' tables to read their catalogs'
+    /// `/Version`, per question (review 2490, N10; ADR 5806).
+    REVISION_TABLE_ENTRIES = "syntax/revision-table-entries",
+        "cross-reference entries copied to read earlier revisions' catalogs, per reading of the \
+         document's version",
+        "the catalogs of the revisions past the allowance are not read, and the version is the \
+         latest any revision read stated";
 }
 
 #[cfg(test)]

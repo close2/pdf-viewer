@@ -113,7 +113,7 @@
 //! which is what "ordinary PDF" means, so the hint tables are never trusted for anything; what
 //! [`state`] answers is whether the file still *is* linearised, so that a caller can say so.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::Write;
 use std::sync::Arc;
@@ -994,6 +994,9 @@ fn pages_of(plan: &Plan, objects: &[Object]) -> Result<Vec<usize>, LinearizeErro
 /// decides nothing for any page. Removing it is what makes the tree say so. qpdf's checker reads
 /// the sentence the same way, and refuses to check a file whose nodes still state them (ADR 1293).
 fn push_down(objects: &mut [Object], pages: &[usize]) {
+    // A set, because the climb asks it once for every ancestor of every page: over a list that
+    // was the page count squared on a file of many pages (review 2490, N13; ADR 5807).
+    let is_page: BTreeSet<usize> = pages.iter().copied().collect();
     let mut ancestors = BTreeSet::new();
     for page in pages {
         let mut parent = objects
@@ -1005,7 +1008,7 @@ fn push_down(objects: &mut [Object], pages: &[usize]) {
             let Some(index) = parent
                 .and_then(|id| usize::try_from(id.number).ok())
                 .and_then(|number| number.checked_sub(1))
-                .filter(|index| !pages.contains(index))
+                .filter(|index| !is_page.contains(index))
             else {
                 break;
             };
@@ -1109,7 +1112,10 @@ fn thread_beads(objects: &mut [Object], root: usize, pages: &[usize]) {
             .filter(|index| matches!(objects.get(*index), Some(Object::Dictionary(_))))
             .collect()
     };
-    let mut on_page: Vec<(usize, Vec<Object>)> = Vec::new();
+    // A set and a map, each asked once a bead, where a list of pages and a list of each page's
+    // beads made the beads times the pages (review 2490, N13; ADR 5807).
+    let is_page: BTreeSet<usize> = pages.iter().copied().collect();
+    let mut on_page: BTreeMap<usize, Vec<Object>> = BTreeMap::new();
     let mut visited = BTreeSet::new();
     for thread in threads {
         let thread_id = ObjectId::new(
@@ -1142,11 +1148,8 @@ fn thread_beads(objects: &mut [Object], root: usize, pages: &[usize]) {
                 u32::try_from(index.saturating_add(1)).unwrap_or(u32::MAX),
                 0,
             ));
-            if let Some(page) = page.filter(|page| pages.contains(page)) {
-                match on_page.iter_mut().find(|(held, _)| *held == page) {
-                    Some((_, beads)) => beads.push(reference),
-                    None => on_page.push((page, vec![reference])),
-                }
+            if let Some(page) = page.filter(|page| is_page.contains(page)) {
+                on_page.entry(page).or_default().push(reference);
             }
             if next == first {
                 break;
@@ -2597,7 +2600,7 @@ fn lay_out(
         // One reference per shared object group, at the earliest stage any of its objects was
         // reached: several compressed objects are one group where one carrier holds them.
         let mut shared: Vec<(u64, u64)> = Vec::new();
-        let mut slot_of: std::collections::BTreeMap<u64, usize> = std::collections::BTreeMap::new();
+        let mut slot_of: BTreeMap<u64, usize> = BTreeMap::new();
         if !own_page && let Some(closure) = placement.closures.get(at) {
             for (index, stage) in closure {
                 let Some(id) = entry_of(*index) else {

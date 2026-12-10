@@ -2091,6 +2091,7 @@ fn parse_curve(tag: &[u8]) -> Option<Curve> {
                     if count > 1 << 17 {
                         return None;
                     }
+                    holds(tag, 12, count, 2)?;
                     let mut points = Vec::with_capacity(count);
                     for index in 0..count {
                         let at = 12usize.checked_add(index.checked_mul(2)?)?;
@@ -2222,6 +2223,7 @@ fn parse_mft(tag: &[u8], width: usize, lab_pcs: bool, from_pcs: bool) -> Option<
         }
     };
 
+    holds(tag, at, inputs.checked_mul(input_entries)?, width)?;
     let mut input = Vec::with_capacity(inputs);
     for _ in 0..inputs {
         let mut points = Vec::with_capacity(input_entries);
@@ -2238,12 +2240,14 @@ fn parse_mft(tag: &[u8], width: usize, lab_pcs: bool, from_pcs: bool) -> Option<
     if total > MAX_CLUT {
         return None;
     }
+    holds(tag, at, total, width)?;
     let mut samples = Vec::with_capacity(total);
     for index in 0..total {
         samples.push(read(tag, at.checked_add(index.checked_mul(width)?)?)?);
     }
     at = at.checked_add(total.checked_mul(width)?)?;
 
+    holds(tag, at, outputs.checked_mul(output_entries)?, width)?;
     let mut output = Vec::with_capacity(outputs);
     for _ in 0..outputs {
         let mut points = Vec::with_capacity(output_entries);
@@ -2278,6 +2282,13 @@ fn parse_mft(tag: &[u8], width: usize, lab_pcs: bool, from_pcs: bool) -> Option<
     })
 }
 
+/// Whether `tag` holds `count` values of `width` bytes from `at`, asked before room for them is
+/// reserved: a table's header states its size, and a short tag stating a large one reserved up to
+/// [`MAX_CLUT`] samples before its first read failed (review 2495, L07; ADR 5809).
+fn holds(tag: &[u8], at: usize, count: usize, width: usize) -> Option<()> {
+    (at.checked_add(count.checked_mul(width)?)? <= tag.len()).then_some(())
+}
+
 /// Reads a v4 tag's CLUT: grid sizes per input, a sample width, and the samples.
 fn parse_clut(
     tag: &[u8],
@@ -2303,6 +2314,7 @@ fn parse_clut(
         return None;
     }
     let start = clut_at.checked_add(20)?;
+    holds(tag, start, total, width)?;
     let mut samples = Vec::with_capacity(total);
     for index in 0..total {
         let at = start.checked_add(index.checked_mul(width)?)?;

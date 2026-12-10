@@ -48,10 +48,9 @@ impl Document {
         if self.is_external(stream) {
             return Err(StreamRefusal::External);
         }
-        // A chain Table 5 does not admit is refused here as `decoded_under` refuses it (ADR 3274).
-        let mut chain = self
-            .stated_chain(&stream.dict)
-            .map_err(StreamRefusal::Chain)?;
+        // A chain Table 5 does not admit, or one past the stage bound, is refused here as
+        // `decoded_under` refuses it (ADRs 3274, 5805).
+        let mut chain = self.stated_chain(&stream.dict)?;
         let filters: Vec<Vec<u8>> = chain.iter().map(|(filter, _)| filter.clone()).collect();
         let codec_at = Self::codec_position(&filters);
         let codec = codec_at.and_then(|index| chain.get(index).cloned());

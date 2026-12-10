@@ -97,7 +97,13 @@ pub fn copy_closure_with<'s>(
             .and_then(Object::as_integer)
             .unwrap_or(0);
         // not a repair: the same bound, as an object number.
-        for number in 1..u32::try_from(size).unwrap_or(0) {
+        let size = u32::try_from(size).unwrap_or(0);
+        // The numbers the cross-reference table names, below `/Size`: a number it does not name
+        // is §7.3.10's undefined object, a null copied by no one, so walking `1..size` asked the
+        // table about every number a hostile `/Size` states, and cached a null for each (review
+        // 2490, N08; ADR 5806).
+        let numbers = document.xref().object_numbers();
+        for number in numbers.filter(|number| (1..size).contains(number)) {
             let id = document.defined_id(number);
             if document.get(id) == Object::Null {
                 continue;
@@ -298,4 +304,56 @@ fn reach<'s>(
         _ => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **The unpruned closure asks the document about the numbers its table names, not every
+    /// number below a stated `/Size`** (review 2490, N08; ADR 5806). A three-object file stating
+    /// `/Size 1000000` once asked a million numbers and cached a null for each; the plant is held
+    /// at a million rather than the 2^31 the finding names, so that the failing run stays small on
+    /// a shared machine.
+    #[test]
+    fn an_unpruned_closure_walks_the_table_not_the_stated_size() {
+        let mut bytes = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for chunk in [
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+            "2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n",
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>\nendobj\n",
+        ] {
+            offsets.push(bytes.len());
+            bytes.extend_from_slice(chunk.as_bytes());
+        }
+        let table = bytes.len();
+        bytes.extend_from_slice(b"xref\n0 4\n0000000000 65535 f \n");
+        for offset in offsets {
+            bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        bytes.extend_from_slice(
+            format!("trailer\n<< /Size 1000000 /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n")
+                .as_bytes(),
+        );
+        let Ok(document) = Document::open(bytes) else {
+            panic!("the file is well formed");
+        };
+        let mut assembly = Assembly::new(vec![&document]);
+        let copied = copy_closure_with(
+            &mut assembly,
+            &document,
+            ObjectId::new(1, 0),
+            false,
+            None,
+            &Edits::new(),
+        );
+        assert!(copied.is_ok(), "the closure is copied: {copied:?}");
+        assert!(
+            document.cached_objects() <= document.xref().len(),
+            "{} numbers cached for a table of {}",
+            document.cached_objects(),
+            document.xref().len()
+        );
+    }
 }

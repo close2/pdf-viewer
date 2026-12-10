@@ -427,3 +427,43 @@ fn an_nchannel_whose_colorants_entry_names_another_colourant_is_not_separated() 
     assert!(simulated(&space("Spot2")));
     assert!(!simulated(&space("Spot1")));
 }
+
+/// An `NChannel` space of `count` spot colourants, each with its own `/Colorants` entry.
+fn spots(count: usize) -> String {
+    use std::fmt::Write as _;
+
+    let mut names = String::new();
+    let mut entries = String::new();
+    for at in 1..=count {
+        let _ = write!(names, "/S{at} ");
+        let _ = write!(entries, "/S{at} [/Separation /S{at} /DeviceCMYK {TINT}] ");
+    }
+    format!(
+        "[/DeviceN [{names}] /DeviceCMYK {TINT} << /Subtype /NChannel /Colorants << {entries}>> >>]"
+    )
+}
+
+/// **§10.8.3's simulation combines at most 32 colourants, and a space naming more keeps its tint
+/// transform** (review 2495, L06; ADR 5811). Annex C records 32 as the figure earlier versions
+/// recommended; this one states none, so the bound is this reader's, and it costs no picture.
+#[test]
+fn an_nchannel_past_the_simulations_bound_is_drawn_through_its_alternate() {
+    assert!(simulated(&spots(32)));
+    assert!(!simulated(&spots(33)));
+}
+
+/// **A `/Colorants` entry whose alternate is a special family states no separation, and the
+/// space reverts** (ISO 32000-2 §8.6.6.4: the alternate "may not be another special colour
+/// space"; review 2495, L06; ADR 5811). The plant is the finding's: `Spot1`'s alternate is the
+/// `NChannel` space itself, which the simulation parsed again under itself at every level of the
+/// depth bound.
+#[test]
+fn a_colorants_entry_whose_alternate_is_special_is_not_separated() {
+    let space = format!(
+        "[/DeviceN [/Spot1 /Spot2] /DeviceCMYK {TINT} \
+           << /Subtype /NChannel \
+              /Colorants << /Spot1 [/Separation /Spot1 5 0 R {TINT}] \
+                            /Spot2 [/Separation /Spot2 /DeviceCMYK {TINT}] >> >>]"
+    );
+    assert!(!simulated(&space));
+}

@@ -120,6 +120,13 @@ impl Document {
             .map_or(0, |(generation, _)| *generation)
     }
 
+    /// How many object numbers the object cache holds, for a test that a walk asks no number the
+    /// file does not name.
+    #[cfg(test)]
+    pub(crate) fn cached_objects(&self) -> usize {
+        read(&self.cache).len()
+    }
+
     /// The identifier `number` is defined under in this file: [`Self::generation_of`] beside it.
     #[must_use]
     pub fn defined_id(&self, number: u32) -> ObjectId {

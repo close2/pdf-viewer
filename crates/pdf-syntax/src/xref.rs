@@ -1765,8 +1765,8 @@ fn read_xref_stream(
     // 4.2 % — for an answer every file within the budget already has. Either way it is one
     // allocation rather than the seventeen a doubling `Vec` takes to reach 101 318 entries, worth
     // 0.4 % of `Document::open` on ISO 32000-2; a stream's free records are reserved for and never
-    // written, which costs address space, at most 24 bytes a record within the budget, and no
-    // resident memory.
+    // written, which costs address space until the read ends, at most 24 bytes a record within the
+    // budget, and no resident memory.
     // not a repair: a capacity bound taken from this reader's two counts, not a value the file
     // states.
     let readable = usize::try_from(stated.min(carried)).unwrap_or(usize::MAX);
@@ -1786,7 +1786,7 @@ fn read_xref_stream(
     if layout.can_overflow_a_location() && unrepresentable_records(&data, row, &layout, &index) {
         repaired.push(&repair::XREF_STREAM_RECORD);
     }
-    let (entries, stopped) = read_records(
+    let (mut entries, stopped) = read_records(
         &data,
         row,
         &layout,
@@ -1795,6 +1795,12 @@ fn read_xref_stream(
         read_position,
         Statements::with_capacity(capacity),
     )?;
+    // The room reserved for the stream's free records is given back once they are read, because
+    // a section outlives its read: [`walk_revisions`] keeps every section of the chain until it
+    // has walked it, and 1024 sections each reserving for 2^23 free records were 192 GiB of
+    // address space for a few kilobytes of deflate (review 2490, N10; ADR 5806). A section of
+    // in-use records alone has no room to give back, and this is no call at all for it.
+    entries.in_use.shrink_to_fit();
     let free_head = object_zero_link(&data, row, &layout, &index);
     Some(StreamRead::Read(Section {
         entries,
@@ -2239,8 +2245,16 @@ fn decode_direct(
     // chain is read by the same rule every other stream's is (ADR 3274), a malformed one
     // refused rather than decoded in part.
     // Borrowed, not cloned: `chain_of` copies the one parameter dictionary it hands a stage.
+    // not a repair: §7.3.9, an absent entry is a null one, which states no filter and no parameters.
     let filter = stream.dict.get("Filter").unwrap_or(&Object::Null);
     let parms = stream.dict.get("DecodeParms").unwrap_or(&Object::Null);
+    // The stage bound every other stream's chain is read under (ADR 5805), asked before a name is
+    // copied. No document holds a channel yet to record the cut on: the section is not read, and
+    // the reading of the chain falls to the recovery that a section it cannot read sends it to.
+    // not a repair: a bound of this reader's, which the recovery's own repair reports.
+    if crate::document::stated_stages(filter) > crate::document::MAX_FILTER_STAGES {
+        return None;
+    }
     let chain = crate::document::chain_of(filter, parms, Object::clone).ok()?;
 
     let mut data = stream.data.to_arc();
@@ -2800,4 +2814,40 @@ fn header_start(input: &[u8], keyword_at: usize) -> Option<usize> {
     }
 
     Some(at)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **A cross-reference stream's section keeps no room for the free records it read**
+    /// (review 2490, N10; ADR 5806): [`walk_revisions`] holds every section of a chain until it
+    /// has walked it, so room reserved for free records was held 1024 times over. The plant is one
+    /// section of 100 000 free records, where the finding's was 2^23 a section.
+    #[test]
+    fn a_stream_sections_free_records_keep_no_room_after_the_read() {
+        let records = 100_000_usize;
+        let mut bytes = b"%PDF-1.7\n".to_vec();
+        let at = bytes.len();
+        bytes.extend_from_slice(
+            format!(
+                "5 0 obj\n<< /Type /XRef /W [1 0 0] /Index [0 {records}] /Size {records} \
+                 /Length {records} >>\nstream\n"
+            )
+            .as_bytes(),
+        );
+        bytes.extend(std::iter::repeat_n(0_u8, records));
+        bytes.extend_from_slice(b"\nendstream\nendobj\n");
+        let file = FileBytes::from(bytes);
+        let section = read_section(&file, at, 0, Limits::default(), MAX_XREF_ENTRIES, 0);
+        let Ok(Some(section)) = section else {
+            panic!("the section does not read");
+        };
+        assert_eq!(section.entries.in_use.len(), 0);
+        assert_eq!(
+            section.entries.in_use.capacity(),
+            0,
+            "the room reserved for free records is still held"
+        );
+    }
 }

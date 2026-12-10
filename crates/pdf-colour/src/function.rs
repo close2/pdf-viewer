@@ -1973,7 +1973,7 @@ fn device_step(instruction: &Instruction) -> Option<ProgramStep> {
     }
 }
 
-/// The program with §7.2.4's comments cut out, one line at a time.
+/// The program's tokens, with §7.2.4's comments cut out one line at a time.
 ///
 /// ISO 32000-2 §7.2.4 defines what a comment is, and its extent is the whole point:
 ///
@@ -1987,9 +1987,9 @@ fn device_step(instruction: &Instruction) -> Option<ProgramStep> {
 /// > lexical conversion … That is, a comment separates the token preceding it from the one
 /// > following it.
 ///
-/// So each line is cut at its first PERCENT SIGN and a LINE FEED is written in the comment's
-/// place: dropping the comment without leaving white space behind would join the token before
-/// it to the one after, which is the same defect one step smaller.
+/// So each line is cut at its first PERCENT SIGN and split on its own, which leaves the token
+/// before the comment and the one after it apart: joining the cut lines without white space
+/// between them would join those two tokens, which is the same defect one step smaller.
 ///
 /// **Cutting at the first PERCENT SIGN is safe here and would not be in PostScript at large**,
 /// and §7.10.5.1's own list of what the subset contains is why — it admits comments and denies
@@ -2009,16 +2009,38 @@ fn device_step(instruction: &Instruction) -> Option<ProgramStep> {
 /// loudly when the word after the sign is not an operator (`% BBP Math for Pi` compiled `Math`)
 /// and, worse, *silently compiles the rest of the comment's words as instructions* when they
 /// happen to be numbers or operator names.
-fn without_comments(program: &str) -> String {
-    let mut out = String::with_capacity(program.len());
-    for line in program.split(['\r', '\n']) {
-        out.push_str(
+///
+/// **The tokens borrow the program's text, and nothing is copied to make them** (review 2495, L05;
+/// ADR 5810): the cut, the split on white space and the braces set apart are each a view of the
+/// line before, where three whole-text copies were made before the first token was read.
+///
+/// §7.2.3's Table 1 is the white space, NUL included, and nothing else: `str`'s own
+/// `split_whitespace` is Unicode's set, which leaves NUL inside a token and splits at a vertical
+/// tab PDF does not count. The two braces are set apart from their neighbours, since §7.2.3
+/// makes them delimiters within a type 4 program — `{2 mul}` is three tokens.
+fn tokens_of(program: &str) -> impl Iterator<Item = &str> {
+    program
+        .split(['\r', '\n'])
+        .map(|line| {
             line.find('%')
-                .map_or(line, |at| line.get(..at).unwrap_or_default()),
-        );
-        out.push('\n');
-    }
-    out
+                .map_or(line, |at| line.get(..at).unwrap_or_default())
+        })
+        .flat_map(|line| {
+            line.split(|character: char| {
+                u8::try_from(character).is_ok_and(pdf_syntax::lexer::is_whitespace)
+            })
+        })
+        .flat_map(|word| word.split_inclusive(['{', '}']))
+        .flat_map(|part| {
+            // not a repair: a part `split_inclusive` gave ends in its brace, or has none.
+            let cut = part.len().saturating_sub(1);
+            match part.get(cut..) {
+                Some("{" | "}") => [part.get(..cut), part.get(cut..)],
+                _ => [Some(part), None],
+            }
+        })
+        .flatten()
+        .filter(|token| !token.is_empty())
 }
 
 /// How many operands `operator` reads, given what is known of the stack under it.
@@ -2956,21 +2978,8 @@ fn rewrite(program: &[Instruction], folds: &[(usize, usize, Value)]) -> Vec<Inst
 /// regular characters they are everywhere else (`pdf_syntax::lexer::is_delimiter`). A type 4
 /// program is the one place in a document where they delimit, and it does not reach that lexer.
 fn compile_postscript(source: &[u8]) -> Result<Vec<Instruction>, FunctionError> {
-    /// Bounds the program, so a hostile stream cannot compile to an enormous list.
-    const MAX_INSTRUCTIONS: usize = 1 << 16;
-
     let text = String::from_utf8_lossy(source);
-    let code = without_comments(&text);
-    let spaced = code.replace('{', " { ").replace('}', " } ");
-    // §7.2.3's Table 1 is the white space, NUL included, and nothing else: `str`'s own
-    // `split_whitespace` is Unicode's set, which leaves NUL inside a token and splits at a
-    // vertical tab PDF does not count.
-    let mut tokens = spaced
-        .split(|character: char| {
-            u8::try_from(character).is_ok_and(pdf_syntax::lexer::is_whitespace)
-        })
-        .filter(|token| !token.is_empty())
-        .peekable();
+    let mut tokens = tokens_of(&text).peekable();
 
     // The whole program is wrapped in one pair of braces, which is consumed here so the
     // body compiles as a plain sequence.
@@ -2980,12 +2989,23 @@ fn compile_postscript(source: &[u8]) -> Result<Vec<Instruction>, FunctionError> 
 
     let mut out = Vec::new();
     compile_block(&mut tokens, &mut out, 0)?;
-    if out.len() > MAX_INSTRUCTIONS {
+    Ok(out)
+}
+
+/// Bounds the program, so a hostile stream cannot compile to an enormous list.
+const MAX_INSTRUCTIONS: usize = 1 << 16;
+
+/// Appends `instruction`, or refuses the program at the first instruction past
+/// [`MAX_INSTRUCTIONS`]: asked at every push rather than once the whole program had been compiled,
+/// which held every instruction of a refused program first (review 2495, L05; ADR 5810).
+fn push(out: &mut Vec<Instruction>, instruction: Instruction) -> Result<(), FunctionError> {
+    if out.len() >= MAX_INSTRUCTIONS {
         return Err(FunctionError::Malformed {
-            detail: format!("{} instructions exceeds the limit", out.len()),
+            detail: format!("more than {MAX_INSTRUCTIONS} instructions exceeds the limit"),
         });
     }
-    Ok(out)
+    out.push(instruction);
+    Ok(())
 }
 
 /// Compiles until the closing brace of the current block.
@@ -3010,7 +3030,7 @@ fn compile_block<'a>(
                 // A procedure, which must be followed by another procedure and `ifelse`,
                 // or by `if`. Both are compiled to jumps around the bodies.
                 let jump_unless = out.len();
-                out.push(Instruction::JumpUnless(0));
+                push(out, Instruction::JumpUnless(0))?;
                 compile_block(tokens, out, depth.saturating_add(1))?;
 
                 match tokens.next() {
@@ -3020,7 +3040,7 @@ fn compile_block<'a>(
                     }
                     Some("{") => {
                         let jump_over = out.len();
-                        out.push(Instruction::Jump(0));
+                        push(out, Instruction::Jump(0))?;
                         let else_start = out.len();
                         set_jump(out, jump_unless, else_start)?;
                         compile_block(tokens, out, depth.saturating_add(1))?;
@@ -3043,7 +3063,7 @@ fn compile_block<'a>(
                     }
                 }
             }
-            _ => out.push(compile_token(token)?),
+            _ => push(out, compile_token(token)?)?,
         }
     }
     Ok(())
