@@ -813,7 +813,11 @@ pub(crate) fn encode_open(
     document: Document<'_>,
 ) -> Vec<u8> {
     let mut writer = Writer::new();
-    writer.u8(level_code(policy.restrictions));
+    // One level per operation, in `Operation::ALL`'s order: the policy is a level per operation
+    // (ADR 6637), and a worker that read one level for all of them would obey a policy nobody set.
+    for operation in Operation::ALL {
+        writer.u8(level_code(policy.level(operation)));
+    }
     writer.count(budget.limits.max_depth);
     writer.count(budget.limits.max_array_len);
     writer.count(budget.limits.max_dict_len);
@@ -880,7 +884,10 @@ pub(crate) enum Held {
 /// Decodes the open frame.
 pub(crate) fn decode_open(bytes: &[u8]) -> Result<Opening, WireError> {
     let mut reader = Reader::new(bytes);
-    let restrictions = level_of(reader.u8("a restriction level")?)?;
+    let mut policy = pdf_transform::Policy::default();
+    for operation in Operation::ALL {
+        policy = policy.with(operation, level_of(reader.u8("a restriction level")?)?);
+    }
     let budget = pdf_transform::Budget {
         limits: pdf_syntax::Limits {
             max_depth: reader.count("a depth ceiling")?,
@@ -906,7 +913,7 @@ pub(crate) fn decode_open(bytes: &[u8]) -> Result<Opening, WireError> {
     };
     reader.finish("an open frame")?;
     Ok(Opening {
-        policy: pdf_transform::Policy { restrictions },
+        policy,
         budget,
         password,
         document,
@@ -1105,12 +1112,14 @@ mod tests {
     }
 
     /// The ceilings and the policy cross whole, because a worker that guessed one would be
-    /// working to a budget nobody set.
+    /// working to a budget nobody set — the policy's every operation at its own level (ADR 6637).
     #[test]
     fn an_open_frame_carries_every_ceiling_and_the_policy() {
-        let policy = pdf_transform::Policy {
-            restrictions: pdf_model::restriction::Level::Warn,
-        };
+        use pdf_model::restriction::{Level, Operation};
+
+        let policy = pdf_transform::Policy::uniform(Level::Warn)
+            .with(Operation::Extract, Level::On)
+            .with(Operation::SwitchLockedLayer, Level::Ask);
         let budget = pdf_transform::Budget::default();
         let encoded = encode_open(
             policy,

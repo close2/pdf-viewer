@@ -1514,12 +1514,12 @@ impl RestrictionLevel {
 /// Table 227's and Table 167's `ReadOnly`, whose default the owner set at [`RestrictionLevel::On`]
 /// so that a calculated field is not typed over by accident (`doc/questions/A1156`, ADR 4007).
 ///
-/// **Total over `pdf_model::restriction::Operation`**, including the two operations this crate
-/// does not perform — `Print` and `Assemble` are `pdf_transform`'s verbs, and they are entries
-/// here so that a reader states one policy for this program rather than one per face, and so that
-/// the day a window gains a print path the level is already the reader's to set. That is the
-/// contract's "carried for the day those operations exist" and it is deliberate rather than
-/// speculative: a policy with a hole in it would have to grow a message to fill it.
+/// **Total over `pdf_model::restriction::Operation`**, so that a reader states one policy for this
+/// program rather than one per face, and so that an operation a window gains is already the
+/// reader's to set: a policy with a hole in it would have to grow a message to fill it. `Print` is
+/// asked at [`Command::Print`], which the GTK and Qt windows and the Windows print job send, and
+/// `Assemble` at [`Command::Archive`], which every window sends; the batch tool `quorra-transform`
+/// reads the same restriction list onto a policy of its own, one level per operation (ADR 6637).
 ///
 /// **`Print` and `PrintFaithfully` are two entries because Table 22 states two consequences**:
 /// bit 3 clear withholds printing and bit 12 clear withholds only the fidelity, with printing
@@ -1567,29 +1567,14 @@ impl Default for RestrictionPolicy {
 }
 
 impl RestrictionPolicy {
-    /// Every operation a policy holds a level for, in one order.
+    /// Every operation a policy holds a level for, in one order:
+    /// `pdf_model::restriction::Operation::ALL`.
     ///
-    /// The order is this type's own and is what the wire, the C ABI and a command line all
-    /// enumerate in, so that the three cannot drift: a policy is one level per operation and this
-    /// says which operations and in what sequence.
-    pub const OPERATIONS: [pdf_model::restriction::Operation; 13] = {
-        use pdf_model::restriction::Operation as O;
-        [
-            O::Extract,
-            O::Annotate,
-            O::FillInForm,
-            O::Print,
-            O::PrintFaithfully,
-            O::Modify,
-            O::Assemble,
-            O::Process,
-            O::HandOverMedia,
-            O::Save,
-            O::OverridePreference,
-            O::ChangeReadOnly,
-            O::SwitchLockedLayer,
-        ]
-    };
+    /// The order is what the wire, the C ABI and a command line all enumerate in, so that the
+    /// three cannot drift: a policy is one level per operation and this says which operations and
+    /// in what sequence.
+    pub const OPERATIONS: [pdf_model::restriction::Operation; 13] =
+        pdf_model::restriction::Operation::ALL;
 
     /// The same level for every operation — the one value [`Command::Restrict`] used to carry.
     #[must_use]
@@ -1658,51 +1643,19 @@ impl RestrictionPolicy {
         self
     }
 
-    /// The word a person types for one operation, and the word a wire spells it as.
-    ///
-    /// Chosen for the reader rather than for Table 22: `copy` is what a person presses and what
-    /// bit 5's own row calls it first — "\[c]opy or otherwise extract text and graphics from the
-    /// document" — while `pdf_model::restriction::Operation::Extract` is named for the batch
-    /// tool's verb. The other five are the operations' own words.
+    /// The word a person types for one operation, and the word a wire spells it as:
+    /// `pdf_model::restriction::Operation::word`, the one vocabulary every window and the batch
+    /// tool read a restriction list in (ADR 6637).
     #[must_use]
     pub const fn word(operation: pdf_model::restriction::Operation) -> &'static str {
-        use pdf_model::restriction::Operation as O;
-        match operation {
-            O::Extract => "copy",
-            O::Annotate => "annotate",
-            O::FillInForm => "fill",
-            O::Print => "print",
-            // Table 22 bit 12's subject is the *quality* of a print, so the word names that
-            // rather than a second kind of printing: a person setting `print-quality:ask` is
-            // asking to be told when a document wants its pages degraded.
-            O::PrintFaithfully => "print-quality",
-            O::Modify => "modify",
-            O::Assemble => "assemble",
-            // §12.11.6's own noun. Not "open": the clause evaluates the requirements *before*
-            // the document is processed and stops it going on, which is a wider thing than
-            // opening a file and is what this level decides.
-            O::Process => "process",
-            // Table 286's subject is the media clip's data, and what this level decides is whether
-            // a clip goes to a player at all (ADR 1961).
-            O::HandOverMedia => "media",
-            // The reader's own verb: what this level decides is whether a document's script may
-            // stop the person saving (ADR 2763).
-            O::Save => "save",
-            // Table 147's own word for what the entry restricts.
-            O::OverridePreference => "enforce",
-            // Table 227's and Table 167's own flag name, for both (ADR 4007).
-            O::ChangeReadOnly => "read-only",
-            // Table 99's entry is `/Locked` and its subject a layer (ADR 4008).
-            O::SwitchLockedLayer => "locked-layer",
-        }
+        operation.word()
     }
 
-    /// The operation a word names, if any — [`RestrictionPolicy::word`] read backwards.
+    /// The operation a word names, if any — [`RestrictionPolicy::word`] read backwards, which is
+    /// `pdf_model::restriction::Operation::named`.
     #[must_use]
     pub fn operation_named(word: &str) -> Option<pdf_model::restriction::Operation> {
-        Self::OPERATIONS
-            .into_iter()
-            .find(|operation| Self::word(*operation) == word)
+        pdf_model::restriction::Operation::named(word)
     }
 
     /// This policy as one document sees it: the window's levels, with that document's departures

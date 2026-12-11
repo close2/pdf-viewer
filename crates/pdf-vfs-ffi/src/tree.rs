@@ -253,8 +253,10 @@ impl Mount {
                 ));
             }
         }
-        let mut config = Config::default();
-        config.policy.restrictions = level;
+        let config = Config {
+            policy: pdf_vfs::Policy::uniform(level),
+            ..Config::default()
+        };
         Ok(Self {
             vfs: Vfs::new(
                 Box::new(FileBacking::new(std::path::PathBuf::from(document))),

@@ -488,6 +488,58 @@ fn restrictions_have_levels() {
     assert!(stderr.contains("nobody to ask"), "{stderr}");
 }
 
+/// 2316-R12: `--restrictions` reads ADR 1144's grammar here as every window reads it, so a level
+/// is one operation's. The document withholds copying (Table 22 bit 5) and assembling (bit 11):
+/// with copying on and assembling off, saving its attachments is refused and splitting it is not,
+/// and the other way round the other way round. A word the grammar does not take is a usage
+/// error naming that word — `extract` among them, because the operation's word is `copy` in
+/// every tool.
+#[test]
+fn restrictions_are_a_level_per_operation() {
+    let Some(path) = corpus("bug1815476.pdf") else {
+        eprintln!("skipped: doc/pdf.js is not checked out");
+        return;
+    };
+    let path = path.to_str().expect("utf-8");
+    let dir = scratch();
+    let attachments =
+        |list: &str, out: &str| run(&dir, &["attachments", path, list, "--save-all", "-o", out]);
+    let split = |list: &str, out: &str| run(&dir, &["split", path, list, "-o", out]);
+
+    let copy_on = "--restrictions=copy:on,assemble:off";
+    let (code, _stdout, stderr) = attachments(copy_on, "refused/");
+    assert_eq!(code, 4, "{stderr}");
+    assert!(stderr.contains("Table 22 bit 5"), "{stderr}");
+    // Written, with the split's own warnings — §7.9.6's script entries no piece reaches, and
+    // §7.6's encryption no password was given to keep — and none of them a restriction.
+    let (code, _stdout, stderr) = split(copy_on, "split-%d.pdf");
+    assert_eq!(code, 3, "{stderr}");
+    assert!(!stderr.contains("restricts"), "{stderr}");
+    assert!(dir.join("split-1.pdf").exists(), "the split wrote no piece");
+
+    let assemble_on = "--restrictions=copy:off,assemble:on";
+    let (code, _stdout, stderr) = attachments(assemble_on, "saved/");
+    assert_eq!(code, 0, "{stderr}");
+    let (code, _stdout, stderr) = split(assemble_on, "never-%d.pdf");
+    assert_eq!(code, 4, "{stderr}");
+    assert!(stderr.contains("Table 22 bit 11"), "{stderr}");
+    assert!(
+        !dir.join("never-1.pdf").exists(),
+        "a refused split wrote a piece"
+    );
+
+    for (list, named) in [
+        ("--restrictions=copy:maybe", "\"maybe\""),
+        ("--restrictions=extract:on", "\"extract\""),
+        ("--restrictions=sometimes", "\"sometimes\""),
+        ("--restrictions=", "--restrictions"),
+    ] {
+        let (code, _stdout, stderr) = split(list, "unread-%d.pdf");
+        assert_eq!(code, 1, "{list}: {stderr}");
+        assert!(stderr.contains(named), "{list}: {stderr}");
+    }
+}
+
 /// `images`: the inventory names every image `XObject` the pages reach, each object once, and
 /// extraction writes a PNG of the stated size for each.
 #[test]

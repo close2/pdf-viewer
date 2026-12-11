@@ -578,9 +578,7 @@ fn the_four_levels_reach_a_mount_and_two_of_them_refuse() {
             Box::new(SharedBacking(Arc::clone(&backing))),
             Box::new(InProcessWorkers),
             Config {
-                policy: pdf_transform::Policy {
-                    restrictions: level,
-                },
+                policy: pdf_transform::Policy::uniform(level),
                 ..Config::default()
             },
         );
@@ -663,9 +661,7 @@ fn a_question_crosses_the_confinement_and_both_answers_are_obeyed() {
             Box::new(SharedBacking(Arc::clone(&backing))),
             Box::new(InProcessWorkers),
             Config {
-                policy: pdf_transform::Policy {
-                    restrictions: Level::Ask,
-                },
+                policy: pdf_transform::Policy::uniform(Level::Ask),
                 ..Config::default()
             },
         );
@@ -780,9 +776,7 @@ fn a_consultation_answers_the_other_three_levels_without_a_question() {
             )))),
             Box::new(InProcessWorkers),
             Config {
-                policy: pdf_transform::Policy {
-                    restrictions: level,
-                },
+                policy: pdf_transform::Policy::uniform(level),
                 ..Config::default()
             },
         );
@@ -832,9 +826,7 @@ fn what_the_layout_says_a_path_performs_is_what_the_seam_asks_about() {
             )))),
             Box::new(InProcessWorkers),
             Config {
-                policy: pdf_transform::Policy {
-                    restrictions: Level::On,
-                },
+                policy: pdf_transform::Policy::uniform(Level::On),
                 ..Config::default()
             },
         )

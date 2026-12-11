@@ -553,9 +553,9 @@ impl InProcess {
     fn run(
         &self,
         plan: &Plan,
-        level: Level,
+        policy: Policy,
     ) -> Result<(Report, BTreeMap<String, Vec<u8>>), WorkerError> {
-        self.run_beside(plan, None, level)
+        self.run_beside(plan, None, policy)
     }
 
     /// [`InProcess::run`], with a second document opened beside the mounted one.
@@ -567,18 +567,11 @@ impl InProcess {
         &self,
         plan: &Plan,
         beside: Option<&Source>,
-        level: Level,
+        policy: Policy,
     ) -> Result<(Report, BTreeMap<String, Vec<u8>>), WorkerError> {
         let mut sources: Vec<&Source> = vec![&self.source];
         sources.extend(beside);
         let sinks = MemorySinks::new();
-        // The whole of `Policy` is the level today, so this is a copy with one field replaced
-        // rather than a struct update — and it is written out so that a second field added to
-        // `Policy` fails to compile here rather than being silently dropped for a consented
-        // operation.
-        let policy = Policy {
-            restrictions: level,
-        };
         let report = apply_borrowed(plan, &sources, &sinks, &policy, &self.budget)?;
         let files = sinks.into_outputs().into_iter().collect();
         Ok((report, files))
@@ -615,14 +608,14 @@ impl InProcess {
         &self,
         edit: update::Edit,
         beside: Option<&Source>,
-        level: Level,
+        policy: Policy,
     ) -> Result<Answer, WorkerError> {
         let plan = Plan::Update(UpdatePlan {
             source: 0,
             edit,
             names: page_pattern()?,
         });
-        let (report, files) = self.run_beside(&plan, beside, level)?;
+        let (report, files) = self.run_beside(&plan, beside, policy)?;
         if let Some(declined) = report.refused.first() {
             return Err(WorkerError::Declined {
                 subject: declined.subject.clone(),
@@ -644,8 +637,8 @@ impl InProcess {
     }
 
     /// The one output a single-file plan wrote, or the reason there is none.
-    fn only(&self, plan: &Plan, level: Level) -> Result<Answer, WorkerError> {
-        let (report, files) = self.run(plan, level)?;
+    fn only(&self, plan: &Plan, policy: Policy) -> Result<Answer, WorkerError> {
+        let (report, files) = self.run(plan, policy)?;
         if let Some(declined) = report.refused.first() {
             return Err(WorkerError::Declined {
                 subject: declined.subject.clone(),
@@ -671,34 +664,33 @@ impl InProcess {
 impl Worker for InProcess {
     fn ask(&self, query: &Query) -> Result<Answer, WorkerError> {
         match query {
-            // **ADR 0874's second round trip, and the one place a level other than this
+            // **ADR 0874's second round trip, and the one place a policy other than this
             // worker's own is used.** The wrapper says a person was asked about this operation
             // and said yes, so the operation runs at the level `CLAUDE.md` says "shall always be
             // possible" — which is what a yes *is*. Nothing here can check that the question was
             // put; that is `crate::Vfs`'s, which is the only thing that builds this wrapper.
-            Query::Consented(inner) => self.answer(inner, Level::Off),
-            other => self.answer(other, self.policy.restrictions),
+            Query::Consented(inner) => self.answer(inner, Policy::uniform(Level::Off)),
+            other => self.answer(other, self.policy),
         }
     }
 
     fn ask_consented(&self, query: &Query) -> Result<Answer, WorkerError> {
-        self.answer(query, Level::Off)
+        self.answer(query, Policy::uniform(Level::Off))
     }
 }
 
 impl InProcess {
-    /// One question, under the level that governs *this* question.
+    /// One question, under the policy that governs *this* question.
     ///
-    /// The level is a parameter rather than `self.policy`'s because of
-    /// [`Query::Consented`]: everything else about the worker is the same, and a second worker
-    /// at a second level would be a second confinement, a second parse and a second copy of
-    /// §7.6.4.1's password.
-    fn answer(&self, query: &Query, level: Level) -> Result<Answer, WorkerError> {
+    /// The policy is a parameter rather than `self.policy` because of [`Query::Consented`]:
+    /// everything else about the worker is the same, and a second worker under a second policy
+    /// would be a second confinement, a second parse and a second copy of §7.6.4.1's password.
+    fn answer(&self, query: &Query, policy: Policy) -> Result<Answer, WorkerError> {
         match query {
             // `CLAUDE.md` principle 3's two round trips, split off so that this function stays
             // under this tree's own line-count lint — and split at the line the round drew
             // anyway: neither of them is a question about what the document *contains*.
-            Query::Consult { .. } | Query::Consented(_) => self.policy_answer(query, level),
+            Query::Consult { .. } | Query::Consented(_) => self.policy_answer(query, policy),
             Query::PageCount => {
                 let document = self.document()?;
                 Ok(Answer::Count(Pages::new(&document).len()))
@@ -710,7 +702,7 @@ impl InProcess {
                     pieces: Pieces::EachPage,
                     names: page_pattern()?,
                 }),
-                level,
+                policy,
             ),
             Query::RenderPage { page, dpi } => self.only(
                 &Plan::Render(RenderPlan {
@@ -725,11 +717,11 @@ impl InProcess {
                     names: page_pattern()?,
                     strips: self.strips,
                 }),
-                level,
+                policy,
             ),
             Query::ExtractImages { page } => {
                 let (report, files) =
-                    self.run(&Plan::Images(images_plan(Self::one_page(*page)?)?), level)?;
+                    self.run(&Plan::Images(images_plan(Self::one_page(*page)?)?), policy)?;
                 if files.is_empty()
                     && let Some(declined) = report.refused.first()
                 {
@@ -765,7 +757,7 @@ impl InProcess {
                         source: 0,
                         action: Action::List,
                     }),
-                    level,
+                    policy,
                 )?;
                 Ok(Answer::Attachments(
                     report
@@ -786,7 +778,7 @@ impl InProcess {
                         names: page_pattern()?,
                     },
                 }),
-                level,
+                policy,
             ),
             // Named rather than caught, so that a query added to this module fails to compile
             // here as well as on the wire.
@@ -798,7 +790,7 @@ impl InProcess {
             | Query::ReplacePage { .. }
             | Query::Attach { .. }
             | Query::Detach { .. }
-            | Query::SetInformation { .. }) => self.write_answer(write, level),
+            | Query::SetInformation { .. }) => self.write_answer(write, policy),
         }
     }
 
@@ -807,16 +799,16 @@ impl InProcess {
     ///
     /// `pdf_transform::consult` is the same call `apply` makes, so a face that asks and then
     /// acts is answered by one reading rather than by two that could disagree (ADR 0874).
-    fn policy_answer(&self, query: &Query, level: Level) -> Result<Answer, WorkerError> {
+    fn policy_answer(&self, query: &Query, policy: Policy) -> Result<Answer, WorkerError> {
         match query {
             Query::Consult { operation } => Ok(Answer::Consulted(consult(
-                level,
+                policy.level(*operation),
                 &self.document()?,
                 *operation,
             ))),
             // Unreachable through `Worker::ask`, which strips the wrapper before this is called;
             // named rather than caught so that the wire cannot smuggle one past.
-            Query::Consented(inner) => self.answer(inner, Level::Off),
+            Query::Consented(inner) => self.answer(inner, Policy::uniform(Level::Off)),
             // `InProcess::answer` is this function's one caller and names the two it sends.
             Query::PageCount
             | Query::ExtractPage { .. }
@@ -884,7 +876,7 @@ impl InProcess {
     /// The six write queries, split off so that `Worker::ask` stays under this tree's own
     /// line-count lint — and split at the line the round drew anyway: everything above answers a
     /// question about the document, everything here changes it.
-    fn write_answer(&self, query: &Query, level: Level) -> Result<Answer, WorkerError> {
+    fn write_answer(&self, query: &Query, policy: Policy) -> Result<Answer, WorkerError> {
         match query {
             Query::InsertPages { at, document } => {
                 // The incoming document is opened for this one operation and let go of again:
@@ -894,11 +886,11 @@ impl InProcess {
                 self.amend(
                     update::Edit::InsertPages { from: 1, at: *at },
                     Some(&beside),
-                    level,
+                    policy,
                 )
             }
             Query::DeletePage { page } => {
-                self.amend(update::Edit::DeletePage { page: *page }, None, level)
+                self.amend(update::Edit::DeletePage { page: *page }, None, policy)
             }
             Query::ReplacePage { page, document } => {
                 // Opened for this one operation, as an insertion's incoming document is.
@@ -910,7 +902,7 @@ impl InProcess {
                         page: *page,
                     },
                     Some(&beside),
-                    level,
+                    policy,
                 )
             }
             Query::Attach { name, bytes } => {
@@ -929,7 +921,7 @@ impl InProcess {
                             on_page: None,
                         },
                     }),
-                    level,
+                    policy,
                 )?;
                 written(report, files)
             }
@@ -942,7 +934,7 @@ impl InProcess {
                             names: page_pattern()?,
                         },
                     }),
-                    level,
+                    policy,
                 )?;
                 written(report, files)
             }
@@ -957,7 +949,7 @@ impl InProcess {
                     },
                     None => update::Edit::SetInformation { entries },
                 };
-                self.amend(edit, None, level)
+                self.amend(edit, None, policy)
             }
             // Every question about the document is `Worker::ask`'s, which is this function's one
             // caller; naming them keeps the wire's own property — nothing is dropped in silence.

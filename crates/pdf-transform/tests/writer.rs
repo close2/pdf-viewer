@@ -238,9 +238,7 @@ fn every_level_is_answered_against_encryption_and_certification() {
             }),
             &[Source::new(bytes.to_vec())],
             &sinks,
-            &Policy {
-                restrictions: level,
-            },
+            &Policy::uniform(level),
             &Budget::default(),
         );
         (report, sinks.into_outputs().len())
@@ -306,9 +304,7 @@ fn every_level_is_answered_against_encryption_and_certification() {
         }),
         &[Source::new(certified)],
         &sinks,
-        &Policy {
-            restrictions: Level::On,
-        },
+        &Policy::uniform(Level::On),
         &Budget::default(),
     )
     .expect("extraction is not a change Table 257 names");

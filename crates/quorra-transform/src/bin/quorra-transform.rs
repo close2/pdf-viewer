@@ -171,8 +171,9 @@ impl Failure {
 /// so where there is a terminal the question is put on it.
 ///
 /// The question is asked before anything is written, of every document the plan reads, and a
-/// `yes` lowers the run to `Level::Off` — which is what a person consenting to the operation has
-/// chosen for it, and the level `CLAUDE.md` says "shall always be possible". A `no` is
+/// `yes` lowers the job's operation, and only that one, to `Level::Off` — which is what a person
+/// consenting to the operation has chosen for it, and the level `CLAUDE.md` says "shall always be
+/// possible". A `no` is
 /// [`Exit::Refused`]'s own status with the document's reasons, because a question declined is
 /// not the same event as a policy refusing.
 ///
@@ -186,12 +187,12 @@ fn ask_before_the_operation(
     policy: &mut Policy,
     budget: &Budget,
 ) -> Result<(), Failure> {
-    if policy.restrictions != Level::Ask || !io.is_terminal() {
-        return Ok(());
-    }
     let Some(operation) = job.operation() else {
         return Ok(());
     };
+    if policy.level(operation) != Level::Ask || !io.is_terminal() {
+        return Ok(());
+    }
     let mut asked = false;
     for at in job.sources() {
         let Some(source) = sources.get(at) else {
@@ -217,7 +218,7 @@ fn ask_before_the_operation(
     // Only where somebody actually said yes. A run in which nothing was restricted stays at
     // `Ask`, so that a document reached later — a merge's second input — is still asked about.
     if asked {
-        policy.restrictions = Level::Off;
+        *policy = policy.with(operation, Level::Off);
     }
     Ok(())
 }
@@ -1056,19 +1057,23 @@ fn fall_back(
     Ok(second_done)
 }
 
-/// `--restrictions`: how much of what the document asserts over its reader this run obeys, `off`
-/// unless the person says otherwise.
+/// `--restrictions`: how much of what the document asserts over its reader this run obeys, one
+/// level per operation, `off` for every operation unless the person says otherwise.
+///
+/// The list is read by `pdf_model::restriction::read_levels`, the grammar every window reads
+/// (ADRs 1144, 6637): `copy:on,assemble:off` holds one operation's level apart from another's, and
+/// a bare level is every operation's. A word the list does not take is a usage error naming it.
 fn policy(arguments: &Arguments) -> Result<Policy, Failure> {
-    Ok(Policy {
-        restrictions: match arguments.value(&["--restrictions"]) {
-            None => Level::Off,
-            Some(word) => Level::parse(word).ok_or_else(|| {
-                Failure::Usage(format!(
-                    "--restrictions takes off, on, ask or warn, not {word:?}"
-                ))
-            })?,
-        },
-    })
+    let Some(list) = arguments.value(&["--restrictions"]) else {
+        return Ok(Policy::default());
+    };
+    let levels = pdf_model::restriction::read_levels(list)
+        .map_err(|refused| Failure::Usage(format!("--restrictions: {refused}")))?;
+    Ok(levels
+        .into_iter()
+        .fold(Policy::default(), |policy, (operation, level)| {
+            policy.with(operation, level)
+        }))
 }
 
 /// The JSON report's `profile` field: which configuration answered, by the name it states for
@@ -3374,10 +3379,16 @@ options for every verb:
   --replace-input       let -o name an input (the same file by any path or link), which is
                         otherwise a usage error; a name -o gives that is not an input is
                         replaced without asking
-  --restrictions=off|on|ask|warn
+  --restrictions=LEVEL|OPERATION:LEVEL,...
                         whether what the document asserts over its reader — Table 22's /P bits,
-                        §12.8.2.2's certification — is honoured (default off: the program is
-                        the reader's); `on` refuses with exit 4, `warn` reports; `ask` puts
+                        §12.8.2.2's certification — is honoured, read as every window reads it:
+                        one level for every operation, or operation:level pairs, a later one
+                        replacing an earlier (copy:on,assemble:off). The verbs here ask copy
+                        (images, attachments saved), modify (attachments added or removed,
+                        redact), assemble (split, merge, pages, optimize, archive) and print
+                        (render); a wrong word is named with the list. The levels are
+                        off, on, ask and warn (default off: the program is the reader's); `on`
+                        refuses with exit 4, `warn` reports; `ask` puts
                         the question on stderr before anything is written and reads the answer
                         from the terminal, going on only on a yes, and with no terminal on
                         standard input it is unanswered and refuses with exit 4

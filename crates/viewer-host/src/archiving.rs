@@ -624,9 +624,7 @@ fn passes(
     lines: &mut Vec<String>,
 ) -> Option<(pdf_archive_convert::Converted, MemorySinks)> {
     let sources = [source];
-    let policy = Policy {
-        restrictions: Level::Off,
-    };
+    let policy = Policy::uniform(Level::Off);
     let budget = Budget::default();
     let mut passes = 0_usize;
     loop {

@@ -335,22 +335,102 @@ impl Sinks for MemorySinks {
     }
 }
 
-/// What the host decides about a document's assertions over its reader.
+/// What the host decides about a document's assertions over its reader: how much of what the
+/// document asserts — Table 22's bits, §12.8.2.2's certification — a run obeys, one [`Level`] per
+/// operation.
+///
+/// **A level per operation, as in every window** (ADRs 1144, 6637). Table 22 states eight
+/// positions with eight subjects, and a person who wants assembling refused has said nothing about
+/// copying; `--restrictions` folds `pdf_model::restriction::read_levels`'s pairs onto one of these,
+/// the list a window reads. **Total over [`Operation`]**, including the operations no verb here
+/// performs, so that a list naming one is held rather than refused, and an operation added to the
+/// enumeration fails to compile here until it has a level. `Level::Ask` is honoured by
+/// [`Refusal::Unanswered`], because nothing here can put a question to anybody.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Policy {
-    /// How much of what the document asserts — Table 22's bits, §12.8.2.2's certification —
-    /// this run obeys. `Level::Ask` is honoured by [`Refusal::Unanswered`], because nothing
-    /// here can put a question to anybody.
-    pub restrictions: Level,
+    extract: Level,
+    annotate: Level,
+    fill_in_form: Level,
+    print: Level,
+    print_faithfully: Level,
+    modify: Level,
+    assemble: Level,
+    process: Level,
+    hand_over_media: Level,
+    save: Level,
+    override_preference: Level,
+    change_read_only: Level,
+    switch_locked_layer: Level,
+}
+
+impl Policy {
+    /// The same level for every operation — what a bare `--restrictions=on` sets.
+    #[must_use]
+    pub const fn uniform(level: Level) -> Self {
+        Self {
+            extract: level,
+            annotate: level,
+            fill_in_form: level,
+            print: level,
+            print_faithfully: level,
+            modify: level,
+            assemble: level,
+            process: level,
+            hand_over_media: level,
+            save: level,
+            override_preference: level,
+            change_read_only: level,
+            switch_locked_layer: level,
+        }
+    }
+
+    /// The level `operation` is held to.
+    #[must_use]
+    pub const fn level(self, operation: Operation) -> Level {
+        match operation {
+            Operation::Extract => self.extract,
+            Operation::Annotate => self.annotate,
+            Operation::FillInForm => self.fill_in_form,
+            Operation::Print => self.print,
+            Operation::PrintFaithfully => self.print_faithfully,
+            Operation::Modify => self.modify,
+            Operation::Assemble => self.assemble,
+            Operation::Process => self.process,
+            Operation::HandOverMedia => self.hand_over_media,
+            Operation::Save => self.save,
+            Operation::OverridePreference => self.override_preference,
+            Operation::ChangeReadOnly => self.change_read_only,
+            Operation::SwitchLockedLayer => self.switch_locked_layer,
+        }
+    }
+
+    /// This policy with `operation` held to `level` and every other operation as it was.
+    #[must_use]
+    pub const fn with(mut self, operation: Operation, level: Level) -> Self {
+        match operation {
+            Operation::Extract => self.extract = level,
+            Operation::Annotate => self.annotate = level,
+            Operation::FillInForm => self.fill_in_form = level,
+            Operation::Print => self.print = level,
+            Operation::PrintFaithfully => self.print_faithfully = level,
+            Operation::Modify => self.modify = level,
+            Operation::Assemble => self.assemble = level,
+            Operation::Process => self.process = level,
+            Operation::HandOverMedia => self.hand_over_media = level,
+            Operation::Save => self.save = level,
+            Operation::OverridePreference => self.override_preference = level,
+            Operation::ChangeReadOnly => self.change_read_only = level,
+            Operation::SwitchLockedLayer => self.switch_locked_layer = level,
+        }
+        self
+    }
 }
 
 impl Default for Policy {
-    /// `Level::Off`: the program is the reader's, and `pdf_model` deliberately supplies no
-    /// default of its own, so the choice is stated here where a batch tool makes it.
+    /// `Level::Off` for every operation: the program is the reader's, and `pdf_model` deliberately
+    /// supplies no default of its own, so the choice is stated here where a batch tool makes it.
     fn default() -> Self {
-        Self {
-            restrictions: Level::Off,
-        }
+        Self::uniform(Level::Off)
     }
 }
 
@@ -1894,7 +1974,7 @@ pub fn open_and_consult(
             let Some(document) = opened.get(position) else {
                 continue;
             };
-            match consult(policy.restrictions, document, operation) {
+            match consult(policy.level(operation), document, operation) {
                 Consulted::Proceed => {}
                 Consulted::Refuse { operation, reasons } => {
                     return Err(Refusal::Restricted { operation, reasons });

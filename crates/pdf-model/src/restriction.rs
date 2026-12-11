@@ -407,6 +407,74 @@ impl Operation {
         }
     }
 
+    /// Every operation, in the one order a policy is enumerated in.
+    ///
+    /// The confined window's wire, the C ABI, the batch tool's wire and a restriction list all
+    /// enumerate a policy in this order, so that they cannot drift: a policy is one level per
+    /// operation, and this says which operations and in what sequence (ADR 1144).
+    pub const ALL: [Self; 13] = [
+        Self::Extract,
+        Self::Annotate,
+        Self::FillInForm,
+        Self::Print,
+        Self::PrintFaithfully,
+        Self::Modify,
+        Self::Assemble,
+        Self::Process,
+        Self::HandOverMedia,
+        Self::Save,
+        Self::OverridePreference,
+        Self::ChangeReadOnly,
+        Self::SwitchLockedLayer,
+    ];
+
+    /// The word a person types for the operation, in every window and every tool that takes a
+    /// level per operation, and the word a wire spells it as.
+    ///
+    /// Chosen for the reader rather than for Table 22: `copy` is what a person presses and what
+    /// bit 5's own row calls it first — "\[c]opy or otherwise extract text and graphics from the
+    /// document" — while [`Operation::Extract`] is named for the batch tool's verb. The batch tool
+    /// takes `copy` as well, because one meaning has one word (ADR 6637).
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Extract => "copy",
+            Self::Annotate => "annotate",
+            Self::FillInForm => "fill",
+            Self::Print => "print",
+            // Table 22 bit 12's subject is the *quality* of a print, so the word names that
+            // rather than a second kind of printing: a person setting `print-quality:ask` is
+            // asking to be told when a document wants its pages degraded.
+            Self::PrintFaithfully => "print-quality",
+            Self::Modify => "modify",
+            Self::Assemble => "assemble",
+            // §12.11.6's own noun. Not "open": the clause evaluates the requirements *before*
+            // the document is processed and stops it going on, which is a wider thing than
+            // opening a file and is what this level decides.
+            Self::Process => "process",
+            // Table 286's subject is the media clip's data, and what this level decides is whether
+            // a clip goes to a player at all (ADR 1961).
+            Self::HandOverMedia => "media",
+            // The reader's own verb: what this level decides is whether a document's script may
+            // stop the person saving (ADR 2763).
+            Self::Save => "save",
+            // Table 147's own word for what the entry restricts.
+            Self::OverridePreference => "enforce",
+            // Table 227's and Table 167's own flag name, for both (ADR 4007).
+            Self::ChangeReadOnly => "read-only",
+            // Table 99's entry is `/Locked` and its subject a layer (ADR 4008).
+            Self::SwitchLockedLayer => "locked-layer",
+        }
+    }
+
+    /// The operation a word names, if any — [`Operation::word`] read backwards.
+    #[must_use]
+    pub fn named(word: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|operation| operation.word() == word)
+    }
+
     /// The bit that decides this operation at this security handler revision, where Table 22
     /// states one.
     ///
@@ -1042,6 +1110,76 @@ impl Level {
     }
 }
 
+/// Reads a restriction list — `copy:ask,assemble:on`, or a bare `on` — as the levels it sets, in
+/// the order it sets them.
+///
+/// **The one grammar of `--restrictions`, for every window and every tool** (ADRs 1144, 6637).
+/// Each comma-separated entry is an operation's [`Operation::word`], a colon and a level's
+/// [`Level::as_str`]; or a bare level, which sets every operation in [`Operation::ALL`] — the
+/// shorthand ADR 1144 kept because `--restrictions=on` was the batch tool's spelling first. A later
+/// entry for an operation replaces an earlier one, so a caller folds the pairs onto its own
+/// policy in the order given. Nothing here chooses a level the list does not state: an operation
+/// it does not name keeps whatever the caller's policy held.
+///
+/// # Errors
+///
+/// [`ListError`]'s variant for the first word that is wrong, whose sentence names it and the
+/// words that would have been right. An empty list is [`ListError::Empty`] rather than nothing
+/// set: a person who typed the flag meant something.
+pub fn read_levels(list: &str) -> Result<Vec<(Operation, Level)>, ListError> {
+    if list.is_empty() {
+        return Err(ListError::Empty);
+    }
+    let level = |word: &str| {
+        Level::parse(word).ok_or_else(|| ListError::NotALevel {
+            word: word.to_owned(),
+        })
+    };
+    let mut levels = Vec::new();
+    for entry in list.split(',') {
+        match entry.split_once(':') {
+            None => {
+                let every = level(entry)?;
+                levels.extend(Operation::ALL.map(|operation| (operation, every)));
+            }
+            Some((operation, word)) => {
+                let operation =
+                    Operation::named(operation).ok_or_else(|| ListError::NotAnOperation {
+                        word: operation.to_owned(),
+                    })?;
+                levels.push((operation, level(word)?));
+            }
+        }
+    }
+    Ok(levels)
+}
+
+/// Why a restriction list sets nothing, said of the word that is wrong.
+///
+/// Each sentence names the word and the words that would have been right, which is what a person
+/// at a command line needs; a tool puts its own flag's name in front, and a window that asks
+/// again asks for the one entry the variant names.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ListError {
+    /// Nothing at all.
+    #[error(
+        "nothing is listed; it takes off, on, ask or warn, or an operation, a colon and one of them"
+    )]
+    Empty,
+    /// A level the list does not take, alone or after an operation's colon.
+    #[error("{word:?} is not off, on, ask or warn")]
+    NotALevel {
+        /// The word as it was given.
+        word: String,
+    },
+    /// An operation the list does not name.
+    #[error("{word:?} is not one of {}", Operation::ALL.map(Operation::word).join(", "))]
+    NotAnOperation {
+        /// The word as it was given.
+        word: String,
+    },
+}
+
 /// What a caller does about an operation, as [`Level::verdict`] answers it.
 ///
 /// Exhaustive, and deliberately not `#[non_exhaustive]`: a consumer that cannot ask has to say
@@ -1078,7 +1216,7 @@ pub fn decide(
 
 #[cfg(test)]
 mod tests {
-    use super::{Bit, Level, Operation, Restriction, Verdict, withheld};
+    use super::{Bit, Level, ListError, Operation, Restriction, Verdict, read_levels, withheld};
     use pdf_syntax::Permissions;
 
     /// A flag word with everything granted, which each case then takes one thing away from.
@@ -1323,5 +1461,79 @@ mod tests {
             assert_eq!(Level::parse(level.as_str()), Some(level));
         }
         assert_eq!(Level::parse("maybe"), None);
+    }
+
+    /// 2316-R12: the one grammar is pairs, or a bare level for every operation, read in order so
+    /// that a later entry for an operation replaces an earlier one when a caller folds them.
+    #[test]
+    fn a_restriction_list_is_pairs_or_a_bare_level_for_every_operation() {
+        assert_eq!(
+            read_levels("copy:ask,assemble:on"),
+            Ok(vec![
+                (Operation::Extract, Level::Ask),
+                (Operation::Assemble, Level::On)
+            ])
+        );
+        let mut every: Vec<_> = Operation::ALL
+            .into_iter()
+            .map(|operation| (operation, Level::Warn))
+            .collect();
+        assert_eq!(read_levels("warn"), Ok(every.clone()));
+        every.push((Operation::Extract, Level::Off));
+        assert_eq!(read_levels("warn,copy:off"), Ok(every));
+    }
+
+    /// 2316-R12: each word the grammar does not take is refused by name, and the sentence names
+    /// what would have been right. `extract` is not a second word for copying: the operation's
+    /// word is `copy` in every tool.
+    #[test]
+    fn a_restriction_list_refuses_each_wrong_word_by_name() {
+        assert_eq!(read_levels(""), Err(ListError::Empty));
+        for (list, word, refused) in [
+            ("maybe", "maybe", "is not off, on, ask or warn"),
+            ("copy:maybe", "maybe", "is not off, on, ask or warn"),
+            ("copy:on,", "", "is not off, on, ask or warn"),
+            (
+                "extract:on",
+                "extract",
+                "is not one of copy, annotate, fill",
+            ),
+            (
+                "copy:on,assemble",
+                "assemble",
+                "is not off, on, ask or warn",
+            ),
+        ] {
+            let error = read_levels(list).expect_err(list);
+            let sentence = error.to_string();
+            assert!(
+                sentence.starts_with(&format!("{word:?} ")),
+                "{list}: {sentence}"
+            );
+            assert!(sentence.contains(refused), "{list}: {sentence}");
+        }
+        assert!(
+            ListError::Empty
+                .to_string()
+                .contains("off, on, ask or warn"),
+            "the empty list's sentence names the levels"
+        );
+    }
+
+    /// Every operation is listed once, and its word is its own and names it back.
+    #[test]
+    fn every_operation_has_one_word_that_names_it() {
+        let mut words: Vec<_> = Operation::ALL.map(Operation::word).to_vec();
+        for operation in Operation::ALL {
+            assert_eq!(Operation::named(operation.word()), Some(operation));
+        }
+        words.sort_unstable();
+        words.dedup();
+        assert_eq!(
+            words.len(),
+            Operation::ALL.len(),
+            "two operations share a word"
+        );
+        assert_eq!(Operation::named("extract"), None);
     }
 }

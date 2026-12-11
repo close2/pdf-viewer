@@ -91,7 +91,7 @@ mod writing;
 
 use std::sync::{Arc, Mutex};
 
-use pdf_transform::{Budget, Policy};
+use pdf_transform::Budget;
 
 use crate::cache::Cache;
 use crate::commit::Staged;
@@ -123,6 +123,12 @@ pub use pdf_transform::Consulted;
 /// Re-exported for the same reason as [`Consulted`]: a face should not have to depend on
 /// `pdf-transform` to name a type this crate takes in [`Vfs::with_password`].
 pub use pdf_transform::Secret;
+
+/// What a face supplies as [`Config::policy`]: one restriction level per operation (ADR 6637).
+///
+/// Re-exported for [`Secret`]'s reason: a face should not have to depend on `pdf-transform` to
+/// name the type of a field it sets.
+pub use pdf_transform::Policy;
 
 /// The resolutions `renders/` offers.
 ///

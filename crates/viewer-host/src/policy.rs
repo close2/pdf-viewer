@@ -152,12 +152,11 @@ pub const RESTRICTIONS: &str = "--restrictions=";
 
 /// Reads [`RESTRICTIONS`]'s list onto a policy, or says what is wrong with it.
 ///
-/// `copy:ask,annotate:on,fill:warn` — an operation's word, a colon, one of `off`, `on`, `ask`,
-/// `warn`; the operations are `viewer_core::RestrictionPolicy::word`'s and the levels
-/// `pdf_model::restriction::Level::as_str`'s, so a person reads the same six words and the same
-/// four everywhere this program takes them. A bare level with no colon sets **all six**, which is
-/// the spelling `pdf-transform`'s `--restrictions=on` has had since ADR 0803 and is why this takes
-/// the same word.
+/// `copy:ask,annotate:on,fill:warn` is `pdf_model::restriction::read_levels`'s grammar, the one
+/// every window and the batch tool read (ADRs 1144, 6637): an operation's word, a colon and one of
+/// `off`, `on`, `ask`, `warn`, or a bare level for every operation — the spelling
+/// `pdf-transform`'s `--restrictions=on` has had since ADR 0803 — so that a person reads the same
+/// words everywhere this program takes them.
 ///
 /// `standing` is what the policy is before the list is read, so that two of these on one command
 /// line compose rather than the second forgetting the first.
@@ -171,8 +170,8 @@ pub fn restrictions(
     list: &str,
     standing: viewer_core::RestrictionPolicy,
 ) -> Result<viewer_core::RestrictionPolicy, SettingError> {
-    use pdf_model::restriction::Level;
-    use viewer_core::{RestrictionLevel, RestrictionPolicy};
+    use pdf_model::restriction::{Level, ListError, read_levels};
+    use viewer_core::RestrictionLevel;
 
     let named = |level: Level| match level {
         Level::Off => RestrictionLevel::Off,
@@ -180,32 +179,16 @@ pub fn restrictions(
         Level::Ask => RestrictionLevel::Ask,
         Level::Warn => RestrictionLevel::Warn,
     };
-    if list.is_empty() {
-        return Err(SettingError::NoRestrictions);
-    }
-    let mut policy = standing;
-    for entry in list.split(',') {
-        match entry.split_once(':') {
-            None => {
-                let level = Level::parse(entry).ok_or_else(|| SettingError::NotALevel {
-                    word: entry.to_owned(),
-                })?;
-                policy = RestrictionPolicy::uniform(named(level));
-            }
-            Some((operation, level)) => {
-                let operation = RestrictionPolicy::operation_named(operation).ok_or_else(|| {
-                    SettingError::NotAnOperation {
-                        word: operation.to_owned(),
-                    }
-                })?;
-                let level = Level::parse(level).ok_or_else(|| SettingError::NotALevel {
-                    word: level.to_owned(),
-                })?;
-                policy = policy.with(operation, named(level));
-            }
-        }
-    }
-    Ok(policy)
+    let levels = read_levels(list).map_err(|refused| match refused {
+        ListError::Empty => SettingError::NoRestrictions,
+        ListError::NotALevel { word } => SettingError::NotALevel { word },
+        ListError::NotAnOperation { word } => SettingError::NotAnOperation { word },
+    })?;
+    Ok(levels
+        .into_iter()
+        .fold(standing, |policy, (operation, level)| {
+            policy.with(operation, named(level))
+        }))
 }
 
 /// The word a person types to let a window's confined worker be given the machine's own faces.

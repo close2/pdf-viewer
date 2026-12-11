@@ -152,9 +152,7 @@ fn a_question_and_a_consent_cross_the_confinement() {
             Box::new(FileBacking::new(path.clone())),
             Box::new(ConfinedWorkers::default()),
             Config {
-                policy: pdf_transform::Policy {
-                    restrictions: pdf_model::restriction::Level::Ask,
-                },
+                policy: pdf_transform::Policy::uniform(pdf_model::restriction::Level::Ask),
                 ..Config::default()
             },
         )
