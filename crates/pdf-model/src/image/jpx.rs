@@ -750,7 +750,7 @@ fn jpx_samples_to_rgba(
     colour_key: Option<&[(u32, u32)]>,
     into: &Conversion,
     matte: Option<&Prematte>,
-) -> Vec<u8> {
+) -> Arc<[u8]> {
     let JpxOpacity {
         use_opacity,
         premultiplied,
@@ -759,9 +759,10 @@ fn jpx_samples_to_rgba(
     let components = usize::from(raster.components);
     let pixels = (raster.width as usize).saturating_mul(raster.height as usize);
     let highest = raster.max_sample();
-    let mut out = Vec::with_capacity(pixels.saturating_mul(4));
+    let mut answer = super::unpack::shared_raster(pixels.saturating_mul(4));
+    let (out, _) = Arc::make_mut(&mut answer).as_chunks_mut::<4>();
     let mut values = vec![0f32; components];
-    for pixel in 0..pixels {
+    for (pixel, rgba) in out.iter_mut().enumerate() {
         let base = pixel.saturating_mul(channels);
         let sample = |channel: usize| raster.sample(base.saturating_add(channel));
         // §8.9.6.4: "[s]amples in the image that fall within this range shall not be painted".
@@ -772,7 +773,6 @@ fn jpx_samples_to_rgba(
                 sample(component).is_some_and(|raw| raw >= *low && raw <= *high)
             })
         }) {
-            out.extend_from_slice(&[0, 0, 0, 0]);
             continue;
         }
         let alpha = if use_opacity {
@@ -834,14 +834,14 @@ fn jpx_samples_to_rgba(
                 into.paint(space, &extended.lab_d50(three))
             }
         };
-        out.extend_from_slice(&[
+        *rgba = [
             channel(colour.r),
             channel(colour.g),
             channel(colour.b),
             alpha,
-        ]);
+        ];
     }
-    out
+    answer
 }
 
 /// How a `JPXDecode` image's decoded integers become the values its colour space is painted with.

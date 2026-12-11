@@ -2,6 +2,8 @@
 //! `/Rows`, `/EndOfBlock` and `/Columns` decide how many lines are owed and what a shortfall
 //! leaves unpainted.
 
+use std::sync::Arc;
+
 use pdf_sandbox::{Decoded, Request};
 use pdf_syntax::{Document, ImageStream, Object};
 
@@ -123,7 +125,7 @@ pub(super) fn decode_ccitt(
     source: &ImageStream,
     (width, height): (u32, u32),
     painting: Painting,
-) -> Result<(Vec<u8>, Option<String>), ImageError> {
+) -> Result<(Arc<[u8]>, Option<String>), ImageError> {
     let Dictionaries {
         document,
         dict,
@@ -155,7 +157,7 @@ pub(super) fn decode_ccitt(
         },
     )?;
     if shortfall.is_some() {
-        leave_unpainted(&mut rgba, bilevel.delivered, width);
+        leave_unpainted(Arc::make_mut(&mut rgba), bilevel.delivered, width);
     }
     Ok((rgba, shortfall))
 }

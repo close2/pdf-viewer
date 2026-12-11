@@ -5,6 +5,8 @@
 //! §8.9.6.4's colour-key ranges are compared here, on the raw integers before `/Decode`, which
 //! is what the clause means by "before decoding".
 
+use std::sync::Arc;
+
 use rayon::iter::IndexedParallelIterator as _;
 use rayon::iter::ParallelIterator as _;
 use rayon::slice::ParallelSliceMut as _;
@@ -36,6 +38,10 @@ pub(super) struct Painting<'a> {
     pub(super) into: &'a Conversion,
     /// §11.6.5.2's pre-blending, where the samples carry one. See [`Prematte`].
     pub(super) matte: Option<&'a Prematte<'a>>,
+    /// Whether samples behind no codec that stop short are still built on the dictionary's whole
+    /// grid, unpainted past the data, because a mask raster is paired with this one by position
+    /// (`dispatch::pairs_with_a_mask`, ADR 5877).
+    pub(super) whole_grid: bool,
 }
 
 /// §11.6.5.2's pre-blending, and what a reader needs to undo it.
@@ -203,13 +209,27 @@ pub(super) fn carried_rows(data: usize, width: u32, height: u32, pixel_bits: usi
     u32::try_from(rows).unwrap_or(height)
 }
 
+/// A raster of `bytes` zeros, made where the display list will keep it.
+///
+/// `Arc<[u8]>` keeps its counts in front of the samples, so it cannot adopt a `Vec`'s allocation:
+/// samples written into a `Vec` and handed to [`pdf_render::Image`] were copied, and the decode held
+/// its raster twice at that moment, past the one raster `RESIDENT_HEADROOM` keeps room for. So a
+/// route that builds a raster builds it in its `Arc` from the start, writes through
+/// `Arc::make_mut` — which copies nothing, since nothing else holds the allocation yet — and hands
+/// over the `Arc` itself (ADR 6349). The zeros are §7.3.8.2's unpainted samples, which every
+/// route below leaves where the data does not reach. Collecting a `repeat_n` allocates once at
+/// the exact length, because the iterator states its length exactly.
+pub(super) fn shared_raster(bytes: usize) -> Arc<[u8]> {
+    std::iter::repeat_n(0, bytes).collect()
+}
+
 /// Unpacks raw samples into RGBA8.
 pub(super) fn unpack(
     data: &[u8],
     width: u32,
     height: u32,
     samples: &Samples,
-) -> Result<Vec<u8>, ImageError> {
+) -> Result<Arc<[u8]>, ImageError> {
     let &Samples {
         bits,
         space,
@@ -283,7 +303,8 @@ pub(super) fn unpack(
         ));
     }
 
-    let mut out = Vec::with_capacity(width_usize.saturating_mul(height_usize).saturating_mul(4));
+    let mut raster = shared_raster(pixels.saturating_mul(4));
+    let (out, _) = Arc::make_mut(&mut raster).as_chunks_mut::<4>();
 
     // §7.3.8.2 puts this image's extent among the lengths "from whose attributes a length can
     // be inferred", and its EXAMPLE is this arithmetic: a 10-row, 20-column, 8-bit, one-component
@@ -313,31 +334,36 @@ pub(super) fn unpack(
             // states.
             .unwrap_or(0);
 
-        for x in 0..width_usize {
+        let row_pixels = out
+            .get_mut(y.saturating_mul(width_usize)..)
+            // not a repair: the raster holds `height` rows of `width` pixels, so every row starts
+            // inside it; the default is unreachable and no value of the file's.
+            .unwrap_or_default();
+        // A pixel past what the row carries, or one a colour key masks, stays the `[0, 0, 0, 0]`
+        // the raster starts as.
+        for (x, pixel) in row_pixels.iter_mut().take(width_usize).enumerate() {
             if x >= carried {
-                out.extend_from_slice(&[0, 0, 0, 0]);
-                continue;
+                break;
             }
             // §8.9.6.4: "An image sample shall be masked (not painted) if all of its colour
             // components before decoding … fall within the specified ranges". A masked
             // sample keeps its position and loses its opacity; nothing else about it is
             // read, which is why this stands before the conversion rather than after it.
             if colour_key.is_some_and(|ranges| colour_key_masks(row, x, bits, components, ranges)) {
-                out.extend_from_slice(&[0, 0, 0, 0]);
                 continue;
             }
-            out.extend_from_slice(&sample_rgba(
+            *pixel = sample_rgba(
                 samples,
                 palette.as_deref(),
                 &mut cache,
                 row,
                 x,
                 y.saturating_mul(width_usize).saturating_add(x),
-            ));
+            );
         }
     }
 
-    Ok(out)
+    Ok(raster)
 }
 
 /// [`unpack`]'s table of colours for a one-component image of at most eight bits, indexed by the
@@ -510,11 +536,12 @@ pub(super) fn unpack_matted_eight_bit_device(
     (row_bytes, stride): (usize, usize),
     tables: &[MatteTable],
     alpha: &[u8],
-) -> Vec<u8> {
+) -> Arc<[u8]> {
     let pixel_row = width.saturating_mul(4);
-    let mut out = vec![0u8; pixel_row.saturating_mul(height)];
+    let mut raster = shared_raster(pixel_row.saturating_mul(height));
+    let out = Arc::make_mut(&mut raster);
     if pixel_row == 0 || stride == 0 {
-        return out;
+        return raster;
     }
     let entry = |table: &MatteTable, alpha: u8, sample: u8| {
         table[usize::from(alpha) << 8 | usize::from(sample)]
@@ -565,7 +592,7 @@ pub(super) fn unpack_matted_eight_bit_device(
     out.par_chunks_exact_mut(pixel_row)
         .enumerate()
         .for_each(|(y, pixels)| fill(y, pixels));
-    out
+    raster
 }
 
 /// [`unpack`] for the images [`eight_bit_device_tables`] admits: each sample one table lookup,
@@ -584,12 +611,13 @@ fn unpack_eight_bit_device(
     height: usize,
     row_bytes: usize,
     (tables, identity): (&[&[u8; 256]], bool),
-) -> Vec<u8> {
+) -> Arc<[u8]> {
     let components = tables.len().max(1);
     let pixel_row = width.saturating_mul(4);
-    let mut out = vec![0u8; pixel_row.saturating_mul(height)];
+    let mut raster = shared_raster(pixel_row.saturating_mul(height));
+    let out = Arc::make_mut(&mut raster);
     if pixel_row == 0 {
-        return out;
+        return raster;
     }
     // Where every channel's table maps each byte to itself — §8.9.5.2's default `/Decode` on a
     // device space — a pixel is its sample's own bytes and an opaque alpha, which is what the
@@ -669,7 +697,7 @@ fn unpack_eight_bit_device(
             _ => {}
         }
     }
-    out
+    raster
 }
 
 /// The pixels each value of a byte of a one-component image unpacks to, as 256 runs of
@@ -765,11 +793,12 @@ fn unpack_packed(
     (width, height): (usize, usize),
     row_bytes: usize,
     table: &PackedPixels,
-) -> Vec<u8> {
+) -> Arc<[u8]> {
     let pixel_row = width.saturating_mul(4);
-    let mut out = vec![0u8; pixel_row.saturating_mul(height)];
+    let mut raster = shared_raster(pixel_row.saturating_mul(height));
+    let out = Arc::make_mut(&mut raster);
     if pixel_row == 0 {
-        return out;
+        return raster;
     }
     // One copy per run of a size the compiler knows, rather than a `memcpy` call for each:
     // on `issue9940.pdf`'s two eight-bit `Indexed` images the call was 72 M of the 162 M this
@@ -779,7 +808,7 @@ fn unpack_packed(
         16 => fill_packed_rows::<16>,
         8 => fill_packed_rows::<8>,
         4 => fill_packed_rows::<4>,
-        _ => return out,
+        _ => return raster,
     };
     for (y, row_pixels) in out.chunks_exact_mut(pixel_row).enumerate() {
         let start = y.saturating_mul(row_bytes);
@@ -791,7 +820,7 @@ fn unpack_packed(
             .unwrap_or_default();
         fill(row, row_pixels, &table.runs);
     }
-    out
+    raster
 }
 
 /// One row of [`unpack_packed`]: each carried byte's `RUN` bytes of pixels copied from `runs`,

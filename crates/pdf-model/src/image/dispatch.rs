@@ -28,7 +28,7 @@ use super::dct::{DecodedJpeg, dct_frame, decode_dct, decode_jpeg, samples_of_fra
 use super::device_scale::SoftMaskAtDeviceScale;
 use super::jbig2::{decode_jbig2, jbig2_bilevel};
 use super::jpx::decode_jpx;
-use super::mask::{MaskEntry, apply_explicit_mask, contradicted_frame, mask_entry};
+use super::mask::{MaskEntry, apply_explicit_mask, contradicted_frame, mask_entry, stencil_plane};
 use super::soft_mask::{
     MaskPlane, SoftMaskEntry, Softened, apply_soft_mask, eager_soft_mask, prematte_alpha,
     soft_mask_entry, stated_grid,
@@ -87,6 +87,14 @@ pub(super) fn decode_parts_in(
         _ => None,
     };
 
+    // §8.9.6.3's stencil is reduced to its plane before this image's samples are made, so its
+    // raster and theirs are never held at once (ADR 6349). Its answer is read after theirs, so a
+    // refusal of the image's own still comes first.
+    let stencil = match &mask {
+        MaskEntry::Explicit(stream) => Some(stencil_plane(document, resources, stream)),
+        _ => None,
+    };
+
     // Every filter before the codec has run; the codec, if there is one, has not. Behind no codec
     // the chain runs no further than the grid's own bytes (ADR 5845).
     let most = grid_bytes(at, stream, (is_mask, into), (width, height));
@@ -125,6 +133,7 @@ pub(super) fn decode_parts_in(
         colour_key,
         into,
         matte: prematte.as_ref(),
+        whole_grid: pairs_with_a_mask(&entry, &mask),
     };
     let (decoded, eager_mask) = samples_beside_the_mask(
         at,
@@ -133,19 +142,14 @@ pub(super) fn decode_parts_in(
         (&entry, one_grid, eager_mask),
     );
     let SamplesOnGrid {
-        mut rgba,
+        rgba,
         grid: (raster_width, raster_height),
         opacity_included: opacity_came_with_the_samples,
         stencil_opacity,
         shortfall,
         mask_in_alpha,
     } = decoded?;
-    let (raster_height, stated_height) = placed_or_completed(
-        &mut rgba,
-        (raster_width, raster_height, height),
-        source.codec.is_none(),
-        pairs_with_a_mask(&entry, &mask),
-    );
+    let (raster_height, stated_height) = placed(raster_height, height, source.codec.is_none());
     // §7.4.8's disagreement is read off the grid the codec has just built on, rather than off a
     // second walk of the frame header: the arm that decoded the frame is the one that knows it.
     let contradiction = contradicted_frame(&source, (raster_width, raster_height), (width, height));
@@ -160,10 +164,9 @@ pub(super) fn decode_parts_in(
         // shear every row.
         width: raster_width,
         height: raster_height,
-        // Moved rather than copied, so the decoded samples are given back here and not when this
-        // function returns: a mask is decoded beside this raster below, and a copy left alive to
-        // the end held every image twice while its mask was read (ADR 6310).
-        data: Arc::from(rgba),
+        // The allocation the route wrote the samples into, handed on rather than copied: the
+        // decode holds this raster once (ADR 6349).
+        data: rgba,
         // §8.9.5.3, and Table 87's default of false. The entry is a hint about what to do
         // when the image is magnified, so it travels with the samples and the backends
         // decide what to make of it.
@@ -205,14 +208,18 @@ pub(super) fn decode_parts_in(
     // for anything reached here after a soft mask was applied, and this arm runs only where
     // there was none. The sequence is therefore an ordering of two things that never both
     // happen, kept in the order the clauses rank them.
-    let picture = match &mask {
-        MaskEntry::Explicit(stencil) => {
-            let (image, mask_shortfall) = apply_explicit_mask(document, image, resources, stencil)?;
-            shortfall =
-                shortfall.or_else(|| mask_shortfall.map(|detail| format!("its /Mask: {detail}")));
+    let picture = match stencil {
+        Some(stencil) => {
+            let stencil = stencil?;
+            let image = apply_explicit_mask(image, &stencil);
+            shortfall = shortfall.or_else(|| {
+                stencil
+                    .shortfall
+                    .map(|detail| format!("its /Mask: {detail}"))
+            });
             Picture::Complete(image)
         }
-        _ => Picture::Complete(image),
+        None => Picture::Complete(image),
     };
     Ok(Parts {
         picture,
@@ -228,28 +235,14 @@ pub(super) fn decode_parts_in(
 /// Samples behind no codec that stop short are a raster of the rows they reach, placed in the top
 /// of the unit square (`carried_rows`, ADR 5877). Every pairing of this raster with a mask raster —
 /// §11.6.5.2's soft mask eager or at device scale, its `/Matte`, §8.9.6.3's explicit mask — maps
-/// both onto the whole unit square, so where one is stated (`paired`) the raster is completed to the
-/// dictionary's rows first, unpainted as before, and the pairing sees the grid it always saw. What
-/// a short picture saves is therefore the unmasked image's, and a stencil's.
-fn placed_or_completed(
-    rgba: &mut Vec<u8>,
-    (width, rows, height): (u32, u32, u32),
-    no_codec: bool,
-    paired: bool,
-) -> (u32, Option<u32>) {
+/// both onto the whole unit square, so where one is stated the route built the dictionary's whole
+/// grid instead, unpainted past the data (`Painting::whole_grid`), and the pairing sees the grid it
+/// always saw. What a short picture saves is therefore the unmasked image's, and a stencil's.
+fn placed(rows: u32, height: u32, no_codec: bool) -> (u32, Option<u32>) {
     if !no_codec || rows >= height {
         return (rows, None);
     }
-    if !paired {
-        return (rows, Some(height));
-    }
-    rgba.resize(
-        (width as usize)
-            .saturating_mul(height as usize)
-            .saturating_mul(4),
-        0,
-    );
-    (height, None)
+    (rows, Some(height))
 }
 
 /// Whether a mask raster is paired with this image's by position on the unit square: an
@@ -473,7 +466,7 @@ fn soft_masked(
 /// One decode route's answer: samples, the grid they are on, and whether opacity came along.
 pub(super) struct SamplesOnGrid {
     /// Straight-alpha RGBA8, row by row on [`Self::grid`].
-    pub(super) rgba: Vec<u8>,
+    pub(super) rgba: Arc<[u8]>,
     /// The grid the samples are actually on, which is the dictionary's except where a
     /// self-describing codestream states another, or where samples behind no codec stop short
     /// of the dictionary's rows (`carried_rows`); see [`samples_of`].
@@ -598,12 +591,16 @@ fn samples_of(
             // [`decode_parts`] places the shorter raster (ADR 5877).
             //
             // [`decode_parts`]: super::decode_parts
-            let rows = carried_rows(
-                source.data.len(),
-                width,
-                height,
-                space.components().saturating_mul(bits as usize),
-            );
+            let rows = if painting.whole_grid {
+                height
+            } else {
+                carried_rows(
+                    source.data.len(),
+                    width,
+                    height,
+                    space.components().saturating_mul(bits as usize),
+                )
+            };
             let rgba = unpack(
                 &source.data,
                 width,
@@ -652,7 +649,7 @@ fn samples_of(
 pub(super) fn matte_through_unpack(
     at: Dictionaries,
     painting: &Painting,
-    frame: (&mut Vec<u8>, usize),
+    frame: (&mut Arc<[u8]>, usize),
     grid: (u32, u32),
     stated: (u32, u32),
 ) -> Result<Result<bool, String>, ImageError> {
@@ -694,7 +691,12 @@ pub(super) fn matte_through_unpack(
         let (alpha, opacity) = painting
             .matte
             .map_or((&[][..], false), |matte| (matte.alpha, matte.opacity));
-        if invert_matte_in_place(rgba, (width, height), &tables, (alpha, opacity)) {
+        if invert_matte_in_place(
+            Arc::make_mut(rgba),
+            (width, height),
+            &tables,
+            (alpha, opacity),
+        ) {
             return Ok(Ok(opacity));
         }
         *rgba = unpack_matted_eight_bit_device(

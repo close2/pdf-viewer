@@ -6,6 +6,8 @@
 //! all of that is [`pdf_sandbox::jpeg`]'s, where the codec is. What stays here is what the
 //! dictionary decides: the colour key, the matte and the colour space (ADR 4283).
 
+use std::sync::Arc;
+
 use pdf_sandbox::{JpegOutput, SandboxError};
 use pdf_syntax::ImageStream;
 
@@ -73,11 +75,15 @@ pub(super) fn samples_of_frame(
     painting: Painting,
 ) -> Result<SamplesOnGrid, ImageError> {
     let DecodedJpeg {
-        samples: mut rgba,
+        samples,
         components,
         grid,
         ..
     } = frame;
+    // The one raster this crate still copies: a frame's samples arrive in the buffer the sandbox's
+    // answer was read into, which an `Arc` cannot adopt, so the decode holds the frame twice while
+    // it is copied. Copied here, before the conversion, every step below writes in place (ADR 6349).
+    let mut rgba: Arc<[u8]> = Arc::from(samples);
     // §8.9.6.4's ranges cover "colour components before decoding", which for this
     // filter are the bytes just answered with; the conversion below replaces them, so
     // the test is taken here and its answer applied afterwards. It cannot be applied
@@ -108,12 +114,23 @@ pub(super) fn samples_of_frame(
         _ => (false, false),
     };
     if !matted {
-        convert_channels(at, painting.is_mask, components, &mut rgba, painting.into)?;
+        convert_channels(
+            at,
+            painting.is_mask,
+            components,
+            Arc::make_mut(&mut rgba),
+            painting.into,
+        )?;
     }
     if let Some(masked) = masked {
         // The same answer [`unpack`] gives a masked sample: its position, and no
         // opacity at all.
-        for (pixel, covered) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(masked) {
+        for (pixel, covered) in Arc::make_mut(&mut rgba)
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(masked)
+        {
             if covered {
                 pixel.fill(0);
             }
@@ -188,7 +205,7 @@ fn jpeg_colour_key(rgba: &[u8], ranges: &[(u32, u32)]) -> Vec<bool> {
 /// any decoder is asked; [`ImageError::Malformed`] with the decoder's own sentence where it
 /// refuses the codestream; and the sandbox's other refusals as [`ImageError::from`] words them.
 pub(super) fn decode_jpeg(
-    data: &std::sync::Arc<[u8]>,
+    data: &Arc<[u8]>,
     stated: Option<i64>,
     in_flight: InFlight,
 ) -> Result<DecodedJpeg, ImageError> {
@@ -197,7 +214,7 @@ pub(super) fn decode_jpeg(
 
 /// [`decode_jpeg`] for either [`JpegOutput`].
 pub(super) fn jpeg_of(
-    data: &std::sync::Arc<[u8]>,
+    data: &Arc<[u8]>,
     stated: Option<i64>,
     output: JpegOutput,
     in_flight: InFlight,

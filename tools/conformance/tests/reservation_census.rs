@@ -3,11 +3,14 @@
 //!
 //! # The rule
 //!
-//! A **site** is a call that reserves memory up front from a size: `with_capacity(<size>)`, or
-//! `vec![<value>; <size>]`. The population is `repair_census`'s — every Rust source of
-//! `pdf-syntax`, `pdf-model`, `pdf-font` and `xfa-form` but their test code and their writers,
-//! which size what this program emits rather than what a file states. A site is **accounted
-//! for** when
+//! A **site** is a call that reserves memory up front from a size: `with_capacity(<size>)`,
+//! `vec![<value>; <size>]`, or `shared_raster(<size>)`. The last is the image decoders' one
+//! reservation of a raster, made as the shared slice the display list keeps (ADR 6349); its own
+//! body is a shape this census cannot read (below), so the helper is named here rather than the
+//! reservations it took over leaving the census. The population is `repair_census`'s — every Rust
+//! source of `pdf-syntax`, `pdf-model`, `pdf-font` and `xfa-form` but their test code and their
+//! writers, which size what this program emits rather than what a file states. A site is
+//! **accounted for** when
 //!
 //! - its size is **length arithmetic**: built only from `.len()` of something already in memory,
 //!   this program's constants and integer literals, under the arithmetic that cannot make a length
@@ -203,18 +206,18 @@ const READ: &[(&str, &str, &str)] = &[
     ),
     (
         "pdf-model/src/image/unpack.rs",
-        "width_usize.saturating_mul(height_usize).saturating_mul(4)",
-        "bounded: width*height <= MAX_SAMPLES (2^28, image.rs:93) asked at dispatch.rs:70/859; codec callers use decoded raster dims",
+        "pixels.saturating_mul(4)",
+        "bounded: width*height <= MAX_SAMPLES (2^28, image.rs:93) asked at dispatch.rs:70/863; codec callers use decoded raster dims",
     ),
     (
         "pdf-model/src/image/unpack.rs",
         "pixel_row.saturating_mul(height)",
-        "bounded: width*height <= MAX_SAMPLES (2^28, image.rs:93) asked at dispatch.rs:70/859; codec callers use decoded raster dims",
+        "bounded: width*height <= MAX_SAMPLES (2^28, image.rs:93) asked at dispatch.rs:70/863; codec callers use decoded raster dims",
     ),
     (
         "pdf-model/src/image/unpack.rs",
         "pixel_row.saturating_mul(height)",
-        "bounded: width*height <= MAX_SAMPLES (2^28, image.rs:93) asked at dispatch.rs:70/859; codec callers use decoded raster dims",
+        "bounded: width*height <= MAX_SAMPLES (2^28, image.rs:93) asked at dispatch.rs:70/863; codec callers use decoded raster dims",
     ),
     (
         "pdf-model/src/image/unpack.rs",
@@ -224,7 +227,7 @@ const READ: &[(&str, &str, &str)] = &[
     (
         "pdf-model/src/image/unpack.rs",
         "pixel_row.saturating_mul(height)",
-        "bounded: width*height <= MAX_SAMPLES (2^28, image.rs:93) asked at dispatch.rs:70/859; codec callers use decoded raster dims",
+        "bounded: width*height <= MAX_SAMPLES (2^28, image.rs:93) asked at dispatch.rs:70/863; codec callers use decoded raster dims",
     ),
     (
         "pdf-model/src/image/unpack.rs",
@@ -548,7 +551,11 @@ fn repeated_size(body: &str) -> Option<&str> {
 fn sizes(lines: &[&str]) -> Vec<(usize, String)> {
     let joined = lines.join("\n");
     let mut found = Vec::new();
-    for (opener, repeated) in [("with_capacity(", false), ("vec![", true)] {
+    for (opener, repeated) in [
+        ("with_capacity(", false),
+        ("vec![", true),
+        ("shared_raster(", false),
+    ] {
         let mut from = 0;
         while let Some(offset) = joined[from..].find(opener) {
             let start = from.saturating_add(offset).saturating_add(opener.len());

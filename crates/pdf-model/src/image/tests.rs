@@ -286,7 +286,7 @@ fn the_table_route_unpacks_the_per_sample_routes_pixels() {
                 }
             }
         }
-        assert_eq!(tabled, expected, "{space:?}");
+        assert_eq!(*tabled, *expected, "{space:?}");
     }
 }
 
@@ -362,8 +362,8 @@ fn the_byte_route_matches(
         )
         .expect("unpacked");
         assert_eq!(
-            tabled,
-            per_sample(samples, palette, &data, (width, height)),
+            *tabled,
+            *per_sample(samples, palette, &data, (width, height)),
             "{what}, {width} wide"
         );
     }
@@ -549,7 +549,7 @@ fn the_matte_table_route_unpacks_the_per_sample_routes_pixels() {
                 }
             }
         }
-        assert_eq!(tabled, expected, "{space:?}");
+        assert_eq!(*tabled, *expected, "{space:?}");
         // The same samples four bytes a pixel, as a `DCTDecode` frame holds them: the rows
         // whose samples and mask values are whole take the fixed-size walk, the last row
         // (short of both) the general one, and every pixel is the per-sample route's.
@@ -566,7 +566,7 @@ fn the_matte_table_route_unpacks_the_per_sample_routes_pixels() {
             &inversions,
             &alpha,
         );
-        assert_eq!(from_frame, expected, "{space:?}, four bytes a pixel");
+        assert_eq!(*from_frame, *expected, "{space:?}, four bytes a pixel");
         // And a frame that covers its grid under a mask that does, inverted where it lies: the
         // whole rows of the same fixture, every pixel the per-sample route's.
         let whole = width * (height - 1);

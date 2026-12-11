@@ -32,7 +32,7 @@ pub(super) fn decode_jbig2(
     source: &ImageStream,
     (width, height): (u32, u32),
     painting: Painting,
-) -> Result<(Vec<u8>, Option<String>), ImageError> {
+) -> Result<(Arc<[u8]>, Option<String>), ImageError> {
     let Dictionaries {
         document,
         dict,

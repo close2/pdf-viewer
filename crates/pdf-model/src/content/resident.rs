@@ -49,8 +49,14 @@ use super::report::Unsupported;
 /// then is there an `Arc` whose identity says whether the page already holds it. So the account
 /// must leave room for the largest raster one decode makes before its charge is asked:
 /// `image::MAX_SAMPLES` samples, 2²⁸, at four bytes a sample in the RGBA the list keeps, which is
-/// one gibibyte. The decode's own transient — the filter chain's output beside the converted
-/// samples — is bounded by `pdf_syntax`'s stream limits, which are smaller (ADR 4485).
+/// one gibibyte. The decode writes that raster once, into the allocation the list keeps, rather
+/// than beside it and then copied in (ADR 6349).
+///
+/// What a decode holds beside its raster is not in this figure, and ADR 6349 counts each: the
+/// plane of the mask paired with it, at one byte a sample; a `DCTDecode` frame while it is copied
+/// out of the buffer the sandbox's answer was read into; the combination's raster where a mask's
+/// grid is finer than its image's; and the filter chain's output, which `pdf_syntax`'s stream
+/// limit bounds.
 pub const RESIDENT_HEADROOM: u64 = 1 << 30;
 
 /// The account's total: the worker's ceiling less [`RESIDENT_HEADROOM`], three gibibytes.

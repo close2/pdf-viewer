@@ -94,7 +94,8 @@ pub(super) fn combine_on_the_finer_grid(
     let height = image.height.max(mask.height);
     let (width_usize, height_usize) = (width as usize, height as usize);
     let pixel_row = width_usize.saturating_mul(4);
-    let mut data = vec![0u8; pixel_row.saturating_mul(height_usize)];
+    let mut raster = super::unpack::shared_raster(pixel_row.saturating_mul(height_usize));
+    let data = Arc::make_mut(&mut raster);
 
     // `scale` maps a column or row of the combined grid onto one of a source grid. Integer
     // arithmetic throughout: both grids are at least one sample and the divisor is the
@@ -198,7 +199,7 @@ pub(super) fn combine_on_the_finer_grid(
     Image {
         width,
         height,
-        data: Arc::from(data.as_slice()),
+        data: raster,
         interpolate: image.interpolate,
         // The base's, and the caller's to correct: §8.9.6.3's explicit mask leaves the alpha
         // §11.6.4.2's shape, where §11.6.5.2's soft mask makes it §11.6.4.3's opacity, and

@@ -57,4 +57,5 @@ mod jpx_enumerated_spaces;
 mod jpx_mask_input_audit;
 mod jpx_ordinary_opacity_audit;
 mod predictor_image_bpc_spec_audit;
+mod resident_headroom;
 mod walks_on_own_threads;

@@ -734,29 +734,30 @@ fn stencil(document: &Document, dict: &Dictionary) -> bool {
     matches!(document.get_key(dict, "ImageMask"), Object::Boolean(true))
 }
 
-/// Applies §8.9.6.3's explicit mask: where the stencil does not mark, the image is not drawn.
+/// §8.9.6.3's stencil, reduced to whether each of its samples marks the page.
 ///
-/// The second half of the answer is the stencil's own [`Flattened::shortfall`], where its
-/// filter stopped on damaged data: the places it did deliver mask as the clause says, and the
-/// caller reports the rest beside the drawing.
-///
-/// # What is held while the two are combined
-///
-/// The stencil is kept as one byte a sample — whether it marks — rather than as the four of the
-/// raster it decodes to, and that raster is dropped before the combination is made; and where the
-/// stencil is on the image's own grid, which §8.9.6.3 permits and every scan with a mask of its
-/// own resolution states, the image's opacity is multiplied in where it lies rather than into a
-/// third raster ([`opacity_multiplied_in_place`]). `GHOSTSCRIPT-696257-0.pdf` masks a
-/// 112 716 800-sample photograph with a stencil of the same grid, and held the image, the
-/// stencil's raster and the combination at once: three of 450 MB (ADR 6310). The arithmetic is
-/// [`combine_on_the_finer_grid`]'s: a stencil's opacity is all or nothing, and the alpha is the
-/// rounded product either way.
-pub(super) fn apply_explicit_mask(
+/// The decode's stencil raster gives way to this plane, one byte a sample, before the image's own
+/// samples are made: the two rasters are never held at once, and what the image's decode is held
+/// beside is a plane of a quarter of a raster (ADR 6349).
+pub(super) struct StencilPlane {
+    /// The stencil's grid.
+    width: u32,
+    /// The stencil's rows.
+    height: u32,
+    /// 255 where a sample marks, 0 where it does not.
+    marks: Vec<u8>,
+    /// The stencil's own [`Flattened::shortfall`], where its filter stopped on damaged data: the
+    /// places it did deliver mask as the clause says, and the caller reports the rest beside the
+    /// drawing.
+    pub(super) shortfall: Option<String>,
+}
+
+/// Decodes an image's `/Mask` stencil and reduces it to its [`StencilPlane`].
+pub(super) fn stencil_plane(
     document: &Document,
-    image: Image,
     resources: &Dictionary,
     stream: &Stream,
-) -> Result<(Image, Option<String>), ImageError> {
+) -> Result<StencilPlane, ImageError> {
     let Flattened {
         image: stencil,
         shortfall,
@@ -780,7 +781,6 @@ pub(super) fn apply_explicit_mask(
     // The sense is the clause's — the mask indicates which places on the page are painted and
     // which are masked out — so a sample that marks paints and one that does not is left
     // unchanged.
-    let (width, height) = (stencil.width, stencil.height);
     let marks: Vec<u8> = stencil
         .data
         .as_chunks::<4>()
@@ -788,23 +788,42 @@ pub(super) fn apply_explicit_mask(
         .iter()
         .map(|&[_, _, _, alpha]| if alpha == 0 { 0 } else { u8::MAX })
         .collect();
-    drop(stencil);
+    Ok(StencilPlane {
+        width: stencil.width,
+        height: stencil.height,
+        marks,
+        shortfall,
+    })
+}
+
+/// Applies §8.9.6.3's explicit mask: where the stencil does not mark, the image is not drawn.
+///
+/// # What is held while the two are combined
+///
+/// The stencil arrives as its [`StencilPlane`], one byte a sample, made before the image's
+/// samples; and where the stencil is on the image's own grid, which §8.9.6.3 permits and every
+/// scan with a mask of its own resolution states, the image's opacity is multiplied in where it
+/// lies rather than into a second raster ([`opacity_multiplied_in_place`]).
+/// `GHOSTSCRIPT-696257-0.pdf` masks a 112 716 800-sample photograph with a stencil of the same
+/// grid, and held the image, the stencil's raster and the combination at once: three of 450 MB
+/// (ADRs 6310, 6349). The arithmetic is [`combine_on_the_finer_grid`]'s: a stencil's opacity is
+/// all or nothing, and the alpha is the rounded product either way.
+pub(super) fn apply_explicit_mask(image: Image, stencil: &StencilPlane) -> Image {
     let marks = MaskSamples {
-        width,
-        height,
-        data: &marks,
+        width: stencil.width,
+        height: stencil.height,
+        data: &stencil.marks,
         stride: 1,
     };
     let mut image = image;
     if opacity_multiplied_in_place(&mut image, marks) {
-        return Ok((image, shortfall));
+        return image;
     }
-    let masked = combine_on_the_finer_grid(&image, marks, |colour, sample| {
-        // not a repair: a sample of the plane built just above, one byte a sample, not a value the
+    combine_on_the_finer_grid(&image, marks, |colour, sample| {
+        // not a repair: a sample of the plane built above, one byte a sample, not a value the
         // file states.
         (colour, sample.first().copied().unwrap_or(0))
-    });
-    Ok((masked, shortfall))
+    })
 }
 
 #[cfg(test)]
@@ -817,7 +836,7 @@ mod tests {
     use crate::colour::Conversion;
 
     use super::super::combine::{MaskSamples, combine_on_the_finer_grid};
-    use super::apply_explicit_mask;
+    use super::{apply_explicit_mask, stencil_plane};
 
     /// A file whose object 3 is an `/ImageMask` stencil of `width` × `height` samples stated by
     /// `rows`, one bit a sample and each row ending on a byte boundary (§8.9.5.2).
@@ -911,10 +930,10 @@ mod tests {
             );
             let image = base();
             let held = Arc::as_ptr(&image.data).cast::<u8>();
-            let (masked, shortfall) =
-                apply_explicit_mask(&document, image, &Dictionary::new(), stream)
-                    .expect("the stencil applies");
-            assert_eq!(shortfall, None, "{width} × {height}");
+            let plane =
+                stencil_plane(&document, &Dictionary::new(), stream).expect("the stencil decodes");
+            assert_eq!(plane.shortfall, None, "{width} × {height}");
+            let masked = apply_explicit_mask(image, &plane);
             assert_eq!(masked, expected, "{width} × {height}");
             assert_eq!(
                 std::ptr::eq(Arc::as_ptr(&masked.data).cast::<u8>(), held),
