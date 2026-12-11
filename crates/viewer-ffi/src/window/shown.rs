@@ -159,7 +159,7 @@ impl Window {
             .typed_paths
             .commit(Some(&kind), &found.name.qualified, by);
         if let Some(refusal) = &commit.refusal {
-            self.say(refusal);
+            self.say(&refusal.to_string());
         }
         for command in commit.commands {
             self.dispatch(command);

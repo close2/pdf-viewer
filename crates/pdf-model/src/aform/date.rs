@@ -167,10 +167,7 @@ fn tokens(picture: &str) -> Result<Vec<Token>, Refusal> {
                 (Token::Meridiem(width(n)), n)
             }
             'j' => {
-                return Err(Refusal::new(
-                    "the picture uses printd's Japanese era place-holder, which Adobe's reference \
-                     deprecates in favour of the XFA picture clause this program does not read",
-                ));
+                return Err(Refusal::JapaneseEra);
             }
             other => (Token::Literal(other), 1),
         };

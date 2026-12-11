@@ -2931,8 +2931,9 @@ pub trait NativeWindow {
         self.preferences_said(chosen);
     }
 
-    /// Sends what an accepted dialogue set and says so, or says why it was refused.
-    fn preferences_said(&mut self, chosen: Result<(Vec<Command>, String), String>) {
+    /// Sends what an accepted dialogue set and says so, or says why it was refused: the refusal's
+    /// sentence is the dialogue's whole answer to the person.
+    fn preferences_said(&mut self, chosen: Result<(Vec<Command>, String), impl std::fmt::Display>) {
         match chosen {
             Ok((commands, said)) => {
                 for command in commands {
@@ -2940,7 +2941,7 @@ pub trait NativeWindow {
                 }
                 self.say(&said);
             }
-            Err(refused) => self.say(&refused),
+            Err(refused) => self.say(&refused.to_string()),
         }
     }
 

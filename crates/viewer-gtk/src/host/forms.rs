@@ -180,7 +180,7 @@ impl Host {
                     let control = host.control_of(&field);
                     let commit = host.typed_paths.commit(control.as_ref(), &field, by);
                     if let Some(refusal) = &commit.refusal {
-                        host.say(refusal);
+                        host.say(&refusal.to_string());
                     }
                     for command in commit.commands {
                         host.dispatch(command);

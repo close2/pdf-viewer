@@ -537,7 +537,7 @@ fn print_date(_this: &JsValue, arguments: &[JsValue], context: &mut Context) -> 
     let units = u64::try_from(picture.encode_utf16().count()).unwrap_or(u64::MAX);
     guard::string_units(units.saturating_mul(9) / 4, context)?;
     let body = pdf_model::aform::print_date(&picture, &moment)
-        .map_err(|refusal| refused(refusal.sentence(), context))?;
+        .map_err(|refusal| refused(&refusal.to_string(), context))?;
     let written = match numbered {
         Some(0) => {
             // `getTimezoneOffset` is minutes *west* of Universal Time, as ECMA-262 defines it.
@@ -1827,7 +1827,7 @@ fn call_library(
     match library.trigger() {
         Some(Trigger::Format) => match call.format(&state.value) {
             Ok(formatted) => set(&event, "value", &formatted.text, context)?,
-            Err(refusal) => return Err(refused(refusal.sentence(), context)),
+            Err(refusal) => return Err(refused(&refusal.to_string(), context)),
         },
         Some(Trigger::Keystroke) => match call.keystroke(&state.keystroke()) {
             Ok(Keyed::Accepted { value: Some(value) }) => set(&event, "value", &value, context)?,
@@ -1835,12 +1835,12 @@ fn call_library(
             Ok(Keyed::Rejected { message }) => {
                 reject(&event, library, message.as_deref(), context)?;
             }
-            Err(refusal) => return Err(refused(refusal.sentence(), context)),
+            Err(refusal) => return Err(refused(&refusal.to_string(), context)),
         },
         Some(Trigger::Validate) => match call.validate(&state.value) {
             Ok(Some(message)) => reject(&event, library, Some(&message), context)?,
             Ok(None) => {}
-            Err(refusal) => return Err(refused(refusal.sentence(), context)),
+            Err(refusal) => return Err(refused(&refusal.to_string(), context)),
         },
         Some(Trigger::Calculate) => {
             let result = {
@@ -1859,7 +1859,7 @@ fn call_library(
             };
             match result {
                 Ok(total) => set(&event, "value", &total, context)?,
-                Err(refusal) => return Err(refused(refusal.sentence(), context)),
+                Err(refusal) => return Err(refused(&refusal.to_string(), context)),
             }
         }
         None => {

@@ -142,23 +142,25 @@ impl Typing {
     ///
     /// # Errors
     ///
-    /// The value is not a language tag's shape: the sentence that refuses the word.
-    pub fn word(value: &str) -> Result<Self, String> {
+    /// [`crate::WordError::NotALanguageTag`]: the value is not a language tag's shape.
+    pub fn word(value: &str) -> Result<Self, crate::WordError> {
         LanguageTag::stated(value)
             .map(Self::Stated)
-            .map_err(|refused| format!("{TYPING_LANGUAGE} {value:?}: {refused}"))
+            .map_err(|source| crate::WordError::NotALanguageTag { source })
     }
 
     /// The value after [`TYPING_LANGUAGE`] on a command line, where one follows it.
     ///
     /// # Errors
     ///
-    /// No value follows, or it is not a language tag's shape: the sentence that refuses the word.
-    pub fn after<W: Into<std::ffi::OsString>>(value: Option<W>) -> Result<Self, String> {
+    /// [`crate::WordError::NoValue`] where no value follows, and [`Self::word`]'s refusal where it
+    /// is not a language tag's shape.
+    pub fn after<W: Into<std::ffi::OsString>>(value: Option<W>) -> Result<Self, crate::WordError> {
         let value = value
             .map(|value| value.into().to_string_lossy().into_owned())
-            .ok_or_else(|| {
-                format!("{TYPING_LANGUAGE} wants a language tag, or the empty text for none")
+            .ok_or(crate::WordError::NoValue {
+                word: TYPING_LANGUAGE,
+                wants: "a language tag, or the empty text for none",
             })?;
         Self::word(&value)
     }
@@ -227,9 +229,11 @@ impl Typing {
                 *self = stated;
                 Ok((self.sentence(), held))
             }
+            // The question is put again whatever the refusal was, so its sentence is all the
+            // dialogue holds of it.
             Err(refused) => Err(Question {
                 offered: answer.to_owned(),
-                refused,
+                refused: refused.to_string(),
             }),
         }
     }
@@ -389,7 +393,7 @@ mod tests {
             Step::Run(Some(Command::TypingLanguage(None)))
         ));
         let refused = Typing::word("en GB").expect_err("not a tag");
-        assert!(refused.contains(TYPING_LANGUAGE), "{refused}");
+        assert!(refused.to_string().contains(TYPING_LANGUAGE), "{refused}");
     }
 
     /// ADR 5125: with nothing stated, a save that would read the language asks, once; a save that

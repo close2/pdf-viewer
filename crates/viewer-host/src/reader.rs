@@ -23,9 +23,9 @@ use viewer_core::Command;
 use crate::policy::{
     ACCEPT_PHASED_OUT_SUITES, ACCEPT_UNKNOWN_REVOCATION, DOCUMENT_MEMO, INTERFACE_LANGUAGE,
     READER_NAME, READER_ORGANISATION, READER_TITLE, REAL_TIME_REVOCATION, RECIPIENT_CERTIFICATE,
-    RECIPIENT_KEY, REFERENCE_FILES, SCRIPTS, Scripts, TRUST_ANCHORS, TRUSTED_LISTS, audience,
-    document_memo, now, recipient_key, reference_files, scripting, scripts, trust_anchors,
-    trusted_lists,
+    RECIPIENT_KEY, REFERENCE_FILES, SCRIPTS, Scripts, TRUST_ANCHORS, TRUSTED_LISTS, WordError,
+    audience, document_memo, now, recipient_key, reference_files, scripting, scripts,
+    trust_anchors, trusted_lists,
 };
 
 /// What a person typed of the reader's policy words.
@@ -188,21 +188,16 @@ impl ReaderWords {
     ///
     /// # Errors
     ///
-    /// The sentence to print where a word wants a value and has none, or where a directory word
-    /// names something that is not a directory. Refused rather than ignored: a launch that
-    /// swallowed the word would answer every signature's third question with *nobody*, draw every
-    /// proxy, or choose layers for an audience nobody named, while the person who typed it
-    /// believed otherwise.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one branch of a line or two per reader word, and the count is the words'. \
-                  Splitting it would make two parsers of one command line"
-    )]
+    /// The [`WordError`] whose sentence a window prints: a word that wants a value and has none, a
+    /// file or a directory word that names something else, or a value its own parser refuses.
+    /// Refused rather than ignored: a launch that swallowed the word would answer every
+    /// signature's third question with *nobody*, draw every proxy, or choose layers for an
+    /// audience nobody named, while the person who typed it believed otherwise.
     pub fn take<W: Into<OsString>>(
         &mut self,
         word: &OsStr,
         rest: &mut impl Iterator<Item = W>,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, WordError> {
         if word == ACCEPT_UNKNOWN_REVOCATION {
             self.accept_unknown_revocation = true;
         } else if word == ACCEPT_PHASED_OUT_SUITES {
@@ -246,57 +241,40 @@ impl ReaderWords {
                 rest.next(),
             )?);
         } else if word == crate::archiving::ARCHIVE {
-            let value = rest
-                .next()
-                .map(|value| value.into().to_string_lossy().into_owned())
-                .ok_or_else(|| {
-                    format!(
-                        "{} wants <target>:<profile>, as in 2b:as-if-printed",
-                        crate::archiving::ARCHIVE
-                    )
-                })?;
+            let value = text(
+                crate::archiving::ARCHIVE,
+                "<target>:<profile>, as in 2b:as-if-printed",
+                rest.next(),
+            )?;
             self.archive = Some(crate::archiving::chosen(&value)?);
         } else if word == DOCUMENT_MEMO {
-            let value = rest
-                .next()
-                .map(|value| value.into().to_string_lossy().into_owned())
-                .ok_or_else(|| format!("{DOCUMENT_MEMO} wants a whole number of mebibytes"))?;
-            self.document_memo =
-                Some(document_memo(&value).map_err(|refusal| refusal.to_string())?);
+            let value = text(DOCUMENT_MEMO, "a whole number of mebibytes", rest.next())?;
+            self.document_memo = Some(document_memo(&value)?);
         } else if word == SCRIPTS {
-            let level = rest
-                .next()
-                .map(|value| value.into().to_string_lossy().into_owned())
-                .ok_or_else(|| format!("{SCRIPTS} wants one of off, ask, warn, on"))?;
-            self.scripts = scripts(&level).map_err(|refusal| refusal.to_string())?;
+            let level = text(SCRIPTS, "one of off, ask, warn, on", rest.next())?;
+            self.scripts = scripts(&level)?;
         } else if word == crate::submit::reach::PROXY {
-            let value = rest
-                .next()
-                .map(|value| value.into().to_string_lossy().into_owned())
-                .ok_or_else(|| format!("{} wants http://host:port", crate::submit::reach::PROXY))?;
+            let value = text(crate::submit::reach::PROXY, "http://host:port", rest.next())?;
             self.proxy = Some(crate::submit::reach::proxy(&value)?);
         } else if word == crate::typing::TYPING_LANGUAGE {
             self.typing_language = crate::typing::Typing::after(rest.next())?;
         } else if word == ANNOTATION_AUTHOR {
-            self.annotation_author = Some(
-                rest.next()
-                    .map(|value| value.into().to_string_lossy().into_owned())
-                    .ok_or_else(|| format!("{ANNOTATION_AUTHOR} wants a name"))?,
-            );
-        } else if word == READER_NAME
-            || word == READER_TITLE
-            || word == READER_ORGANISATION
-            || word == INTERFACE_LANGUAGE
+            self.annotation_author = Some(text(ANNOTATION_AUTHOR, "a name", rest.next())?);
+        } else if let Some(named) = [
+            READER_NAME,
+            READER_TITLE,
+            READER_ORGANISATION,
+            INTERFACE_LANGUAGE,
+        ]
+        .into_iter()
+        .find(|named| word == *named)
         {
-            let value = rest
-                .next()
-                .map(|value| value.into().to_string_lossy().into_owned())
-                .ok_or_else(|| format!("{} wants a value", word.to_string_lossy()))?;
-            if word == READER_NAME {
+            let value = text(named, "a value", rest.next())?;
+            if named == READER_NAME {
                 self.names.push(value);
-            } else if word == READER_TITLE {
+            } else if named == READER_TITLE {
                 self.titles.push(value);
-            } else if word == READER_ORGANISATION {
+            } else if named == READER_ORGANISATION {
                 self.organisations.push(value);
             } else {
                 self.language = Some(value);
@@ -368,27 +346,45 @@ impl ReaderWords {
     }
 }
 
-/// The file after a file word, or the sentence that refuses it.
-fn file<W: Into<OsString>>(word: &str, wants: &str, value: Option<W>) -> Result<PathBuf, String> {
-    let file = PathBuf::from(value.ok_or_else(|| format!("{word} wants {wants}"))?.into());
+/// The value after `word` as text, or [`WordError::NoValue`] naming what it `wants`.
+fn text<W: Into<OsString>>(
+    word: &'static str,
+    wants: &'static str,
+    value: Option<W>,
+) -> Result<String, WordError> {
+    value
+        .map(|value| value.into().to_string_lossy().into_owned())
+        .ok_or(WordError::NoValue { word, wants })
+}
+
+/// The file after a file word, or the [`WordError`] that refuses it.
+fn file<W: Into<OsString>>(
+    word: &'static str,
+    wants: &'static str,
+    value: Option<W>,
+) -> Result<PathBuf, WordError> {
+    let file = PathBuf::from(value.ok_or(WordError::NoValue { word, wants })?.into());
     if file.is_file() {
         Ok(file)
     } else {
-        Err(format!("{word} {}: not a file", file.display()))
+        Err(WordError::NotAFile { word, path: file })
     }
 }
 
-/// The directory after a directory word, or the sentence that refuses it.
+/// The directory after a directory word, or the [`WordError`] that refuses it.
 fn directory<W: Into<OsString>>(
-    word: &str,
-    wants: &str,
+    word: &'static str,
+    wants: &'static str,
     value: Option<W>,
-) -> Result<PathBuf, String> {
-    let directory = PathBuf::from(value.ok_or_else(|| format!("{word} wants {wants}"))?.into());
+) -> Result<PathBuf, WordError> {
+    let directory = PathBuf::from(value.ok_or(WordError::NoValue { word, wants })?.into());
     if directory.is_dir() {
         Ok(directory)
     } else {
-        Err(format!("{word} {}: not a directory", directory.display()))
+        Err(WordError::NotADirectory {
+            word,
+            path: directory,
+        })
     }
 }
 
@@ -397,7 +393,7 @@ mod tests {
     use super::ReaderWords;
 
     /// Reads a whole command line the way a window's loop does, keeping what no word took.
-    fn read(line: &[&str]) -> Result<(ReaderWords, Vec<String>), String> {
+    fn read(line: &[&str]) -> Result<(ReaderWords, Vec<String>), crate::WordError> {
         let mut words = ReaderWords::default();
         let mut left = Vec::new();
         let mut line = line.iter().map(|word| (*word).to_owned());
@@ -447,15 +443,20 @@ mod tests {
     fn a_mistyped_word_is_refused_rather_than_ignored() {
         let complaint = read(&["doc.pdf", "--reader-name"]).expect_err("a name is wanted");
         assert!(
-            complaint.contains("--reader-name wants a value"),
+            complaint
+                .to_string()
+                .contains("--reader-name wants a value"),
             "{complaint}"
         );
         let complaint =
             read(&["--trust-anchors", "/nowhere/at/all", "doc.pdf"]).expect_err("not a directory");
-        assert!(complaint.contains("not a directory"), "{complaint}");
+        assert!(
+            complaint.to_string().contains("not a directory"),
+            "{complaint}"
+        );
         let complaint = read(&["--reference-files"]).expect_err("a directory is wanted");
         assert!(
-            complaint.contains("a directory of PDF files"),
+            complaint.to_string().contains("a directory of PDF files"),
             "{complaint}"
         );
     }
@@ -517,7 +518,10 @@ mod tests {
             crate::typing::Typing::Unasked
         );
         let complaint = read(&["--typing-language", "de AT"]).expect_err("not a tag");
-        assert!(complaint.contains("--typing-language"), "{complaint}");
+        assert!(
+            complaint.to_string().contains("--typing-language"),
+            "{complaint}"
+        );
     }
 
     /// The author word names the reader on the annotations they add, and only where it was typed
@@ -541,7 +545,9 @@ mod tests {
         );
         let complaint = read(&["--annotation-author"]).expect_err("a name is wanted");
         assert!(
-            complaint.contains("--annotation-author wants a name"),
+            complaint
+                .to_string()
+                .contains("--annotation-author wants a name"),
             "{complaint}"
         );
     }
@@ -555,9 +561,12 @@ mod tests {
         let chosen = words.archive.expect("a conversion chosen");
         assert_eq!(chosen.profile, "as-if-printed");
         let complaint = read(&["--archive", "2b:nothing-lost"]).expect_err("no such profile");
-        assert!(complaint.contains("as-shown"), "{complaint}");
+        assert!(complaint.to_string().contains("as-shown"), "{complaint}");
         let complaint = read(&["--archive"]).expect_err("a value is wanted");
-        assert!(complaint.contains("2b:as-if-printed"), "{complaint}");
+        assert!(
+            complaint.to_string().contains("2b:as-if-printed"),
+            "{complaint}"
+        );
     }
 
     /// RFC 0008 section 6.3's four words, the last one typed standing, and a fifth refused by name.
@@ -577,9 +586,15 @@ mod tests {
             viewer_core::Command::Scripts(viewer_core::Scripting::Ask(_))
         ));
         let complaint = read(&["--scripts", "maybe"]).expect_err("no such level");
-        assert!(complaint.contains("off, ask, warn, on"), "{complaint}");
+        assert!(
+            complaint.to_string().contains("off, ask, warn, on"),
+            "{complaint}"
+        );
         let complaint = read(&["--scripts"]).expect_err("a level is wanted");
-        assert!(complaint.contains("--scripts wants"), "{complaint}");
+        assert!(
+            complaint.to_string().contains("--scripts wants"),
+            "{complaint}"
+        );
     }
 
     /// The proxy word keeps the last proxy typed for the window's submitter and sends no command;
@@ -605,9 +620,15 @@ mod tests {
         assert_eq!(words.commands().commands.len(), 7);
         assert!(read(&["doc.pdf"]).expect("a document").0.proxy.is_none());
         let complaint = read(&["--proxy", "socks4://127.0.0.1:1080"]).expect_err("not http");
-        assert!(complaint.starts_with("--proxy socks4"), "{complaint}");
+        assert!(
+            complaint.to_string().starts_with("--proxy socks4"),
+            "{complaint}"
+        );
         let complaint = read(&["--proxy"]).expect_err("a proxy is wanted");
-        assert!(complaint.contains("--proxy wants"), "{complaint}");
+        assert!(
+            complaint.to_string().contains("--proxy wants"),
+            "{complaint}"
+        );
     }
 
     /// The memo word takes whole mebibytes, the last typed wins, `0` is a budget of none, and
@@ -631,12 +652,15 @@ mod tests {
         for refused in ["lots", "-1", "1.5"] {
             let complaint = read(&["--document-memo", refused]).expect_err("not a budget");
             assert!(
-                complaint.contains("whole number of mebibytes"),
+                complaint.to_string().contains("whole number of mebibytes"),
                 "{complaint}"
             );
         }
         let complaint = read(&["--document-memo"]).expect_err("a budget is wanted");
-        assert!(complaint.contains("--document-memo wants"), "{complaint}");
+        assert!(
+            complaint.to_string().contains("--document-memo wants"),
+            "{complaint}"
+        );
     }
 
     /// The revocation word takes no value, so the word after it is still the window's.

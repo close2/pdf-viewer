@@ -27,9 +27,10 @@
 
 use std::fmt::Write as _;
 
+use pdf_model::aform::printf::{Argument, printf};
 use pdf_model::aform::{
-    Call, DateTime, Function, Keyed, Keystroke, Literal, NotOneCall, extract_nums, make_number,
-    merge_change, parse_date, print_date, print_mask,
+    Call, DateTime, Function, Keyed, Keystroke, Literal, NotOneCall, Refusal, Trigger,
+    extract_nums, make_number, merge_change, parse_date, print_date, print_mask,
 };
 use pdf_model::view::{Committed, Entered, ViewState};
 use pdf_syntax::{Document, ObjectId};
@@ -167,13 +168,93 @@ fn anything_but_one_call_is_not_one_call() {
 }
 
 #[test]
-fn a_function_at_a_trigger_it_does_not_serve_refuses_with_a_sentence() {
+fn a_function_at_a_trigger_it_does_not_serve_refuses_by_variant() {
     let refusal = call("AFNumber_Keystroke(2, 0, 0, 0, \"\", true)")
         .format("1")
         .expect_err("a keystroke function is not a format");
-    assert!(
-        refusal.sentence().contains("keystroke function"),
-        "{refusal}"
+    assert_eq!(
+        refusal,
+        Refusal::OtherTrigger {
+            function: Function::NumberKeystroke,
+            serves: Trigger::Keystroke,
+            raised: Trigger::Format
+        }
+    );
+    assert_eq!(
+        refusal.to_string(),
+        "AFNumber_Keystroke is a keystroke function and Table 199 raised it as the field's format \
+         script"
+    );
+}
+
+/// A refused call is the variant a caller decides on, in the sentence it carried when the
+/// refusal was a sentence alone (review 2315's E14, ADR 6542). Each argument is outside the range
+/// `Field.SetJavaScriptAction` documents — `negStyle` 0 to 3, `sepStyle` 0 to 4, `psf` 0 to 3 and
+/// `AFSimple_Calculate`'s five functions — and `printd`'s `j` and `printf`'s counts are ADR 1578's
+/// refusals.
+#[test]
+fn a_refused_call_is_its_variant_in_the_sentence_it_said() {
+    let refusal = call("AFNumber_Format(2, 0, 4, 0, \"\", true)")
+        .format("1")
+        .expect_err("negStyle 4 is not a style");
+    assert_eq!(refusal, Refusal::NegativeStyle { given: 4.0 });
+    assert_eq!(
+        refusal.to_string(),
+        "AFNumber_Format's negStyle is 4, and the styles are 0 to 3"
+    );
+
+    let refusal = call("AFNumber_Format(2, 5, 0, 0, \"\", true)")
+        .format("1")
+        .expect_err("sepStyle 5 is not a style");
+    assert_eq!(
+        refusal,
+        Refusal::SeparatorStyle {
+            function: Function::NumberFormat,
+            given: 5.0
+        }
+    );
+    assert_eq!(
+        refusal.to_string(),
+        "AFNumber_Format's sepStyle is 5, and the styles are 0 to 4"
+    );
+
+    let refusal = call("AFSpecial_Format(4)")
+        .format("1")
+        .expect_err("psf 4 is not a format");
+    assert_eq!(
+        refusal,
+        Refusal::SpecialFormat {
+            function: Function::SpecialFormat,
+            given: 4.0
+        }
+    );
+    assert_eq!(
+        refusal.to_string(),
+        "AFSpecial_Format's psf is 4, and the formats are 0 to 3"
+    );
+
+    let refusal = call("AFSimple_Calculate(\"MEDIAN\", [\"A\"])")
+        .calculate(&mut |_| Vec::new())
+        .expect_err("MEDIAN is not one of the five");
+    assert_eq!(
+        refusal,
+        Refusal::NoSuchArithmetic {
+            name: "MEDIAN".to_owned()
+        }
+    );
+    assert_eq!(
+        refusal.to_string(),
+        "AFSimple_Calculate's cFunction is \"MEDIAN\", and the functions are AVG, SUM, PRD, MIN \
+         and MAX"
+    );
+
+    assert_eq!(print_date("jj", &PRINTD_MOMENT), Err(Refusal::JapaneseEra));
+    let refusal = printf("%d and %d", &[Argument::Number(1.0)]).expect_err("one argument short");
+    assert_eq!(refusal, Refusal::TooFewArguments { given: 1 });
+    assert_eq!(
+        refusal.to_string(),
+        "its format asks for more conversions than the 1 argument(s) it was given, and the two \
+         counts are to be equal"
     );
 }
 

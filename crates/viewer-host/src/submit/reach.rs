@@ -136,24 +136,32 @@ impl Proxy {
     }
 }
 
-/// The proxy [`PROXY`]'s value names, or the sentence that refuses it.
+/// The proxy [`PROXY`]'s value names, or the [`crate::WordError`] that refuses it.
 ///
 /// # Errors
 ///
-/// The sentence to print where the value is not an `http://` or `https://` URI with a host.
-pub fn proxy(value: &str) -> Result<Proxy, String> {
-    let refused = |why: &str| {
-        format!("{PROXY} {value}: {why}; it wants http://host:port or https://host:port")
-    };
+/// [`crate::WordError::NotAnHttpProxy`], [`crate::WordError::NotAProxyUri`] or
+/// [`crate::WordError::ProxyNamesNoHost`]: the value is not an `http://` or `https://` URI with a
+/// host.
+pub fn proxy(value: &str) -> Result<Proxy, crate::WordError> {
+    let value_given = || value.to_owned();
     let scheme = value
         .split_once("://")
         .map(|(scheme, _)| scheme.to_ascii_lowercase());
     if !matches!(scheme.as_deref(), Some("http" | "https")) {
-        return Err(refused("not an http or https proxy"));
+        return Err(crate::WordError::NotAnHttpProxy {
+            value: value_given(),
+        });
     }
-    let client = ureq::Proxy::new(value).map_err(|_| refused("not a URI with a host"))?;
+    // `ureq`'s own error says less than the variant: the scheme is already known to be HTTP, so
+    // what it refused is the rest of the URI.
+    let client = ureq::Proxy::new(value).map_err(|_| crate::WordError::NotAProxyUri {
+        value: value_given(),
+    })?;
     if client.host().is_empty() {
-        return Err(refused("names no host"));
+        return Err(crate::WordError::ProxyNamesNoHost {
+            value: value_given(),
+        });
     }
     Ok(Proxy {
         written: value.to_owned(),

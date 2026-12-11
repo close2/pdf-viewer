@@ -167,10 +167,10 @@ impl Settings {
     ///
     /// # Errors
     ///
-    /// The sentence to print where [`Policy::Separations`] is given [`Level::Ask`] or
-    /// [`Level::Warn`]: a preference with two settings has no question to put and nothing to say
-    /// afterwards, and nothing changes.
-    pub fn set(&mut self, policy: Policy, level: Level) -> Result<(), String> {
+    /// [`super::SettingError::NoLevelBetween`] where [`Policy::Separations`] is given
+    /// [`Level::Ask`] or [`Level::Warn`]: a preference with two settings has no question to put
+    /// and nothing to say afterwards, and nothing changes.
+    pub fn set(&mut self, policy: Policy, level: Level) -> Result<(), super::SettingError> {
         let place = level.place();
         match policy {
             Policy::Links => self.links = Links::ALL[place],
@@ -188,10 +188,7 @@ impl Settings {
                     Level::Refuse => false,
                     Level::Proceed => true,
                     Level::Ask | Level::Warn => {
-                        return Err(format!(
-                            "{SEPARATIONS}: §10.8.3's simulation is a preference with two \
-                             settings, on and off, and has no level between them"
-                        ));
+                        return Err(super::SettingError::NoLevelBetween);
                     }
                 };
             }

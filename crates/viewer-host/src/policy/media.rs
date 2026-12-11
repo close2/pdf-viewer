@@ -37,7 +37,7 @@ use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use super::resolve_import;
+use super::{PortalError, resolve_import};
 
 mod calls;
 mod sweep;
@@ -497,20 +497,27 @@ pub fn media_declined(document: &str, handed: &Handed) -> String {
 /// What starts a player on this machine: the seam between the decision and the desktop.
 ///
 /// [`Portal`] is the one a window holds; a test stands a double in its place.
+///
+/// **Each opener names its own error** ([`Portal`]'s is [`super::PortalError`]), as
+/// [`super::link_through`]'s opener does (ADRs 6510, 6541): the reasons one opener cannot be
+/// reached are not another's, and [`hand_media`] needs only the sentence.
 pub trait Opener {
+    /// Why this opener could not be reached; its `Display` is the sentence a window says.
+    type Error: std::fmt::Display;
+
     /// Hands an open file to this machine's opener. `path` is where it is, for the sentences.
     ///
     /// # Errors
     ///
-    /// The sentence to say where the opener could not be reached.
-    fn open_file(&self, file: File, path: &Path) -> Result<(), String>;
+    /// [`Self::Error`], where the opener could not be reached.
+    fn open_file(&self, file: File, path: &Path) -> Result<(), Self::Error>;
 
     /// Hands a URL to this machine's opener.
     ///
     /// # Errors
     ///
-    /// The sentence to say where the opener could not be reached.
-    fn open_uri(&self, uri: &str) -> Result<(), String>;
+    /// [`Self::Error`], where the opener could not be reached.
+    fn open_uri(&self, uri: &str) -> Result<(), Self::Error>;
 
     /// The opener's name in a sentence.
     fn name(&self) -> String;
@@ -568,19 +575,16 @@ impl Portal {
         command
     }
 
-    fn call(&self, mut command: Command, handled: String) -> Result<(), String> {
+    fn call(&self, mut command: Command, handled: String) -> Result<(), PortalError> {
         // Windows has no desktop portal. The `WinUI` window opens files itself through the C ABI's
         // window (ADR 3217), so this is reached on Windows only by a toolkit with no opener, and
         // there the hand-off is declined by name rather than attempted (ADR 3201).
         if cfg!(windows) {
-            return Err(
-                "this window has no opener on Windows, so nothing was handed to a player"
-                    .to_owned(),
-            );
+            return Err(PortalError::NoPortal);
         }
         let child = command
             .spawn()
-            .map_err(|error| format!("the desktop portal could not be called: {error}"))?;
+            .map_err(|source| PortalError::NotCalled { source })?;
         // The reply is the portal's request handle and arrives at once; the player starts after
         // it. Waited for on a thread of its own so that a portal that is slow to activate holds
         // no window — `start_handler`'s shape — and a failure is said in the window that `told`
@@ -619,26 +623,26 @@ impl Portal {
                     }
                 }
             });
-        if let Err(error) = waited {
+        if let Err(source) = waited {
             if let Some(told) = &self.told {
                 told.not_waiting();
             }
-            return Err(format!(
-                "no thread to wait for the desktop portal on: {error}"
-            ));
+            return Err(PortalError::NoWaiter { source });
         }
         Ok(())
     }
 }
 
 impl Opener for Portal {
-    fn open_file(&self, file: File, path: &Path) -> Result<(), String> {
+    type Error = PortalError;
+
+    fn open_file(&self, file: File, path: &Path) -> Result<(), PortalError> {
         let mut command = self.command("OpenFile", "@h 0");
         command.stdin(Stdio::from(file));
         self.call(command, path.display().to_string())
     }
 
-    fn open_uri(&self, uri: &str) -> Result<(), String> {
+    fn open_uri(&self, uri: &str) -> Result<(), PortalError> {
         let mut command = self.command("OpenURI", &gvariant_string(uri));
         command.stdin(Stdio::null());
         self.call(command, uri.to_owned())
@@ -677,12 +681,13 @@ pub fn gvariant_string(text: &str) -> String {
 ///
 /// The sentence to say where nothing was handed over: the temporary file could not be written, a
 /// file beside the document could not be opened or turned out to be a program, or the opener
-/// could not be reached.
+/// could not be reached. **The opener's error ends here as its sentence**, because this answer is
+/// a sentence for a window on both arms ([`hand_over_media_to`] says either; ADR 6541).
 pub fn hand_media(
     document: &str,
     handed: &Handed,
     directory: &Path,
-    opener: &dyn Opener,
+    opener: &(impl Opener + ?Sized),
 ) -> Result<String, String> {
     let not_handed = |why: String| declined(document, &handed.describe(), &why);
     let mut unswept = Vec::new();
@@ -706,7 +711,9 @@ pub fn hand_media(
             }
             let file = File::open(&path)
                 .map_err(|error| not_handed(format!("cannot read {}: {error}", path.display())))?;
-            opener.open_file(file, &path).map_err(not_handed)?;
+            opener
+                .open_file(file, &path)
+                .map_err(|error| not_handed(error.to_string()))?;
         }
         Handed::File { path, .. } => {
             let mut file = File::open(path)
@@ -724,9 +731,13 @@ pub fn hand_media(
             // reads the file from its start.
             let file = File::open(path)
                 .map_err(|error| not_handed(format!("cannot read {}: {error}", path.display())))?;
-            opener.open_file(file, path).map_err(not_handed)?;
+            opener
+                .open_file(file, path)
+                .map_err(|error| not_handed(error.to_string()))?;
         }
-        Handed::Url(url) => opener.open_uri(url).map_err(not_handed)?,
+        Handed::Url(url) => opener
+            .open_uri(url)
+            .map_err(|error| not_handed(error.to_string()))?,
         // `handing_here`'s route: a window that plays the sound hands it to its player instead,
         // and one that does not was never given this (ADR 3301).
         Handed::Here { .. } => {
@@ -772,7 +783,7 @@ pub fn hand_over_media_to(
     document: &str,
     handed: &Handed,
     note: Option<&crate::Said>,
-    opener: &dyn Opener,
+    opener: &(impl Opener + ?Sized),
 ) -> crate::Said {
     // A hand-over that failed did nothing without asking, so its sentence carries no warning.
     match hand_media(document, handed, &media_directory(), opener) {

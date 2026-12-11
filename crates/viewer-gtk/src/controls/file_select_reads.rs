@@ -93,7 +93,7 @@ fn a_typed_path_is_read_once_when_the_field_is_committed() {
                     viewer_core::Committing::Unstated
                 };
                 let commit = paths.commit(Some(&kind), &field, by);
-                assert_eq!(commit.refusal, None);
+                assert!(commit.refusal.is_none(), "{:?}", commit.refusal);
                 sent.extend(commit.commands);
             }
             _ => {}

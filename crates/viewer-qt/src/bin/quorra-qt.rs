@@ -66,7 +66,9 @@ fn arguments(words: impl Iterator<Item = String>) -> Result<Arguments, String> {
     let mut words = words.into_iter();
     while let Some(word) = words.next() {
         if said
-            .take(std::ffi::OsStr::new(&word), &mut words)?
+            .take(std::ffi::OsStr::new(&word), &mut words)
+            // This reading's answer is the sentence printed before the program exits.
+            .map_err(|refused| refused.to_string())?
             .is_some()
         {
             // One of the reader's words, with its value taken from the words after it, or one of

@@ -51,7 +51,7 @@
 //! [`Call`] is one parsed script. Its four operations are Table 199's four triggers, each taking
 //! the event the trigger raises and answering what the script did — [`Call::format`],
 //! [`Call::keystroke`], [`Call::validate`], [`Call::calculate`] — and a function called at a
-//! trigger it does not serve is a [`Refusal`] with a sentence rather than a silent nothing. The
+//! trigger it does not serve is a [`Refusal`] that says so rather than a silent nothing. The
 //! library's own helpers are public functions beside them: [`make_number`] (`AFMakeNumber`),
 //! [`extract_nums`] (`AFExtractNums`), [`merge_change`] (`AFMergeChange`), [`parse_date`]
 //! (`AFParseDateEx`), and the `util` methods the formats are written with, [`print_date`],
@@ -264,30 +264,174 @@ const EXAMPLE_MOMENT: DateTime = DateTime {
     second: 15,
 };
 
-/// Why a call did not run: one sentence, for the report a person reads.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Refusal(String);
-
-impl Refusal {
-    /// A refusal saying `why`.
-    pub(crate) fn new(why: impl Into<String>) -> Self {
-        Self(why.into())
-    }
-
-    /// The sentence.
-    #[must_use]
-    pub fn sentence(&self) -> &str {
-        &self.0
-    }
+/// Why a call did not run, one variant per refusal (review 2315's E14, ADR 6542).
+///
+/// The variant is what a caller can decide on — an argument out of its range, a function raised at
+/// a trigger it does not serve, a picture or a format this program does not read — and the
+/// `Display` is the sentence for the report a person reads, the one the refusal carried when it
+/// was a sentence alone. A number is kept as the script gave it and written as [`number_text`]
+/// writes it.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum Refusal {
+    /// A number or percent function's `nDec` is not a whole number from 0 to `MAX_PLACES`.
+    #[error(
+        "{}'s nDec is {}, and a number of decimal places is a whole number from 0 to {MAX_PLACES}",
+        .function.name(),
+        number_text(*.given)
+    )]
+    DecimalPlaces {
+        /// The function the argument was given to.
+        function: Function,
+        /// The argument as the script gave it.
+        given: f64,
+    },
+    /// A number or percent function's `sepStyle` is not one of its five styles.
+    #[error(
+        "{}'s sepStyle is {}, and the styles are 0 to 4",
+        .function.name(),
+        number_text(*.given)
+    )]
+    SeparatorStyle {
+        /// The function the argument was given to.
+        function: Function,
+        /// The argument as the script gave it.
+        given: f64,
+    },
+    /// `AFNumber_Format`'s `negStyle` is not one of its four styles.
+    #[error(
+        "AFNumber_Format's negStyle is {}, and the styles are 0 to 3",
+        number_text(*.given)
+    )]
+    NegativeStyle {
+        /// The argument as the script gave it.
+        given: f64,
+    },
+    /// `AFSpecial_Format`'s or `AFSpecial_Keystroke`'s `psf` is not one of its four formats.
+    #[error(
+        "{}'s psf is {}, and the formats are 0 to 3",
+        .function.name(),
+        number_text(*.given)
+    )]
+    SpecialFormat {
+        /// The function the argument was given to.
+        function: Function,
+        /// The argument as the script gave it.
+        given: f64,
+    },
+    /// A date or time function names a picture by an index its menu does not have.
+    #[error(
+        "{} names picture {} of a menu of {menu}",
+        .function.name(),
+        number_text(*.index)
+    )]
+    PictureIndex {
+        /// The function the index was given to.
+        function: Function,
+        /// The index as the script gave it.
+        index: f64,
+        /// How many pictures the function's menu has.
+        menu: usize,
+    },
+    /// A date or time function is given neither a picture nor an index into its menu.
+    #[error("{} names no picture", .function.name())]
+    NoPicture {
+        /// The function called.
+        function: Function,
+    },
+    /// A function raised at a trigger other than the one it serves.
+    #[error(
+        "{} is a {} function and Table 199 raised it as the field's {} script",
+        .function.name(),
+        .serves.noun(),
+        .raised.noun()
+    )]
+    OtherTrigger {
+        /// The function called.
+        function: Function,
+        /// The trigger it serves.
+        serves: Trigger,
+        /// The trigger that raised it.
+        raised: Trigger,
+    },
+    /// A function that returns a value and serves no trigger, raised as the whole of a script.
+    #[error(
+        "{} returns a value and changes nothing about the event, so as the whole of a {} script \
+         it does nothing",
+        .function.name(),
+        .raised.noun()
+    )]
+    ServesNoTrigger {
+        /// The function called.
+        function: Function,
+        /// The trigger that raised it.
+        raised: Trigger,
+    },
+    /// [`Call::format`] of a call that is not a format function.
+    #[error("{} is not a format function", .function.name())]
+    NotAFormat {
+        /// The function called.
+        function: Function,
+    },
+    /// [`Call::keystroke`] of a call that is not a keystroke function.
+    #[error("{} is not a keystroke function", .function.name())]
+    NotAKeystroke {
+        /// The function called.
+        function: Function,
+    },
+    /// `AFSimple_Calculate`'s `cFunction` names none of its five.
+    #[error(
+        "AFSimple_Calculate's cFunction is {name:?}, and the functions are AVG, SUM, PRD, MIN and \
+         MAX"
+    )]
+    NoSuchArithmetic {
+        /// The name as the script gave it.
+        name: String,
+    },
+    /// A [`print_date`] picture uses `printd`'s Japanese era place-holder.
+    #[error(
+        "the picture uses printd's Japanese era place-holder, which Adobe's reference deprecates \
+         in favour of the XFA picture clause this program does not read"
+    )]
+    JapaneseEra,
+    /// A [`printf::printf`] format has more conversions than it was given arguments.
+    #[error(
+        "its format asks for more conversions than the {given} argument(s) it was given, and the \
+         two counts are to be equal"
+    )]
+    TooFewArguments {
+        /// How many arguments it was given.
+        given: usize,
+    },
+    /// A [`printf::printf`] format has fewer conversions than it was given arguments.
+    #[error(
+        "it was given {given} argument(s), more than its format has conversions, and the two \
+         counts are to be equal"
+    )]
+    TooManyArguments {
+        /// How many arguments it was given.
+        given: usize,
+    },
+    /// A comma in a [`printf::printf`] conversion is not followed by a separator style.
+    #[error("a comma in its format is not followed by one of the separator styles 0 to 3")]
+    NoSeparatorStyle,
+    /// A [`printf::printf`] conversion is none of `d`, `f`, `s` and `x`.
+    #[error("its format has the conversion %{conversion}, and the conversions are d, f, s and x")]
+    NoSuchConversion {
+        /// The conversion's character.
+        conversion: char,
+    },
+    /// A [`printf::printf`] format ends inside a conversion.
+    #[error("its format ends inside a conversion")]
+    UnendedConversion,
+    /// A [`printf::printf`] conversion's width or precision is past its ceiling.
+    #[error("its format asks for a {what} past {ceiling}")]
+    PastCeiling {
+        /// `width` or `precision`.
+        what: &'static str,
+        /// The most it may be.
+        ceiling: usize,
+    },
 }
-
-impl std::fmt::Display for Refusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Refusal {}
 
 /// What Table 199's `/K` hands its script: Adobe's `event.value`, `event.change`,
 /// `event.selStart`, `event.selEnd` and `event.willCommit`.
@@ -415,13 +559,9 @@ fn places(arguments: &Arguments<'_>, function: Function) -> Result<u32, Refusal>
     let value = arguments.number(0).unwrap_or(0.0);
     number::whole(value)
         .filter(|places| *places <= MAX_PLACES)
-        .ok_or_else(|| {
-            Refusal::new(format!(
-                "{}'s nDec is {}, and a number of decimal places is a whole number from 0 to \
-                 {MAX_PLACES}",
-                function.name(),
-                number_text(value)
-            ))
+        .ok_or(Refusal::DecimalPlaces {
+            function,
+            given: value,
         })
 }
 
@@ -430,12 +570,9 @@ fn separators(arguments: &Arguments<'_>, function: Function) -> Result<Separator
     // not a repair: a script's argument; an absent one is read as zero and judged by the call, not
     //   an entry the file states.
     let value = arguments.number(1).unwrap_or(0.0);
-    Separators::of(value).ok_or_else(|| {
-        Refusal::new(format!(
-            "{}'s sepStyle is {}, and the styles are 0 to 4",
-            function.name(),
-            number_text(value)
-        ))
+    Separators::of(value).ok_or(Refusal::SeparatorStyle {
+        function,
+        given: value,
     })
 }
 
@@ -453,18 +590,12 @@ fn picture(
             .and_then(|index| usize::try_from(index).ok())
             .and_then(|index| menu.get(index))
             .map(|picture| (*picture).to_owned())
-            .ok_or_else(|| {
-                Refusal::new(format!(
-                    "{} names picture {} of a menu of {}",
-                    function.name(),
-                    number_text(*index),
-                    menu.len()
-                ))
+            .ok_or(Refusal::PictureIndex {
+                function,
+                index: *index,
+                menu: menu.len(),
             }),
-        _ => Err(Refusal::new(format!(
-            "{} names no picture",
-            function.name()
-        ))),
+        _ => Err(Refusal::NoPicture { function }),
     }
 }
 
@@ -496,18 +627,15 @@ impl Call {
     fn serving(&self, trigger: Trigger) -> Result<Arguments<'_>, Refusal> {
         match self.function.trigger() {
             Some(served) if served == trigger => Ok(Arguments(&self.arguments)),
-            Some(served) => Err(Refusal::new(format!(
-                "{} is a {} function and Table 199 raised it as the field's {} script",
-                self.function.name(),
-                served.noun(),
-                trigger.noun()
-            ))),
-            None => Err(Refusal::new(format!(
-                "{} returns a value and changes nothing about the event, so as the whole of a {} \
-                 script it does nothing",
-                self.function.name(),
-                trigger.noun()
-            ))),
+            Some(served) => Err(Refusal::OtherTrigger {
+                function: self.function,
+                serves: served,
+                raised: trigger,
+            }),
+            None => Err(Refusal::ServesNoTrigger {
+                function: self.function,
+                raised: trigger,
+            }),
         }
     }
 
@@ -536,11 +664,8 @@ impl Call {
                 // not a repair: a script's argument; an absent one is read as zero and judged by
                 //   the call, not an entry the file states.
                 let negative_value = arguments.number(2).unwrap_or(0.0);
-                let negative = Negative::of(negative_value).ok_or_else(|| {
-                    Refusal::new(format!(
-                        "AFNumber_Format's negStyle is {}, and the styles are 0 to 3",
-                        number_text(negative_value)
-                    ))
+                let negative = Negative::of(negative_value).ok_or(Refusal::NegativeStyle {
+                    given: negative_value,
                 })?;
                 let currency = arguments.string(4);
                 let prepend = arguments.boolean(5);
@@ -593,18 +718,15 @@ impl Call {
                 // not a repair: a script's argument; an absent one is read as -1 and judged by the
                 //   call, not an entry the file states.
                 let psf = arguments.number(0).unwrap_or(-1.0);
-                let special = mask::Special::of(psf).ok_or_else(|| {
-                    Refusal::new(format!(
-                        "AFSpecial_Format's psf is {}, and the formats are 0 to 3",
-                        number_text(psf)
-                    ))
+                let special = mask::Special::of(psf).ok_or(Refusal::SpecialFormat {
+                    function: self.function,
+                    given: psf,
                 })?;
                 Ok(plain(print_mask(special.mask(value), value)))
             }
-            _ => Err(Refusal::new(format!(
-                "{} is not a format function",
-                self.function.name()
-            ))),
+            _ => Err(Refusal::NotAFormat {
+                function: self.function,
+            }),
         }
     }
 
@@ -668,11 +790,9 @@ impl Call {
                 // not a repair: a script's argument; an absent one is read as -1 and judged by the
                 //   call, not an entry the file states.
                 let psf = arguments.number(0).unwrap_or(-1.0);
-                let special = mask::Special::of(psf).ok_or_else(|| {
-                    Refusal::new(format!(
-                        "AFSpecial_Keystroke's psf is {}, and the formats are 0 to 3",
-                        number_text(psf)
-                    ))
+                let special = mask::Special::of(psf).ok_or(Refusal::SpecialFormat {
+                    function: self.function,
+                    given: psf,
                 })?;
                 if special.accepts(merged.trim(), event.will_commit) {
                     Ok(accepted)
@@ -696,10 +816,9 @@ impl Call {
                     ))),
                 }
             }
-            _ => Err(Refusal::new(format!(
-                "{} is not a keystroke function",
-                self.function.name()
-            ))),
+            _ => Err(Refusal::NotAKeystroke {
+                function: self.function,
+            }),
         }
     }
 
@@ -794,12 +913,8 @@ impl Call {
     ) -> Result<String, Refusal> {
         let arguments = self.serving(Trigger::Calculate)?;
         let name = arguments.string(0);
-        let arithmetic = Arithmetic::of(&name).ok_or_else(|| {
-            Refusal::new(format!(
-                "AFSimple_Calculate's cFunction is {name:?}, and the functions are AVG, SUM, PRD, \
-                 MIN and MAX"
-            ))
-        })?;
+        let arithmetic = Arithmetic::of(&name)
+            .ok_or_else(|| Refusal::NoSuchArithmetic { name: name.clone() })?;
         let mut numbers = Vec::new();
         for field in arguments.names(1) {
             for text in values(&field) {

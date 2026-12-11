@@ -116,7 +116,7 @@ impl Stated {
                     Some(_) => 1,
                 })
             }
-            Err(sentence) => Err(self.refuse(sentence)),
+            Err(refused) => Err(self.refuse(&refused)),
         }
     }
 
@@ -136,7 +136,7 @@ impl Stated {
                 self.refused = None;
                 Ok(())
             }
-            Err(sentence) => Err(self.refuse(sentence)),
+            Err(refused) => Err(self.refuse(&refused)),
         }
     }
 
@@ -180,9 +180,10 @@ impl Stated {
         Ok(())
     }
 
-    /// Keeps the sentence for [`Self::refusal`] and answers the status every refusal here is.
-    fn refuse(&mut self, sentence: String) -> Status {
-        self.refused = Some(sentence);
+    /// Keeps the refusal's sentence for [`Self::refusal`], the text the C ABI hands its caller,
+    /// and answers the status every refusal here is.
+    fn refuse(&mut self, refused: &viewer_host::WordError) -> Status {
+        self.refused = Some(refused.to_string());
         Status::WrongKind
     }
 

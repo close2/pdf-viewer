@@ -417,7 +417,7 @@ impl ConfinedWindow {
                 let control = self.control_of(&field);
                 let commit = self.typed_paths.commit(control.as_ref(), &field, by);
                 if let Some(refusal) = &commit.refusal {
-                    self.say(refusal);
+                    self.say(&refusal.to_string());
                 }
                 for command in commit.commands {
                     self.dispatch(command);

@@ -293,8 +293,8 @@ pub struct Commit {
     /// The commands, in order: the chosen file where there is one, then the commit — or, where
     /// the file could not be read, the abandonment of the typing.
     pub commands: Vec<viewer_core::Command>,
-    /// [`crate::policy::read_chosen`]'s refusal, for the window to say.
-    pub refusal: Option<String>,
+    /// [`crate::policy::read_chosen`]'s refusal, whose sentence the window says.
+    pub refusal: Option<crate::ReadRefusal>,
 }
 
 impl TypedPaths {
@@ -358,7 +358,7 @@ impl TypedPaths {
             },
             Err(refusal) => Commit {
                 commands: vec![viewer_core::Command::CancelField { field }],
-                refusal: Some(refusal.to_string()),
+                refusal: Some(refusal),
             },
         }
     }

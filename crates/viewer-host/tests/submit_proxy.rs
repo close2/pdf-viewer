@@ -282,7 +282,7 @@ fn a_revocation_fetch_does_not_go_through_the_proxy() {
 #[test]
 fn a_proxy_word_names_an_http_proxy() {
     for refused in ["socks4://127.0.0.1:1080", "127.0.0.1:3128", "http://"] {
-        let said = proxy(refused).expect_err(refused);
+        let said = proxy(refused).expect_err(refused).to_string();
         assert!(said.starts_with("--proxy "), "{said}");
     }
     assert_eq!(

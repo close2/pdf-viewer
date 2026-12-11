@@ -15,7 +15,7 @@ use super::{
     DOCUMENT_MEMO, INTERFACE_LANGUAGE, READER_NAME, READER_ORGANISATION, READER_TITLE,
     RECIPIENT_CERTIFICATE, RECIPIENT_KEY, REFERENCE_FILES, Scripts, Settings, TRUST_ANCHORS,
 };
-use super::{Level, Policy};
+use super::{Level, Policy, SettingError, WordError};
 use crate::{ReaderSupply, ReaderWords};
 
 /// What a word [`Words::take`] took was.
@@ -104,23 +104,20 @@ impl Words {
     ///
     /// # Errors
     ///
-    /// The sentence the word's own parser refuses it with: a value missing, a directory that is
-    /// not one, a level its word does not take. Nothing changes.
+    /// The [`WordError`] the word's own parser refuses it with: a value missing, a directory that
+    /// is not one, a level its word does not take ([`WordError::Setting`]). Nothing changes.
     pub fn take<W: Into<OsString>>(
         &mut self,
         word: &OsStr,
         rest: &mut impl Iterator<Item = W>,
-    ) -> Result<Option<Taken>, String> {
+    ) -> Result<Option<Taken>, WordError> {
         if self.reader.take(word, rest)? {
             self.settings.scripts = self.reader.scripts;
             return Ok(Some(Taken::Reader));
         }
-        // The reader's own words refuse in sentences, so the command line's answer is one: the
-        // setting's refusal is said in its own (ADR 6510).
         Ok(self
             .settings
-            .take(&word.to_string_lossy())
-            .map_err(|refusal| refusal.to_string())?
+            .take(&word.to_string_lossy())?
             .map(Taken::Setting))
     }
 
@@ -128,8 +125,8 @@ impl Words {
     ///
     /// # Errors
     ///
-    /// The sentence [`ReaderWords::take`] refuses the word and value with; nothing changes.
-    pub fn state(&mut self, word: ReaderWord, value: &OsStr) -> Result<(), String> {
+    /// The [`WordError`] [`ReaderWords::take`] refuses the word and value with; nothing changes.
+    pub fn state(&mut self, word: ReaderWord, value: &OsStr) -> Result<(), WordError> {
         self.reader
             .take(OsStr::new(word.word()), &mut std::iter::once(value))
             .map(|_| ())
@@ -162,8 +159,8 @@ impl Words {
     ///
     /// # Errors
     ///
-    /// [`Settings::set`]'s sentence; nothing changes.
-    pub fn set(&mut self, policy: Policy, level: Level) -> Result<(), String> {
+    /// [`Settings::set`]'s [`SettingError`]; nothing changes.
+    pub fn set(&mut self, policy: Policy, level: Level) -> Result<(), SettingError> {
         self.settings.set(policy, level)?;
         self.reader.scripts = self.settings.scripts;
         Ok(())
@@ -217,7 +214,7 @@ mod tests {
     use std::ffi::OsStr;
 
     /// Reads a whole command line through [`Words::take`], keeping what no word took.
-    fn read(line: &[&str]) -> Result<(Words, Vec<String>), String> {
+    fn read(line: &[&str]) -> Result<(Words, Vec<String>), crate::WordError> {
         let mut words = Words::default();
         let mut left = Vec::new();
         let mut line = line.iter().map(|word| (*word).to_owned());
@@ -301,7 +298,7 @@ mod tests {
         let refused = stated
             .state(ReaderWord::TrustAnchors, OsStr::new("/nowhere/at/all"))
             .expect_err("not a directory");
-        assert!(refused.contains("--trust-anchors"), "{refused}");
+        assert!(refused.to_string().contains("--trust-anchors"), "{refused}");
         assert_eq!(stated, typed, "a refused value changes nothing");
         let directory = std::env::temp_dir();
         stated

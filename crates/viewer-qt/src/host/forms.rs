@@ -75,7 +75,7 @@ impl Host {
         let kind = placed.kind.clone();
         let commit = self.typed_paths.commit(Some(&kind), &field, by);
         if let Some(refusal) = &commit.refusal {
-            self.say(refusal);
+            self.say(&refusal.to_string());
         }
         for command in commit.commands {
             self.dispatch(command);

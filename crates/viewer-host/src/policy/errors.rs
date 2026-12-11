@@ -4,9 +4,10 @@
 //! policy, and a host can only attach *ask* or *warn* to a refusal it can tell apart from a word it
 //! could not read or a file it could not open. So each family of the policy's reads answers with
 //! its own enum (review 2315's E13, ADR 6510): a word on the command line that sets nothing
-//! ([`SettingError`]), a file read for a person or a document ([`ReadRefusal`]), an act the policy
-//! declines ([`ChooserRefusal`], [`ExtractionRefusal`]), and a URI or a file handed to this
-//! machine's opener ([`HandOverError`]).
+//! ([`SettingError`], and [`WordError`] for the reader's own words, ADR 6541), a file read for a
+//! person or a document ([`ReadRefusal`]), an act the policy declines ([`ChooserRefusal`],
+//! [`ExtractionRefusal`]), and a URI or a file handed to this machine's opener ([`HandOverError`],
+//! and [`PortalError`] for the desktop portal a media clip goes to).
 //!
 //! **Every sentence is the one the read returned before it had a type**, byte for byte: a window
 //! prints the `Display` and a person reads what they read before. `tests/policy_errors.rs` holds
@@ -14,6 +15,12 @@
 
 use std::io;
 use std::path::PathBuf;
+
+use pdf_model::view::NotALanguageTag;
+
+use crate::archiving::ARCHIVE;
+use crate::submit::reach::PROXY;
+use crate::typing::TYPING_LANGUAGE;
 
 use super::{
     CHOSEN_FILE_LIMIT, DOCUMENT_MEMO, EMBEDDED_DOCUMENTS, EmbeddedDocuments, FULL_SCREEN,
@@ -92,6 +99,104 @@ pub enum SettingError {
         /// The value as it was given.
         value: String,
     },
+    /// [`SEPARATIONS`] given *ask* or *warn* by a host with no command line
+    /// ([`super::Settings::set`]): a preference with two settings has no question to put.
+    #[error(
+        "{SEPARATIONS}: §10.8.3's simulation is a preference with two settings, on and off, and \
+         has no level between them"
+    )]
+    NoLevelBetween,
+}
+
+/// Why one of the reader's words, or the value after it, sets nothing (`crate::ReaderWords::take`).
+///
+/// A command line and a host that states a value by number ([`super::Words::state`]) both arrive
+/// here, so the variant tells a host which word to ask for again and why, and the sentence is what
+/// a person at a command line reads. A word whose value one of the settings' parsers reads —
+/// `--scripts`, [`super::DOCUMENT_MEMO`], or a settings word through [`super::Words::take`] —
+/// carries that parser's [`SettingError`] whole.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum WordError {
+    /// A word that wants a value was the last on the line.
+    #[error("{word} wants {wants}")]
+    NoValue {
+        /// The word, as a command line spells it.
+        word: &'static str,
+        /// What its value is, as the sentence names it.
+        wants: &'static str,
+    },
+    /// A file word names something that is not a regular file.
+    #[error("{word} {}: not a file", .path.display())]
+    NotAFile {
+        /// The word, as a command line spells it.
+        word: &'static str,
+        /// The path as it was given.
+        path: PathBuf,
+    },
+    /// A directory word names something that is not a directory.
+    #[error("{word} {}: not a directory", .path.display())]
+    NotADirectory {
+        /// The word, as a command line spells it.
+        word: &'static str,
+        /// The path as it was given.
+        path: PathBuf,
+    },
+    /// [`ARCHIVE`]'s value is not a target and a profile with a colon between them.
+    #[error(
+        "{ARCHIVE} wants <target>:<profile>, as in 2b:as-if-printed; the targets are 2b, 2u, 2a, \
+         4, 4f and 4e, and the profiles are {}",
+        pdf_archive_convert::profiles::names()
+    )]
+    NoArchivePair,
+    /// [`ARCHIVE`]'s target is not one of the six parts this program converts to.
+    #[error(
+        "{ARCHIVE} {value:?}: the targets are 2b, 2u, 2a, 4, 4f and 4e. Parts 1 and 3 are not \
+         targets (doc/questions/A17)"
+    )]
+    NoSuchTarget {
+        /// The value as it was given, target and profile.
+        value: String,
+    },
+    /// [`ARCHIVE`]'s profile is none of those this program ships.
+    #[error(
+        "{ARCHIVE} {value:?}: the profiles this program ships are {}",
+        pdf_archive_convert::profiles::names()
+    )]
+    NoSuchProfile {
+        /// The value as it was given, target and profile.
+        value: String,
+    },
+    /// [`PROXY`]'s value has a scheme other than `http` or `https`, or none.
+    #[error(
+        "{PROXY} {value}: not an http or https proxy; it wants http://host:port or https://host:port"
+    )]
+    NotAnHttpProxy {
+        /// The value as it was given.
+        value: String,
+    },
+    /// [`PROXY`]'s value has an HTTP scheme and is not a URI with a host.
+    #[error(
+        "{PROXY} {value}: not a URI with a host; it wants http://host:port or https://host:port"
+    )]
+    NotAProxyUri {
+        /// The value as it was given.
+        value: String,
+    },
+    /// [`PROXY`]'s value is a URI whose host is empty.
+    #[error("{PROXY} {value}: names no host; it wants http://host:port or https://host:port")]
+    ProxyNamesNoHost {
+        /// The value as it was given.
+        value: String,
+    },
+    /// [`TYPING_LANGUAGE`]'s value is not a language tag's shape.
+    #[error("{TYPING_LANGUAGE} {:?}: {source}", .source.0)]
+    NotALanguageTag {
+        /// The tag's own refusal, which holds the value as it was given.
+        source: NotALanguageTag,
+    },
+    /// One of the settings' parsers refused the word or its value.
+    #[error(transparent)]
+    Setting(#[from] SettingError),
 }
 
 /// `viewer_core::RestrictionPolicy`'s six operation words, in its order.
@@ -260,6 +365,28 @@ pub enum HandOverError {
     },
     /// No thread could be started to wait for [`URI_HANDLER`].
     #[error("no thread to wait for {URI_HANDLER} on: {source}")]
+    NoWaiter {
+        /// The operating system's error.
+        source: io::Error,
+    },
+}
+
+/// Why [`super::Portal`] handed nothing to the desktop portal: the call was not made, or nothing
+/// could wait for its answer. A failure the portal reports after the call is said by the waiting
+/// thread instead ([`super::not_opened`], ADR 3219).
+#[derive(Debug, thiserror::Error)]
+pub enum PortalError {
+    /// Windows has no desktop portal, and a toolkit there that reached this has no opener.
+    #[error("this window has no opener on Windows, so nothing was handed to a player")]
+    NoPortal,
+    /// The program that makes the call could not be started.
+    #[error("the desktop portal could not be called: {source}")]
+    NotCalled {
+        /// The operating system's error.
+        source: io::Error,
+    },
+    /// No thread could be started to wait for the call's answer.
+    #[error("no thread to wait for the desktop portal on: {source}")]
     NoWaiter {
         /// The operating system's error.
         source: io::Error,

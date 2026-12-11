@@ -1412,7 +1412,7 @@ fn a_typed_path_is_read_once_at_its_commit() {
         before.saturating_add(1),
         "the commit reads once"
     );
-    assert_eq!(commit.refusal, None);
+    assert!(commit.refusal.is_none(), "{:?}", commit.refusal);
     assert!(
         matches!(
             commit.commands.as_slice(),

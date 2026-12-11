@@ -40,6 +40,8 @@ use pdf_transform::tool::ToolOutputs;
 use pdf_transform::{Budget, Level, MemorySinks, Policy, Source};
 use viewer_core::{Archiving, Command, DocumentId, Secret};
 
+use crate::WordError;
+
 /// The word that chooses a window's conversion: `--archive <target>:<profile>`.
 pub const ARCHIVE: &str = "--archive";
 
@@ -60,27 +62,18 @@ const MOST_TOOL_PASSES: usize = 4;
 ///
 /// # Errors
 ///
-/// The sentence to print where the value names no target this converter writes, or a profile it
-/// does not ship; each names the ones it does.
-pub fn chosen(value: &str) -> Result<Archiving, String> {
+/// [`WordError::NoArchivePair`], [`WordError::NoSuchTarget`] or [`WordError::NoSuchProfile`]: the
+/// value names no target this converter writes, or a profile it does not ship, and each sentence
+/// names the ones it does.
+pub fn chosen(value: &str) -> Result<Archiving, WordError> {
     let Some((target, profile)) = value.split_once(':') else {
-        return Err(format!(
-            "{ARCHIVE} wants <target>:<profile>, as in 2b:as-if-printed; the targets are 2b, 2u, \
-             2a, 4, 4f and 4e, and the profiles are {}",
-            profiles::names()
-        ));
+        return Err(WordError::NoArchivePair);
     };
-    let target = Target::parse(target).ok_or_else(|| {
-        format!(
-            "{ARCHIVE} {value:?}: the targets are 2b, 2u, 2a, 4, 4f and 4e. Parts 1 and 3 are not \
-             targets (doc/questions/A17)"
-        )
+    let target = Target::parse(target).ok_or_else(|| WordError::NoSuchTarget {
+        value: value.to_owned(),
     })?;
-    let profile = profiles::named(profile).ok_or_else(|| {
-        format!(
-            "{ARCHIVE} {value:?}: the profiles this program ships are {}",
-            profiles::names()
-        )
+    let profile = profiles::named(profile).ok_or_else(|| WordError::NoSuchProfile {
+        value: value.to_owned(),
     })?;
     Ok(Archiving {
         target,
@@ -755,11 +748,11 @@ mod tests {
         assert_eq!(asked.target, Target::Two(pdf_archive::Level::B));
         assert_eq!(asked.profile, "as-if-printed");
         let wrong = chosen("2b:as-printed").expect_err("no such profile");
-        assert!(wrong.contains("as-shown"), "{wrong}");
+        assert!(wrong.to_string().contains("as-shown"), "{wrong}");
         let wrong = chosen("1b:as-shown").expect_err("no such target");
-        assert!(wrong.contains("A17"), "{wrong}");
+        assert!(wrong.to_string().contains("A17"), "{wrong}");
         let wrong = chosen("2b").expect_err("no profile");
-        assert!(wrong.contains("2b:as-if-printed"), "{wrong}");
+        assert!(wrong.to_string().contains("2b:as-if-printed"), "{wrong}");
     }
 
     /// With nothing chosen the key offers the six targets and every shipped profile with the

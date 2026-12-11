@@ -704,7 +704,7 @@ fn print_format(
         Ok(written) => Ok(JsValue::from(JsString::from(written.as_str()))),
         Err(refusal) => Err(refuse(
             "util.printf".to_owned(),
-            RefusalKind::Library(refusal.sentence().to_owned()),
+            RefusalKind::Library(refusal.to_string()),
             context,
         )),
     }

@@ -102,14 +102,15 @@ impl Preferences {
     ///
     /// # Errors
     ///
-    /// The budget is not a whole number of mebibytes, or the language is not a tag's shape: the
-    /// sentence refusing it, and none of the three changes.
+    /// The language is not a tag's shape ([`crate::WordError::NotALanguageTag`]) or the budget is
+    /// not a whole number of mebibytes ([`crate::WordError::Setting`]), and none of the three
+    /// changes.
     pub fn set_with_typing(
         &mut self,
         author: &str,
         memo: &str,
         typing: &str,
-    ) -> Result<(Vec<Command>, String), String> {
+    ) -> Result<(Vec<Command>, String), crate::WordError> {
         // An entry left as it was shown says nothing new: an unasked window stays unasked rather
         // than taking the empty entry as "none" (ADR 5125).
         let unchanged = typing.trim() == self.typing_text();
@@ -131,12 +132,16 @@ impl Preferences {
     ///
     /// # Errors
     ///
-    /// The budget is not a whole number of mebibytes: the sentence of
-    /// [`crate::policy::document_memo`]'s [`crate::SettingError::NotABudget`], which is what the
-    /// window says, and neither preference changes, because a dialogue accepted with one bad
-    /// field has not said what the reader wanted of the other.
-    pub fn set(&mut self, author: &str, memo: &str) -> Result<(Vec<Command>, String), String> {
-        let bytes = crate::policy::document_memo(memo).map_err(|refusal| refusal.to_string())?;
+    /// The budget is not a whole number of mebibytes: [`crate::policy::document_memo`]'s
+    /// [`crate::SettingError::NotABudget`], whose sentence the window says, and neither preference
+    /// changes, because a dialogue accepted with one bad field has not said what the reader wanted
+    /// of the other.
+    pub fn set(
+        &mut self,
+        author: &str,
+        memo: &str,
+    ) -> Result<(Vec<Command>, String), crate::SettingError> {
+        let bytes = crate::policy::document_memo(memo)?;
         let author = Some(author.trim().to_owned()).filter(|name| !name.is_empty());
         self.author = author;
         self.memo = Some(bytes);
@@ -241,7 +246,10 @@ mod tests {
         let refused = preferences
             .set_with_typing("Grace", "4", "not a tag")
             .expect_err("no tag");
-        assert!(refused.contains("--typing-language"), "{refused}");
+        assert!(
+            refused.to_string().contains("--typing-language"),
+            "{refused}"
+        );
         assert_eq!(preferences.author_text(), "Ada");
         assert_eq!(preferences.memo_text(), "8");
         assert_eq!(preferences.typing_text(), "de-AT");
@@ -293,7 +301,10 @@ mod tests {
     fn a_budget_that_is_no_number_changes_neither() {
         let mut preferences = Preferences::default();
         let refused = preferences.set("Ada", "lots").expect_err("no budget");
-        assert!(refused.contains("--document-memo lots"), "{refused}");
+        assert!(
+            refused.to_string().contains("--document-memo lots"),
+            "{refused}"
+        );
         assert_eq!(preferences.author_text(), "");
         assert!(preferences.again().is_empty());
     }

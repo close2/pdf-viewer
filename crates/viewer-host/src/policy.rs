@@ -101,7 +101,8 @@ pub use document_acts::{
     full_screen_declined, import_declined, imported_data, importing,
 };
 pub use errors::{
-    ChooserRefusal, ExtractionRefusal, HandOverError, ReadRefusal, Setting, SettingError,
+    ChooserRefusal, ExtractionRefusal, HandOverError, PortalError, ReadRefusal, Setting,
+    SettingError, WordError,
 };
 pub(crate) use launched::begins_as_a_program;
 pub use launched::{

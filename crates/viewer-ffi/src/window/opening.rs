@@ -13,7 +13,7 @@
 
 use std::cell::RefCell;
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use viewer_host::native_window::NativeWindow as _;
 use viewer_host::policy::Opener;
@@ -31,28 +31,43 @@ struct ForTheHost {
     opened: RefCell<Vec<Owed>>,
 }
 
-/// A path as the C ABI's text carries it, or why it cannot be: a path that is not UTF-8 would
-/// name another file once converted, so it is refused rather than converted lossily.
-fn path_text(path: &Path) -> Result<String, String> {
-    path.to_str().map(str::to_owned).ok_or_else(|| {
-        format!(
+/// A path the C ABI's text cannot carry: one that is not UTF-8 would name another file once
+/// converted, so it is refused rather than converted lossily.
+#[derive(Debug)]
+struct NotUtf8(PathBuf);
+
+impl std::fmt::Display for NotUtf8 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
             "its path {} is not UTF-8, which is what this window can tell its host",
-            path.display()
+            self.0.display()
         )
-    })
+    }
+}
+
+impl std::error::Error for NotUtf8 {}
+
+/// A path as the C ABI's text carries it, or [`NotUtf8`].
+fn path_text(path: &Path) -> Result<String, NotUtf8> {
+    path.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| NotUtf8(path.to_owned()))
 }
 
 impl Opener for ForTheHost {
+    type Error = NotUtf8;
+
     /// The descriptor is closed here: the host opens the file by its path, as the platform's opener
     /// takes it.
-    fn open_file(&self, file: File, path: &Path) -> Result<(), String> {
+    fn open_file(&self, file: File, path: &Path) -> Result<(), NotUtf8> {
         drop(file);
         let text = path_text(path)?;
         self.opened.borrow_mut().push(Owed::OpenFile(text));
         Ok(())
     }
 
-    fn open_uri(&self, uri: &str) -> Result<(), String> {
+    fn open_uri(&self, uri: &str) -> Result<(), NotUtf8> {
         self.opened.borrow_mut().push(Owed::OpenUri(uri.to_owned()));
         Ok(())
     }

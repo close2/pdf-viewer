@@ -65,20 +65,16 @@ pub fn printf(format: &str, arguments: &[Argument]) -> Result<String, Refusal> {
         }
         let conversion = Conversion::read(&mut characters)?;
         let Some(argument) = remaining.next() else {
-            return Err(Refusal::new(format!(
-                "its format asks for more conversions than the {} argument(s) it was given, and \
-                 the two counts are to be equal",
-                arguments.len()
-            )));
+            return Err(Refusal::TooFewArguments {
+                given: arguments.len(),
+            });
         };
         out.push_str(&conversion.write(argument));
     }
     if remaining.next().is_some() {
-        return Err(Refusal::new(format!(
-            "it was given {} argument(s), more than its format has conversions, and the two \
-             counts are to be equal",
-            arguments.len()
-        )));
+        return Err(Refusal::TooManyArguments {
+            given: arguments.len(),
+        });
     }
     Ok(out)
 }
@@ -142,12 +138,7 @@ impl Conversion {
                 .next()
                 .and_then(|digit| digit.to_digit(10))
                 .filter(|style| *style <= 3)
-                .ok_or_else(|| {
-                    Refusal::new(
-                        "a comma in its format is not followed by one of the separator styles \
-                         0 to 3",
-                    )
-                })?;
+                .ok_or(Refusal::NoSeparatorStyle)?;
             conversion.separators = Separators::of(f64::from(style));
         }
         while let Some(flag) = characters.peek().copied() {
@@ -177,11 +168,9 @@ impl Conversion {
             Some('s') => Kind::String,
             Some('x') => Kind::Hex,
             Some(other) => {
-                return Err(Refusal::new(format!(
-                    "its format has the conversion %{other}, and the conversions are d, f, s and x"
-                )));
+                return Err(Refusal::NoSuchConversion { conversion: other });
             }
-            None => return Err(Refusal::new("its format ends inside a conversion")),
+            None => return Err(Refusal::UnendedConversion),
         };
         Ok(conversion)
     }
@@ -248,7 +237,7 @@ impl Conversion {
 fn number(
     characters: &mut std::iter::Peekable<std::str::Chars<'_>>,
     ceiling: usize,
-    what: &str,
+    what: &'static str,
 ) -> Result<usize, Refusal> {
     let mut value = 0_usize;
     while let Some(digit) = characters.peek().and_then(|digit| digit.to_digit(10)) {
@@ -259,9 +248,7 @@ fn number(
             .saturating_mul(10)
             .saturating_add(usize::try_from(digit).unwrap_or(0));
         if value > ceiling {
-            return Err(Refusal::new(format!(
-                "its format asks for a {what} past {ceiling}"
-            )));
+            return Err(Refusal::PastCeiling { what, ceiling });
         }
     }
     Ok(value)

@@ -38,15 +38,16 @@ struct Recorded {
 }
 
 impl Opener for Recorded {
-    fn open_file(&self, mut file: File, path: &Path) -> Result<(), String> {
+    type Error = std::io::Error;
+
+    fn open_file(&self, mut file: File, path: &Path) -> Result<(), std::io::Error> {
         let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)
-            .map_err(|error| error.to_string())?;
+        file.read_to_end(&mut bytes)?;
         self.files.borrow_mut().push((path.to_owned(), bytes));
         Ok(())
     }
 
-    fn open_uri(&self, uri: &str) -> Result<(), String> {
+    fn open_uri(&self, uri: &str) -> Result<(), std::io::Error> {
         self.uris.borrow_mut().push(uri.to_owned());
         Ok(())
     }
