@@ -11,7 +11,7 @@
 //!
 //! Every page here is drawn on the device's components, so its separation is made on step a)'s
 //! press — "A default DestOutputProfile , if available for a subtractive device" — and with no
-//! output intent that is the assumed inks, the sixteen sRGB corners of ADR 0263 interpolated
+//! output intent that is the assumed inks, the sixteen sRGB corners of ADR 6517 interpolated
 //! multilinearly. A separation's flat XYZ is then the corners' colour decoded by the sRGB transfer
 //! function and taken through the sRGB-to-D50 matrix (§10.3.2 has a processor give its device
 //! spaces a CIE definition, and this processor's is sRGB, ADR 0009); each enters step c) divided by
@@ -20,15 +20,15 @@
 //! EXAMPLE 2, whose calculator function at a tint `t` is CMYK `(0.84 t, 0, 0.44 t, 0.21 t)`.
 //! The arithmetic, in the two separations the fixtures multiply:
 //!
-//! - process yellow, `0 0 1 0`, is the corner (255, 242, 0), whose flat XYZ over D50 is
-//!   (0.8068, 0.8590, 0.1214);
-//! - process black, `0 0 0 1`, is the corner (35, 31, 32): (0.01522, 0.01444, 0.01440);
-//! - `LogoGreen` at 1, CMYK (0.84, 0, 0.44, 0.21), interpolates to sRGB (33, 148, 134) and is
-//!   (0.1612, 0.2309, 0.2429).
+//! - process yellow, `0 0 1 0`, is the corner (255, 238, 0), whose flat XYZ over D50 is
+//!   (0.7937, 0.8354, 0.1175);
+//! - process black, `0 0 0 1`, is the corner (28, 27, 26): (0.01116, 0.01107, 0.01043);
+//! - `LogoGreen` at 1, CMYK (0.84, 0, 0.44, 0.21), interpolates to sRGB (33, 138, 127) and is
+//!   (0.1401, 0.1991, 0.2130).
 //!
-//! Yellow times `LogoGreen` is (0.1300, 0.1983, 0.0295) of D50, which is sRGB (69, 139, 0) — the
+//! Yellow times `LogoGreen` is (0.1112, 0.1664, 0.0250) of D50, which is sRGB (68, 128, 0) — the
 //! blue channel falls below zero in linear light and is clamped by step d)'s conversion — and black
-//! times `LogoGreen` is sRGB (2, 13, 11). Each assertion allows one level for the sampled curves
+//! times `LogoGreen` is sRGB (1, 9, 7). Each assertion allows one level for the sampled curves
 //! the backend interpolates.
 #![expect(
     clippy::doc_markdown,
@@ -153,47 +153,47 @@ fn assert_near(found: [u8; 3], expected: [u8; 3], what: &str) {
 }
 
 /// One separation alone is its own colour: `LogoGreen` at 0.5 is CMYK (0.42, 0, 0.22, 0.105),
-/// sRGB (134, 198, 183), and every other separation is the matte, the identity of the multiply.
+/// sRGB (134, 192, 178), and every other separation is the matte, the identity of the multiply.
 #[test]
 fn a_spot_alone_is_its_separations_colour() {
     assert_near(
         pressed("/LG cs 0.5 scn 0 0 40 40 re f"),
-        [134, 198, 183],
+        [134, 192, 178],
         "LogoGreen at 0.5",
     );
 }
 
 /// §10.8.2's example is the reason the simulation exists — "that area will appear green when
 /// produced using separations, overprinting of the cyan and yellow inks" — and on a page that also
-/// names a spot colourant it is drawn by the separation's process pair: the green corner, (0, 166,
-/// 80), with the empty spot plane's matte multiplied in.
+/// names a spot colourant it is drawn by the separation's process pair: the green corner, (0, 152,
+/// 70), with the empty spot plane's matte multiplied in.
 #[test]
 fn cyan_overprinting_yellow_is_green_on_the_press() {
     assert_near(
         pressed("1 0 0 0 k 0 0 40 40 re f /OPM gs 0 0 1 0 k 0 0 40 40 re f"),
-        [0, 166, 80],
+        [0, 152, 70],
         "cyan then yellow under OPM 1",
     );
 }
 
 /// LogoGreen overprinting yellow: §11.7.4.3's second bullet keeps the backdrop's yellow — "𝐶𝑠 for
 /// all colour components specified in the current colour space, otherwise 𝐶𝑏" — so the two inks
-/// lie on one area of the press and step c) multiplies them: (69, 139, 0).
+/// lie on one area of the press and step c) multiplies them: (68, 128, 0).
 #[test]
 fn logo_green_overprinting_yellow_is_the_product_of_the_two() {
     assert_near(
         pressed("0 0 1 0 k 0 0 40 40 re f /OP gs /LG cs 1 scn 0 0 40 40 re f"),
-        [69, 139, 0],
+        [68, 128, 0],
         "yellow times LogoGreen",
     );
 }
 
-/// LogoGreen overprinting process black is darker than either: (2, 13, 11).
+/// LogoGreen overprinting process black is darker than either: (1, 9, 7).
 #[test]
 fn logo_green_overprinting_black_is_the_product_of_the_two() {
     assert_near(
         pressed("0 0 0 1 k 0 0 40 40 re f /OP gs /LG cs 1 scn 0 0 40 40 re f"),
-        [2, 13, 11],
+        [1, 9, 7],
         "black times LogoGreen",
     );
 }
@@ -201,19 +201,19 @@ fn logo_green_overprinting_black_is_the_product_of_the_two() {
 /// A process mark over LogoGreen, and whether it knocks the spot out. Without overprint §11.7.4.2
 /// erases it: "For colour components whose value has not been specified, a source colour value of
 /// 1.0 shall be assumed; when objects are fully opaque and the Normal blend mode is used, this shall
-/// have the effect of erasing those components" — the page is yellow alone, (255, 242, 0). And
+/// have the effect of erasing those components" — the page is yellow alone, (255, 238, 0). And
 /// §11.7.4.3's first bullet keeps it where the mode is 1 — "For spot colour components, the value
 /// shall always be 𝐶𝑏" — and the page is the product again.
 #[test]
 fn a_process_mark_knocks_the_spot_out_unless_it_overprints() {
     assert_near(
         pressed("/LG cs 1 scn 0 0 40 40 re f 0 0 1 0 k 0 0 40 40 re f"),
-        [255, 242, 0],
+        [255, 238, 0],
         "no overprint: yellow erases LogoGreen",
     );
     assert_near(
         pressed("/LG cs 1 scn 0 0 40 40 re f /OPM gs 0 0 1 0 k 0 0 40 40 re f"),
-        [69, 139, 0],
+        [68, 128, 0],
         "OPM 1: LogoGreen kept under the yellow",
     );
 }
@@ -221,7 +221,7 @@ fn a_process_mark_knocks_the_spot_out_unless_it_overprints() {
 /// With the simulation off the same page draws the way §8.6.6.4 asks of a device without the
 /// colourant, through the alternate: LogoGreen's mark is its CMYK, and the yellow under it is gone
 /// (§10.8.2: on a screen "ignoring the overprint controls, will generally produce yellow, the last
-/// colour painted" — here the last colour is LogoGreen's alternate, (33, 148, 134)).
+/// colour painted" — here the last colour is LogoGreen's alternate, (33, 138, 127)).
 #[test]
 fn off_the_page_draws_in_the_alternate() {
     let interpretation = interpreted(
@@ -233,7 +233,7 @@ fn off_the_page_draws_in_the_alternate() {
     let at = ((20 * drawn.width) + 20) as usize * 4;
     assert_near(
         [drawn.data[at], drawn.data[at + 1], drawn.data[at + 2]],
-        [33, 148, 134],
+        [33, 138, 127],
         "LogoGreen's alternate, painted last",
     );
 }
@@ -317,21 +317,21 @@ fn linear_srgb_profile() -> Vec<u8> {
 /// page group untouched — §11.7.3: "A spot colour retains its own identity; it shall not be subject
 /// to conversion to or from the colour space of the enclosing transparency group or page." The
 /// process separation is the page in its own three components, where LogoGreen painted
-/// "an additive value of 1.0", white, so LogoGreen at 0.5 alone is (134, 198, 183) as on a page with
+/// "an additive value of 1.0", white, so LogoGreen at 0.5 alone is (134, 192, 178) as on a page with
 /// no group. And over an RGB yellow under overprint, Table 146's "Separation or DeviceN" row keeps
 /// the process components — 𝐶𝑏 under `OP true` — so step c) multiplies the two. §11.7.4.2 converts
 /// the group's result "to the device colour space" first (ADR 3857): sRGB yellow is outside the
 /// assumed press's gamut, and the inks nearest it are process yellow alone, which the press prints
-/// as (255, 242, 0) — linear (1, 0.8879, 0), whose flat XYZ over D50 is (0.8069, 0.8591, 0.1214).
-/// Times LogoGreen's (0.1612, 0.2309, 0.2429) and D50 it is XYZ (0.1254, 0.1984, 0.0243), which
-/// step d) takes to linear sRGB (0.0604, 0.2581, −0.0022) and to eight bits (70, 139, 0) — the
+/// as (255, 238, 0) — linear (1, 0.8550, 0), whose flat XYZ over D50 is (0.7937, 0.8354, 0.1175).
+/// Times LogoGreen's (0.1401, 0.1991, 0.2130) and D50 it is XYZ (0.1073, 0.1664, 0.0207), which
+/// step d) takes to linear sRGB (0.0570, 0.2145, −0.0014) and to eight bits (68, 128, 0) — the
 /// product a page stating no group draws for the same marks. Drawn one operation at a time, the
-/// last mark is LogoGreen's alternate over the yellow, (33, 148, 134).
+/// last mark is LogoGreen's alternate over the yellow, (33, 138, 127).
 #[test]
 fn a_device_rgb_page_group_is_separated() {
     assert_near(
         pressed_page(page_in(RGB_GROUP, &[], "/LG cs 0.5 scn 0 0 40 40 re f")),
-        [134, 198, 183],
+        [134, 192, 178],
         "LogoGreen at 0.5 on a /DeviceRGB page",
     );
     assert_near(
@@ -340,16 +340,16 @@ fn a_device_rgb_page_group_is_separated() {
             &[],
             "1 1 0 rg 0 0 40 40 re f /OP gs /LG cs 1 scn 0 0 40 40 re f",
         )),
-        [70, 139, 0],
+        [68, 128, 0],
         "RGB yellow times LogoGreen",
     );
 }
 
 /// A process mark over LogoGreen on a `/DeviceRGB` page group: without overprint it erases the
 /// spot — §11.7.4.2's "additive value of 1.0 … shall have the effect of erasing those components" —
-/// and the page is RGB yellow alone as the press prints it, process yellow's (255, 242, 0); under
+/// and the page is RGB yellow alone as the press prints it, process yellow's (255, 238, 0); under
 /// overprint Table 146's "Any process colour space" row keeps the spot colourant, 𝐶𝑏, and the page
-/// is the product (70, 139, 0) again.
+/// is the product (68, 128, 0) again.
 #[test]
 fn a_process_mark_on_an_rgb_page_keeps_the_spot_only_where_it_overprints() {
     assert_near(
@@ -358,7 +358,7 @@ fn a_process_mark_on_an_rgb_page_keeps_the_spot_only_where_it_overprints() {
             &[],
             "/LG cs 1 scn 0 0 40 40 re f 1 1 0 rg 0 0 40 40 re f",
         )),
-        [255, 242, 0],
+        [255, 238, 0],
         "no overprint: yellow erases LogoGreen",
     );
     assert_near(
@@ -367,7 +367,7 @@ fn a_process_mark_on_an_rgb_page_keeps_the_spot_only_where_it_overprints() {
             &[],
             "/LG cs 1 scn 0 0 40 40 re f /OP gs 1 1 0 rg 0 0 40 40 re f",
         )),
-        [70, 139, 0],
+        [68, 128, 0],
         "overprint: LogoGreen kept under the yellow",
     );
 }
@@ -376,7 +376,7 @@ fn a_process_mark_on_an_rgb_page_keeps_the_spot_only_where_it_overprints() {
 /// `DeviceRGB` grey of 0.5 is the group's own components by §11.7.2 — "the CIE-based space of the
 /// nearest such ancestor" — so the process separation is half of D50, (0.5, 0.5, 0.5) of the matte,
 /// where the same operands on a `/DeviceRGB` group would be sRGB 0.5. Times LogoGreen at 1 and D50
-/// it is XYZ (0.0777, 0.1155, 0.1002), linear sRGB (0.0077, 0.1485, 0.1195), and (21, 108, 97).
+/// it is XYZ (0.0676, 0.0996, 0.0879), linear sRGB (0.0077, 0.1276, 0.1055), and (21, 100, 91).
 #[test]
 fn an_icc_based_page_group_is_separated_in_its_components() {
     assert_near(
@@ -385,7 +385,7 @@ fn an_icc_based_page_group_is_separated_in_its_components() {
             &profile_objects(),
             "/LG cs 0.5 scn 0 0 40 40 re f",
         )),
-        [134, 198, 183],
+        [134, 192, 178],
         "LogoGreen at 0.5 on an ICCBased page",
     );
     assert_near(
@@ -394,20 +394,20 @@ fn an_icc_based_page_group_is_separated_in_its_components() {
             &profile_objects(),
             "0.5 0.5 0.5 rg 0 0 40 40 re f /OP gs /LG cs 1 scn 0 0 40 40 re f",
         )),
-        [21, 108, 97],
+        [21, 100, 91],
         "linear half grey times LogoGreen",
     );
 }
 
 /// A `/DeviceGray` page group, one component: LogoGreen alone paints the grey white and is its
-/// own colour, (134, 198, 183); and a grey of 0.5 is sRGB 0.5 on the device, linear 0.2140 of D50,
-/// which times LogoGreen at 0.5 — flat (0.4036, 0.4866, 0.4804) — and D50 is XYZ (0.0833, 0.1041,
-/// 0.0848), linear sRGB (0.0510, 0.1209, 0.1014), and (64, 98, 90).
+/// own colour, (134, 192, 178); and a grey of 0.5 is sRGB 0.5 on the device, linear 0.2140 of D50,
+/// which times LogoGreen at 0.5 — flat (0.3844, 0.4579, 0.4515) — and D50 is XYZ (0.0793, 0.0980,
+/// 0.0797), linear sRGB (0.0510, 0.1128, 0.0953), and (64, 94, 87).
 #[test]
 fn a_device_gray_page_group_is_separated() {
     assert_near(
         pressed_page(page_in(GREY_GROUP, &[], "/LG cs 0.5 scn 0 0 40 40 re f")),
-        [134, 198, 183],
+        [134, 192, 178],
         "LogoGreen at 0.5 on a /DeviceGray page",
     );
     assert_near(
@@ -416,7 +416,7 @@ fn a_device_gray_page_group_is_separated() {
             &[],
             "0.5 g 0 0 40 40 re f /OP gs /LG cs 0.5 scn 0 0 40 40 re f",
         )),
-        [64, 98, 90],
+        [64, 94, 87],
         "grey times LogoGreen",
     );
 }
@@ -430,9 +430,9 @@ fn a_device_gray_page_group_is_separated() {
 /// its spot plane full LogoGreen at 0.5. It is composited onto process yellow under Multiply,
 /// which is separable and white-preserving and so applies to the spot colourant too (§11.7.4.2):
 /// white times yellow leaves the yellow, and over no ink the spot plane is `½ × 1 + ½ × (1 × 0)`,
-/// a tint of 0.5. Step c) multiplies the two separations — process yellow, flat (0.8068, 0.8590,
-/// 0.1214), and LogoGreen at 0.5, (0.4036, 0.4866, 0.4804) — to XYZ (0.3140, 0.4180, 0.0481),
-/// linear sRGB (0.2846, 0.4952, −0.0055), and (145, 187, 0).
+/// a tint of 0.5. Step c) multiplies the two separations — process yellow, flat (0.7937, 0.8354,
+/// 0.1175), and LogoGreen at 0.5, (0.3844, 0.4579, 0.4515) — to XYZ (0.2942, 0.3825, 0.0438),
+/// linear sRGB (0.2819, 0.4466, −0.0049), and (145, 178, 0).
 #[test]
 fn a_spot_mark_inside_an_rgb_group_passes_through_to_a_cmyk_page() {
     let form = "/HALF gs /LG cs 1 scn 0 0 40 40 re f";
@@ -466,7 +466,7 @@ fn a_spot_mark_inside_an_rgb_group_passes_through_to_a_cmyk_page() {
     );
     assert_near(
         pressed_page(bytes),
-        [145, 187, 0],
+        [145, 178, 0],
         "yellow times the RGB group's LogoGreen at half",
     );
 }

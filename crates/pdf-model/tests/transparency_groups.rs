@@ -2191,14 +2191,17 @@ fn a_device_rgb_colour_in_a_cmyk_group_is_separated_by_the_stated_functions() {
         );
     }
 
-    // The control: the press's search, which is a right inverse of the conversion out, so the
-    // mark comes back the colour the file stated.
+    // The control: the press's search, a right inverse of the conversion out inside the press's
+    // gamut. This colour is outside it — the 0.8 of cyan that red's 51 asks for leaves green at
+    // 178.2 only with no yellow, where blue is 233.4 — so the search answers the nearest colour
+    // the press reaches (`search_ink`'s fifth step), which the sixteen corners put at (53.2,
+    // 172.3, 102.3), from about 0.79 cyan and 0.74 yellow.
     let control = pixel(&drawn(""), 25, 50);
     assert!(
-        (i32::from(control[0]) - 51).abs() <= 3
-            && (i32::from(control[1]) - 179).abs() <= 3
+        (i32::from(control[0]) - 53).abs() <= 3
+            && (i32::from(control[1]) - 172).abs() <= 3
             && (i32::from(control[2]) - 102).abs() <= 3,
-        "with no stated pair the search reproduces 0.2 0.7 0.4: {control:?}"
+        "with no stated pair the search lands on the press's nearest to 0.2 0.7 0.4: {control:?}"
     );
     assert!(
         control != painted,
@@ -2449,7 +2452,7 @@ const INK_OVER_PAPER: &str = "0 0 0 0 k 0 0 100 100 re f\n\
 ///
 /// Half of registration black over paper is the fixture ADR 0251 priced this population with:
 /// composited in ink it is `[0.5, 0.5, 0.5, 0.5]`, which is the average of the ink cube's
-/// sixteen corners and **76 of 255** in red; composited on the device it is the average of
+/// sixteen corners and **74 of 255** in red; composited on the device it is the average of
 /// black and white, **127.5**. The old route is put back by the second half of the test, which
 /// states no `/CS` at all and gets 127 — so the number this asserts is a difference this round
 /// made rather than a number that was already there.
@@ -2473,8 +2476,8 @@ fn a_page_group_in_ink_composites_in_ink() {
         "the paper underneath is opaque, so the pixel is"
     );
     assert!(
-        (75..=77).contains(&drawn[0]),
-        "half of registration black over paper is the cube's own average, 76 of 255: {drawn:?}"
+        (73..=75).contains(&drawn[0]),
+        "half of registration black over paper is the cube's own average, 74 of 255: {drawn:?}"
     );
 
     // The old route, stated by a page that names no blending space: the two colours are
@@ -2540,7 +2543,7 @@ fn a_colour_from_outside_the_blending_space_is_converted_into_it_and_comes_back(
     let red = pixel(&mixed, 25, 95);
     assert_eq!(
         red[0..3],
-        [237, 28, 36],
+        [230, 14, 21],
         "pure red is outside the inks' gamut and lands on the red corner"
     );
 }
@@ -2573,7 +2576,7 @@ fn the_route_this_round_replaced_moves_a_colour_that_composites_with_nothing() {
     let grey_green = pixel(&drawn, 50, 50);
     assert_eq!(
         grey_green[0..3],
-        [113, 158, 122],
+        [112, 153, 118],
         "§10.4.2.4 followed by the cube is not the identity on the panel green"
     );
 }
@@ -2839,8 +2842,8 @@ fn the_three_routes_to_a_press_all_composite_in_it() {
     }
 
     // And the same content on a page that names no press is the *assumed* inks' answer, which
-    // is ADR 0251's 76 of 255 in red. That is what makes the block above a press rather than a
-    // constant: put the assumed cube back and every channel moves.
+    // is the cube's mean, 74 of 255 in red. That is what makes the block above a press rather
+    // than a constant: put the assumed cube back and every channel moves.
     let assumed = pixel(
         &interpret(page_group_fixture(
             "/Group << /S /Transparency /CS /DeviceCMYK >>",
@@ -2853,8 +2856,8 @@ fn the_three_routes_to_a_press_all_composite_in_it() {
         50,
     );
     assert!(
-        (76..=77).contains(&assumed[0]),
-        "the assumed press still answers 76 of 255 in red: {assumed:?}"
+        (74..=75).contains(&assumed[0]),
+        "the assumed press still answers 74 of 255 in red: {assumed:?}"
     );
     assert!(
         (i32::from(assumed[0]) - expected[0]).abs() > 8,
@@ -3170,20 +3173,20 @@ fn clause_blend_cmyk(mode: &str, backdrop: [f32; 4], source: [f32; 4]) -> [f32; 
 fn assumed_press(cmyk: [f32; 4]) -> [f32; 3] {
     const CORNERS: [[f32; 3]; 16] = [
         [255.0, 255.0, 255.0],
-        [0.0, 173.0, 239.0],
-        [236.0, 0.0, 140.0],
-        [46.0, 49.0, 146.0],
-        [255.0, 242.0, 0.0],
-        [0.0, 166.0, 80.0],
-        [237.0, 28.0, 36.0],
-        [54.0, 54.0, 57.0],
-        [35.0, 31.0, 32.0],
-        [0.0, 15.0, 36.0],
+        [0.0, 159.0, 228.0],
+        [230.0, 0.0, 126.0],
+        [35.0, 46.0, 132.0],
+        [255.0, 238.0, 0.0],
+        [0.0, 152.0, 70.0],
+        [230.0, 14.0, 21.0],
+        [52.0, 51.0, 50.0],
+        [28.0, 27.0, 26.0],
+        [0.0, 11.0, 30.0],
         [36.0, 0.0, 0.0],
-        [0.0, 0.0, 2.0],
-        [28.0, 26.0, 0.0],
+        [7.0, 0.0, 5.0],
+        [25.0, 29.0, 0.0],
         [0.0, 19.0, 0.0],
-        [34.0, 0.0, 0.0],
+        [31.0, 0.0, 0.0],
         [0.0, 0.0, 0.0],
     ];
     let mut out = [0.0f32; 3];
@@ -3221,9 +3224,9 @@ fn assumed_press(cmyk: [f32; 4]) -> [f32; 3] {
 /// - **The K component is `Cb`'s, which is 0.4**, and no part of the chromatic arithmetic
 ///   produced it.
 ///
-/// `0 0.5085 0 0.4` through the assumed press's sixteen corners is (161.4, 81.3, 124.2) of
+/// `0 0.5085 0 0.4` through the assumed press's sixteen corners is (158.2, 80.5, 118.8) of
 /// 255. Taking the *source's* K instead — the rule for `Luminosity`, one bullet down — would
-/// be `0 0.5085 0 0`, which is (245.3, 125.3, 196.5): a hundred levels away in two channels,
+/// be `0 0.5085 0 0`, which is (242.3, 125.3, 189.4): seventy levels or more away in two channels,
 /// so this fixture cannot pass by accident.
 #[test]
 fn a_non_separable_blend_takes_the_black_component_from_the_backdrop() {
@@ -3236,9 +3239,9 @@ fn a_non_separable_blend_takes_the_black_component_from_the_backdrop() {
         [0.0, 1.0, 0.0, 0.0],
     ));
     assert!(
-        (expected[0] - 161.4).abs() < 0.2
-            && (expected[1] - 81.3).abs() < 0.2
-            && (expected[2] - 124.2).abs() < 0.2,
+        (expected[0] - 158.2).abs() < 0.2
+            && (expected[1] - 80.5).abs() < 0.2
+            && (expected[2] - 118.8).abs() < 0.2,
         "the hand derivation above is what the clause's own functions produce: {expected:?}"
     );
 
@@ -3386,7 +3389,7 @@ fn mask_group_fixture(mask: &str, page: &str) -> Vec<u8> {
 ///
 /// The measurement is §11.3.4's, per component: an opaque `0 0 0 0 k` under a half-opaque
 /// `1 1 1 1 k` is 0.5 of each of the four inks, and the assumed press's conversion out of the
-/// cube at (½, ½, ½, ½) is the mean of its sixteen corners — (76.0, 66.1, 63.9) of 255.
+/// cube at (½, ½, ½, ½) is the mean of its sixteen corners — (74.0, 62.6, 58.9) of 255.
 #[test]
 fn a_group_declared_inside_a_soft_mask_leaves_the_pages_blending_space_alone() {
     let drawn = interpret(mask_group_fixture(
@@ -3397,7 +3400,7 @@ fn a_group_declared_inside_a_soft_mask_leaves_the_pages_blending_space_alone() {
     ));
     assert!(drawn.is_complete(), "{:?}", drawn.unsupported);
     let painted = pixel(&drawn, 50, 50);
-    for (axis, want) in [76, 66, 64].into_iter().enumerate() {
+    for (axis, want) in [74, 63, 59].into_iter().enumerate() {
         assert!(
             (i32::from(painted[axis]) - want).abs() <= 1,
             "half of registration black over paper is the cube's mean: channel {axis} of \
@@ -3461,7 +3464,7 @@ fn the_same_group_on_the_page_is_drawn_in_its_grey_and_composited_in_the_pages_i
         "and not the device's average of two converted colours: {painted:?}"
     );
     let beside = pixel(&drawn, 50, 50);
-    for (axis, want) in [76, 66, 64].into_iter().enumerate() {
+    for (axis, want) in [74, 63, 59].into_iter().enumerate() {
         assert!(
             (i32::from(beside[axis]) - want).abs() <= 1,
             "and beside it the page is still in ink — half of registration black over paper \
@@ -3708,8 +3711,8 @@ fn a_knockout_groups_elements_blend_against_the_pages_own_backdrop() {
 /// to be "interpreted in the group's colour space when the group is subsequently
 /// composited with its backdrop". Its elements are paper and registration black at `ca ½`
 /// over it — per §11.3.4 the covered pixels hold half of each ink, and the conversion out
-/// is the assumed cube's mean, **(76.0, 66.1, 63.9)** of 255. Converting each colour first
-/// and compositing on the device gives 127.5, ADR 0251's 51-of-255 gap.
+/// is the assumed cube's mean, **(74.0, 62.6, 58.9)** of 255. Converting each colour first
+/// and compositing on the device gives 127.5, the gap ADR 0251 priced, here 53.5 of 255.
 ///
 /// The interpreter runs the group's content twice, once per half of the four components,
 /// and the readback is kept from the first run alone.
@@ -3735,7 +3738,7 @@ fn a_group_that_introduces_a_press_composites_in_it() {
         drawn.display_list.commands()
     );
     let painted = pixel(&drawn, 50, 50);
-    for (axis, want) in [76, 66, 64].into_iter().enumerate() {
+    for (axis, want) in [74, 63, 59].into_iter().enumerate() {
         assert!(
             (i32::from(painted[axis]) - want).abs() <= 1,
             "half of registration black over paper is the cube's mean: channel {axis} of \
@@ -4060,7 +4063,7 @@ fn a_second_space_inside_the_pair_is_composited_in_it_and_converted_into_the_pre
 ///
 /// The inner group is `a_group_that_introduces_a_press_composites_in_it`'s: paper and
 /// registration black at constant alpha ½, whose composite in the assumed inks is half of each
-/// and whose conversion out is the cube's mean, (76.0, 66.1, 63.9) of 255. That result is
+/// and whose conversion out is the cube's mean, (74.0, 62.6, 58.9) of 255. That result is
 /// opaque, so its conversion into the parent's linear components and back out through the
 /// parent's own curve is a round trip — the pixel is the same mean. What is not the same is the
 /// parent: half of black over white beside the inner group composites in the parent's linear
@@ -4091,8 +4094,8 @@ fn a_press_group_inside_a_cal_rgb_group_leaves_by_the_cube_into_the_components()
         );
     }
     assert!(
-        (75..=77).contains(&painted[0]),
-        "and that mean is ADR 0251's 76.0 of 255: {painted:?}"
+        (73..=75).contains(&painted[0]),
+        "and that mean is the corners' own, 74.0 of 255: {painted:?}"
     );
     assert_grey(
         "beside it the parent composites half of black over white in linear light",
@@ -4137,10 +4140,10 @@ fn press_in_press_fixture(inner: &str) -> Vec<u8> {
 /// that profile's inks, so the inner group's registration black at ½ over paper composites to
 /// half of each of *the profile's* inks and its result is the profile's own colour there —
 /// `Profile::to_rgb` at (½, ½, ½, ½), which `the_three_routes_to_a_press_all_composite_in_it`
-/// already holds against the assumed cube's 76. That colour then goes into the page's press —
+/// already holds against the assumed cube's 74. That colour then goes into the page's press —
 /// the assumed inks — by the conversion every mark on the page takes, and out by the page's
 /// cube: [`through_the_assumed_press`] of it. Inheriting the page's press instead would have
-/// composited the same `k` operators in the assumed inks and shown 76.
+/// composited the same `k` operators in the assumed inks and shown 74.
 #[test]
 fn a_press_inside_a_press_converts_between_the_two_at_its_do() {
     let drawn = interpret(press_in_press_fixture(HALF_REGISTRATION));
@@ -4162,8 +4165,8 @@ fn a_press_inside_a_press_converts_between_the_two_at_its_do() {
         );
     }
     assert!(
-        (i32::from(painted[0]) - 76).abs() > 8,
-        "and it is not the assumed inks' own 76, which inheriting would show: {painted:?}"
+        (i32::from(painted[0]) - 74).abs() > 8,
+        "and it is not the assumed inks' own 74, which inheriting would show: {painted:?}"
     );
     let inner_out = nested_own_space(drawn.display_list.commands())
         .expect("the inner group carries its pair inside the page's");

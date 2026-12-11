@@ -202,10 +202,16 @@ fn where_an_assumed_press_is_authorised_the_shipped_press_moves_the_drawing_and_
     // describes, are different colours: the report may not claim this renderer showed it so
     // (`postscript_type4_many_outputs`, `issue9940`, ADR 2691). Only a profile that accepts an
     // assumed real press gets that press (A780, ADR 2701).
+    //
+    // The inks' sixteen corners are that press evaluated at them (ADR 6517), so full cyan draws
+    // alike on both sides, and the colours part between the corners, where the window draws a
+    // straight line and the press its own tables. The press's cyan lies outside sRGB, its red at 0
+    // from about 70 % of the ramp (ADR 2691), so at three-quarter cyan the window keeps a quarter
+    // of paper's red, 255 / 4, about 64 levels, and the press keeps none.
     let mut authorised = Authorisations::default();
     authorised.authorise(Loss::PressAssumed);
     for target in TARGETS {
-        let source = drawing_for(target, "1 0 0 0 k 0 0 200 200 re f");
+        let source = drawing_for(target, "0.75 0 0 0 k 0 0 200 200 re f");
         let (report, output) = convert(&source, target, authorised);
         let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
         let sentence = intent_sentence(&report, cmyk_row(target));
@@ -641,7 +647,7 @@ fn a_page_painting_device_rgb_and_device_cmyk_draws_as_its_source_at_part_two() 
     // §8.6.5.6 says "shall be used". The source drew them through this renderer's assumed inks
     // (ADR 0263), so the default the archive draws them through has to be those inks, which the
     // inks' `ICCBased` profile states to a level (ADR 2700), and not §10.4.2.5's formula, which
-    // puts process magenta at (255, 0, 255) where the inks drew (236, 0, 140).
+    // puts process magenta at (255, 0, 255) where the inks drew (230, 0, 126).
     let source = part_two_drawing(
         "1 0 0 rg 0 0 100 200 re f 0 1 0 0 k 100 0 100 100 re f 0 0 0 1 k 100 100 100 100 re f",
     );

@@ -347,7 +347,7 @@ fn a_default_colour_space_replaces_the_device_space() {
     let without = centre_colour(pdf_with("", "", "1 0 0 0 k 0 0 20 20 re f"));
     assert_eq!(
         without,
-        (0, 173, 239),
+        (0, 159, 228),
         "and DeviceCMYK is unaffected otherwise"
     );
 }
@@ -627,7 +627,7 @@ fn an_output_intent_says_what_the_documents_device_colours_mean() {
     ));
     // Within a level: the green primary's XYZ does not land on exact multiples of
     // 1/32768, so the fixture's own encoding of it is a fraction of a level off. The
-    // fallback's process cyan is 173 away in green, so nothing here is a near miss.
+    // fallback's process cyan is 96 away in green, so nothing here is a near miss.
     let (r, g, b) = colour;
     assert!(
         r <= 1 && g >= 254 && b <= 1,
@@ -636,7 +636,7 @@ fn an_output_intent_says_what_the_documents_device_colours_mean() {
 
     // Without it, the same content is the process cyan of the assumed press.
     let without = centre_colour(pdf_with("", "", "1 0 0 0 k 0 0 20 20 re f"));
-    assert_eq!(without, (0, 173, 239));
+    assert_eq!(without, (0, 159, 228));
 }
 
 /// A press profile whose paper is D50's white and whose every inked corner is black: `/A2B1`
@@ -793,7 +793,7 @@ fn a_default_space_reaches_the_array_form_of_a_device_space() {
 /// the operator that named it (ADR 1001). An intent consulted by `g`, `rg` and `k` alone —
 /// `Interpreter::device_space` — while `cs` reached the same space through a
 /// `ColourSpace::parse` that asked §8.6.5.6's default and stopped would make `1 0 0 0 k` the
-/// intent's cyan and `/DeviceCMYK cs 1 0 0 0 scn` the assumed press's, 173 levels apart in
+/// intent's cyan and `/DeviceCMYK cs 1 0 0 0 scn` the assumed press's, 96 levels apart in
 /// green, on the same page, for the same four numbers. Trap 6, with an operator on one side of
 /// it.
 ///
@@ -951,7 +951,7 @@ fn an_output_intent_reaches_an_image_an_inline_image_a_shading_and_a_mesh() {
     // And without the intent every one of them is the assumed press's process cyan, which
     // is what says the agreement above was the intent's doing.
     let without = centre_colour(pdf_with(&objects, resources, "/Sh1 sh"));
-    assert_eq!(without, (0, 173, 239));
+    assert_eq!(without, (0, 159, 228));
 }
 
 /// An `ICCBased` image is converted through its profile, exactly as a fill in it is.
@@ -1054,7 +1054,7 @@ fn a_default_colour_space_replaces_an_images_device_space() {
     ));
     assert_eq!(
         without,
-        (0, 173, 239),
+        (0, 159, 228),
         "and without the entry it is the process cyan a fill gives"
     );
 }

@@ -101,7 +101,7 @@ fn solid_selection_order_matches_image_and_clause_arithmetic() {
     ] {
         let drawn = paint(mark);
         // k=.4, BG=.6, UCR=.2 -> CMYK(.6,.4,.2,.6), through the device press.
-        assert_eq!(pixel(&drawn, 25, 50), [52, 62, 79, 255], "{mark}");
+        assert_eq!(pixel(&drawn, 25, 50), [51, 58, 74, 255], "{mark}");
     }
 }
 
@@ -194,7 +194,7 @@ fn repeated_paints_follow_a_later_pair_change() {
     for _ in 0..100 {
         marks.push_str("0 0 50 100 re f ");
     }
-    assert_eq!(pixel(&paint(&marks), 25, 50), [52, 62, 79, 255]);
+    assert_eq!(pixel(&paint(&marks), 25, 50), [51, 58, 74, 255]);
 }
 
 /// §8.9.6.2 supplies the current colour to the same stencil on both uses; its cache key
@@ -211,7 +211,7 @@ fn repeated_stencil_uses_the_current_pair() {
          /GS gs 0 0 0 0 k 90 0 10 100 re f",
     ));
     assert_eq!(pixel(&drawn, 20, 50), DEFAULT_PAIR);
-    assert_eq!(pixel(&drawn, 70, 50), [52, 62, 79, 255]);
+    assert_eq!(pixel(&drawn, 70, 50), [51, 58, 74, 255]);
 }
 
 /// A later non-RGB selection retires source metadata, including the initial colour of cs.

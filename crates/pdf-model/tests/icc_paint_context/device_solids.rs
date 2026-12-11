@@ -25,14 +25,14 @@ const SPACES: &str = "/IK [/Indexed /DeviceCMYK 1 <00000000 00FF0000>] \
 const XOBJECTS: &str = "/GInherit 18 0 R /GCold 19 0 R /KInherit 20 0 R /KCold 21 0 R \
 /IInherit 22 0 R /ICold 23 0 R /GMarks 24 0 R ";
 
-/// `0 1 0 0 k` on the device: ADR 0263's process-magenta corner.
-const MAGENTA: [u8; 3] = [236, 0, 140];
+/// `0 1 0 0 k` on the device: ADR 6517's process-magenta corner.
+const MAGENTA: [u8; 3] = [230, 0, 126];
 
 /// `0 1 0 0 k` at half alpha over `0 0 1 0 k` in a `DeviceCMYK` group: §11.3.3's basic
-/// compositing formula on each component gives `0 0.5 0.5 0`, which ADR 0263's press
+/// compositing formula on each component gives `0 0.5 0.5 0`, which ADR 6517's press
 /// interpolates as the mean of its paper, magenta, yellow and red corners — [255, 255, 255],
-/// [236, 0, 140], [255, 242, 0] and [237, 28, 36].
-const MAGENTA_HALF_OVER_YELLOW: [u8; 3] = [246, 131, 108];
+/// [230, 0, 126], [255, 238, 0] and [230, 14, 21].
+const MAGENTA_HALF_OVER_YELLOW: [u8; 3] = [243, 127, 101];
 
 /// §10.4.2.3's grey of `0 1 0 0`: `1 − min(1, 0.59)`, on eight bits.
 const MAGENTA_GREY: [u8; 3] = [105; 3];

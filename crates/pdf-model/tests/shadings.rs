@@ -951,17 +951,17 @@ fn a_shading_in_another_colour_space_is_converted() {
     // Cyan 0, magenta 1, yellow 1 is process red, and cyan 1, magenta 1, yellow 0 is
     // process blue — not the `#FF0000` and `#0000FF` a naive conversion gives. The point
     // of the test is that the shading is converted through the same colour space as
-    // everything else, so the values are the ones `colour.rs` pins against the reference
-    // renderers, give or take the ramp's own sampling.
+    // everything else, so the values are the press's corners that `colour.rs` pins (ADR 6517),
+    // give or take the ramp's own sampling.
     let (r, g, b, _) = pixel(&raster, 1, 50);
     assert!(
-        (225..=245).contains(&r) && g < 40 && b < 50,
-        "expected process red near (237,28,36), got {r},{g},{b}"
+        (218..=238).contains(&r) && g < 40 && b < 50,
+        "expected process red near (230,14,21), got {r},{g},{b}"
     );
     let (r, g, b, _) = pixel(&raster, 98, 50);
     assert!(
-        r < 60 && g < 60 && (135..=160).contains(&b),
-        "expected process blue near (46,49,146), got {r},{g},{b}"
+        r < 60 && g < 60 && (121..=146).contains(&b),
+        "expected process blue near (35,46,132), got {r},{g},{b}"
     );
 }
 

@@ -212,7 +212,12 @@ fn the_loss_is_a_real_shift_of_the_colours_and_no_mark_moves() {
     // says the colours are the shipped profile's. A loss that moved nothing would be a statement
     // and not a loss, so the pixels must differ; and the content stream, which this converter
     // never edits (`doc/adr/0816`), is the producer's bytes, so the same cells are painted.
-    let content = "1 0 0 0 k 0 0 10 10 re f 0 0 0 1 k 10 0 10 10 re f";
+    //
+    // The inks' sixteen corners are the shipped press evaluated at them (ADR 6517), so a corner,
+    // the black cell here, draws alike on both sides, and the shift is between the corners: at
+    // three-quarter cyan the window's straight line from paper keeps a quarter of paper's red,
+    // about 64 levels, and the press, whose cyan lies outside sRGB, keeps none (ADR 2691).
+    let content = "0.75 0 0 0 k 0 0 10 10 re f 0 0 0 1 k 10 0 10 10 re f";
     let source = with_its_own_rgb_intent(Conforming::default(), "", content);
     let (_, output) = convert(&source, Target::Four(Flavour::Plain), authorised());
     let output = output.expect("a file is written");

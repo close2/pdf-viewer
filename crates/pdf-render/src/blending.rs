@@ -636,10 +636,11 @@ mod tests {
 
     use super::*;
 
-    /// The sixteen corners this tree's `DeviceCMYK` conversion assumes, as this module's
-    /// table. Copied from `pdf_model::colour`'s `CMYK_CORNERS`, which cannot be reached from
-    /// here — `pdf-render` is below `pdf-model` — and which the interpreter hands over at
-    /// run time.
+    /// A press of sixteen corners for these tests to composite through, as this module's table.
+    /// What the tests ask of the module holds for any sixteen, so the corners are the tests' own
+    /// and not the shipped press's (`pdf_colour`'s `CMYK_CORNERS`, ADR 6517), which `pdf-render`
+    /// cannot reach and which the interpreter hands over at run time; every expected pixel below
+    /// follows from these.
     fn process_inks() -> BlendingSpace {
         const CORNERS: [[u8; 3]; 16] = [
             [255, 255, 255],

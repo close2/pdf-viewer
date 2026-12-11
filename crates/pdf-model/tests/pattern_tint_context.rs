@@ -20,9 +20,9 @@ use std::fmt::Write as _;
 /// the round trip is the identity, `(51, 102, 153)` of 255. The group is composited in two
 /// premultiplied eight-bit rasters, each ink held as its additive complement, a price
 /// `pdf_render::blending::resolve` states as one level of 255; this colour's four inks come back
-/// from their bytes with blue at 153.53, so the pixel's blue is 154.
+/// from their bytes with blue at 152.76, so the pixel's blue is still 153.
 /// [`the_default_pair_is_the_identity_through_eight_bit_inks`] derives both (ADR 6335).
-pub(crate) const DEFAULT_PAIR: [u8; 4] = [51, 102, 154, 255];
+pub(crate) const DEFAULT_PAIR: [u8; 4] = [51, 102, 153, 255];
 
 /// A channel in `0.0..=1.0` as the nearest of 255 levels.
 #[expect(
@@ -182,7 +182,7 @@ fn selected_pattern_tint_uses_current_black_generation() {
     ));
     // RGB(.2,.4,.6) gives C/M/Y=(.8,.6,.4), k=.4. UCR(k)=.2 and BG(k)=.6,
     // hence device-press CMYK(.6,.4,.2,.6), independently pinned by the solid/image witnesses.
-    assert_eq!(pixel(&pattern, 25, 50), [52, 62, 79, 255]);
+    assert_eq!(pixel(&pattern, 25, 50), [51, 58, 74, 255]);
 }
 
 /// §11.6.7 keeps definition-entry state distinct from the mark binding.
@@ -275,7 +275,7 @@ fn selected_tint_observes_later_pair_and_restores_after_q() {
         "/Fm Do /GS gs 0 0 0 0 k 70 0 30 100 re f",
     ));
     assert_eq!(pixel(&result, 10, 50), DEFAULT_PAIR);
-    assert_eq!(pixel(&result, 30, 50), [52, 62, 79, 255]);
+    assert_eq!(pixel(&result, 30, 50), [51, 58, 74, 255]);
     assert_eq!(pixel(&result, 50, 50), DEFAULT_PAIR);
 }
 
@@ -296,7 +296,7 @@ fn stencil_on_either_side_of_the_cell_uses_the_selected_source() {
             "",
             "/DeviceCMYK",
         ));
-        assert_eq!(pixel(&result, 25, 50), [52, 62, 79, 255]);
+        assert_eq!(pixel(&result, 25, 50), [51, 58, 74, 255]);
     }
 }
 
@@ -332,7 +332,7 @@ fn text_inside_an_uncoloured_cell_keeps_the_source_binding() {
         "0 0 100 100 re f",
         "/DeviceCMYK",
     ));
-    assert_eq!(pixel(&result, 25, 50), [52, 62, 79, 255]);
+    assert_eq!(pixel(&result, 25, 50), [51, 58, 74, 255]);
 }
 
 #[test]
@@ -349,7 +349,7 @@ fn the_mark_alpha_is_applied_once_after_tint_conversion() {
     let patterned = render("/Pat cs .2 .4 .6 /P scn /GB gs /GS gs 0 0 50 100 re f");
     let solid = render(".2 .4 .6 rg /GB gs /GS gs 0 0 50 100 re f");
     assert_eq!(pixel(&patterned, 25, 50), pixel(&solid, 25, 50));
-    assert_ne!(pixel(&patterned, 25, 50), [52, 62, 79, 255]);
+    assert_ne!(pixel(&patterned, 25, 50), [51, 58, 74, 255]);
 }
 
 #[test]
@@ -368,7 +368,7 @@ fn colour_operators_inside_the_cell_cannot_replace_its_tint() {
     };
     let plain = render("0 0 100 100 re f");
     let forbidden = render("1 0 0 rg 0 g /AbsoluteColorimetric ri 0 0 100 100 re f");
-    assert_eq!(pixel(&plain, 25, 50), [52, 62, 79, 255]);
+    assert_eq!(pixel(&plain, 25, 50), [51, 58, 74, 255]);
     assert_eq!(pixel(&forbidden, 25, 50), pixel(&plain, 25, 50));
 }
 
@@ -449,7 +449,7 @@ fn a_pattern_tint_cannot_leave_its_conversion_in_an_ordinary_solid() {
     let cold = render(
         ".2 .4 .6 rg .2 .4 .6 RG 20 0 20 100 re f 10 w 60 0 m 60 100 l S q /GB gs /GS gs 70 0 10 100 re f Q",
     );
-    assert_eq!(pixel(&mixed, 10, 50), [52, 62, 79, 255]);
+    assert_eq!(pixel(&mixed, 10, 50), [51, 58, 74, 255]);
     for x in [30, 60, 75] {
         assert_eq!(
             pixel(&mixed, x, 50),

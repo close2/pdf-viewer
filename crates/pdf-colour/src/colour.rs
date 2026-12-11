@@ -1125,8 +1125,8 @@ mod tests {
         // red rather than the red a monitor emits.
         let through_the_cube = ColourSpace::Cmyk.to_rgb(&red);
         assert!(
-            (through_the_cube.r - 237.0 / 255.0).abs() < 1e-6
-                && (through_the_cube.g - 28.0 / 255.0).abs() < 1e-6,
+            (through_the_cube.r - 230.0 / 255.0).abs() < 1e-6
+                && (through_the_cube.g - 14.0 / 255.0).abs() < 1e-6,
             "pure red taken into ink by §10.4.2.4 and back through the cube is the red \
              corner, {through_the_cube:?}"
         );
@@ -1143,7 +1143,7 @@ mod tests {
     ///
     /// The old route is put back in the same test, which is what makes the numbers a
     /// difference this round made: §10.4.2.4's separation of the same colours, taken back
-    /// through the cube, is 35 levels out on black and 36 on red.
+    /// through the cube, is 28 levels out on black and 25 on red.
     #[test]
     fn the_conversion_into_ink_is_a_right_inverse_of_the_conversion_out() {
         let round_trip = |colour: Color| {
@@ -1171,17 +1171,17 @@ mod tests {
             worst = worst.max(gap(round_trip(made), made));
         }
         assert!(
-            worst < 3.4,
+            worst < 3.7,
             "a colour the inks can make comes back to itself: worst {worst} of 255"
         );
         // The bound is where it is because that is what the construction reaches, not because
-        // 3.4 is a target. The colours that fall short of half a level are dark saturated inks
+        // 3.7 is a target. The colours that fall short of half a level are dark saturated inks
         // whose feasible band of black is narrower than `INK_LADDER`'s rungs, and the second
         // assertion is the one that prices `ink_table`: searching every colour instead of
-        // reading the table reaches **3.12** where the table reaches 3.32, so a grid of 17
-        // costs two tenths of a level at the gamut's own boundary and nothing anywhere else.
+        // reading the table reaches **3.07** where the table reaches 3.62, so a grid of 17
+        // costs about half a level at the gamut's own boundary and nothing anywhere else.
         assert!(
-            worst > 3.3,
+            worst > 3.6,
             "and the bound is the construction's own reach rather than a round number: {worst}"
         );
         let mut searched: f32 = 0.0;
@@ -1199,8 +1199,8 @@ mod tests {
             ));
         }
         assert!(
-            (3.1..3.2).contains(&searched),
-            "the search alone reaches 3.12 of 255 on the same colours: {searched}"
+            (3.0..3.1).contains(&searched),
+            "the search alone reaches 3.07 of 255 on the same colours: {searched}"
         );
 
         for (name, colour) in [
@@ -1214,23 +1214,23 @@ mod tests {
             assert!(gap < 1.0, "{name} comes back to itself: {gap} of 255");
         }
 
-        // §10.4.2.4 on the same two, back through the cube: `0 g` becomes `#231F20`.
+        // §10.4.2.4 on the same two, back through the cube: `0 g` becomes `#1C1B1A`.
         let classic = |colour: Color| {
             let ink = super::ink_search::rgb_to_cmyk(colour);
             super::device_cmyk::cmyk(ink[0], ink[1], ink[2], ink[3])
         };
         let black = classic(Color::rgb(0.0, 0.0, 0.0));
         assert!(
-            (gap(black, Color::rgb(0.0, 0.0, 0.0)) - 35.0).abs() < 0.5,
-            "the route ADR 0262 refused puts black 35 levels out: {black:?}"
+            (gap(black, Color::rgb(0.0, 0.0, 0.0)) - 28.0).abs() < 0.5,
+            "the route ADR 0262 refused puts black 28 levels out: {black:?}"
         );
 
         // And the cost of the choice, which is a gamut and not an error: sRGB's primaries are
         // outside the press's, so they land on its boundary — pure red at the red corner.
         let red = round_trip(Color::rgb(1.0, 0.0, 0.0));
         assert!(
-            (red.r - 237.0 / 255.0).abs() < 2.0 / 255.0
-                && (red.g - 28.0 / 255.0).abs() < 2.0 / 255.0,
+            (red.r - 230.0 / 255.0).abs() < 2.0 / 255.0
+                && (red.g - 14.0 / 255.0).abs() < 2.0 / 255.0,
             "pure red is outside the inks' gamut and lands on the red corner: {red:?}"
         );
     }
@@ -1406,7 +1406,7 @@ mod tests {
     /// The one space where the two routes differ, and therefore the reason a raster inside a
     /// mask group has to be produced in the group's own quantity rather than converted after
     /// the fact (ADR 0220). Process black is the case a reader can check: `CMYK_CORNERS` puts
-    /// it at `(35, 31, 32)`, whose §10.4.2.2 grey level is 32 of 255, against the clause's 0.
+    /// it at `(28, 27, 26)`, whose §10.4.2.2 grey level is 27 of 255, against the clause's 0.
     /// [`GreyRoute::component_with_grey`] is the inverse of the curve it was sampled from.
     ///
     /// §11.6.6's conversion into a calibrated grey space is this tree's inverse of §8.6.5.2's
@@ -1460,7 +1460,7 @@ mod tests {
     fn a_cmyk_colours_luminosity_is_not_the_grey_of_its_pixel() {
         let process_black = [0.0, 0.0, 0.0, 1.0];
         let rendered = ColourSpace::Cmyk.to_rgb(&process_black).grey_level();
-        assert_eq!(bytes(Color::grey(rendered)).0, 32);
+        assert_eq!(bytes(Color::grey(rendered)).0, 27);
         assert_eq!(ColourSpace::Cmyk.luminosity(&process_black), 0.0);
 
         // A grey and an RGB colour are the two that do survive, which is what makes the
@@ -1538,28 +1538,28 @@ mod tests {
     ///
     /// §8.6.4.4 defines no conversion and **§10.4.2.5 defines one**, which §10.4.2.1 offers
     /// to "a less-capable PDF processor" as a "crude approximation". So this pins a
-    /// deliberate choice between two ranked answers rather than a derivation. `CMYK_CORNERS`
-    /// gives the choice, the three sources that outrank it, and where its numbers came from:
-    /// other renderers' output, which makes them a choice and nothing more (ADR 6279,
-    /// `doc/questions/Q2260`). The test holds the choice in place: these values are all of it,
-    /// and a conversion that moves any of them has stopped assuming the stated press.
+    /// deliberate choice between two ranked answers rather than a derivation from the clause.
+    /// `CMYK_CORNERS` gives the choice, the three sources that outrank it, and where its numbers
+    /// come from: the shipped CMYK press evaluated at its corners (`doc/questions/A2260`, ADR
+    /// 6517), which `device_cmyk`'s own test recomputes. This test holds the conversion to the
+    /// table: a conversion that moves any of these has stopped assuming the stated press.
     #[test]
     fn the_assumed_press_is_these_sixteen_corners() {
         let cmyk = |c, m, y, k| bytes(ColourSpace::Cmyk.to_rgb(&[c, m, y, k]));
 
         assert_eq!(cmyk(0.0, 0.0, 0.0, 0.0), (255, 255, 255), "paper");
-        assert_eq!(cmyk(1.0, 0.0, 0.0, 0.0), (0, 173, 239), "process cyan");
-        assert_eq!(cmyk(0.0, 1.0, 0.0, 0.0), (236, 0, 140), "process magenta");
-        assert_eq!(cmyk(0.0, 0.0, 1.0, 0.0), (255, 242, 0), "process yellow");
-        assert_eq!(cmyk(0.0, 1.0, 1.0, 0.0), (237, 28, 36), "red");
-        assert_eq!(cmyk(1.0, 0.0, 1.0, 0.0), (0, 166, 80), "green");
-        assert_eq!(cmyk(1.0, 1.0, 0.0, 0.0), (46, 49, 146), "blue");
+        assert_eq!(cmyk(1.0, 0.0, 0.0, 0.0), (0, 159, 228), "process cyan");
+        assert_eq!(cmyk(0.0, 1.0, 0.0, 0.0), (230, 0, 126), "process magenta");
+        assert_eq!(cmyk(0.0, 0.0, 1.0, 0.0), (255, 238, 0), "process yellow");
+        assert_eq!(cmyk(0.0, 1.0, 1.0, 0.0), (230, 14, 21), "red");
+        assert_eq!(cmyk(1.0, 0.0, 1.0, 0.0), (0, 152, 70), "green");
+        assert_eq!(cmyk(1.0, 1.0, 0.0, 0.0), (35, 46, 132), "blue");
         assert_eq!(cmyk(1.0, 1.0, 1.0, 1.0), (0, 0, 0), "registration");
 
         // The one that catches a regression to the naive formula fastest: 100% black ink
         // is a very dark grey, not the absence of light. The naive conversion says
         // (0,0,0), which no press produces and no other viewer shows.
-        assert_eq!(cmyk(0.0, 0.0, 0.0, 1.0), (35, 31, 32), "process black");
+        assert_eq!(cmyk(0.0, 0.0, 0.0, 1.0), (28, 27, 26), "process black");
     }
 
     /// Interior values interpolate between the corners rather than jumping between them.
@@ -1569,9 +1569,9 @@ mod tests {
         // These follow from the corners by multilinear interpolation and nothing else —
         // 0.5 cyan is exactly halfway between paper and process cyan. They are here to
         // catch a change of interpolation, which the corners alone cannot see.
-        assert_eq!(cmyk(0.5, 0.0, 0.0, 0.0), (128, 214, 247));
-        assert_eq!(cmyk(0.0, 0.0, 0.0, 0.25), (200, 199, 199));
-        assert_eq!(cmyk(0.25, 0.25, 0.25, 0.0), (191, 178, 174));
+        assert_eq!(cmyk(0.5, 0.0, 0.0, 0.0), (128, 207, 242));
+        assert_eq!(cmyk(0.0, 0.0, 0.0, 0.25), (198, 198, 198));
+        assert_eq!(cmyk(0.25, 0.25, 0.25, 0.0), (189, 174, 169));
     }
 
     /// Out-of-range components must clamp rather than produce colours outside the cube.

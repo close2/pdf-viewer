@@ -459,13 +459,14 @@ pub fn non_isolated_group() -> DisplayList {
     list
 }
 
-/// The sixteen corners of the process-ink cube this tree assumes for `DeviceCMYK`, as sRGB.
+/// The sixteen corners of the process-ink cube this fixture composites through, as sRGB.
 ///
-/// The same table `pdf_model::colour`'s `CMYK_CORNERS` holds and for the same reason; it is
-/// copied here because `test-scenes` sits below `pdf-model` and this fixture needs a press
-/// without interpreting a document to get one. The index's bits select which side of each
-/// axis a corner sits on, `c` in the least significant and `k` in the most — which is the
-/// order [`pdf_render::BlendingSpace::new`] documents for its grid.
+/// The fixture's own press and not the shipped one (`pdf_colour`'s `CMYK_CORNERS`, ADR 6517):
+/// `test-scenes` sits below `pdf-model` and needs a press without interpreting a document to get
+/// one, and what the fixture asks of a backend holds for any sixteen corners, so the pixels each
+/// test derives from these stay where they are when the shipped press moves. The index's bits
+/// select which side of each axis a corner sits on, `c` in the least significant and `k` in the
+/// most — which is the order [`pdf_render::BlendingSpace::new`] documents for its grid.
 #[rustfmt::skip]
 const PROCESS_INKS: [[u8; 3]; 16] = [
     //  R    G    B      c m y k

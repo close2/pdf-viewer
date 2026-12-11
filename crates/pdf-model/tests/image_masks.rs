@@ -1714,8 +1714,8 @@ fn a_soft_mask_in_a_calibrated_grey_states_its_samples_and_is_reported() {
 /// α = 64/255, so the colour the producer meant is one unit of each — the ink cube's blue
 /// corner. §10.4.2.4's conversion is multilinear in the four inks, so dividing the *raster*
 /// by α instead lands two thirds of the way down a different chord and clamps two channels to
-/// zero: 0,0,131 against the corner's 46,49,146. Calibrated by putting the inversion after the
-/// conversion, which produces exactly that.
+/// zero: 0,0,107 by the same arithmetic, against the corner's 35,46,132, and outside the window
+/// the assertion below allows.
 #[test]
 fn a_matte_is_undone_in_the_images_own_space_before_it_is_converted() {
     let raster = render(page_with_image(
@@ -1735,7 +1735,7 @@ fn a_matte_is_undone_in_the_images_own_space_before_it_is_converted() {
         "the mask's own sample is the opacity: {alpha}"
     );
     assert!(
-        (38..=54).contains(&red) && (41..=57).contains(&green) && (138..=154).contains(&blue),
+        (27..=43).contains(&red) && (38..=54).contains(&green) && (124..=140).contains(&blue),
         "one unit each of cyan and magenta is the cube's blue corner, not {red},{green},{blue}"
     );
 }

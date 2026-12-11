@@ -244,8 +244,8 @@ how-a-page-lands-on-the-screen.md	Stage 2	crates/pdf-model/src/content.rs	bcc39c
 how-a-page-lands-on-the-screen.md	Stage 2	crates/pdf-model/src/content/reader.rs	3c7a98255ba3105f
 how-a-page-lands-on-the-screen.md	Stage 2	crates/pdf-model/src/page.rs	1f753ec76c948902
 how-a-page-lands-on-the-screen.md	Stage 2	crates/pdf-render/src/backend.rs	b49cc5074fa93acd
-how-a-page-lands-on-the-screen.md	Stage 3	crates/pdf-colour/src/colour	8dbd4015931ce916
-how-a-page-lands-on-the-screen.md	Stage 3	crates/pdf-colour/src/colour.rs	d31ef45b3e638454
+how-a-page-lands-on-the-screen.md	Stage 3	crates/pdf-colour/src/colour	2cf55decd821e4e0
+how-a-page-lands-on-the-screen.md	Stage 3	crates/pdf-colour/src/colour.rs	15a1c8ca2fd9d591
 how-a-page-lands-on-the-screen.md	Stage 3	crates/pdf-font/src/loading/findings.rs	cba8f84a4dfddb64
 how-a-page-lands-on-the-screen.md	Stage 3	crates/pdf-model/src/content	bd4fab8f15104deb
 how-a-page-lands-on-the-screen.md	Stage 3	crates/pdf-model/src/content.rs	bcc39c30093c25fc
@@ -260,7 +260,7 @@ how-a-page-lands-on-the-screen.md	Stage 3	crates/pdf-model/src/content/run.rs	92
 how-a-page-lands-on-the-screen.md	Stage 3	crates/pdf-model/src/content/text.rs	ac2135f58ca2641c
 how-a-page-lands-on-the-screen.md	Stage 3	crates/pdf-render/src/display_list.rs	f9452a3afa38ba66
 how-a-page-lands-on-the-screen.md	Stage 4	crates/pdf-render/src/backend.rs	b49cc5074fa93acd
-how-a-page-lands-on-the-screen.md	Stage 4	crates/pdf-render/src/blending.rs	4f9d3062072852db
+how-a-page-lands-on-the-screen.md	Stage 4	crates/pdf-render/src/blending.rs	21f4ffba13056f55
 how-a-page-lands-on-the-screen.md	Stage 4	crates/pdf-render/src/display_list.rs	f9452a3afa38ba66
 how-a-page-lands-on-the-screen.md	Stage 4	crates/pdf-render/src/medium.rs	3992669aed2ba34b
 how-a-page-lands-on-the-screen.md	Stage 4	crates/pdf-render/src/transfer_channel.rs	acdead87643f0f24

@@ -56,7 +56,7 @@ const INK_EXACT: f32 = 0.5 / 255.0;
 /// colour, and reproduces 90.3% of them to under half a level with a median of 0.074.
 ///
 /// The ladder reaches *above* the nominal black as well as below it, and that is not
-/// symmetry for its own sake: this press's black ink is `#231F20` rather than `#000000`, so a
+/// symmetry for its own sake: this press's black ink is `#1C1B1A` rather than `#000000`, so a
 /// very dark saturated colour needs **more** black than §10.4.2.4's nominal `k` — which the
 /// clause allows in as many words, a black-generation function being free to "return a larger
 /// value for extra black".
@@ -165,7 +165,7 @@ fn build_ink_table(space: &pdf_render::BlendingSpace) -> Vec<[f32; 4]> {
 /// group's colour space is the same conversion as the one onto the device with a different
 /// target, so it belongs on the same branch — and composing one branch with the other is not
 /// the identity. Taken through §10.4.2.4 and back through [`super::device_cmyk::cmyk`], `1 0 0 rg` comes back
-/// `#ED1C24` and `0 g` comes back `#231F20`: two marks moved by a conversion the clause asked
+/// `#E60E15` and `0 g` comes back `#1C1B1A`: two marks moved by a conversion the clause asked
 /// for only so that they could be composited, on pages where nothing composites them.
 ///
 /// So this is a **right inverse of [`super::device_cmyk::cmyk`]**, which is what §10.3's branch means here — the
@@ -313,7 +313,7 @@ fn ink_lookup(press: &Press, target: [f32; 3]) -> [f32; 4] {
 ///    selects is ISO 15076-1's, a standard this project does not hold, so the mapping here is
 ///    the nearest reachable colour by squared distance in the device's own three components —
 ///    recorded in ADR 0263 as a decision, not derived. sRGB's own primaries are the standing
-///    example: no mixture of these inks makes `#FF0000`, and it lands on `#ED1C24`.
+///    example: no mixture of these inks makes `#FF0000`, and it lands on `#E60E15`.
 ///
 /// A page whose colours are all inside that gamut is therefore drawn exactly as it is drawn
 /// today, with only its *composites* moving, which is the whole of what §11.7.2 asks for.

@@ -1233,10 +1233,10 @@ fn a_stencil_whose_opacity_came_in_its_codestream_keeps_it_apart_from_its_shape(
 /// The page composites in `DeviceCMYK` (§11.4.7), a yellow fill covers it, and a magenta square
 /// under `OP true`, `OPM 1` and an inverting function is painted over the middle. §11.7.4.3's first
 /// bullet keeps the three zero tints from the backdrop, so the composite there is `0 1 1 0` — the
-/// ink cube's red corner, 237 28 36 — and every device component of it carries the backdrop's
+/// ink cube's red corner, 230 14 21 — and every device component of it carries the backdrop's
 /// yellow, so the square is opaque for none of them and the default, the identity, maps it
 /// (ADR 1279). The control is the same page under `OPM 0`, where nothing is kept, the square is
-/// fully opaque, and its own function maps its own magenta, 236 0 140, to 19 255 115.
+/// fully opaque, and its own function maps its own magenta, 230 0 126, to 25 255 129.
 #[test]
 fn a_mark_that_overprints_a_backdrop_component_takes_the_pages_default() {
     let page = |mode: u8| {
@@ -1250,15 +1250,15 @@ fn a_mark_that_overprints_a_backdrop_component_takes_the_pages_default() {
     let kept = page(1);
     let red = at(&kept, 50, 50);
     assert!(
-        red[0].abs_diff(237) <= 2 && red[1].abs_diff(28) <= 2 && red[2].abs_diff(36) <= 2,
+        red[0].abs_diff(230) <= 2 && red[1].abs_diff(14) <= 2 && red[2].abs_diff(21) <= 2,
         "the overprinted composite is unmapped: {red:?}"
     );
     let replaced = page(0);
     let inverted = at(&replaced, 50, 50);
     assert!(
-        inverted[0].abs_diff(19) <= 2
+        inverted[0].abs_diff(25) <= 2
             && inverted[1].abs_diff(255) <= 2
-            && inverted[2].abs_diff(115) <= 2,
+            && inverted[2].abs_diff(129) <= 2,
         "without the special mode the square is fully opaque and its function maps it: \
          {inverted:?}"
     );

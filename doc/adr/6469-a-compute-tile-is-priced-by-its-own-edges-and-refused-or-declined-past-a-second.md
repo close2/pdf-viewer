@@ -1,6 +1,6 @@
 # 6469 — A compute tile is priced by its own edges, and refused or declined past a second
 
-Session 2783. Status: **accepted**. Builds ADR 6422 on a measured price, and amends its design point 2:
+Session 2783. Status: **accepted**; the count's host cost is measured in ADR 6518 (5.2 ms of a text page's zoom step). Builds ADR 6422 on a measured price, and amends its design point 2:
 the price is one tile's, not a sum over the frame's fills. `CLAUDE.md` principle 2 (past the warning
 bound the lane with the smaller prediction draws, said out loud); ADRs 1831, 6317, 6422; raster's
 ADRs 0081, 0090, 0095; trap 87.

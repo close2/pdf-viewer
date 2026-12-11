@@ -62,58 +62,55 @@ pub(super) fn channel(value: f32) -> f32 {
 /// profile directly. All three are implemented and all three win over this table, which is
 /// reached only when the document names no press at all.
 ///
-/// # Where the sixteen numbers come from, and what they are not
+/// # Where the sixteen numbers come from
 ///
-/// **They are a choice, and their source is other renderers' output.** The table was read off a
-/// swatch of the sixteen pure-ink corners drawn by poppler, mupdf and Ghostscript, which agreed
-/// to within a level. Principle 5 makes that evidence and never a derivation, so nothing here is
-/// derived. Of the sixteen, only paper's white follows from the clause, as the absence of ink.
+/// **They are the shipped press, evaluated at its corners.** The standard names no press, since
+/// §10.3.2's NOTE leaves the assumption to "the PDF processor software", so the press is a choice,
+/// and it is the owner's (`doc/questions/A2260`): the CMYK output profile this program ships,
+/// `data/icc/GRACoL2006_Coated1v2.icc`, `IDEAlliance`'s `GRACoL` 2006 coated condition, unaltered
+/// (`data/icc/PROVENANCE.md`). A PDF/A conversion already assumes it for a `DeviceCMYK` file, so
+/// the window and the converter assume one press. Each corner is that profile drawn through
+/// `crate::icc` under the initial graphics state's rendering, Table 51's `RelativeColorimetric`
+/// with black point compensation, which `/UseBlackPtComp /Default` leaves to this processor
+/// (§8.6.5.9), and rounded to eight bits. That is what a page naming the profile as its
+/// `/DefaultCMYK` draws for the same sixteen colours. Paper's white is the one corner the clause
+/// alone would give, as the absence of ink, and the profile gives it too.
 ///
-/// - **The four single inks** are within a level of the sRGB appearances process inks are
-///   commonly published at (`#00AEEF` cyan, `#EC008C` magenta, `#FFF200` yellow, `#231F20`
-///   black). Cyan's green is 173 here against 174 there, so even these are not that list.
-/// - **The eleven multi-ink corners follow from no model.** Multiplying the four inks'
-///   appearances, the simplest overprint model, gives red (236, 0, 0) against (237, 28, 36)
-///   here, and cyan with black (0, 21, 30) against (0, 15, 36). They are the renderers'
-///   numbers and nothing else.
-///
-/// A checkable source exists and is not yet taken: a named press characterisation, evaluated
-/// at its sixteen corners through `crate::icc`. That changes what every `DeviceCMYK` page
-/// shows, and which press to assume is the owner's choice, so it is asked
-/// (`doc/questions/Q2260`, ADR 6279). Until it is answered, this table is the choice in force,
-/// and it is held as one by `the_assumed_press_is_these_sixteen_corners`. Eight-bit values,
-/// because that is the precision the swatches were read at.
+/// `cargo test -p pdf-colour --lib -- colour::device_cmyk --nocapture` evaluates the profile again
+/// and prints the table in this form, and `the_corners_are_the_shipped_press_evaluated_at_them`
+/// fails while the two differ (ADR 6517). The profile is not read at run time: a 2.7 MB profile
+/// parsed on the first `DeviceCMYK` colour is the parsed data at startup that `CLAUDE.md`'s
+/// startup rule keeps out. Between the corners the interpolation is this module's own, below, and
+/// not the profile's grid, so only the sixteen corners are the press's.
 ///
 /// # And the crude answer was measured rather than dismissed
 ///
-/// §10.4.2.5's formula is off by up to 115 of 255 at these corners and renders process
+/// §10.4.2.5's formula is off by up to 129 of 255 at these corners and renders process
 /// magenta as `#FF00FF`, a colour no ink produces — which is the difference between an answer
 /// about subtractive ink and one about additive light. That is an argument; the measurement
-/// is the evidence. Over the whole oracle, switching this table for §10.4.2.5's formula moves
-/// **802 agreeing and 88 contradicted pages to 800 and 90**. So the standard's own lower
-/// branch is worse here than its higher one, which is what §10.4.2.1 says to expect of it.
-///
-/// Because the numbers came from other readers, agreeing with those readers is no evidence
-/// about them. It shows only that assuming process inks is the conventional reading of
-/// §10.3.2's licence.
+/// is the evidence. Over the whole oracle, switching the swatch table these corners replaced
+/// for §10.4.2.5's formula moved **802 agreeing and 88 contradicted pages to 800 and 90**
+/// (ADR 0484); the oracle is measured against these corners in a round of its own (ADR 6517).
+/// So the standard's own lower branch is worse here than its higher one, which is what
+/// §10.4.2.1 says to expect of it.
 #[rustfmt::skip]
 pub(super) const CMYK_CORNERS: [[u8; 3]; 16] = [
     //  R    G    B      c m y k
     [255, 255, 255], // 0 0 0 0  paper
-    [  0, 173, 239], // 1 0 0 0  process cyan
-    [236,   0, 140], // 0 1 0 0  process magenta
-    [ 46,  49, 146], // 1 1 0 0  blue
-    [255, 242,   0], // 0 0 1 0  process yellow
-    [  0, 166,  80], // 1 0 1 0  green
-    [237,  28,  36], // 0 1 1 0  red
-    [ 54,  54,  57], // 1 1 1 0  three-colour black
-    [ 35,  31,  32], // 0 0 0 1  process black
-    [  0,  15,  36], // 1 0 0 1
+    [  0, 159, 228], // 1 0 0 0  process cyan
+    [230,   0, 126], // 0 1 0 0  process magenta
+    [ 35,  46, 132], // 1 1 0 0  blue
+    [255, 238,   0], // 0 0 1 0  process yellow
+    [  0, 152,  70], // 1 0 1 0  green
+    [230,  14,  21], // 0 1 1 0  red
+    [ 52,  51,  50], // 1 1 1 0  three-colour black
+    [ 28,  27,  26], // 0 0 0 1  process black
+    [  0,  11,  30], // 1 0 0 1
     [ 36,   0,   0], // 0 1 0 1
-    [  0,   0,   2], // 1 1 0 1
-    [ 28,  26,   0], // 0 0 1 1
+    [  7,   0,   5], // 1 1 0 1
+    [ 25,  29,   0], // 0 0 1 1
     [  0,  19,   0], // 1 0 1 1
-    [ 34,   0,   0], // 0 1 1 1
+    [ 31,   0,   0], // 0 1 1 1
     [  0,   0,   0], // 1 1 1 1  registration
 ];
 
@@ -147,4 +144,46 @@ pub(super) fn cmyk(c: f32, m: f32, y: f32, k: f32) -> Color {
         }
     }
     Color::rgb(channel(rgb[0]), channel(rgb[1]), channel(rgb[2]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CMYK_CORNERS;
+    use crate::icc::{Profile, Rendering};
+
+    /// The press [`CMYK_CORNERS`] is evaluated from: the CMYK output profile this program ships,
+    /// which a PDF/A conversion assumes for a `DeviceCMYK` file (`data/icc/PROVENANCE.md`).
+    const SHIPPED_PRESS: &[u8] = include_bytes!("../../../../data/icc/GRACoL2006_Coated1v2.icc");
+
+    /// The sixteen corners of the ink cube as [`SHIPPED_PRESS`] draws them through `crate::icc`,
+    /// in eight bits, indexed by the bits `c m y k` from the least significant.
+    fn corners_of_the_shipped_press() -> [[u8; 3]; 16] {
+        let press = Profile::parse(SHIPPED_PRESS).expect("the shipped CMYK profile builds");
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped to 0.0..=1.0 before scaling, so the result is a valid byte"
+        )]
+        let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let mut corners = [[0u8; 3]; 16];
+        for (index, corner) in corners.iter_mut().enumerate() {
+            let ink = |bit: usize| if index & bit == 0 { 0.0 } else { 1.0 };
+            let drawn = press.to_rgb_with(&[ink(1), ink(2), ink(4), ink(8)], Rendering::default());
+            *corner = [byte(drawn.r), byte(drawn.g), byte(drawn.b)];
+        }
+        corners
+    }
+
+    /// The table is the shipped press evaluated at its corners, and this test is the command that
+    /// regenerates it: run with `--nocapture`, it prints the evaluation in the table's own form.
+    #[test]
+    fn the_corners_are_the_shipped_press_evaluated_at_them() {
+        let derived = corners_of_the_shipped_press();
+        for (index, [r, g, b]) in derived.iter().enumerate() {
+            let bit = |at: usize| (index >> at) & 1;
+            let (c, m, y, k) = (bit(0), bit(1), bit(2), bit(3));
+            println!("    [{r:>3}, {g:>3}, {b:>3}], // {c} {m} {y} {k}");
+        }
+        assert_eq!(derived, CMYK_CORNERS, "the table is not the shipped press");
+    }
 }

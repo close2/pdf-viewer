@@ -571,8 +571,8 @@ fn a_soft_mask_group_is_not_bound_by_an_uncoloured_glyphs_restriction() {
 ///
 /// **The first row is what this test exists for.** A group composited on the device's three
 /// components would send process black through this tree's `DeviceCMYK` → RGB table (ADR 0009)
-/// to `(35, 31, 32)` and back as a mask value of 32 — content its producer had masked away,
-/// faintly there at 12.5%. The clause's own arithmetic gives 0 (ADR 0217).
+/// to `(28, 27, 26)` and back as a mask value of 27 — content its producer had masked away,
+/// faintly there at 10.6%. The clause's own arithmetic gives 0 (ADR 0217).
 #[test]
 fn a_cmyk_mask_group_takes_its_luminosity_from_the_clauses_own_formula() {
     let raster = render(page_blending_in(
@@ -728,8 +728,8 @@ fn half_covered_artwork_over_registration_black_is_clamped_after_the_compositing
 /// The right half is a whole unit of no ink at all: `1 − min(1, 0) = 1`, and nothing masked.
 ///
 /// **Cyan rather than process black, and the reason is worth the sentence.** Both routes send
-/// process black to a mask of zero — this tree renders it as `(35, 31, 32)`, whose §10.4.2.2
-/// grey is 32, and a `DeviceCMYK` group's scaled channel then crushes 32 to nothing — so it
+/// process black to a mask of zero — this tree renders it as `(28, 27, 26)`, whose §10.4.2.2
+/// grey is 27, and a `DeviceCMYK` group's scaled channel then crushes 27 to nothing — so it
 /// would pass whichever route drew it. Cyan separates them: the RGB this tree renders it as
 /// has a grey level of 0.516 against the clause's 0.7, and putting the old route back draws
 /// this fixture's left half at 254 instead of 76 — the scaled channel then crushing what is

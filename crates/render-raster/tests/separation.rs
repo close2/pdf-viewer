@@ -4,10 +4,10 @@
 //! drawn against the same device, and `pdf_render::resolve_separation` multiplies them together
 //! over the readback exactly as the CPU backend does over its own rasters. The fixture is
 //! `pdf-model`'s `tests/spot_press.rs`'s `LogoGreen` overprinting process yellow, whose centre is
-//! worked by hand there: sRGB (69, 139, 0) — and the same mark over an RGB yellow on a page whose
-//! group is `/DeviceRGB`, which is its own process separation (ADR 1329), (64, 146, 0). What is
-//! asserted here is that this backend draws the same page — the centre within a level of the
-//! worked value, and every pixel within two of the oracle's.
+//! worked by hand there: sRGB (68, 128, 0) — and the same mark over an RGB yellow on a page whose
+//! group is `/DeviceRGB`, whose result is carried onto the press's inks (ADR 3857), the same.
+//! What is asserted here is that this backend draws the same page — the centre within a level of
+//! the worked value, and every pixel within two of the oracle's.
 
 #![expect(
     clippy::indexing_slicing,
@@ -75,18 +75,18 @@ fn logo_green_over(group: &str, yellow: &str) -> Vec<u8> {
 
 #[test]
 fn a_separated_page_is_the_oracles_page() {
-    same_page_as_the_oracle(logo_green_over_yellow(), [69, 139, 0]);
+    same_page_as_the_oracle(logo_green_over_yellow(), [68, 128, 0]);
 }
 
 /// A page whose group is `/DeviceRGB`: the list's result is carried onto the press's inks
 /// (`pdf_render::press_conversion`, ADR 3857), where RGB yellow is the press's process yellow as
 /// on the page above with no group, and the spot plane is multiplied in after it — the same
-/// (69, 139, 0).
+/// (68, 128, 0).
 #[test]
 fn a_separated_rgb_page_is_the_oracles_page() {
     same_page_as_the_oracle(
         logo_green_over("/Group << /S /Transparency /CS /DeviceRGB >>", "1 1 0 rg"),
-        [69, 139, 0],
+        [68, 128, 0],
     );
 }
 

@@ -127,7 +127,7 @@ fn fill_stroke_text_and_stencil_restore_sources_context_and_alpha_together() {
         // CMYK(.6,.4,.2,.6), through the device press, is (52,62,79).
         if source == SOURCE {
             let at = (50 * 480 + 115) * 4;
-            assert_eq!(&actual[at..at + 4], &[52, 62, 79, 255]);
+            assert_eq!(&actual[at..at + 4], &[51, 58, 74, 255]);
         }
     }
 }
