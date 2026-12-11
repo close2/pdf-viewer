@@ -556,6 +556,7 @@ pub fn unlisted_glyph_name<'a>(
                 .cloned()
         });
     }
+    // not a repair: a font this reader refuses answers None here; nothing is put in its place.
     let loaded = LoadedFont::load(document, font, name).ok()?;
     if loaded.is_substituted() {
         return None;

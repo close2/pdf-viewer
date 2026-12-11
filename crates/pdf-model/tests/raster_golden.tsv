@@ -23,7 +23,7 @@ Embedded_font.pdf p1	drawn	792x612	d0cabc8b271d239e	d5e990028d117858	4f53cda18c2
 GHOSTSCRIPT-698804-1-fuzzed.pdf p1	drawn	612x792	5dff3922f8ab64ac	255c29f222ec54f6	4f53cda18c2baa0c
 IdentityToUnicodeMap_charCodeOf.pdf p1	drawn	200x50	95ce43e3cdecd9a9	96b2fc5cf72e70ef	4f53cda18c2baa0c
 IndexedCS_negative_and_high.pdf p1	drawn	500x100	c405a608b79d4fb3	629e5066671a44a5	4f53cda18c2baa0c
-PDFBOX-3148-2-fuzzed.pdf p1	drawn	612x792	6d1c403aea0532ef	91184e22d73a5192	177199319a52d0b7
+PDFBOX-3148-2-fuzzed.pdf p1	drawn	612x792	6d1c403aea0532ef	91184e22d73a5192	73453db1174f8678
 PDFBOX-4352-0.pdf p1	unopened	-	-	-	-
 PDFJS-7562-reduced.pdf p1	drawn	596x842	75e8f98e4a40ac22	f29f599f5a4ab4a5	4f53cda18c2baa0c
 PDFJS-9279-reduced.pdf p1	drawn	613x793	283839adf7563f8c	290b2ad70531aab5	4f53cda18c2baa0c

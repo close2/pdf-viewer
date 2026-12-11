@@ -939,7 +939,8 @@ fn a_font_refusal(detail: &str) -> Option<(Whose, &'static str)> {
             Whose::TheFile,
             "an /Encoding CMap stream that could not be decoded (§9.7.5.3)",
         ),
-        _ if has("could not be parsed") || has("Type 3 glyph for code") => (
+        // ADR 6366's `ProgramNotDecoded`: no program was read, as with `Malformed`, so one row.
+        _ if has("could not be parsed") || has("not decoded") || has("Type 3 glyph for code") => (
             Whose::TheFile,
             "an embedded font program that would not parse",
         ),

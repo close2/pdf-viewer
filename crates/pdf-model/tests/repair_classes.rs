@@ -1126,3 +1126,58 @@ fn a_font_repair_is_said_by_every_page_that_selects_the_font() {
     assert_eq!(said_per_page("[500 /x]"), [[malformed], [malformed]]);
     assert_eq!(said_per_page("[500 500]"), [[""; 0]; 2]);
 }
+
+/// Table 74 (§8.7.3.1) and the type 2 pattern table (§8.7.4.1) state a pattern's `/Matrix` as "an
+/// array of six numbers" whose default is the identity. One with a member that is no number, one
+/// of five numbers and one that is no array state no matrix: the pattern is read under the
+/// default, logged at the content that painted with it, and said in the page's report. A matrix of
+/// six numbers, or none, logs nothing.
+#[test]
+fn a_pattern_matrix_that_is_not_six_numbers_is_logged_at_the_content() {
+    let painted = |pattern: String| {
+        file(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 4 0 R /Resources << \
+             /Pattern << /P0 5 0 R >> >> >>"
+                .to_owned(),
+            "<< /Length 32 >>\nstream\n/Pattern cs /P0 scn 0 0 9 9 re f\nendstream".to_owned(),
+            pattern,
+        ])
+    };
+    let tiling = |entry: &str| {
+        let cell = "0 0 1 1 re f";
+        format!(
+            "<< /PatternType 1 /PaintType 1 /TilingType 1 /XStep 2 /YStep 2 /BBox [0 0 1 1] \
+             /Resources << >> {entry} /Length {} >>\nstream\n{cell}\nendstream",
+            cell.len()
+        )
+    };
+    let shading = |entry: &str| {
+        format!(
+            "<< /PatternType 2 {entry} /Shading << /ShadingType 2 /ColorSpace /DeviceGray \
+             /Coords [0 0 1 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> \
+             >> >>"
+        )
+    };
+    let malformed = (
+        repair::PATTERN_MATRIX_MALFORMED.name,
+        Site::Content(Some(PAGE)),
+    );
+    for entry in [
+        "/Matrix [2 0 0 /X 2 0 0]",
+        "/Matrix [2 0 0 2 0]",
+        "/Matrix 2",
+    ] {
+        for pattern in [tiling(entry), shading(entry)] {
+            let document = painted(pattern.clone());
+            assert!(logged(&document).contains(&malformed), "{pattern}");
+            said(&document, &repair::PATTERN_MATRIX_MALFORMED);
+        }
+    }
+    for entry in ["/Matrix [2 0 0 2 0 0]", ""] {
+        for pattern in [tiling(entry), shading(entry)] {
+            assert_eq!(logged(&painted(pattern.clone())), [], "{pattern}");
+        }
+    }
+}

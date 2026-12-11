@@ -346,6 +346,8 @@ fn notdef_advanced(font: SimpleMetrics<'_>, widths: &mut BTreeMap<u32, f32>) -> 
         .zip(font.names.into_iter().flat_map(|names| names.iter()))
         .enumerate()
         .filter(|(_, (glyph, _))| glyph.is_none())
+        // not a repair: a position in this reader's code table, an index that fits a u32 — no
+        //   value of the file's.
         .filter_map(|(code, _)| u32::try_from(code).ok())
         .filter(|code| !widths.contains_key(code))
         .collect();
@@ -603,6 +605,8 @@ fn program_widths(
     let asked: Vec<(u32, u16)> = table
         .iter()
         .enumerate()
+        // not a repair: a position in this reader's code table, an index that fits a u32; a code
+        //   with no glyph is skipped, and nothing is put in its place.
         .filter_map(|(code, glyph)| Some((u32::try_from(code).ok()?, (*glyph)?)))
         .filter(|(code, glyph)| wanted(*code, *glyph))
         .collect();
@@ -646,6 +650,8 @@ fn glyph_advances(font: SimpleMetrics<'_>, glyphs: &[u16]) -> Vec<Option<f32>> {
             };
             glyphs
                 .iter()
+                // not a repair: a glyph the program yields no advance for is left without one here;
+                //   nothing is put in its place.
                 .map(|glyph| program.horizontal_advance(*glyph).ok().flatten())
                 .collect()
         }
@@ -674,12 +680,16 @@ fn glyph_advances(font: SimpleMetrics<'_>, glyphs: &[u16]) -> Vec<Option<f32>> {
 pub(crate) fn program_advance(program: Program, data: &[u8], glyph: u16) -> Option<f32> {
     match program {
         Program::Sfnt => {
+            // not a repair: a program this reader cannot open states no advance: the answer is
+            //   None, and no width is invented.
             let font = FontRef::new(data).ok()?;
             // `hmtx` states one record per glyph only up to `numberOfHMetrics` and then bare
             // side bearings, so a reader asked about a glyph past the end is handed the last
             // record — the monospaced tail the format is defined with. That is the right answer
             // for a glyph the font *has* and a wrong one for a glyph index past `maxp`, which is
             // where a code resolved by something other than the font's own tables lands.
+            // not a repair: an unreadable maxp leaves the glyph's place unknown: the answer is
+            //   None, not a width.
             if u32::from(glyph) >= font.maxp().ok()?.num_glyphs().into() {
                 return None;
             }
@@ -687,6 +697,8 @@ pub(crate) fn program_advance(program: Program, data: &[u8], glyph: u16) -> Opti
                 .advance_width(GlyphId::from(glyph))
         }
         Program::BareCff => cff::advances(data, &[glyph])
+            // not a repair: a charstring this reader cannot evaluate states no advance: the
+            //   answer is None, and nothing is put in its place.
             .ok()?
             .first()
             .copied()
@@ -711,8 +723,12 @@ pub(crate) fn program_charstring_advance(program: Program, data: &[u8], glyph: u
         return None;
     }
     let table = crate::sfnt::table(data, *b"CFF ")?;
+    // not a repair: a FontMatrix that gives no usable em states no advance in ems: the answer
+    //   is None, and no unit is assumed.
     let units = cff::units_per_em(table).ok().filter(|units| *units > 0.0)?;
     let width = cff::advances(table, &[glyph])
+        // not a repair: a charstring this reader cannot evaluate states no advance: the
+        //   answer is None, and nothing is put in its place.
         .ok()?
         .first()
         .copied()
@@ -736,8 +752,12 @@ pub(crate) fn program_advance_height(program: Program, data: &[u8], glyph: u16) 
         return None;
     }
     let advance = FontRef::new(data)
+        // not a repair: a program this reader cannot open states no vertical advance: the answer
+        //   is None, and nothing is invented.
         .ok()?
         .vmtx()
+        // not a repair: a program without a readable vmtx states no vertical advance: the answer
+        //   is None, and nothing is put in its place.
         .ok()?
         .advance(GlyphId::from(glyph))?;
     Some(f32::from(advance))
@@ -765,6 +785,8 @@ pub(crate) fn composite_widths(document: &Document, descendant: &Dictionary) -> 
     while let Some(first) = at(index) {
         let Some(first) = first
             .as_integer()
+            // A first element that is no CID ends the read, and the array is logged as
+            // CID_WIDTHS_MALFORMED below.
             .and_then(|value| u32::try_from(value).ok())
         else {
             malformed = true;
@@ -785,6 +807,8 @@ pub(crate) fn composite_widths(document: &Document, descendant: &Dictionary) -> 
             Some(second) => {
                 let Some(last) = second
                     .as_integer()
+                    // A range end that is no CID ends the read, and the array is logged as
+                    // CID_WIDTHS_MALFORMED below.
                     .and_then(|value| u32::try_from(value).ok())
                 else {
                     malformed = true;
@@ -1156,6 +1180,8 @@ fn composite_vertical_metrics(document: &Document, descendant: &Dictionary) -> R
     while let Some(first) = at(index) {
         let Some(first) = first
             .as_integer()
+            // A first element that is no CID ends the read, and the array is logged as
+            // CID_WIDTHS_MALFORMED below.
             .and_then(|value| u32::try_from(value).ok())
         else {
             malformed = true;
@@ -1180,6 +1206,8 @@ fn composite_vertical_metrics(document: &Document, descendant: &Dictionary) -> R
             Some(second) => {
                 let Some(last) = second
                     .as_integer()
+                    // A range end that is no CID ends the read, and the array is logged as
+                    // CID_WIDTHS_MALFORMED below.
                     .and_then(|value| u32::try_from(value).ok())
                 else {
                     malformed = true;

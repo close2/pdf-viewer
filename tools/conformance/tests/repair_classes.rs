@@ -1,5 +1,5 @@
 //! The closing gate of the silent-repair campaign (ADR 3477, ADR 3573): every class of repair the
-//! three reader crates declare is mapped by the validator, every mapping names a class, and every
+//! reader crates declare is mapped by the validator, every mapping names a class, and every
 //! row a mapping names is a row of the validator's table. And its second family (ADR 4393, ADR
 //! 4397, the owner's `doc/questions/A1746`): every bound any crate declares with `bound_classes!`
 //! is read by the validator as "not fully read", and every name the validator lists is declared.
@@ -17,7 +17,7 @@
 //!
 //! This crate has no dependency but `thiserror`, by design (`Cargo.toml` says why): a checker
 //! that links the reader crates and `pdf-archive` would build the whole document stack before it
-//! could say anything about a citation, in every round. The three slices are written in one
+//! could say anything about a citation, in every round. The four slices are written in one
 //! macro's grammar (`IDENT = "name", "clause", "instead";`), and the table in three `const fn`
 //! calls, so a line-level parse reads both exactly; the parse checks its own population (each
 //! slice non-empty and in its crate's family, each table call one of the three) so a grammar
@@ -34,11 +34,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-/// The crates that declare classes, and the family prefix each one's names carry.
-const DECLARERS: [(&str, &str); 3] = [
+/// The crates that declare classes, and the family prefix each one's names carry: ADR 3477's three,
+/// and `pdf-colour` (ADR 6397).
+const DECLARERS: [(&str, &str); 4] = [
     ("pdf-syntax", "syntax/"),
     ("pdf-model", "model/"),
     ("pdf-font", "font/"),
+    ("pdf-colour", "colour/"),
 ];
 
 /// Where `pdf-archive` maps the classes.

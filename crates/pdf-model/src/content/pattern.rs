@@ -458,6 +458,17 @@ impl Interpreter<'_> {
         });
     }
 
+    /// A pattern's `/Matrix` (ISO 32000-2 §8.7.2; Table 74 and Table 75 each state "An array of six
+    /// numbers"), read by [`crate::shading::matrix_of`]. One that is not six numbers states no
+    /// matrix: the pattern is read under the entry's default, the identity, and the page says so —
+    /// in the log at the content that painted with it, and in its own report (ADR 6398).
+    pub(super) fn pattern_matrix(&mut self, dict: &Dictionary) -> Transform {
+        crate::shading::matrix_of(self.document, dict, "Matrix").unwrap_or_else(|_| {
+            self.say_repair(&crate::repair::PATTERN_MATRIX_MALFORMED);
+            Transform::IDENTITY
+        })
+    }
+
     /// Resolves a pattern name, for `scn` in a `/Pattern` colour space.
     ///
     /// §8.7.3.2 makes the operand a name into Table 34's `/Pattern` subdictionary:
@@ -525,7 +536,7 @@ impl Interpreter<'_> {
         // (§8.7.2), which `self.base` holds, not to the transform in force where it is used.
         // Getting this wrong moves every gradient by whatever the current transform happened
         // to be.
-        let matrix = crate::shading::matrix_of(self.document, &dict, "Matrix");
+        let matrix = self.pattern_matrix(&dict);
         // Unresolved on purpose: `shading::Cache` is keyed by the reference, and a pattern
         // painted a thousand times states the same one every time.
         // not a repair: an absent entry stays absent (Null), no value is substituted.

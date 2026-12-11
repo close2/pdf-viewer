@@ -220,6 +220,7 @@ pub static MAPPING: &[Mapped] = &[
     base("model/optional-content-entry-unusable"),
     base("model/file-specification-entry-unusable"),
     base("model/tiling-pattern-entry-unusable"),
+    base("model/pattern-matrix-malformed"),
     base("model/alpha-constant-out-of-range"),
     base("model/halftone-unreadable"),
     // A `/BM` name outside Tables 134 and 135, logged at the content site as the alpha constants
@@ -337,6 +338,9 @@ pub static MAPPING: &[Mapped] = &[
     no_row("font/to-unicode-past-a-bound", A_BOUND_OF_THIS_READER),
     // A /UseCMap chain that names a map already in it describes no map §9.10.3 can build.
     base("font/to-unicode-use-cmap-cycle"),
+    // `pdf_colour`'s readers (ADR 6397). A shading is built where a page is drawn, so this class
+    // reaches a check on the terms of the interpreter's own tolerances above.
+    base("colour/shading-matrix-malformed"),
 ];
 
 /// Section 6.2.11.4.1's row: every font a content stream renders embeds its program.

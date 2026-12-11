@@ -781,7 +781,7 @@ fn kind_of(
                 functions,
                 anti_alias(document, &dict),
             )?,
-            matrix_of(document, &dict, "Matrix"),
+            function_based_matrix(document, object, &dict),
         ),
         2 => (
             axial(document, &dict, &space, colouring, functions)?,
@@ -1684,22 +1684,61 @@ fn cell_cost(functions: &[Function], space: &ColourSpace, filtered: bool) -> u64
     one.saturating_mul(samples)
 }
 
-/// Reads a six-number matrix, defaulting to the identity.
-pub fn matrix_of(document: &Document, dict: &Dictionary, key: &str) -> Transform {
-    let array = document.get_key(dict, key);
-    let Some(items) = array.as_array() else {
-        return Transform::IDENTITY;
-    };
-    let values: Vec<f32> = items
-        .iter()
-        .filter_map(|item| document.resolve(item).as_number().map(narrow))
-        .collect();
-    match <[f32; 6]>::try_from(values.as_slice()) {
-        Ok(matrix) => Transform::new(
-            matrix[0], matrix[1], matrix[2], matrix[3], matrix[4], matrix[5],
-        ),
-        Err(_) => Transform::IDENTITY,
+/// A `/Matrix` that is present and is not an array of six numbers ([`matrix_of`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the entry is not an array of six numbers")]
+pub struct MatrixNotSixNumbers;
+
+/// Reads the matrix the entry `key` of `dict` states: a pattern's `/Matrix` (ISO 32000-2 §8.7.3.1
+/// Table 74, §8.7.4.1 Table 75) or a type 1 shading's (§8.7.4.5.2 Table 78). Each table states the
+/// entry as
+///
+/// > An array of six numbers
+///
+/// with the identity as its default, so an absent entry — or a null one, which §7.3.9 makes the
+/// same — is the identity and no repair.
+///
+/// # Errors
+///
+/// [`MatrixNotSixNumbers`] where the entry is present and is not an array of exactly six numbers.
+/// The file then states no matrix: a member that is no number is not dropped, which would move
+/// every member after it one place, and an array of another length is neither cut nor padded.
+/// What is read instead, and the class of repair that records it, is the caller's, which knows
+/// whose entry it is and where the repair belongs (ADR 6398).
+pub fn matrix_of(
+    document: &Document,
+    dict: &Dictionary,
+    key: &str,
+) -> Result<Transform, MatrixNotSixNumbers> {
+    let entry = document.get_key(dict, key);
+    if matches!(entry, Object::Null) {
+        return Ok(Transform::IDENTITY);
     }
+    let items = entry.as_array().ok_or(MatrixNotSixNumbers)?;
+    let numbers = items
+        .iter()
+        .map(|item| document.resolve(item).as_number().map(narrow))
+        .collect::<Option<Vec<f32>>>()
+        .ok_or(MatrixNotSixNumbers)?;
+    let matrix = <[f32; 6]>::try_from(numbers.as_slice()).map_err(|_| MatrixNotSixNumbers)?;
+    Ok(Transform::new(
+        matrix[0], matrix[1], matrix[2], matrix[3], matrix[4], matrix[5],
+    ))
+}
+
+/// A type 1 shading's `/Matrix` (§8.7.4.5.2 Table 78), read by [`matrix_of`]: one that is not six
+/// numbers is read as the entry's default, the identity, and logged at the shading's object, or at
+/// the file where the shading is written directly in another object (ADR 6398).
+fn function_based_matrix(document: &Document, object: &Object, dict: &Dictionary) -> Transform {
+    matrix_of(document, dict, "Matrix").unwrap_or_else(|MatrixNotSixNumbers| {
+        document.record_repair(
+            &crate::repair::SHADING_MATRIX_MALFORMED,
+            object
+                .as_reference()
+                .map_or(pdf_syntax::Site::WholeFile, pdf_syntax::Site::Object),
+        );
+        Transform::IDENTITY
+    })
 }
 
 fn narrow(value: f64) -> f32 {
@@ -1929,5 +1968,71 @@ mod tests {
             .map(|number| super::filters(&document, &reference(number)))
             .collect();
         assert_eq!(asked, [true, false, false, true, false]);
+    }
+
+    /// ISO 32000-2 §8.7.4.5.2 Table 78 states a type 1 shading's `/Matrix` as "an array of six
+    /// numbers" whose default is the identity. One with a member that is no number, one of five
+    /// numbers and one that is no array state no matrix: each is read as the default — not as the
+    /// numbers left once a member is dropped, which moves every member after it one place — and
+    /// logged at the shading's object. An absent `/Matrix` is the default itself, and logs nothing.
+    #[test]
+    fn a_function_based_matrix_that_is_not_six_numbers_is_the_identity_and_logged() {
+        let function_based = |entry: &str| {
+            format!("<< /ShadingType 1 /ColorSpace /DeviceGray {entry} /Function 6 0 R >>")
+        };
+        let mut bytes = b"%PDF-1.7\n".to_vec();
+        for (number, body) in [
+            function_based("/Matrix [2 0 0 /X 2 0 0]"),
+            function_based("/Matrix [2 0 0 2 0]"),
+            function_based("/Matrix 2"),
+            function_based("/Matrix [2 0 0 2 0 0]"),
+            function_based(""),
+            "<< /FunctionType 4 /Domain [0 1 0 1] /Range [0 1] /Length 7 >>\nstream\n{ pop }\n\
+             endstream"
+                .to_owned(),
+        ]
+        .iter()
+        .enumerate()
+        {
+            bytes.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", number + 1).as_bytes());
+        }
+        bytes.extend_from_slice(b"trailer\n<< /Root 9 0 R >>\n");
+        let document = Document::open(bytes).expect("the fixture opens");
+        let read = |number: u32| {
+            super::build(
+                &document,
+                &reference(number),
+                &Dictionary::new(),
+                Transform::IDENTITY,
+            )
+            .expect("builds")
+            .shading
+            .transform
+        };
+        // The fixture has no cross-reference table, so the log holds `pdf_syntax`'s repair of
+        // that as well; only this crate's family is the subject here.
+        let logged = || -> Vec<_> {
+            document
+                .repairs()
+                .into_iter()
+                .filter(|repair| repair.class.name.starts_with("colour/"))
+                .map(|repair| (repair.class.name, repair.at))
+                .collect()
+        };
+        assert_eq!(read(4), Transform::new(2.0, 0.0, 0.0, 2.0, 0.0, 0.0));
+        assert_eq!(read(5), Transform::IDENTITY);
+        assert_eq!(logged(), []);
+        for number in 1..=3 {
+            assert_eq!(read(number), Transform::IDENTITY, "shading {number}");
+        }
+        let at = |number| pdf_syntax::Site::Object(ObjectId::new(number, 0));
+        let malformed = crate::repair::SHADING_MATRIX_MALFORMED.name;
+        assert_eq!(logged(), [1, 2, 3].map(|number| (malformed, at(number))));
+        let matrix = |number| {
+            let dict = super::dictionary_of(&document, &reference(number)).expect("a dictionary");
+            super::matrix_of(&document, &dict, "Matrix")
+        };
+        assert_eq!(matrix(1), Err(super::MatrixNotSixNumbers));
+        assert_eq!(matrix(5), Ok(Transform::IDENTITY));
     }
 }

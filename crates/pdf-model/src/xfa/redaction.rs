@@ -329,6 +329,13 @@ fn splices_of(by_stream: &mut Vec<(ObjectId, Splices)>, stream: ObjectId) -> &mu
 
 /// Refuses a splice that would empty a data value a field outside the redaction binds too: §K.2
 /// would then be broken for that field, whose `/V` the redaction keeps.
+///
+/// A kept field whose binding [`super::Datasets::bound`] does not follow is refused as well: what
+/// it binds cannot be told, so neither can whether it shares a value the splice empties, and the
+/// answer that cannot leave a kept field showing removed data is the one that sends the resource
+/// whole (ADR 6400). A name that resolves to a node displaying no data value — one that is no
+/// field or exclusion group, or one of the page background, which takes no part in data binding —
+/// shares none, and is passed over as `bound` itself says.
 fn shared_elsewhere(
     document: &Document,
     template: &Template,
@@ -348,12 +355,26 @@ fn shared_elsewhere(
         let Some(target) = template.resolve(&other) else {
             continue;
         };
-        if let Ok(Some(element)) = datasets.bound(template, target)
-            && emptied.contains(&element)
-        {
-            return Err(format!(
-                "its data value is bound by field {other} as well, which the redaction keeps"
-            ));
+        let displays_data = template
+            .get(target)
+            .is_some_and(|node| matches!(node.class, Class::Field | Class::ExclGroup))
+            && !template.in_page_background(target);
+        if !displays_data {
+            continue;
+        }
+        match datasets.bound(template, target) {
+            Ok(Some(element)) if emptied.contains(&element) => {
+                return Err(format!(
+                    "its data value is bound by field {other} as well, which the redaction keeps"
+                ));
+            }
+            Ok(_) => {}
+            Err(why) => {
+                return Err(format!(
+                    "field {other}, which the redaction keeps, binds its data by a rule this \
+                     reader does not follow ({why}), so it may show a value the redaction empties"
+                ));
+            }
         }
     }
     Ok(())
@@ -461,23 +482,45 @@ mod tests {
 
     /// A one-page document whose `AcroForm` holds the text field `form1[0].F[0]` and whose
     /// `/XFA` is the array `xfa`, written with `packets` as objects 5 onwards.
+    fn hybrid(xfa: &str, packets: &[&str]) -> Document {
+        hybrid_with_widgets(xfa, packets, &[])
+    }
+
+    /// [`hybrid`], its field `form1[0]` the parent of one text field widget for each name of
+    /// `kids`, written after the packets.
     #[expect(
         clippy::arithmetic_side_effects,
         reason = "a fixture of a few objects of a few hundred bytes: no length or number is near \
                   usize's bound"
     )]
-    fn hybrid(xfa: &str, packets: &[&str]) -> Document {
+    fn hybrid_with_widgets(xfa: &str, packets: &[&str], kids: &[&str]) -> Document {
         use std::fmt::Write as _;
+        let first_kid = 5 + packets.len();
+        let references: Vec<String> = (first_kid..first_kid + kids.len())
+            .map(|number| format!("{number} 0 R"))
+            .collect();
         let mut objects = vec![
             format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /XFA {xfa} >> >>"),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>".to_owned(),
-            "<< /FT /Tx /T (form1[0]) /Kids [] >>".to_owned(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [{}] >>",
+                references.join(" ")
+            ),
+            format!(
+                "<< /FT /Tx /T (form1[0]) /Kids [{}] >>",
+                references.join(" ")
+            ),
         ];
         for packet in packets {
             objects.push(format!(
                 "<< /Length {} >>\nstream\n{packet}\nendstream",
                 packet.len() + 1
+            ));
+        }
+        for kid in kids {
+            objects.push(format!(
+                "<< /FT /Tx /T ({kid}) /Parent 4 0 R /Type /Annot /Subtype /Widget \
+                 /Rect [0 0 10 10] /P 3 0 R >>"
             ));
         }
         let mut out = String::from("%PDF-1.7\n");
@@ -597,6 +640,47 @@ mod tests {
         assert_eq!(
             emptied("<v>1</v><w>2</w>", vec![11..12, 3..4]),
             "<v></v><w></w>"
+        );
+    }
+
+    /// The redaction empties `F`'s data value, so a kept field that displays the same value would
+    /// show what was removed (§K.2, A834): where `G` binds that value the resource goes whole, and
+    /// where `G`'s binding is one `Datasets::bound` does not follow — a `[*]` step — whether it
+    /// does cannot be told, so it goes whole as well, naming `G`. A `G` bound elsewhere is spliced.
+    #[test]
+    fn a_kept_field_whose_binding_is_not_followed_sends_the_resource_whole() {
+        let redacting_f_beside = |binding: &str| {
+            let template = format!(
+                "<template xmlns=\"http://www.xfa.org/schema/xfa-template/3.3/\">\
+                 <subform name=\"form1\"><field name=\"F\"><ui><textEdit/></ui></field>\
+                 <field name=\"G\"><ui><textEdit/></ui>{binding}</field></subform></template>"
+            );
+            let data = "<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\">\
+                        <xfa:data><form1><F>secret</F><H>kept</H></form1></xfa:data>\
+                        </xfa:datasets>";
+            let document = hybrid_with_widgets(
+                "[(template) 5 0 R (datasets) 6 0 R]",
+                &[&template, data],
+                &["F[0]", "G[0]"],
+            );
+            redacting_f(&document)
+        };
+        let unfollowed = redacting_f_beside("<bind match=\"dataRef\" ref=\"$record.F[*]\"/>");
+        assert!(
+            matches!(&unfollowed, Some(Redacted::Whole(reason))
+                if reason.contains("form1[0].G[0]") && reason.contains("does not follow")),
+            "{unfollowed:?}"
+        );
+        let shared = redacting_f_beside("<bind match=\"dataRef\" ref=\"$record.F\"/>");
+        assert!(
+            matches!(&shared, Some(Redacted::Whole(reason))
+                if reason.contains("form1[0].G[0]") && reason.contains("as well")),
+            "{shared:?}"
+        );
+        let elsewhere = redacting_f_beside("<bind match=\"dataRef\" ref=\"$record.H\"/>");
+        assert!(
+            matches!(&elsewhere, Some(Redacted::Spliced(rewritten)) if !rewritten.is_empty()),
+            "{elsewhere:?}"
         );
     }
 }

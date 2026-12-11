@@ -638,6 +638,11 @@ const A_TILING_PATTERN_DICTIONARY: &str = "an entry of the tiling pattern a scn 
      read where the interpreter paints with it: its BBox and Resources are facts about that object, \
      which no token states";
 
+/// Why the class of a pattern dictionary's `/Matrix` is the interpreter's.
+const A_PATTERN_DICTIONARY: &str = "an entry of the pattern a scn names (Tables 74 and 75), read \
+     where the interpreter paints with it: its Matrix is a fact about that object, which no token \
+     states";
+
 const A_FORM_DICTIONARY: &str = "an entry of the form XObject a Do names (Table 93), read where \
      the interpreter invokes it: its Matrix, BBox and Resources are facts about that object, which \
      no token states";
@@ -734,6 +739,10 @@ pub static COVERAGE: &[(&RepairClass, Reading)] = &[
     (
         &repair::TILING_PATTERN_ENTRY_UNUSABLE,
         Reading::Interpreter(A_TILING_PATTERN_DICTIONARY),
+    ),
+    (
+        &repair::PATTERN_MATRIX_MALFORMED,
+        Reading::Interpreter(A_PATTERN_DICTIONARY),
     ),
     (
         &repair::FORM_RESOURCES_NOT_A_DICTIONARY,
