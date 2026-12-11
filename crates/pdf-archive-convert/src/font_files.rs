@@ -482,18 +482,18 @@ fn as_cid_keyed(
         let font = holder
             .font
             .filter(|_| holder.subtype == "CIDFontType0")
-            .ok_or(refused)?;
+            .ok_or(refused.clone())?;
         let Object::Dictionary(dict) = document.get(font) else {
             return Err(refused);
         };
-        let stated = system_info(document, &dict).ok_or(refused)?;
+        let stated = system_info(document, &dict).ok_or(refused.clone())?;
         if system.as_ref().is_some_and(|system| *system != stated) {
             return Err(refused);
         }
         system = Some(stated);
         fonts.push(font);
     }
-    let system = system.ok_or(refused)?;
+    let system = system.ok_or(refused.clone())?;
     let converted = pdf_font::type1::as_cid_keyed_cff(program, &system).map_err(|_| refused)?;
     out.retyped.extend(fonts);
     Ok(converted)

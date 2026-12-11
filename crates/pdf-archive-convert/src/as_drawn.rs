@@ -883,8 +883,8 @@ pub(super) fn apart_from(
 
 /// Whether `because` is [`write()`]'s refusal of a document in which no content stream holds a
 /// run this reader draws as a number, so that the operator row has nothing this remedy answers.
-pub(super) fn reached_no_run(because: Because) -> bool {
-    because == Because::NotBuiltYet(NO_STREAM_HOLDS_ONE)
+pub(super) fn reached_no_run(because: &Because) -> bool {
+    *because == Because::NotBuiltYet(NO_STREAM_HOLDS_ONE)
 }
 
 /// Whether a keyword the checker reports is a run this reader draws as a number, read alone.

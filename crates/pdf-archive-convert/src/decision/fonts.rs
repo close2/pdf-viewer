@@ -3,7 +3,7 @@
 //! `doc/pdfa-blocking-issues.md` section 3 is the same family.
 //!
 //! Whichever of [`super::REMEDIES`], [`super::CONDITIONAL`], [`super::SHAPES`] and
-//! [`super::REFUSED_BY_NAME`] this family has rows for reads them beside every other family's, and
+//! [`super::refused_by_name_rows`] this family has rows for reads them beside every other family's, and
 //! the dispatch in [`super`] reads only those four tables, so where a row is written decides
 //! nothing about its answer (`doc/adr/2634`).
 
@@ -409,7 +409,7 @@ pub(super) const CONDITIONAL: &[(&str, Conditional)] = &[
     ),
 ];
 
-/// This family's rows of [`super::REFUSED_BY_NAME`].
+/// This family's rows of [`super::refused_by_name_rows`].
 pub(super) const REFUSED_BY_NAME: &[(&str, Because)] = &[
     // ISO 19005-2 section 6.2.11.6, ISO 19005-4 section 6.2.10.6: the embedded program and the
     // encoding held to each other, which `REMEDIES` answers by stating the route this reader took

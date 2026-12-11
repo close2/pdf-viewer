@@ -50,7 +50,7 @@ fn refusals(report: &Converted) -> Vec<String> {
     conversion(report)
         .decided
         .iter()
-        .filter_map(|decided| match decided.decision {
+        .filter_map(|decided| match &decided.decision {
             Decision::Refused(because) => Some(because.sentence().to_string()),
             _ => None,
         })

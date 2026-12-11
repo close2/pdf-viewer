@@ -390,7 +390,7 @@ pub(crate) fn restated(
     survey: Option<&Survey>,
     substitutes: Option<&Substitutes>,
 ) -> Result<CmapRestated, Because> {
-    let refused = Because::NotBuiltYet(NOT_RESTATED);
+    const REFUSED: Because = Because::NotBuiltYet(NOT_RESTATED);
     let rows: Vec<&str> = ANSWERED
         .iter()
         .chain(
@@ -409,22 +409,22 @@ pub(crate) fn restated(
         BTreeSet::new()
     };
     if elsewhere {
-        return Err(refused);
+        return Err(REFUSED);
     }
     let mut found = CmapRestated::default();
     let mut copied = 0_usize;
     for id in still_written(named, substitutes) {
         let resolved = document.get(id);
-        let dict = dictionary_of(&resolved).ok_or(refused)?;
+        let dict = dictionary_of(&resolved).ok_or(REFUSED)?;
         // A `Type0` font reaches this only by the `.notdef` rows, and its glyphs are given by
         // CID: the strings it shows are the survey's, complete, since a code left out of them
         // could be one on glyph 0 that nothing gave a glyph (`doc/adr/2556`).
         if cid_notdef_glyph::is_cid_truetype(document, dict) {
-            let not_given = Because::NotBuiltYet(cid_notdef_glyph::CID_NOT_GIVEN);
-            let survey = survey.filter(|_| notdef.contains(&id)).ok_or(not_given)?;
+            const NOT_GIVEN: Because = Because::NotBuiltYet(cid_notdef_glyph::CID_NOT_GIVEN);
+            let survey = survey.filter(|_| notdef.contains(&id)).ok_or(NOT_GIVEN)?;
             let used: Vec<_> = survey.fonts().filter(|used| used.id == Some(id)).collect();
             if used.is_empty() || used.iter().any(|used| !used.shown_complete) {
-                return Err(not_given);
+                return Err(NOT_GIVEN);
             }
             let shown = used
                 .iter()
@@ -445,12 +445,12 @@ pub(crate) fn restated(
                 } else if cid_notdef_glyph::shows_cid_0(document, dict, shown) {
                     cid_0_shown
                 } else {
-                    not_given
+                    NOT_GIVEN
                 });
             };
             // Two `Type0` fonts over one descendant would each restate its one map.
             if found.descendants.contains_key(&given.descendant) {
-                return Err(not_given);
+                return Err(NOT_GIVEN);
             }
             found
                 .descendants
@@ -488,7 +488,7 @@ pub(crate) fn restated(
             return Err(if copied > MAX_COPIED_BYTES {
                 Because::NotBuiltYet(OVER_BUDGET)
             } else {
-                refused
+                REFUSED
             });
         }
     }
@@ -564,8 +564,10 @@ fn cid_cff_given(
     found: &mut CmapRestated,
 ) -> Result<(), Because> {
     let refused = Because::NotBuiltYet(cid_cff_notdef_glyph::CID_CFF_NOT_GIVEN);
-    let survey = survey.filter(|_| notdef.contains(&id)).ok_or(refused)?;
-    let descendant = cid_cff_notdef_glyph::descendant_id(document, dict).ok_or(refused)?;
+    let survey = survey
+        .filter(|_| notdef.contains(&id))
+        .ok_or(refused.clone())?;
+    let descendant = cid_cff_notdef_glyph::descendant_id(document, dict).ok_or(refused.clone())?;
     if found.cid_cff.contains_key(&descendant) {
         found.notdef_given.insert(id);
         return Ok(());
@@ -636,7 +638,7 @@ fn cff_given(
 ) -> Result<(), Because> {
     let refused = Because::NotBuiltYet(NOTDEF_NOT_GIVEN);
     let used: Vec<_> = survey
-        .ok_or(refused)?
+        .ok_or(refused.clone())?
         .fonts()
         .filter(|used| used.id == Some(id))
         .collect();

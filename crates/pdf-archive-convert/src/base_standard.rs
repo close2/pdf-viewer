@@ -234,7 +234,7 @@ pub(super) fn settled(
         .iter()
         .find(|(id, _)| !taken_off.contains(id))
     {
-        return Err(*because);
+        return Err(because.clone());
     }
     answered.at.retain(|id, _| !taken_off.contains(id));
     answered

@@ -1009,7 +1009,7 @@ pub(super) fn the_attached_files(
         Some(_) => {
             // The replacement is what makes the file conform and the attachment is what keeps
             // what it replaces, so a document whose packets cannot be replaced gets neither.
-            let fresh = fresh.map_err(|because| *because)?;
+            let fresh = fresh.map_err(Clone::clone)?;
             let mut out = Vec::new();
             for at in fresh.packets.keys() {
                 let Object::Stream(stream) = document.get(*at) else {

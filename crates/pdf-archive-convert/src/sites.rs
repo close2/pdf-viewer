@@ -1309,7 +1309,7 @@ pub(super) fn cid_to_gid_maps_removed(
     }
     for id in &named {
         let resolved = document.get(*id);
-        let font = dictionary_of(&resolved).ok_or(kept)?;
+        let font = dictionary_of(&resolved).ok_or(kept.clone())?;
         let subtype = document.get_key(font, "Subtype");
         let map = document.get_key(font, "CIDToGIDMap");
         let removable = match subtype.as_name().map(Name::as_bytes) {
@@ -2306,7 +2306,7 @@ pub(super) fn type3_notdef_renames(
     let mut found = Type3Renames::default();
     for id in named {
         let resolved = document.get(id);
-        let dict = dictionary_of(&resolved).ok_or(refused)?;
+        let dict = dictionary_of(&resolved).ok_or(refused.clone())?;
         if document
             .get_key(dict, "Subtype")
             .as_name()
@@ -2324,7 +2324,7 @@ pub(super) fn type3_notdef_renames(
             return Err(refused);
         };
         let procedures = document.get_key(dict, "CharProcs");
-        let mut procedures = procedures.as_dict().cloned().ok_or(refused)?;
+        let mut procedures = procedures.as_dict().cloned().ok_or(refused.clone())?;
         let differences: Vec<Object> = differences
             .iter()
             .map(|item| document.resolve(item))
@@ -2341,7 +2341,7 @@ pub(super) fn type3_notdef_renames(
         let fresh = std::iter::once("notdef".to_owned())
             .chain((1..=bound).map(|n| format!("notdef.{n}")))
             .find(|candidate| !taken(candidate))
-            .ok_or(refused)?;
+            .ok_or(refused.clone())?;
         let renamed: Vec<Object> = differences
             .into_iter()
             .map(|item| match item.as_name() {
@@ -2437,8 +2437,8 @@ pub(super) fn standard_route_names(
     let mut found = StandardRouteNames::default();
     for id in named {
         let resolved = document.get(id);
-        let dict = dictionary_of(&resolved).ok_or(refused)?;
-        let before = loaded_as_stated(document, dict).ok_or(refused)?;
+        let dict = dictionary_of(&resolved).ok_or(refused.clone())?;
+        let before = loaded_as_stated(document, dict).ok_or(refused.clone())?;
         let (shown, complete) = shown_by(survey, id);
         if !complete {
             return Err(refused);
@@ -2449,15 +2449,15 @@ pub(super) fn standard_route_names(
                 if !before.glyph_needed_a_reader_chosen_mapping(code) {
                     continue;
                 }
-                let character = before.stated_character(code).ok_or(refused)?;
-                let name = pdf_font::encoding::glyph_name(character).ok_or(refused)?;
+                let character = before.stated_character(code).ok_or(refused.clone())?;
+                let name = pdf_font::encoding::glyph_name(character).ok_or(refused.clone())?;
                 differences.insert(code.value(), name);
             }
         }
-        let value = with_differences(document, dict, &differences).ok_or(refused)?;
+        let value = with_differences(document, dict, &differences).ok_or(refused.clone())?;
         let mut candidate = dict.clone();
         candidate.insert(Name::new(&b"Encoding"[..]), value.clone());
-        let after = LoadedFont::load(document, &candidate, "").map_err(|_| refused)?;
+        let after = LoadedFont::load(document, &candidate, "").map_err(|_| refused.clone())?;
         let by_the_route = shown.iter().all(|text| {
             before.decode(text).into_iter().all(|code| {
                 before.glyph_index(code) == after.glyph_index(code)

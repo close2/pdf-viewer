@@ -110,7 +110,7 @@ pub(super) fn the_preserved_pages(
         // replaces, so a document whose packets cannot be replaced gets neither — the property
         // site's own construction, for its reason.
         Some(site) => {
-            let fresh = fresh.map_err(|because| *because)?;
+            let fresh = fresh.map_err(Clone::clone)?;
             let mut packets: Vec<(ObjectId, std::sync::Arc<[u8]>)> = Vec::new();
             for at in fresh.packets.keys() {
                 let Object::Stream(stream) = document.get(*at) else {
@@ -178,7 +178,7 @@ pub(super) fn the_preserved_pages(
     let packets = if asked(SCHEMA_REQUIREMENT) {
         // The removal is what makes the file conform; the pages are what keep what it removes. A
         // document whose packet cannot be cut gets neither, and the reason is the cut's own.
-        let cleaned = properties.map_err(|because| *because)?;
+        let cleaned = properties.map_err(Clone::clone)?;
         let mut packets: Vec<(ObjectId, std::sync::Arc<[u8]>)> = Vec::new();
         for at in cleaned.packets.keys() {
             let Object::Stream(stream) = document.get(*at) else {
@@ -217,7 +217,7 @@ pub(super) fn the_preserved_pages(
                 if tagged {
                     return Ok(None);
                 }
-                let removals = forbidden.map_err(|because| *because)?;
+                let removals = forbidden.map_err(Clone::clone)?;
                 let Ok(marks) = marks_of(document, removals) else {
                     return Ok(None);
                 };
@@ -237,7 +237,7 @@ pub(super) fn the_preserved_pages(
             // The removal is what makes the file conform and the marks are what a preserve keeps,
             // so a document whose annotations cannot be removed gets neither — the packet site's
             // own construction, for its reason.
-            let removals = forbidden.map_err(|because| *because)?;
+            let removals = forbidden.map_err(Clone::clone)?;
             let marks = marks_of(document, removals)?;
             if tagged {
                 // Stated only where the profile asked for this loss on the statement page
@@ -281,7 +281,7 @@ pub(super) fn the_preserved_pages(
     });
     let mut attachments = match attachment_site {
         Some(site) => {
-            let files = embedded.map_err(|because| *because)?;
+            let files = embedded.map_err(Clone::clone)?;
             attachments_to_lay_out(
                 document,
                 site,
@@ -306,7 +306,7 @@ pub(super) fn the_preserved_pages(
     if let Some((site, _)) = stated
         && attachment_site != Some(site)
     {
-        let files = embedded.map_err(|because| *because)?;
+        let files = embedded.map_err(Clone::clone)?;
         if files.each.len() > statement::MOST_STATED_OBJECTS {
             return Err(Because::NotBuiltYet(statement::TOO_MANY_STATED));
         }

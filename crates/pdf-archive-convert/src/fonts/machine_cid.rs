@@ -73,7 +73,7 @@ use pdf_syntax::object::{Dictionary, Name, Object};
 use pdf_syntax::serialize::{Assembly, Form, Options, serialize};
 use pdf_syntax::{Document, Limits, Version};
 
-use super::super::decision::{Because, Loss, Losses};
+use super::super::decision::{Because, Cause, Loss, Losses};
 use super::super::prepare::Spare;
 use super::{
     Embedding, FaceAuthority, MetricRoute, PROGRAM_NOT_ENCODED, SubstitutedFont, Substitutes,
@@ -173,7 +173,9 @@ pub(super) fn drawn_as_nothing(
         spare,
         substitutes,
     )
-    .map_err(|_| refused())
+    .map_err(|inner| {
+        Because::not_built_yet_from(NOT_DRAWN_AS_NOTHING, Cause::Step(Box::new(inner)))
+    })
 }
 
 /// Writes `program`, the face `font` was drawn from, as the composite font's program: the subset
@@ -393,8 +395,10 @@ fn built_descriptor(subset: &[u8], program: &[u8]) -> Result<Dictionary, Because
     use skrifa::raw::TableProvider as _;
 
     let unmeasured = || Because::NotBuiltYet(DESCRIPTOR_NOT_MEASURED);
-    let written = skrifa::FontRef::new(subset).map_err(|_| unmeasured())?;
-    let face = skrifa::FontRef::new(program).map_err(|_| unmeasured())?;
+    let written = skrifa::FontRef::new(subset)
+        .map_err(|error| Because::not_built_yet_from(DESCRIPTOR_NOT_MEASURED, error))?;
+    let face = skrifa::FontRef::new(program)
+        .map_err(|error| Because::not_built_yet_from(DESCRIPTOR_NOT_MEASURED, error))?;
     let units = written
         .metrics(Size::unscaled(), LocationRef::default())
         .units_per_em;
@@ -405,7 +409,11 @@ fn built_descriptor(subset: &[u8], program: &[u8]) -> Result<Dictionary, Because
     let outlines = written.outline_glyphs();
     let mut all = super::pack::Bounds::default();
     let mut shown = super::pack::Bounds::default();
-    for glyph in 0..written.maxp().map_err(|_| unmeasured())?.num_glyphs() {
+    for glyph in 0..written
+        .maxp()
+        .map_err(|error| Because::not_built_yet_from(DESCRIPTOR_NOT_MEASURED, error))?
+        .num_glyphs()
+    {
         let mut pen = super::pack::Bounds::default();
         if let Some(outline) = outlines.get(skrifa::GlyphId::new(u32::from(glyph))) {
             outline
@@ -413,7 +421,7 @@ fn built_descriptor(subset: &[u8], program: &[u8]) -> Result<Dictionary, Because
                     DrawSettings::unhinted(Size::unscaled(), LocationRef::default()),
                     &mut pen,
                 )
-                .map_err(|_| unmeasured())?;
+                .map_err(|error| Because::not_built_yet_from(DESCRIPTOR_NOT_MEASURED, error))?;
         }
         all.include(&pen);
         if glyph != pdf_font::NOTDEF_GLYPH {
@@ -631,7 +639,7 @@ fn written(program: &[u8], shown: &BTreeMap<u16, Shown>) -> Result<Written, Beca
     }
     let count = u16::try_from(blanks.len()).map_err(|_| Because::NotBuiltYet(NOT_THIS_ROUTES))?;
     let (subset, empty) = pdf_font::embed::for_embedding_with_empty_glyphs(program, &glyphs, count)
-        .map_err(|_| Because::NotBuiltYet(NOT_THIS_ROUTES))?;
+        .map_err(|error| Because::not_built_yet_from(NOT_THIS_ROUTES, error))?;
     let mut cid_to_glyph = BTreeMap::new();
     let mut empty_cids = Vec::new();
     let mut widths: BTreeMap<u16, f32> = BTreeMap::new();
@@ -666,7 +674,7 @@ fn written(program: &[u8], shown: &BTreeMap<u16, Shown>) -> Result<Written, Beca
             .is_none_or(|own| disagrees(*width, own))
     }) {
         bytes = pdf_font::restate::with_widths(&bytes, Format::Sfnt, &widths)
-            .map_err(|_| Because::NotBuiltYet(super::FACE_NOT_RESTATABLE))?;
+            .map_err(|error| Because::not_built_yet_from(super::FACE_NOT_RESTATABLE, error))?;
         route = MetricRoute::RestatedProgram;
     }
     // A program stating no vertical metrics leaves section 6.2.11.5's agreement nothing to hold
@@ -681,7 +689,7 @@ fn written(program: &[u8], shown: &BTreeMap<u16, Shown>) -> Result<Written, Beca
             .is_none_or(|own| disagrees(*height, own))
     }) {
         bytes = pdf_font::restate::with_vertical_advances(&bytes, Format::Sfnt, &heights)
-            .map_err(|_| Because::NotBuiltYet(super::FACE_NOT_RESTATABLE))?;
+            .map_err(|error| Because::not_built_yet_from(super::FACE_NOT_RESTATABLE, error))?;
         route = MetricRoute::RestatedProgram;
     }
     let mut name = subset.name;
@@ -714,7 +722,7 @@ fn compact(program: &[u8], shown: &BTreeMap<u16, Shown>) -> Result<Written, Beca
         .collect::<Option<BTreeMap<u16, u16>>>()
         .ok_or(Because::NotBuiltYet(NOT_THIS_ROUTES))?;
     let subset = pdf_font::embed::renumbered(program, Format::Sfnt, &by_cid)
-        .map_err(|_| Because::NotBuiltYet(NOT_THIS_ROUTES))?;
+        .map_err(|error| Because::not_built_yet_from(NOT_THIS_ROUTES, error))?;
     let mut widths: BTreeMap<u16, f32> = BTreeMap::new();
     for (cid, held) in shown {
         let glyph = *subset
@@ -730,7 +738,7 @@ fn compact(program: &[u8], shown: &BTreeMap<u16, Shown>) -> Result<Written, Beca
             .is_none_or(|own| disagrees(*width, own))
     }) {
         bytes = pdf_font::restate::with_widths(&bytes, Format::BareCff, &widths)
-            .map_err(|_| Because::NotBuiltYet(super::FACE_NOT_RESTATABLE))?;
+            .map_err(|error| Because::not_built_yet_from(super::FACE_NOT_RESTATABLE, error))?;
         route = MetricRoute::RestatedProgram;
     }
     let mut name = subset.name;
@@ -857,16 +865,16 @@ fn proved(
         Options::new(Form::Table),
         &mut bytes,
     )
-    .map_err(|_| Because::NotBuiltYet(NOT_PROVED))?;
+    .map_err(|error| Because::not_built_yet_from(NOT_PROVED, error))?;
     let reread = Document::open_with_limits(bytes, Limits::DEFAULT)
-        .map_err(|_| Because::NotBuiltYet(NOT_PROVED))?;
+        .map_err(|error| Because::not_built_yet_from(NOT_PROVED, error))?;
     let dict = reread
         .get(font_at)
         .as_dict()
         .cloned()
         .ok_or(Because::NotBuiltYet(NOT_PROVED))?;
     let converted = LoadedFont::load(&reread, &dict, &used.name)
-        .map_err(|_| Because::NotBuiltYet(NOT_PROVED))?;
+        .map_err(|error| Because::not_built_yet_from(NOT_PROVED, error))?;
     if converted.is_substituted() || !draws_as_drawn(used, source, &converted) {
         return Err(Because::NotBuiltYet(NOT_PROVED));
     }
@@ -921,3 +929,76 @@ const NOT_DRAWN_AS_NOTHING: &str = "this viewer drew the composite font as nothi
 /// Why a written font that did not draw what the window drew is not written.
 const NOT_PROVED: &str = "the composite font written with the machine's face the window drew \
      does not draw, code by code, the outline and metrics the window drew";
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use pdf_font::standard::face;
+    use pdf_font::substitute::{Family, Request};
+
+    use super::{Shown, written};
+    use crate::decision::Cause;
+
+    /// The sfnt `program` with its `head` table's units per em (OpenType's `head`, offset 18)
+    /// replaced by `units`.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "offsets into a compiled-in face's table directory, a few hundred bytes in"
+    )]
+    fn with_units_per_em(program: &[u8], units: u16) -> Vec<u8> {
+        let tables = usize::from(u16::from_be_bytes([program[4], program[5]]));
+        let record = (0..tables)
+            .map(|table| 12 + 16 * table)
+            .find(|at| &program[*at..*at + 4] == b"head")
+            .expect("an sfnt names its head table");
+        let offset = u32::from_be_bytes([
+            program[record + 8],
+            program[record + 9],
+            program[record + 10],
+            program[record + 11],
+        ]);
+        let offset = usize::try_from(offset).expect("a table offset fits a usize");
+        let mut patched = program.to_vec();
+        patched[offset + 18..offset + 20].copy_from_slice(&units.to_be_bytes());
+        patched
+    }
+
+    /// ADR 6653, the review's own case: a face whose em is too coarse to state the width the
+    /// dictionary asks for is refused with the restating error, and that error names the glyph
+    /// and the units — which a constant sentence could not.
+    #[test]
+    fn a_width_the_em_cannot_hold_is_refused_naming_the_glyph_and_the_units() {
+        let (program, _) = face(Request {
+            family: Family::SansSerif,
+            bold: false,
+            italic: false,
+            standard: true,
+        });
+        assert!(
+            !pdf_font::embed::has_cff_outlines(program),
+            "the machine route's faces draw with glyf outlines"
+        );
+        let coarse = with_units_per_em(program, 16);
+        let shown = BTreeMap::from([(
+            1,
+            Shown {
+                glyph: Some(36),
+                width: 0.317,
+                height: None,
+            },
+        )]);
+        let Err(refused) = written(&coarse, &shown) else {
+            panic!("a sixteen-unit em cannot state a width of 0.317");
+        };
+        assert_eq!(refused.sentence(), super::super::FACE_NOT_RESTATABLE);
+        let Some(cause @ Cause::Restate(_)) = refused.cause() else {
+            panic!("refused without the restating error: {refused:?}");
+        };
+        let said = cause.to_string();
+        assert!(
+            said.contains("of glyph") && said.contains("16 units per em"),
+            "{said}"
+        );
+    }
+}

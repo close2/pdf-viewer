@@ -71,7 +71,7 @@ pub(in crate::fonts) fn described_from_pack(
         return Ok(false);
     }
     let source = LoadedFont::load(document, &used.dict, &used.name)
-        .map_err(|_| Because::NotBuiltYet(super::super::FONT_NOT_READ))?;
+        .map_err(|error| Because::not_built_yet_from(super::super::FONT_NOT_READ, error))?;
     let face = Face::Pack(pack.clone(), wanted);
     let FaceWidths {
         mut widths, route, ..
@@ -83,7 +83,7 @@ pub(in crate::fonts) fn described_from_pack(
             .unwrap_or_else(|| source.advance(code))
     };
     let restated = pdf_font::restate::with_widths(&pack.program, Format::BareCff, &widths)
-        .map_err(|_| Because::NotBuiltYet(super::super::FACE_NOT_RESTATABLE))?;
+        .map_err(|error| Because::not_built_yet_from(super::super::FACE_NOT_RESTATABLE, error))?;
     proves(&restated, Format::BareCff, &widths, &BTreeMap::new())?;
     let row =
         key_for("Type1", &restated).ok_or(Because::NotBuiltYet(super::super::NO_SHIPPED_FORMAT))?;

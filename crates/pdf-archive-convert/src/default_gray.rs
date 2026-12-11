@@ -184,7 +184,7 @@ pub(super) fn prepare(
         }));
     }
     let missing = Because::NotBuiltYet(NO_SPARE_OBJECT);
-    let profile = spare.take(document).ok_or(missing)?;
+    let profile = spare.take(document).ok_or(missing.clone())?;
     let at = spare.take(document).ok_or(missing)?;
     let icc_based = Object::Array(
         vec![

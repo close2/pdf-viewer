@@ -29,7 +29,7 @@ use super::signatures::SourceSignature;
 /// conversion itself and is put whenever a non-conforming source carries one. The decision is
 /// the same kind of answer a requirement gets — [`Decision::Authorised`],
 /// [`Decision::Unauthorised`] or [`Decision::Refused`] — and stops the conversion the same way.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SignatureDecision {
     /// What was decided: authorised, waiting for `--authorise signature-assertion`, or refused.
     pub decision: Decision,
@@ -921,7 +921,7 @@ pub(super) fn attachments_history(outcomes: &[AttachmentOutcome]) -> Option<Stri
 }
 
 /// One requirement the input failed, with what was decided and what was done about it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Decided {
     /// The `pdf_archive` requirement identifier.
     pub requirement: &'static str,
@@ -1889,7 +1889,7 @@ impl Conversion {
                  signature covered, so no output of it can carry them as signatures (ISO \
                  32000-2 \u{a7}12.8.1)\n      {}",
                 signed.each.len(),
-                describe(signed.decision, signed.changed, false)
+                describe(&signed.decision, signed.changed, false)
             );
             for signature in &signed.each {
                 let _ = writeln!(out, "      {}", describe_signature(signature));
@@ -3193,7 +3193,7 @@ fn describe_signature(signature: &SourceSignature) -> String {
 
 /// The signature decision and each signature, worded for a refusal a person reads.
 pub(super) fn describe_signatures(signed: &SignatureDecision) -> String {
-    let mut out = describe(signed.decision, signed.changed, false);
+    let mut out = describe(&signed.decision, signed.changed, false);
     for signature in &signed.each {
         out.push_str("; ");
         out.push_str(&describe_signature(signature));
@@ -3203,7 +3203,7 @@ pub(super) fn describe_signatures(signed: &SignatureDecision) -> String {
 
 /// One decision, worded for a person.
 pub(super) fn describe_decision(decided: &Decided, repeated: bool) -> String {
-    let described = describe(decided.decision, decided.changed, repeated);
+    let described = describe(&decided.decision, decided.changed, repeated);
     match decided.in_this_file {
         Some(cost) => format!("{described}\n      in this file: {cost}"),
         None => described,
@@ -3211,7 +3211,7 @@ pub(super) fn describe_decision(decided: &Decided, repeated: bool) -> String {
 }
 
 /// One decision, worded for a person, wherever it was taken.
-fn describe(decision: Decision, changed: usize, repeated: bool) -> String {
+fn describe(decision: &Decision, changed: usize, repeated: bool) -> String {
     match decision {
         Decision::Mechanical(rewrite) => {
             format!(
@@ -3255,7 +3255,12 @@ fn describe(decision: Decision, changed: usize, repeated: bool) -> String {
                 .collect::<Vec<_>>()
                 .join(" ")
         ),
-        Decision::Refused(because) => format!("refused: {}", because.sentence()),
+        // The cause follows on a line of its own, so the sentence stays the line it always was
+        // and the program that failed, and how, is named under it (ADR 6653).
+        Decision::Refused(because) => match because.cause() {
+            Some(cause) => format!("refused: {}\n      stopped on {cause}", because.sentence()),
+            None => format!("refused: {}", because.sentence()),
+        },
         Decision::Configured {
             kind,
             rewrite,
@@ -3277,7 +3282,7 @@ impl SignatureDecision {
             ("decision".to_owned(), Value::text(self.decision.word())),
             ("changed".to_owned(), Value::count(self.changed)),
         ];
-        match self.decision {
+        match &self.decision {
             Decision::Authorised { losses, rewrite }
             | Decision::Unauthorised { losses, rewrite } => {
                 fields.push(("rewrite".to_owned(), Value::text(rewrite.word())));
@@ -3287,6 +3292,9 @@ impl SignatureDecision {
             Decision::Refused(because) => {
                 fields.push(("because".to_owned(), Value::text(because.word())));
                 fields.push(("reason".to_owned(), Value::text(because.sentence())));
+                if let Some(cause) = because.cause() {
+                    fields.push(("cause".to_owned(), Value::text(cause.to_string())));
+                }
             }
             Decision::Mechanical(rewrite)
             | Decision::Stated { rewrite, .. }
@@ -3383,7 +3391,7 @@ impl Decided {
         if let Some(cost) = self.in_this_file {
             fields.push(("in_this_file".to_owned(), Value::text(cost)));
         }
-        match self.decision {
+        match &self.decision {
             Decision::Mechanical(rewrite) => {
                 fields.push(("rewrite".to_owned(), Value::text(rewrite.word())));
             }
@@ -3392,7 +3400,7 @@ impl Decided {
                 reinterprets,
             } => {
                 fields.push(("rewrite".to_owned(), Value::text(rewrite.word())));
-                fields.push(("reinterprets".to_owned(), Value::text(reinterprets)));
+                fields.push(("reinterprets".to_owned(), Value::text(*reinterprets)));
             }
             Decision::Authorised { losses, rewrite }
             | Decision::Unauthorised { losses, rewrite } => {
@@ -3403,6 +3411,9 @@ impl Decided {
             Decision::Refused(because) => {
                 fields.push(("because".to_owned(), Value::text(because.word())));
                 fields.push(("reason".to_owned(), Value::text(because.sentence())));
+                if let Some(cause) = because.cause() {
+                    fields.push(("cause".to_owned(), Value::text(cause.to_string())));
+                }
             }
             Decision::Configured {
                 kind,
@@ -3411,7 +3422,7 @@ impl Decided {
             } => {
                 fields.push(("rewrite".to_owned(), Value::text(rewrite.word())));
                 fields.push(("remedy".to_owned(), Value::text(kind.word())));
-                fields.push(("warns".to_owned(), Value::text(warns)));
+                fields.push(("warns".to_owned(), Value::text(*warns)));
             }
         }
         Value::Object(fields)
@@ -3535,5 +3546,29 @@ impl Departed {
                 left.map_or(Value::Null, Value::text),
             ),
         ])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Decision, describe};
+    use crate::decision::Because;
+
+    /// The sentence a refused requirement gives.
+    const STOPPED: &str = "a step stopped";
+
+    /// ADR 6653: a refusal carrying its cause keeps its sentence as the line it was, and names the
+    /// program that failed, and how, on the line under it; one without a cause reads as before.
+    #[test]
+    fn a_refusal_names_the_program_that_stopped_it_under_its_sentence() {
+        let error = pdf_syntax::Document::open(b"not a PDF".to_vec()).expect_err("no header");
+        let caused = Decision::Refused(Because::not_built_yet_from(STOPPED, error.clone()));
+        assert_eq!(
+            describe(&caused, 0, false),
+            format!("refused: {STOPPED}\n      stopped on the file as written: {error}")
+        );
+        let plain = Decision::Refused(Because::NotBuiltYet(STOPPED));
+        assert_eq!(describe(&plain, 0, false), format!("refused: {STOPPED}"));
+        assert_eq!(caused.word(), plain.word());
     }
 }

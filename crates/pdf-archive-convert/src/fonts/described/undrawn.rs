@@ -60,10 +60,10 @@ pub(crate) fn undrawn(
         .map(|name| name.as_bytes().to_vec())
         .ok_or(Because::NotBuiltYet(NO_FONT_NAME))?;
     let face = pdf_font::standard::shipped_face(document, dict, name)
-        .map_err(|_| Because::NotBuiltYet(NO_SHIPPED_FACE))?;
+        .map_err(|error| Because::not_built_yet_from(NO_SHIPPED_FACE, error))?;
     let measured = Measured::of(&face).ok_or(Because::NotBuiltYet(FACE_NOT_MEASURED))?;
-    let source =
-        LoadedFont::load(document, dict, name).map_err(|_| Because::NotBuiltYet(NOT_READ))?;
+    let source = LoadedFont::load(document, dict, name)
+        .map_err(|error| Because::not_built_yet_from(NOT_READ, error))?;
     let mut entries = Dictionary::new();
     super::state_laid_out_widths(&mut entries, &source);
     let descriptor = measured.descriptor(&font_name, face.request, None);
@@ -78,8 +78,8 @@ pub(crate) fn undrawn(
         Name::new(&b"FontDescriptor"[..]),
         Object::Dictionary(descriptor.clone()),
     );
-    let converted =
-        LoadedFont::load(document, &written, name).map_err(|_| Because::NotBuiltYet(NOT_READ))?;
+    let converted = LoadedFont::load(document, &written, name)
+        .map_err(|error| Because::not_built_yet_from(NOT_READ, error))?;
     for code in (0..=u8::MAX).map(Code::single_byte) {
         // Bit for bit: each number is this reader's reading of one statement, and an extracted
         // word's position is made of them.

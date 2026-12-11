@@ -286,8 +286,11 @@ recovered (ADR 2502).
    rewrite, except where the failure is inside a content stream; then a row in `REMEDIES` takes
    that row's `Answer`, a compound requirement taking the most constraining of its parts'
    answers (`decide_as_underlying`); only a requirement with no `REMEDIES` row is looked up in
-   `REFUSED_BY_NAME`, and one in neither is refused as not built yet. The three tables are
-   concatenations of per-family slices under `crates/pdf-archive-convert/src/decision/`. A
+   the refused-by-name rows (`refused_by_name_rows`), and one in neither is refused as not built
+   yet. The three tables are per-family slices under `crates/pdf-archive-convert/src/decision/`;
+   `REMEDIES` and `WRITER_EMITS` are concatenated into one array each, and the refused-by-name rows
+   are read through the slices, because a `Because` can carry the error behind it and so is not
+   `Copy`, which the concatenation needs (ADR 6653). A
    sequence of passes then rewrites the decided rows whose requirement another row's remedy
    already meets, or that the file meets at no cost: `met_by_the_replacement`,
    `met_by_the_restatement`, `met_by_the_retyping` and `met_by_the_normal_again` in `lib.rs`,
@@ -312,7 +315,9 @@ six different things rather than six degrees of one:
 `TheFence` (the fix would edit a producer's content stream or invent a mark, ADR 0816 — no remedy
 crosses it, but where the profile authorised `page-as-image` and every page the row fails on was
 photographed, the photograph answers the row instead of the fence, ADR 2516),
-`NotBuiltYet` (the converter owes it), `NotThisTarget` (no conforming file exists for this target),
+`NotBuiltYet` (the converter owes it; `NotBuiltYetFrom` is the same *no* carrying the `Cause` —
+the font, syntax, XMP or PNG reader's own error the step stopped on — which the report names on a
+line under the sentence, ADR 6653), `NotThisTarget` (no conforming file exists for this target),
 `Declined` (the caller asked for the refusal, as `--no-substitute` does) and `AwaitingTool` (this
 pass is waiting for a program's result). A `Loss` is one of the named things a conversion can throw
 away, each with the word `--authorise` and a profile's `discard` take; `Authorisations` is the set
@@ -346,7 +351,7 @@ flowchart TD
     EACH["decide_every_failure: for each Failed or raised judgement, departures skipped"]
     FILE["decided_by_the_file, then appended_pages"]
     CONFIGURED["configured: the operator's answer"]
-    DECIDE["decision.rs::decide(input, judgement, authorised and configured, prepared)<br/>photograph and repair answers, WRITER_EMITS, REMEDIES (REFUSED_BY_NAME on a miss), decide_as_underlying"]
+    DECIDE["decision.rs::decide(input, judgement, authorised and configured, prepared)<br/>photograph and repair answers, WRITER_EMITS, REMEDIES (refused_by_name_rows on a miss), decide_as_underlying"]
     MET["met_by_the_replacement, restatement, retyping, normal_again; actions.rs removal, resetting_nothing, triggers;<br/>relocation; removing_nothing_shown: rewrite rows another remedy meets, or the file at no cost"]
     DECISION["Decision: Mechanical, Stated, Authorised, Unauthorised, Configured, Refused(Because)"]
     REFUSED["report.refused, nothing written"]
@@ -381,7 +386,7 @@ flowchart TD
 `crates/pdf-archive-convert/src/hidden_for_good.rs`,
 `crates/pdf-archive-convert/src/prepare/annotations_and_attachments.rs`,
 `crates/pdf-archive/src/survey.rs`, ADR 0947, ADR 0816, ADR 2502, ADR 2516, ADR
-2596, ADR 2670, ADR 5725, ADR 6269, ADR 6597 and ADR 6629.
+2596, ADR 2670, ADR 5725, ADR 6269, ADR 6597, ADR 6629 and ADR 6653.
 Redraw it when a refusal joins or leaves the routes outside the decision list, when the
 decision table stops being one answer per requirement, when a sixth kind of *no* joins `Because`,
 when the configured answer stops coming before the table's, when a fifth place answers a
@@ -569,10 +574,13 @@ caller through `crates/pdf-archive-convert/src/lib.rs::Converted`'s `conversion`
   pass over the source judged: fonts/font-programs-embedded*, names both
   substituted fonts, and ends *the output was held to PDF/A-2b again and conforms, over 156
   requirements* and the twelve requirements **not checked**, a list that is never omitted so a
-  reader can see it is empty rather than absent.
+  reader can see it is empty rather than absent. A refused requirement's line is *refused:* and
+  its sentence, and where the font, syntax, XMP or PNG reader's error stopped the step, a line
+  under it says *stopped on* and which program failed, and how (ADR 6653).
 - **For a program**, `Conversion::to_json` under `--report=json`: the same report as RFC 0002
-  section 4.5's JSON, one key per field — `decided` with each row's `decision` word and `rewrite`,
-  `achieved`, `substituted_fonts`, `constructed_appearances`, `recorded_in_xmp_history`, `settled`.
+  section 4.5's JSON, one key per field — `decided` with each row's `decision` word and `rewrite`
+  (a refused row's `because` word and `reason` instead, and its `cause` where a reader's own error
+  stopped the step, ADR 6653), `achieved`, `substituted_fonts`, `constructed_appearances`, `recorded_in_xmp_history`, `settled`.
 - **For the archive's later reader**, the file itself: the `xmpMM:History` entries stage 2 composed
   and stage 3 inserted
   (`pdf-model/src/xmp.rs` writes them into the packet). The invoice's output carries three, each an
@@ -626,7 +634,7 @@ flowchart TD
 `crates/pdf-model/src/xmp.rs`,
 `crates/quorra-transform/src/bin/quorra-transform.rs`, `crates/pdf-transform/src/executor.rs`,
 `crates/quorra-transform/src/bin/quorra-transform-worker.rs`, `crates/pdf-transform/src/lib.rs`
-(`Exit`, `Report::exit`, `Report::failure_to_json`, `Unopened`), `crates/pdf-archive-convert/src/profiles.rs`, ADR 0927, ADR 2140 and ADR 6269. Redraw it
+(`Exit`, `Report::exit`, `Report::failure_to_json`, `Unopened`), `crates/pdf-archive-convert/src/profiles.rs`, ADR 0927, ADR 2140, ADR 6269 and ADR 6653. Redraw it
 when an exit status joins or leaves, when a
 field joins the report without joining both its forms, when the statement page
 (`Conversion.statement`) stops being named in the report, or when the tool loop leaves the caller.

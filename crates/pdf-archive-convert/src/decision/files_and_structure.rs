@@ -4,7 +4,7 @@
 //! `doc/pdfa-blocking-issues.md` section 6 holds them with the annotations and attachments.
 //!
 //! Whichever of [`super::REMEDIES`], [`super::CONDITIONAL`], [`super::SHAPES`] and
-//! [`super::REFUSED_BY_NAME`] this family has rows for reads them beside every other family's, and
+//! [`super::refused_by_name_rows`] this family has rows for reads them beside every other family's, and
 //! the dispatch in [`super`] reads only those four tables, so where a row is written decides
 //! nothing about its answer (`doc/adr/2634`).
 
@@ -280,7 +280,7 @@ pub(super) const CONDITIONAL: &[(&str, Conditional)] = &[
 /// This family's rows of [`super::SHAPES`].
 pub(super) const SHAPES: &[(&str, &[Shape])] = &[
     // ISO 19005-2 section 6.1.10, ISO 19005-4 section 6.1.9. Both halves keep the refusal
-    // `REFUSED_BY_NAME` states for them — the `/F` entry is inside the producer's content stream —
+    // `refused_by_name_rows` states for them — the `/F` entry is inside the producer's content stream —
     // and the split is what a departure narrows on, not what a remedy selects.
     (
         "file-structure/inline-image-filters",
@@ -297,7 +297,7 @@ pub(super) const SHAPES: &[(&str, &[Shape])] = &[
     ),
 ];
 
-/// This family's rows of [`super::REFUSED_BY_NAME`].
+/// This family's rows of [`super::refused_by_name_rows`].
 pub(super) const REFUSED_BY_NAME: &[(&str, Because)] = &[
     // `doc/pdf-a-conversion-limits.md` section 5.1's refusal, at the three clauses that are the
     // structure tree itself. `CLAUDE.md`'s "authoring content from nothing" is the fence, and

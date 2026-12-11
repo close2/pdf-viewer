@@ -63,18 +63,21 @@ pub(super) fn restated(
         let Object::Stream(stream) = document.get(id) else {
             return Err(refused);
         };
-        let original = document.decoded_stream_data(&stream).ok_or(refused)?;
+        let original = document
+            .decoded_stream_data(&stream)
+            .ok_or(refused.clone())?;
         let operands = pdf_font::cff::digitless_reals(&original)
-            .map_err(|_| refused)?
+            .map_err(|_| refused.clone())?
             .len();
         let program = pdf_font::cff::with_digitless_reals_restated(&original)
             .ok()
             .flatten()
-            .ok_or(refused)?;
+            .ok_or(refused.clone())?;
         if !draws_as_it_did(&original, &program) {
             return Err(refused);
         }
-        let written = super::remedies::restated_stream(&stream.dict, &program).ok_or(refused)?;
+        let written =
+            super::remedies::restated_stream(&stream.dict, &program).ok_or(refused.clone())?;
         restated.programs.insert(id, written);
         restated.operands.insert(id, operands);
     }

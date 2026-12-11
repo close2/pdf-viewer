@@ -790,7 +790,7 @@ impl Prepared {
         ) {
             (true, Some(catalog), Ok(intent)) => supplied_destination(document, catalog, intent),
             (true, None, _) => Err(Because::NotBuiltYet(NO_CATALOG)),
-            (true, Some(_), Err(because)) => Err(*because),
+            (true, Some(_), Err(because)) => Err(because.clone()),
             (false, _, _) => Err(Because::NotBuiltYet(NOT_ASKED_FOR)),
         };
         // The `DeviceCMYK` sentence offers two licences and the output intent is the better one,
@@ -947,7 +947,7 @@ impl Prepared {
                 },
                 &mut spare,
             ),
-            (true, Err(because)) => Err(*because),
+            (true, Err(because)) => Err(because.clone()),
             (false, _) => Err(Because::NotBuiltYet(NOT_ASKED_FOR)),
         };
         let default_cmyk = match (
@@ -955,7 +955,7 @@ impl Prepared {
             intent.as_ref(),
         ) {
             (true, Ok(intent)) => prepare_default_cmyk(document, intent, &mut spare),
-            (true, Err(because)) => Err(*because),
+            (true, Err(because)) => Err(because.clone()),
             (false, _) => Err(Because::NotBuiltYet(NOT_ASKED_FOR)),
         };
         let shown_alternates = if wanted(Rewrite::ImageAlternatesAndOpi) {
@@ -967,7 +967,7 @@ impl Prepared {
             (true, Ok(intent)) => {
                 super::default_gray::prepare(document, intent, survey.as_ref(), &mut spare)
             }
-            (true, Err(because)) => Err(*because),
+            (true, Err(because)) => Err(because.clone()),
             (false, _) => Err(Because::NotBuiltYet(NOT_ASKED_FOR)),
         };
         let default_rgb = match (wanted(Rewrite::DefaultRgb), intent.as_ref()) {
@@ -979,7 +979,7 @@ impl Prepared {
                 plan.target,
                 &mut spare,
             ),
-            (true, Err(because)) => Err(*because),
+            (true, Err(because)) => Err(because.clone()),
             (false, _) => Err(Because::NotBuiltYet(NOT_ASKED_FOR)),
         };
         // After the repair, because a content stream both reach is respelled from its bytes: the
@@ -1600,8 +1600,11 @@ impl Prepared {
         // rather than being written twice (`doc/adr/3533`).
         let integer_reals_refused = Because::NotThisTarget(super::decision::IMPLEMENTATION_LIMITS);
         let integer_reals = asked(wanted(Rewrite::IntegerWrittenAsReal), || {
-            let walked =
-                super::integer_reals::walk(document, survey.as_ref(), integer_reals_refused)?;
+            let walked = super::integer_reals::walk(
+                document,
+                survey.as_ref(),
+                integer_reals_refused.clone(),
+            )?;
             let mut others = Vec::new();
             if let Ok(completed) = &hexadecimal {
                 others.push(&completed.at);
@@ -2181,134 +2184,134 @@ impl Prepared {
     )]
     pub(super) fn obstacle(&self, rewrite: Rewrite) -> Option<Because> {
         match rewrite {
-            Rewrite::IdentificationSchema => self.metadata.as_ref().err().copied(),
-            Rewrite::InterpolationOff => self.smoothing_recorded.as_ref().err().copied(),
+            Rewrite::IdentificationSchema => self.metadata.as_ref().err().cloned(),
+            Rewrite::InterpolationOff => self.smoothing_recorded.as_ref().err().cloned(),
             Rewrite::InlineInterpolationOff => self
                 .inline_smoothing
                 .as_ref()
                 .err()
-                .copied()
-                .or_else(|| self.smoothing_recorded.as_ref().err().copied()),
-            Rewrite::FileHeader => self.header_recorded.as_ref().err().copied(),
+                .cloned()
+                .or_else(|| self.smoothing_recorded.as_ref().err().cloned()),
+            Rewrite::FileHeader => self.header_recorded.as_ref().err().cloned(),
             Rewrite::DestinationProfileReplaced => {
-                self.replaced_destination.as_ref().err().copied()
+                self.replaced_destination.as_ref().err().cloned()
             }
             Rewrite::DestinationProfileRestated => {
-                self.restated_destination.as_ref().err().copied()
+                self.restated_destination.as_ref().err().cloned()
             }
             Rewrite::DestinationProfileSupplied => {
-                self.supplied_destination.as_ref().err().copied()
+                self.supplied_destination.as_ref().err().cloned()
             }
-            Rewrite::MarkInfo => self.structure.as_ref().err().copied(),
-            Rewrite::ParentTreeRebuilt => self.parent_tree.as_ref().err().copied(),
-            Rewrite::ToUnicode => self.to_unicode.as_ref().err().copied(),
+            Rewrite::MarkInfo => self.structure.as_ref().err().cloned(),
+            Rewrite::ParentTreeRebuilt => self.parent_tree.as_ref().err().cloned(),
+            Rewrite::ToUnicode => self.to_unicode.as_ref().err().cloned(),
             Rewrite::PropertyOutsideItsSchema
             | Rewrite::OneItemArrayOrdered
             | Rewrite::OneItemArrayUnordered
             | Rewrite::DateZoneInOneFormat
             | Rewrite::DateFromThePdfGrammar
             | Rewrite::ValueInItsTypesSpelling
-            | Rewrite::OneItemArrayAsItsItem => self.properties.as_ref().err().copied(),
-            Rewrite::FreshMetadataPacket => self.fresh.as_ref().err().copied(),
-            Rewrite::ExtensionSchemaDescribed => self.described.as_ref().err().copied(),
-            Rewrite::ExtensionFieldDescribed => self.fields_described.as_ref().err().copied(),
+            | Rewrite::OneItemArrayAsItsItem => self.properties.as_ref().err().cloned(),
+            Rewrite::FreshMetadataPacket => self.fresh.as_ref().err().cloned(),
+            Rewrite::ExtensionSchemaDescribed => self.described.as_ref().err().cloned(),
+            Rewrite::ExtensionFieldDescribed => self.fields_described.as_ref().err().cloned(),
             Rewrite::ExtensionSchemaSpellings | Rewrite::ExtensionContainerDiscarded => {
-                self.respelled.as_ref().err().copied()
+                self.respelled.as_ref().err().cloned()
             }
-            Rewrite::AppearanceDictionary => self.appearances.as_ref().err().copied(),
+            Rewrite::AppearanceDictionary => self.appearances.as_ref().err().cloned(),
             Rewrite::SubstituteFontProgram | Rewrite::FontProgramAsRead => {
-                self.substitutes.as_ref().err().copied()
+                self.substitutes.as_ref().err().cloned()
             }
             Rewrite::RestateFontMetrics | Rewrite::RestateVerticalFontMetrics => {
-                self.metrics.as_ref().err().copied()
+                self.metrics.as_ref().err().cloned()
             }
-            Rewrite::RenderingIntent => self.owed.rendering_intents.as_ref().err().copied(),
-            Rewrite::BlendModeNormal => self.owed.blend_modes.as_ref().err().copied(),
-            Rewrite::MetadataStreamType => self.owed.untyped_metadata.as_ref().err().copied(),
+            Rewrite::RenderingIntent => self.owed.rendering_intents.as_ref().err().cloned(),
+            Rewrite::BlendModeNormal => self.owed.blend_modes.as_ref().err().cloned(),
+            Rewrite::MetadataStreamType => self.owed.untyped_metadata.as_ref().err().cloned(),
             Rewrite::NormalAppearanceFromState => {
-                self.owed.appearance_states.as_ref().err().copied()
+                self.owed.appearance_states.as_ref().err().cloned()
             }
-            Rewrite::OptionalContentOrder => self.owed.orders.as_ref().err().copied(),
+            Rewrite::OptionalContentOrder => self.owed.orders.as_ref().err().cloned(),
             Rewrite::PageResources => self
                 .owed
                 .page_resources
                 .as_ref()
                 .err()
                 .or_else(|| self.owed.form_resources.as_ref().err())
-                .copied(),
-            Rewrite::EmptyResourceDefined => self.owed.defined_resources.as_ref().err().copied(),
-            Rewrite::PageCountRestated => self.owed.page_counts.as_ref().err().copied(),
-            Rewrite::PageTreeRestated => self.owed.page_nodes.as_ref().err().copied(),
-            Rewrite::PageTypeStated => self.owed.page_types.as_ref().err().copied(),
-            Rewrite::DescriptorSetRemoved => self.owed.descriptor_sets.as_ref().err().copied(),
-            Rewrite::CidToGidIdentity => self.owed.cid_to_gid.as_ref().err().copied(),
-            Rewrite::FontTypeStated => self.owed.font_types.as_ref().err().copied(),
-            Rewrite::CidToGidMapRemoved => self.owed.cid_to_gid_removed.as_ref().err().copied(),
-            Rewrite::BaseFontNamed => self.owed.base_font_names.as_ref().err().copied(),
-            Rewrite::FontSubtypeStated => self.owed.font_subtypes.as_ref().err().copied(),
-            Rewrite::FontMapsAsRead => self.owed.font_maps.as_ref().err().copied(),
-            Rewrite::CompactFontRealsRestated => self.owed.compact_reals.as_ref().err().copied(),
-            Rewrite::EncodingCmapRestated => self.owed.encoding_cmaps.as_ref().err().copied(),
-            Rewrite::CidKeyedProgramWritten => self.owed.cid_keyed_programs.as_ref().err().copied(),
-            Rewrite::FontProgramRefiled => self.owed.font_files.as_ref().err().copied(),
-            Rewrite::CollectionRestated => self.owed.collections.as_ref().err().copied(),
+                .cloned(),
+            Rewrite::EmptyResourceDefined => self.owed.defined_resources.as_ref().err().cloned(),
+            Rewrite::PageCountRestated => self.owed.page_counts.as_ref().err().cloned(),
+            Rewrite::PageTreeRestated => self.owed.page_nodes.as_ref().err().cloned(),
+            Rewrite::PageTypeStated => self.owed.page_types.as_ref().err().cloned(),
+            Rewrite::DescriptorSetRemoved => self.owed.descriptor_sets.as_ref().err().cloned(),
+            Rewrite::CidToGidIdentity => self.owed.cid_to_gid.as_ref().err().cloned(),
+            Rewrite::FontTypeStated => self.owed.font_types.as_ref().err().cloned(),
+            Rewrite::CidToGidMapRemoved => self.owed.cid_to_gid_removed.as_ref().err().cloned(),
+            Rewrite::BaseFontNamed => self.owed.base_font_names.as_ref().err().cloned(),
+            Rewrite::FontSubtypeStated => self.owed.font_subtypes.as_ref().err().cloned(),
+            Rewrite::FontMapsAsRead => self.owed.font_maps.as_ref().err().cloned(),
+            Rewrite::CompactFontRealsRestated => self.owed.compact_reals.as_ref().err().cloned(),
+            Rewrite::EncodingCmapRestated => self.owed.encoding_cmaps.as_ref().err().cloned(),
+            Rewrite::CidKeyedProgramWritten => self.owed.cid_keyed_programs.as_ref().err().cloned(),
+            Rewrite::FontProgramRefiled => self.owed.font_files.as_ref().err().cloned(),
+            Rewrite::CollectionRestated => self.owed.collections.as_ref().err().cloned(),
             Rewrite::FilterNamesSpelledOut | Rewrite::UndecodableStreamRemoved => {
-                self.owed.filter_names.as_ref().err().copied()
+                self.owed.filter_names.as_ref().err().cloned()
             }
             Rewrite::HalftoneNameRemoved => self
                 .owed
                 .halftone_names
                 .as_ref()
                 .err()
-                .copied()
-                .or_else(|| self.halftone_names_recorded.as_ref().err().copied()),
-            Rewrite::HalftoneWrittenDefault => self.owed.halftone_defaults.as_ref().err().copied(),
-            Rewrite::AssociatedFileMediaType => self.owed.media_types.as_ref().err().copied(),
-            Rewrite::HalftonePhaseRemoved => self.owed.halftone_phases.as_ref().err().copied(),
-            Rewrite::HalftoneOriginRemoved => self.owed.halftone_origins.as_ref().err().copied(),
+                .cloned()
+                .or_else(|| self.halftone_names_recorded.as_ref().err().cloned()),
+            Rewrite::HalftoneWrittenDefault => self.owed.halftone_defaults.as_ref().err().cloned(),
+            Rewrite::AssociatedFileMediaType => self.owed.media_types.as_ref().err().cloned(),
+            Rewrite::HalftonePhaseRemoved => self.owed.halftone_phases.as_ref().err().cloned(),
+            Rewrite::HalftoneOriginRemoved => self.owed.halftone_origins.as_ref().err().cloned(),
             Rewrite::DestinationProfileReferenceRemoved => {
-                self.owed.profile_references.as_ref().err().copied()
+                self.owed.profile_references.as_ref().err().cloned()
             }
-            Rewrite::OverprintModeRestated => self.owed.overprint_modes.as_ref().err().copied(),
+            Rewrite::OverprintModeRestated => self.owed.overprint_modes.as_ref().err().cloned(),
             Rewrite::OverprintModeZeroed => self
                 .owed
                 .overprint_modes
                 .as_ref()
                 .err()
-                .copied()
-                .or_else(|| self.overprint_modes_recorded.as_ref().err().copied()),
+                .cloned()
+                .or_else(|| self.overprint_modes_recorded.as_ref().err().cloned()),
             Rewrite::IdentityTransferFunctionRemoved | Rewrite::TransferFunctionRemoved => {
-                self.owed.transfers.as_ref().err().copied()
+                self.owed.transfers.as_ref().err().cloned()
             }
             Rewrite::ProfileAlternateWritten => match &self.owed.profile_alternates {
-                Err(because) => Some(*because),
+                Err(because) => Some(because.clone()),
                 Ok(alternates) => {
                     alternates.unlicensed_by(self.intent.as_ref().ok().map(|intent| intent.family))
                 }
             },
             Rewrite::FontWidthArrayRestated | Rewrite::FontWidthsStated => {
-                self.owed.font_widths.as_ref().err().copied()
+                self.owed.font_widths.as_ref().err().cloned()
             }
             Rewrite::IccComponentCountRestated => {
-                self.owed.component_counts.as_ref().err().copied()
+                self.owed.component_counts.as_ref().err().cloned()
             }
             Rewrite::DuplicateProfileWrittenDeviceCmyk => {
-                self.owed.duplicate_profiles.as_ref().err().copied()
+                self.owed.duplicate_profiles.as_ref().err().cloned()
             }
             Rewrite::PacketHeaderAttributes
             | Rewrite::StrayCharacterDataRemoved
             | Rewrite::PacketRestatedInUtf8
             | Rewrite::PacketHeaderBeginRespelled => {
-                self.owed.packet_headers.as_ref().err().copied()
+                self.owed.packet_headers.as_ref().err().cloned()
             }
             Rewrite::SymbolicTrueTypeEncodingRemoved => {
-                self.owed.symbolic_encodings.as_ref().err().copied()
+                self.owed.symbolic_encodings.as_ref().err().cloned()
             }
             Rewrite::StandardTrueTypeEncoding => {
-                self.owed.standard_encodings.as_ref().err().copied()
+                self.owed.standard_encodings.as_ref().err().cloned()
             }
-            Rewrite::StandardRouteNames => self.owed.standard_route.as_ref().err().copied(),
-            Rewrite::TrueTypeCmapRestated => self.owed.cmap_restated.as_ref().err().copied(),
+            Rewrite::StandardRouteNames => self.owed.standard_route.as_ref().err().cloned(),
+            Rewrite::TrueTypeCmapRestated => self.owed.cmap_restated.as_ref().err().cloned(),
             // The restatement goes unasked for a failed `.notdef` row only where a font the row
             // names has no program the copy reaches, so that is the reason it states, naming the
             // program's format (`doc/adr/2601`).
@@ -2316,13 +2319,13 @@ impl Prepared {
                 Err(Because::NotBuiltYet(NOT_ASKED_FOR)) => {
                     Some(Because::NotBuiltYet(self.owed.notdef_not_given))
                 }
-                Err(because) => Some(*because),
+                Err(because) => Some(because.clone()),
                 Ok(restated) if restated.notdef_answered => None,
                 Ok(_) => Some(Because::NotBuiltYet(self.owed.notdef_not_given)),
             },
-            Rewrite::Type3NotdefRenamed => self.owed.type3_notdef.as_ref().err().copied(),
+            Rewrite::Type3NotdefRenamed => self.owed.type3_notdef.as_ref().err().cloned(),
             Rewrite::Type3GlyphDescribed => match &self.type3_glyphs {
-                Err(because) => Some(*because),
+                Err(because) => Some(because.clone()),
                 Ok(described) => described
                     .fonts()
                     .any(|font| {
@@ -2339,34 +2342,34 @@ impl Prepared {
                         super::type3_glyphs::ALSO_ANOTHER_REWRITE,
                     )),
             },
-            Rewrite::SharedDestinationProfile => self.owed.shared_profile.as_ref().err().copied(),
+            Rewrite::SharedDestinationProfile => self.owed.shared_profile.as_ref().err().cloned(),
             Rewrite::PageSharedDestinationProfile => {
-                self.owed.page_profiles.as_ref().err().copied()
+                self.owed.page_profiles.as_ref().err().cloned()
             }
-            Rewrite::SpotColorantEntry => self.owed.colorants.as_ref().err().copied(),
+            Rewrite::SpotColorantEntry => self.owed.colorants.as_ref().err().cloned(),
             Rewrite::Jpeg2000ColourSpecifications => {
-                self.owed.specifications.as_ref().err().copied()
+                self.owed.specifications.as_ref().err().cloned()
             }
-            Rewrite::PreservedAsPage => self.preserved.as_ref().err().copied(),
+            Rewrite::PreservedAsPage => self.preserved.as_ref().err().cloned(),
             Rewrite::ForbiddenAnnotationRemoved => {
-                self.forbidden_annotations.as_ref().err().copied()
+                self.forbidden_annotations.as_ref().err().cloned()
             }
             Rewrite::HiddenAnnotationRemoved
             | Rewrite::HiddenAnnotationShown
-            | Rewrite::AnnotationFlagsByShape => self.hidden_annotations.as_ref().err().copied(),
-            Rewrite::ReferenceXObjectProxied => self.reference_xobjects.as_ref().err().copied(),
-            Rewrite::Jpeg2000TranscodedToFlate => self.transcodes.as_ref().err().copied(),
-            Rewrite::ShippedCMapEmbedded => self.shipped_cmaps.as_ref().err().copied(),
+            | Rewrite::AnnotationFlagsByShape => self.hidden_annotations.as_ref().err().cloned(),
+            Rewrite::ReferenceXObjectProxied => self.reference_xobjects.as_ref().err().cloned(),
+            Rewrite::Jpeg2000TranscodedToFlate => self.transcodes.as_ref().err().cloned(),
+            Rewrite::ShippedCMapEmbedded => self.shipped_cmaps.as_ref().err().cloned(),
             Rewrite::ExtraAppearanceStatesRemoved => {
-                self.extra_appearance_states.as_ref().err().copied()
+                self.extra_appearance_states.as_ref().err().cloned()
             }
-            Rewrite::AutomaticStatesRemoved => self.automatic_states.as_ref().err().copied(),
+            Rewrite::AutomaticStatesRemoved => self.automatic_states.as_ref().err().cloned(),
             Rewrite::NeedAppearancesCleared => self
                 .form
                 .as_ref()
                 .err()
-                .copied()
-                .or_else(|| self.field_appearances.as_ref().err().copied())
+                .cloned()
+                .or_else(|| self.field_appearances.as_ref().err().cloned())
                 .or_else(|| {
                     self.field_appearances
                         .as_ref()
@@ -2374,43 +2377,43 @@ impl Prepared {
                         .filter(|built| !built.unconstructed.is_empty())
                         .map(|_| Because::TheFence(WIDGET_APPEARANCE_NOT_CONSTRUCTED))
                 }),
-            Rewrite::XfaRemoved => self.xfa.as_ref().err().copied(),
-            Rewrite::EmbeddedFileRemoved => self.embedded_files.as_ref().err().copied(),
-            Rewrite::HexadecimalDigitCompleted => self.hexadecimal.as_ref().err().copied(),
-            Rewrite::IntegerWrittenAsReal => self.integer_reals.as_ref().err().copied(),
+            Rewrite::XfaRemoved => self.xfa.as_ref().err().cloned(),
+            Rewrite::EmbeddedFileRemoved => self.embedded_files.as_ref().err().cloned(),
+            Rewrite::HexadecimalDigitCompleted => self.hexadecimal.as_ref().err().cloned(),
+            Rewrite::IntegerWrittenAsReal => self.integer_reals.as_ref().err().cloned(),
             Rewrite::RunWrittenAsDrawn => self
                 .as_drawn
                 .as_ref()
                 .err()
-                .copied()
-                .or_else(|| self.as_drawn_recorded.as_ref().err().copied()),
+                .cloned()
+                .or_else(|| self.as_drawn_recorded.as_ref().err().cloned()),
             Rewrite::CatalogLanguageRestated => match &self.languages {
-                Ok(restated) => restated.catalog_obstacle,
-                Err(because) => Some(*because),
+                Ok(restated) => restated.catalog_obstacle.clone(),
+                Err(because) => Some(because.clone()),
             },
             Rewrite::MarkedLanguagesRestated => match &self.languages {
-                Ok(restated) => restated.marked_obstacle,
-                Err(because) => Some(*because),
+                Ok(restated) => restated.marked_obstacle.clone(),
+                Err(because) => Some(because.clone()),
             },
-            Rewrite::ExternalDataEmbedded => self.external_data.as_ref().err().copied(),
-            Rewrite::PageBoundaryRemoved => self.boundaries.as_ref().err().copied(),
-            Rewrite::ActualTextRemoved => self.actual_texts.as_ref().err().copied(),
-            Rewrite::AsciiDataAsDecoded => self.ascii_data.as_ref().err().copied(),
-            Rewrite::DamagedDataAsDecoded => self.base_standard.as_ref().err().copied(),
+            Rewrite::ExternalDataEmbedded => self.external_data.as_ref().err().cloned(),
+            Rewrite::PageBoundaryRemoved => self.boundaries.as_ref().err().cloned(),
+            Rewrite::ActualTextRemoved => self.actual_texts.as_ref().err().cloned(),
+            Rewrite::AsciiDataAsDecoded => self.ascii_data.as_ref().err().cloned(),
+            Rewrite::DamagedDataAsDecoded => self.base_standard.as_ref().err().cloned(),
             Rewrite::Type3WidthRestated => self
                 .type3_widths
                 .as_ref()
                 .err()
-                .copied()
-                .or_else(|| self.type3_widths_recorded.as_ref().err().copied()),
-            Rewrite::InformationMovedIntoThePacket => self.information.as_ref().err().copied(),
-            Rewrite::PreservedAsAttachment => self.attached.as_ref().err().copied(),
+                .cloned()
+                .or_else(|| self.type3_widths_recorded.as_ref().err().cloned()),
+            Rewrite::InformationMovedIntoThePacket => self.information.as_ref().err().cloned(),
+            Rewrite::PreservedAsAttachment => self.attached.as_ref().err().cloned(),
             Rewrite::ForbiddenActionRemoved
             | Rewrite::AdditionalActionsRemoved
-            | Rewrite::WidgetActionEntryRemoved => self.actions.as_ref().err().copied(),
-            Rewrite::SignatureValueRemoved => self.signatures.obstacle,
+            | Rewrite::WidgetActionEntryRemoved => self.actions.as_ref().err().cloned(),
+            Rewrite::SignatureValueRemoved => self.signatures.obstacle.clone(),
             Rewrite::ForeignPermissionHandlers => {
-                self.owed.foreign_handlers.as_ref().err().copied()
+                self.owed.foreign_handlers.as_ref().err().cloned()
             }
             // Every other rewrite is decided by the standard and the requirement alone: it
             // either applies to an object or finds none, and finding none is not a refusal.

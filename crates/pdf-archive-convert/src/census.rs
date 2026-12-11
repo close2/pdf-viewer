@@ -11,7 +11,7 @@
 //!
 //! So this is the coverage instrument, and it is a pure function of three tables:
 //! `pdf_archive::table::binding` says what a target is held to, and
-//! the decision table's `REMEDIES`, `WRITER_EMITS` and `REFUSED_BY_NAME` say what this
+//! the decision table's `REMEDIES`, `WRITER_EMITS` and `refused_by_name_rows` say what this
 //! converter does about each. [`Standing`] is the join, and its last variant —
 //! [`Standing::Unconsidered`] — is the product: a requirement the validator can fail a document
 //! on and that no table of this converter's names, so that `decide` answers it with the
@@ -28,7 +28,7 @@
 use pdf_archive::{Check, Requirement, Target, table};
 
 use super::decision::{
-    Answer, Because, Conditional, REFUSED_BY_NAME, REMEDIES, WRITER_EMITS, conditional,
+    Answer, Because, Conditional, REMEDIES, WRITER_EMITS, conditional, refused_by_name_rows,
 };
 
 /// What this converter has to say about one requirement, before any document is opened.
@@ -36,7 +36,7 @@ use super::decision::{
 /// Seven answers, and they are seven different facts rather than degrees of one. The three at
 /// the top are reasons the converter is never *asked*; the three in the middle are answers it
 /// has; [`Self::Unconsidered`] is the absence of one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Standing {
     /// `pdf_archive::Check::Processor`: the requirement binds a conforming processor rather
     /// than a conforming file, so no document can fail it and no conversion can act on it.
@@ -59,7 +59,7 @@ pub enum Standing {
     /// A row of `WRITER_EMITS`: the serializer satisfies it by construction, so the whole-file
     /// rewrite is the remedy and there is nothing to decide per place.
     WriterEmits,
-    /// A row of `REFUSED_BY_NAME`: refused with an argument of its own.
+    /// A row of `refused_by_name_rows`: refused with an argument of its own.
     Refused(Because),
     /// In none of the three tables, so `decide`'s catch-all answers it with `NOT_BUILT_YET`.
     ///
@@ -71,7 +71,7 @@ pub enum Standing {
 impl Standing {
     /// A stable word for a report a person reads.
     #[must_use]
-    pub const fn word(self) -> &'static str {
+    pub const fn word(&self) -> &'static str {
         match self {
             Self::Processor => "processor",
             Self::OutsideValidation => "outside-validation",
@@ -86,7 +86,7 @@ impl Standing {
     /// Whether this standing is an answer somebody wrote, rather than an absence or a reason
     /// the converter is never asked.
     #[must_use]
-    pub const fn is_considered(self) -> bool {
+    pub const fn is_considered(&self) -> bool {
         !matches!(self, Self::Unconsidered)
     }
 }
@@ -180,11 +180,10 @@ pub fn standing(requirement: &Requirement) -> Standing {
             Answer::AsUnderlying(_) => Kind::Underlying,
         });
     }
-    REFUSED_BY_NAME
-        .iter()
+    refused_by_name_rows()
         .find(|(id, _)| *id == requirement.id)
         .map_or(Standing::Unconsidered, |(_, because)| {
-            Standing::Refused(*because)
+            Standing::Refused(because.clone())
         })
 }
 

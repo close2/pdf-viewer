@@ -326,19 +326,19 @@ pub(super) fn met_by_the_removal(
     let removal: Vec<Decision> = decided
         .iter()
         .filter(|row| SUBTYPE_ROWS.contains(&row.requirement))
-        .map(|row| row.decision)
+        .map(|row| row.decision.clone())
         .collect();
-    let Some(&first) = removal.first() else {
+    let Some(first) = removal.first().cloned() else {
         return;
     };
-    if !removal.iter().all(|decision| decision.proceeds()) {
+    if !removal.iter().all(Decision::proceeds) {
         return;
     }
     for row in decided
         .iter_mut()
         .filter(|row| met.contains(&row.requirement))
     {
-        row.decision = first;
+        row.decision = first.clone();
     }
 }
 

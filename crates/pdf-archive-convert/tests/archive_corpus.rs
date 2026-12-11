@@ -524,7 +524,7 @@ impl Tally {
                 *seen = seen.saturating_add(1);
             }
             if decided.requirement == FONT_SITE
-                && let Decision::Refused(because) = decided.decision
+                && let Decision::Refused(because) = &decided.decision
             {
                 self.font_refusals
                     .entry(because.sentence())

@@ -562,13 +562,15 @@ fn built_descriptor(
     collection: Collection,
 ) -> Result<Dictionary, Because> {
     let unmeasured = || Because::NotBuiltYet(DESCRIPTOR_NOT_MEASURED);
-    let glyphs = pdf_font::cff::glyph_count(subset).map_err(|_| unmeasured())?;
+    let glyphs = pdf_font::cff::glyph_count(subset)
+        .map_err(|error| Because::not_built_yet_from(DESCRIPTOR_NOT_MEASURED, error))?;
     let mut all = Bounds::default();
     let mut shown = Bounds::default();
     for glyph in 0..glyphs {
         let glyph = u16::try_from(glyph).map_err(|_| unmeasured())?;
         let mut pen = Bounds::default();
-        pdf_font::cff::draw(subset, glyph, &mut pen).map_err(|_| unmeasured())?;
+        pdf_font::cff::draw(subset, glyph, &mut pen)
+            .map_err(|error| Because::not_built_yet_from(DESCRIPTOR_NOT_MEASURED, error))?;
         all.include(&pen);
         if glyph != pdf_font::NOTDEF_GLYPH {
             shown.include(&pen);
@@ -580,7 +582,8 @@ fn built_descriptor(
     if descent >= 0.0 {
         return Err(unmeasured());
     }
-    let face = skrifa::FontRef::new(program).map_err(|_| unmeasured())?;
+    let face = skrifa::FontRef::new(program)
+        .map_err(|error| Because::not_built_yet_from(DESCRIPTOR_NOT_MEASURED, error))?;
     let italic_angle = face
         .metrics(Size::unscaled(), LocationRef::default())
         .italic_angle;
@@ -691,7 +694,7 @@ fn written_program(
         return Err(Because::NotBuiltYet(PACK_LACKS_A_CID));
     }
     let subset = pdf_font::embed::for_embedding(program, &shown)
-        .map_err(|_| Because::NotBuiltYet(PACK_NOT_SUBSET))?;
+        .map_err(|error| Because::not_built_yet_from(PACK_NOT_SUBSET, error))?;
     match &subset.outlines {
         pdf_font::embed::Outlines::CompactCid { system }
             if system.registry == b"Adobe"
@@ -727,7 +730,7 @@ fn written_program(
     }
     let bytes = if route == MetricRoute::RestatedProgram {
         pdf_font::restate::with_widths(&subset.program, Format::BareCff, &by_glyph)
-            .map_err(|_| Because::NotBuiltYet(super::FACE_NOT_RESTATABLE))?
+            .map_err(|error| Because::not_built_yet_from(super::FACE_NOT_RESTATABLE, error))?
     } else {
         subset.program.clone()
     };
@@ -938,6 +941,19 @@ mod tests {
         fn read(&self, file: &str) -> Option<Vec<u8>> {
             (file == self.0).then(|| self.1.clone())
         }
+    }
+
+    /// ADR 6653: a subset the CFF reader refuses is refused with the reader's own error, so the
+    /// report says it was the CFF program that failed, and how.
+    #[test]
+    fn a_descriptor_the_cff_reader_refuses_names_the_reader_error() {
+        let refused = super::built_descriptor(b"not a CFF program", b"", Collection::Japan1)
+            .expect_err("no CFF header");
+        assert_eq!(refused.sentence(), super::DESCRIPTOR_NOT_MEASURED);
+        assert!(
+            matches!(refused.cause(), Some(crate::decision::Cause::Cff(_))),
+            "{refused:?}"
+        );
     }
 
     #[test]

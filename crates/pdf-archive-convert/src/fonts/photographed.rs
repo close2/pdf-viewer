@@ -403,7 +403,7 @@ pub(super) fn photograph(
     }
     if !gate.offered {
         return match substitutes.deferred.first() {
-            Some(first) => Err(first.refusal),
+            Some(first) => Err(first.refusal.clone()),
             None => Err(Because::NotBuiltYet(NOT_OFFERED)),
         };
     }
@@ -486,7 +486,7 @@ pub(super) fn photograph(
         .zip(&reached)
         .find(|(_, reached)| !**reached)
     {
-        return Err(font.refusal);
+        return Err(font.refusal.clone());
     }
     if structured && !taken_here.is_empty() {
         untag(document, &taken_here, substitutes)?;
@@ -809,7 +809,11 @@ fn admitted(
             .iter()
             .filter_map(|&font| deferred.get(font))
             .find(|font| font.mapped);
-        return Err(keyed.map_or(Because::NotBuiltYet(TEXT_IS_READABLE), |font| font.refusal));
+        return Err(
+            keyed.map_or(Because::NotBuiltYet(TEXT_IS_READABLE), |font| {
+                font.refusal.clone()
+            }),
+        );
     }
     let reports = &interpretation.unsupported;
     let array_left_open = gate.anywhere && an_array_left_open_by_damage(reports);
@@ -1029,11 +1033,11 @@ fn written(
     substitutes: &mut Substitutes,
 ) -> Result<Photograph, Because> {
     let missing = Because::NotBuiltYet(NO_SPARE_OBJECT);
-    let image = spare.take(document).ok_or(missing)?;
-    let contents = spare.take(document).ok_or(missing)?;
+    let image = spare.take(document).ok_or(missing.clone())?;
+    let contents = spare.take(document).ok_or(missing.clone())?;
     substitutes
         .written
-        .insert(image, image_stream(raster, icc).ok_or(missing)?);
+        .insert(image, image_stream(raster, icc).ok_or(missing.clone())?);
     substitutes
         .written
         .insert(contents, contents_stream(placed)?.ok_or(missing)?);

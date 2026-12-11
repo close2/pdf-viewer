@@ -232,7 +232,7 @@ pub(super) fn restated_kind(
         return Ok(None);
     };
     let source = LoadedFont::load(document, &used.dict, &used.name)
-        .map_err(|_| Because::NotBuiltYet(super::FONT_NOT_READ))?;
+        .map_err(|error| Because::not_built_yet_from(super::FONT_NOT_READ, error))?;
     let drawn = match machine {
         // The face embedded is the face drawn, which the outline proof then holds it to.
         Some(program) if source.substitute_program() == Some(program) => Drawn::FromTheShippedFace,
@@ -331,7 +331,7 @@ pub(super) fn pack_restated(
         return Ok(None);
     };
     let source = LoadedFont::load(document, &used.dict, &used.name)
-        .map_err(|_| Because::NotBuiltYet(super::FONT_NOT_READ))?;
+        .map_err(|error| Because::not_built_yet_from(super::FONT_NOT_READ, error))?;
     let mut entries = Dictionary::new();
     entries.insert(
         Name::new(&b"Subtype"[..]),
@@ -429,7 +429,7 @@ pub(super) fn pack_face_subset(
         .filter_map(|code| whole.glyph_index(*code))
         .collect();
     let subset = pdf_font::embed::compact_subset(program, &shown)
-        .map_err(|_| Because::NotBuiltYet(SUBSET_NOT_WRITTEN))?;
+        .map_err(|error| Because::not_built_yet_from(SUBSET_NOT_WRITTEN, error))?;
     let Some(subset) = subset else {
         return Ok(None);
     };
@@ -581,7 +581,7 @@ pub(super) fn drawn_as_nothing(
         .filter(|glyph| *glyph != pdf_font::NOTDEF_GLYPH)
         .collect();
     let emptied = pdf_font::embed::with_glyphs_emptied(program, &reached)
-        .map_err(|_| Because::NotBuiltYet(NOT_DRAWN_AS_NOTHING))?;
+        .map_err(|error| Because::not_built_yet_from(NOT_DRAWN_AS_NOTHING, error))?;
     let converted = loaded_as_written(document, reading, entries, &descriptor, row, &emptied)?;
     // Bit for bit, as [`proved`] holds a drawn font: each advance is one reader's reading of one
     // statement, and an outline with a single command in it would be a mark the window never made.
@@ -804,9 +804,9 @@ pub(super) fn describe(
     let stated_subtype = name_of(document, &used.dict, "Subtype").unwrap_or_default();
     let layout = layout_of(document, used, &stated_subtype, &requested)?;
     let face = pdf_font::standard::shipped_face(document, &used.dict, &used.name)
-        .map_err(|_| Because::NotBuiltYet(super::NO_SHIPPED_FACE_COVERS_IT))?;
+        .map_err(|error| Because::not_built_yet_from(super::NO_SHIPPED_FACE_COVERS_IT, error))?;
     let source = LoadedFont::load(document, &used.dict, &used.name)
-        .map_err(|_| Because::NotBuiltYet(super::FONT_NOT_READ))?;
+        .map_err(|error| Because::not_built_yet_from(super::FONT_NOT_READ, error))?;
     let drawn = drawn_from(&source, used, &face)?;
     let (program, empty, made) = with_empty_glyphs(&face, &source, used, target)?;
     let (program, within) = fitting_kept(program, &face, drawn, &source, write_fitting)?;
@@ -1105,7 +1105,7 @@ fn fitting_kept<'face>(
         Err(pdf_font::fitted::NotFitted::NotRenamed) => {
             Err(Because::NotBuiltYet(super::NOT_RENAMED))
         }
-        Err(_) => Err(Because::NotBuiltYet(PROGRAM_NOT_MEASURED)),
+        Err(error) => Err(Because::not_built_yet_from(PROGRAM_NOT_MEASURED, error)),
     }
 }
 
@@ -1387,15 +1387,16 @@ pub(super) fn loaded_as_written(
         Options::new(Form::Table),
         &mut bytes,
     )
-    .map_err(|_| Because::NotBuiltYet(NOT_PROVED))?;
+    .map_err(|error| Because::not_built_yet_from(NOT_PROVED, error))?;
     let written = Document::open_with_limits(bytes, Limits::DEFAULT)
-        .map_err(|_| Because::NotBuiltYet(NOT_PROVED))?;
+        .map_err(|error| Because::not_built_yet_from(NOT_PROVED, error))?;
     let dict = written
         .get(font_at)
         .as_dict()
         .cloned()
         .ok_or(Because::NotBuiltYet(NOT_PROVED))?;
-    LoadedFont::load(&written, &dict, &used.name).map_err(|_| Because::NotBuiltYet(NOT_PROVED))
+    LoadedFont::load(&written, &dict, &used.name)
+        .map_err(|error| Because::not_built_yet_from(NOT_PROVED, error))
 }
 
 /// Writes the converted font into a document of its own and holds it to the source, code by code.

@@ -62,30 +62,33 @@ pub(super) fn rekeyed(
         let Object::Dictionary(cidfont) = document.get(id) else {
             return Err(refused);
         };
-        let (at, stream) = program_of(document, &cidfont).ok_or(refused)?;
+        let (at, stream) = program_of(document, &cidfont).ok_or(refused.clone())?;
         if rekeyed.programs.contains_key(&at) {
             return Err(refused);
         }
         let Object::Stream(map) = document.get_key(&cidfont, "CIDToGIDMap") else {
             return Err(refused);
         };
-        let map = document.decoded_stream_data(&map).ok_or(refused)?;
+        let map = document.decoded_stream_data(&map).ok_or(refused.clone())?;
         let map: Vec<u16> = map
             .as_chunks::<2>()
             .0
             .iter()
             .map(|pair| u16::from_be_bytes(*pair))
             .collect();
-        let system = system_of(document, &cidfont).ok_or(refused)?;
-        let data = document.decoded_stream_data(&stream).ok_or(refused)?;
-        let cff = pdf_font::cff::name_keyed_cff(&data).ok_or(refused)?;
-        let program = pdf_font::cff::cid_keyed_by_map(&cff, &map, &system).map_err(|_| refused)?;
+        let system = system_of(document, &cidfont).ok_or(refused.clone())?;
+        let data = document
+            .decoded_stream_data(&stream)
+            .ok_or(refused.clone())?;
+        let cff = pdf_font::cff::name_keyed_cff(&data).ok_or(refused.clone())?;
+        let program =
+            pdf_font::cff::cid_keyed_by_map(&cff, &map, &system).map_err(|_| refused.clone())?;
         let mut dict = stream.dict.clone();
         dict.insert(
             Name::new(&b"Subtype"[..]),
             Object::Name(Name::new(&b"CIDFontType0C"[..])),
         );
-        let written = super::remedies::restated_stream(&dict, &program).ok_or(refused)?;
+        let written = super::remedies::restated_stream(&dict, &program).ok_or(refused.clone())?;
         rekeyed.programs.insert(at, written);
         rekeyed.cidfonts.insert(id);
     }

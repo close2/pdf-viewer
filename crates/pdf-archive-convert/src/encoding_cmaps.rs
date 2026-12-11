@@ -75,7 +75,9 @@ pub(super) fn restated(
         let Object::Stream(stream) = document.get(id) else {
             return Err(refused);
         };
-        let original = document.decoded_stream_data(&stream).ok_or(refused)?;
+        let original = document
+            .decoded_stream_data(&stream)
+            .ok_or(refused.clone())?;
         // A map this reader read past entries of is written whole from its reading at
         // `fonts/font-maps-read-as-written` (`super::font_maps`, ADR 3804), which states every
         // mapping a `bfchar` section made as the `cidchar` entry read; restating the sections here
@@ -83,11 +85,12 @@ pub(super) fn restated(
         if CMap::parse(&original, None).damaged() {
             continue;
         }
-        let program = with_cid_sections(&original).ok_or(refused)?;
+        let program = with_cid_sections(&original).ok_or(refused.clone())?;
         if !selects_as_it_did(&original, &program) {
             return Err(refused);
         }
-        let written = super::remedies::restated_stream(&stream.dict, &program).ok_or(refused)?;
+        let written =
+            super::remedies::restated_stream(&stream.dict, &program).ok_or(refused.clone())?;
         restated.streams.insert(id, written);
     }
     Ok(restated)

@@ -3,7 +3,7 @@
 //! read what the preparation found. `doc/pdfa-blocking-issues.md` section 4 is the same family.
 //!
 //! Whichever of [`super::REMEDIES`], [`super::CONDITIONAL`], [`super::SHAPES`] and
-//! [`super::REFUSED_BY_NAME`] this family has rows for reads them beside every other family's, and
+//! [`super::refused_by_name_rows`] this family has rows for reads them beside every other family's, and
 //! the dispatch in [`super`] reads only those four tables, so where a row is written decides
 //! nothing about its answer (`doc/adr/2634`).
 
@@ -806,7 +806,7 @@ pub(super) const SHAPES: &[(&str, &[Shape])] = &[
     ),
 ];
 
-/// This family's rows of [`super::REFUSED_BY_NAME`].
+/// This family's rows of [`super::refused_by_name_rows`].
 pub(super) const REFUSED_BY_NAME: &[(&str, Because)] = &[
     // ISO 19005-2 section 6.4.2, ISO 19005-4 section 6.4.2.
     // ISO 19005-2 section 6.2.8.3, ISO 19005-4 section 6.2.7.3: section 4.10's table. The two
@@ -1084,7 +1084,7 @@ pub(super) fn cmyk_answer_under_part_two(
             Rewrite::DefaultCmyk,
             authorised,
         ),
-        (_, Err(because)) => Decision::Refused(*because),
+        (_, Err(because)) => Decision::Refused(because.clone()),
     }
 }
 
@@ -1115,7 +1115,7 @@ fn photographs_beside(
     if supplied.photographed.is_empty() {
         return Ok(losses);
     }
-    let substitutes = prepared.substitutes.as_ref().map_err(|because| *because)?;
+    let substitutes = prepared.substitutes.as_ref().map_err(Clone::clone)?;
     if !substitutes.fenced.contains(super::super::fenced::BLENDED) {
         return Err(Because::NotBuiltYet(BLENDED_NOT_PHOTOGRAPHED));
     }
@@ -1171,6 +1171,6 @@ pub(super) fn cmyk_answer_under_part_four(
                 _ => super::super::supplied_cmyk::REINTERPRETS,
             },
         },
-        (Err(because), _) | (Ok(_), Err(because)) => Decision::Refused(*because),
+        (Err(because), _) | (Ok(_), Err(because)) => Decision::Refused(because.clone()),
     }
 }

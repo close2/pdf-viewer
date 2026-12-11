@@ -97,7 +97,7 @@ pub(super) fn zeroing(document: &Document, survey: &Survey) -> Result<OverprintM
     }
     let mut out = OverprintModes::default();
     for source in survey.icc_overprint_mode_sources() {
-        let id = source.ok_or(refused)?;
+        let id = source.ok_or(refused.clone())?;
         let Object::Dictionary(state) = document.get(id) else {
             return Err(refused);
         };

@@ -276,7 +276,7 @@ pub(super) fn validate_flag_types(document: &Document) -> Result<(), Because> {
         "the flag-shape plan cannot infer the screen state of malformed annotation flags",
     );
     for page in pdf_model::Pages::new(document).every() {
-        let page = page.ok_or(refused)?;
+        let page = page.ok_or(refused.clone())?;
         let annotations = pdf_model::page_annots(document, &page.dict);
         let Some(annotations) = annotations.as_array() else {
             continue;

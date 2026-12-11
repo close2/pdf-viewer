@@ -300,7 +300,7 @@ impl Remedies {
                             lost: super::Losses::default(),
                             drawn: Drawn::Image(image),
                         })
-                        .map_err(str::to_owned)
+                        .map_err(|not_drawn| not_drawn.to_string())
                 };
                 self.drawn.insert(specification, drawn);
             }

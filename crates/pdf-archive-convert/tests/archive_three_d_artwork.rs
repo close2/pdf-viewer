@@ -89,7 +89,8 @@ fn stated(report: &Converted, requirement: &str) -> Rewrite {
         .iter()
         .find(|decided| decided.requirement == requirement)
         .unwrap_or_else(|| panic!("{requirement} did not fail in the source"))
-        .decision;
+        .decision
+        .clone();
     let Decision::Stated { rewrite, .. } = decided else {
         panic!("{requirement} is answered by a stated rewrite: {decided:?}");
     };

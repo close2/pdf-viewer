@@ -288,8 +288,8 @@ pub(super) fn prepare_intent(
         let Object::Stream(stream) = document.get(destination) else {
             return Err(wrong);
         };
-        let data = document.decoded_stream_data(&stream).ok_or(wrong)?;
-        let stated = Identification::read(&data).ok_or(wrong)?;
+        let data = document.decoded_stream_data(&stream).ok_or(wrong.clone())?;
+        let stated = Identification::read(&data).ok_or(wrong.clone())?;
         let family = family_of(&stated).ok_or(wrong)?;
         return Ok(Intent {
             destination,
@@ -313,7 +313,7 @@ pub(super) fn prepare_intent(
         |supplied| (ProfileSource::Supplied, supplied.to_vec()),
     );
     let assumed_inks = source == ProfileSource::Shipped && bytes == ASSUMED_INKS;
-    let stated = Identification::read(&bytes).ok_or(wrong)?;
+    let stated = Identification::read(&bytes).ok_or(wrong.clone())?;
     let family = family_of(&stated).ok_or(wrong)?;
     let destination = spare
         .take(document)
@@ -702,7 +702,7 @@ pub(super) fn prepare_default_cmyk(
         return Err(Because::NotBuiltYet(NO_RGB_ALTERNATE));
     }
     let missing = Because::NotBuiltYet(NO_SPARE_OBJECT);
-    let tint = spare.take(document).ok_or(missing)?;
+    let tint = spare.take(document).ok_or(missing.clone())?;
     let colour_space = spare.take(document).ok_or(missing)?;
     Ok(DefaultCmyk {
         space: colour_space,

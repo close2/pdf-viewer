@@ -1117,18 +1117,18 @@ fn copy_on_write(
     metrics: &mut Metrics,
 ) -> Result<ObjectId, Because> {
     let not_copied = Because::NotBuiltYet(SHARED_PROGRAM_NOT_COPIED);
-    let holder = holder_of(document, used).ok_or(not_copied)?;
-    let descriptor = descriptor_of(document, used).ok_or(not_copied)?;
+    let holder = holder_of(document, used).ok_or(not_copied.clone())?;
+    let descriptor = descriptor_of(document, used).ok_or(not_copied.clone())?;
     let mut copy = document
         .get(descriptor)
         .as_dict()
         .cloned()
-        .ok_or(not_copied)?;
+        .ok_or(not_copied.clone())?;
     let key = ["FontFile", "FontFile2", "FontFile3"]
         .into_iter()
         .find(|key| copy.get(key).and_then(Object::as_reference) == Some(embedded.at))
-        .ok_or(not_copied)?;
-    let program = spare.take(document).ok_or(not_copied)?;
+        .ok_or(not_copied.clone())?;
+    let program = spare.take(document).ok_or(not_copied.clone())?;
     let copied = spare.take(document).ok_or(not_copied)?;
     copy.insert(Name::new(key.as_bytes()), Object::Reference(program));
     metrics.written.insert(program, stream);
@@ -1487,7 +1487,7 @@ pub(super) fn embed_faces(
         let held = gate.offered
             && gate.anywhere
             && around.len() < MAX_FONTS_PHOTOGRAPHED_AROUND
-            && photographable(refusal);
+            && photographable(&refusal);
         let font = failing.and_then(|index| survey.fonts().nth(index));
         match font {
             Some(used) if held => {
@@ -1531,7 +1531,7 @@ const MAX_FONTS_PHOTOGRAPHED_AROUND: usize = 16;
 /// Not a font whose widths the file states twice (`TWO_WIDTHS_FOR_ONE_GLYPH`): that is the font
 /// refiling of the list's R10, a different remedy that photographing would hide rather than
 /// answer, and `A694` item 1 names R08 and R03 alone.
-fn photographable(refusal: Because) -> bool {
+fn photographable(refusal: &Because) -> bool {
     !matches!(refusal, Because::TheFence(TWO_WIDTHS_FOR_ONE_GLYPH))
 }
 
@@ -1586,7 +1586,7 @@ fn embed_pass(
         // the row it answers binds every font a page uses (ADR 3109).
         if no_descendant::lacks_one(document, used) {
             if let Some(refusal) = around.get(&selected(used)) {
-                photographed::defer(document, used, *refusal, true, &mut substitutes);
+                photographed::defer(document, used, refusal.clone(), true, &mut substitutes);
                 continue;
             }
             *failing = Some(index);
@@ -1617,7 +1617,13 @@ fn embed_pass(
                 }
                 Shortfall::NotAsRead => {
                     if let Some(refusal) = around.get(&selected(used)) {
-                        photographed::defer(document, used, *refusal, true, &mut substitutes);
+                        photographed::defer(
+                            document,
+                            used,
+                            refusal.clone(),
+                            true,
+                            &mut substitutes,
+                        );
                         continue;
                     }
                     *failing = Some(index);
@@ -1632,7 +1638,7 @@ fn embed_pass(
         if !around.is_empty()
             && let Some(refusal) = around.get(&selected(used))
         {
-            photographed::defer(document, used, *refusal, true, &mut substitutes);
+            photographed::defer(document, used, refusal.clone(), true, &mut substitutes);
             continue;
         }
         *failing = Some(index);
@@ -1789,7 +1795,7 @@ fn embed_pass(
                         |code| font.advance(Code::single_byte(code)),
                         target,
                     )
-                    .ok_or(refusal)?;
+                    .ok_or(refusal.clone())?;
                     let found = face_widths(&font, &face, reading, (&twins.codes, false))
                         .map_err(|_| refusal)?;
                     (face, font, found, Some(twins))
@@ -1804,7 +1810,7 @@ fn embed_pass(
                         |code| font.advance(Code::single_byte(code)),
                         target,
                     )
-                    .ok_or(refusal)?;
+                    .ok_or(refusal.clone())?;
                     let renamed = SelectedFont {
                         dict: twins.dict.clone(),
                         ..reading.clone()

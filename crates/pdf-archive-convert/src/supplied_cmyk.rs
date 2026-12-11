@@ -373,7 +373,7 @@ pub(super) fn prepare(
         _ => super::overprint::OverprintModes::default(),
     };
     let missing = Because::NotBuiltYet(NO_SPARE_OBJECT);
-    let stream = spare.take(document).ok_or(missing)?;
+    let stream = spare.take(document).ok_or(missing.clone())?;
     let at = spare.take(document).ok_or(missing)?;
     let icc_based = Object::Array(
         vec![

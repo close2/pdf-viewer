@@ -4,7 +4,7 @@
 //! inside one. `doc/pdfa-blocking-issues.md` section 5 is the same family.
 //!
 //! Whichever of [`super::REMEDIES`], [`super::CONDITIONAL`], [`super::SHAPES`] and
-//! [`super::REFUSED_BY_NAME`] this family has rows for reads them beside every other family's, and
+//! [`super::refused_by_name_rows`] this family has rows for reads them beside every other family's, and
 //! the dispatch in [`super`] reads only those four tables, so where a row is written decides
 //! nothing about its answer (`doc/adr/2634`).
 
@@ -81,10 +81,10 @@ pub(super) fn run_written_as_drawn(authorised: Authorisations, prepared: &Prepar
         // A document whose unlisted operators are not all runs, or hold none, is the fence's as
         // where the loss is not granted: the remedy has nothing to answer there.
         Ok(_) => Decision::Refused(Because::TheFence(CONTENT_STREAM_IS_THE_PRODUCERS)),
-        Err(because) if crate::as_drawn::reached_no_run(*because) => {
+        Err(because) if crate::as_drawn::reached_no_run(because) => {
             Decision::Refused(Because::TheFence(CONTENT_STREAM_IS_THE_PRODUCERS))
         }
-        Err(because) => Decision::Refused(*because),
+        Err(because) => Decision::Refused(because.clone()),
     }
 }
 
@@ -138,7 +138,7 @@ pub(super) fn intents_written(
     })
 }
 
-/// This family's rows of [`super::REFUSED_BY_NAME`].
+/// This family's rows of [`super::refused_by_name_rows`].
 pub(super) const REFUSED_BY_NAME: &[(&str, Because)] = &[
     // ISO 19005-2 section 6.7.3.2 asks for space characters *inside show strings*, which is the
     // producer's page and ADR 0816's fence.

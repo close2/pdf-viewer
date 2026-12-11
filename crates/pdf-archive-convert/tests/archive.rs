@@ -172,6 +172,7 @@ fn decision(report: &Converted, requirement: &str) -> Decision {
         .find(|decided| decided.requirement == requirement)
         .unwrap_or_else(|| panic!("{requirement} was not among the requirements that failed"))
         .decision
+        .clone()
 }
 
 #[test]
@@ -4744,7 +4745,7 @@ fn no_substitute_turns_the_font_back_into_a_refusal_the_caller_can_take_back() {
         .decided
         .iter()
         .find(|decided| decided.requirement == "fonts/font-programs-embedded")
-        .map(|decided| decided.decision)
+        .map(|decided| decided.decision.clone())
         .expect("the embedding requirement is decided about");
     assert!(
         matches!(decided, Decision::Refused(Because::Declined(_))),
@@ -12041,7 +12042,7 @@ fn an_unbalanced_producer_sends_the_marks_to_an_appended_page() {
     let refused: Vec<String> = conversion(&report)
         .decided
         .iter()
-        .filter_map(|decided| match decided.decision {
+        .filter_map(|decided| match &decided.decision {
             Decision::Refused(because) => Some(because.sentence().to_string()),
             _ => None,
         })
@@ -17835,7 +17836,7 @@ fn written(report: &Converted, output: Option<Vec<u8>>) -> Vec<u8> {
         let refused: Vec<String> = conversion(report)
             .decided
             .iter()
-            .filter_map(|decided| match decided.decision {
+            .filter_map(|decided| match &decided.decision {
                 Decision::Refused(because) => {
                     Some(format!("{}: {}", decided.requirement, because.sentence()))
                 }

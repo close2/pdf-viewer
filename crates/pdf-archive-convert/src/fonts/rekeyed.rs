@@ -641,7 +641,7 @@ fn whole_true_type(
     }
     let bytes = if route == MetricRoute::RestatedProgram {
         let modified = pdf_font::restate::with_widths(program, Format::Sfnt, &by_glyph)
-            .map_err(|_| Because::NotBuiltYet(super::FACE_NOT_RESTATABLE))?;
+            .map_err(|error| Because::not_built_yet_from(super::FACE_NOT_RESTATABLE, error))?;
         super::renamed_modified(&modified, Format::Sfnt)?
     } else {
         program.to_vec()
@@ -729,7 +729,7 @@ fn compact_from(
     shown: &BTreeMap<u16, (char, f32)>,
 ) -> Result<Written, Because> {
     let subset = pdf_font::embed::renumbered(program, format, glyphs)
-        .map_err(|_| Because::NotBuiltYet(NOT_SUBSET))?;
+        .map_err(|error| Because::not_built_yet_from(NOT_SUBSET, error))?;
     let mut by_glyph: BTreeMap<u16, f32> = BTreeMap::new();
     let mut route = MetricRoute::FaceMetrics;
     for (cid, (character, width)) in shown {
@@ -749,7 +749,7 @@ fn compact_from(
     }
     let bytes = if route == MetricRoute::RestatedProgram {
         pdf_font::restate::with_widths(&subset.program, Format::BareCff, &by_glyph)
-            .map_err(|_| Because::NotBuiltYet(super::FACE_NOT_RESTATABLE))?
+            .map_err(|error| Because::not_built_yet_from(super::FACE_NOT_RESTATABLE, error))?
     } else {
         subset.program.clone()
     };

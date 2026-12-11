@@ -18,6 +18,7 @@ use pdf_archive::survey::DeviceFamily;
 // the sentences those rows quote; this file keeps the shared types and the dispatch, and
 // `doc/adr/2634` is the split.
 mod annotations_and_attachments;
+mod cause;
 mod colour_and_graphics;
 mod content_stream_fences;
 mod files_and_structure;
@@ -25,6 +26,7 @@ pub(super) use files_and_structure::IMPLEMENTATION_LIMITS;
 mod fonts;
 mod metadata;
 
+pub use cause::Cause;
 use colour_and_graphics::{cmyk_answer_under_part_four, cmyk_answer_under_part_two, rgb_answer};
 pub(super) use content_stream_fences::odd_hexadecimal_digits_on_a_page;
 use content_stream_fences::{ODD_HEXADECIMAL_DIGITS, SYNTAX_INSIDE_CONTENT, in_a_content_stream};
@@ -1437,7 +1439,7 @@ impl Authorisations {
 /// of *no*. section 2.0 of `doc/pdf-a-conversion-limits.md` is the argument for separating them: a
 /// user who is told "not this target" has somewhere to go, and one who is told "not yet" knows
 /// the answer will change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Because {
     /// The fix is on the far side of ADR 0816's fence: it would edit a content stream, invent a
     /// mark, or author content the source does not carry. Section 5.2 of
@@ -1456,6 +1458,13 @@ pub enum Because {
     /// decision each of these waits on, and a converter that wrote the file anyway would be
     /// asserting a conformance it had not reached.
     NotBuiltYet(&'static str),
+    /// [`Self::NotBuiltYet`], with the error the step that owed the fix stopped on.
+    ///
+    /// The sentence is the constant [`Self::NotBuiltYet`] would carry, and the kind of *no* is
+    /// the same, so its word is the same; the [`Cause`] is what the font, syntax, XMP or PNG
+    /// reader said, so that a report names which program failed and how rather than only that
+    /// one did (ADR 6653).
+    NotBuiltYetFrom(&'static str, Box<Cause>),
     /// No conforming file can be made from this document *for the target asked for*, whatever
     /// is implemented. Section 2.5's implementation limits and section 2.3's external data are the
     /// standing cases, and section 1.1's table is what a user does about it.
@@ -1496,22 +1505,38 @@ impl From<pdf_transform::page_tree::NotRestated> for Because {
 impl Because {
     /// The reason, in one sentence.
     #[must_use]
-    pub const fn sentence(self) -> &'static str {
+    pub const fn sentence(&self) -> &'static str {
         match self {
             Self::TheFence(why)
             | Self::NotBuiltYet(why)
+            | Self::NotBuiltYetFrom(why, _)
             | Self::NotThisTarget(why)
             | Self::Declined(why)
             | Self::AwaitingTool(why) => why,
         }
     }
 
+    /// [`Self::NotBuiltYetFrom`]: the sentence `why`, and the error that stopped the step.
+    #[must_use]
+    pub fn not_built_yet_from(why: &'static str, cause: impl Into<Cause>) -> Self {
+        Self::NotBuiltYetFrom(why, Box::new(cause.into()))
+    }
+
+    /// The error the step stopped on, where the refusal carries one.
+    #[must_use]
+    pub fn cause(&self) -> Option<&Cause> {
+        match self {
+            Self::NotBuiltYetFrom(_, cause) => Some(cause),
+            _ => None,
+        }
+    }
+
     /// A stable word for the report's machine-readable form.
     #[must_use]
-    pub const fn word(self) -> &'static str {
+    pub const fn word(&self) -> &'static str {
         match self {
             Self::TheFence(_) => "the-fence",
-            Self::NotBuiltYet(_) => "not-built-yet",
+            Self::NotBuiltYet(_) | Self::NotBuiltYetFrom(..) => "not-built-yet",
             Self::NotThisTarget(_) => "not-this-target",
             Self::Declined(_) => "declined",
             Self::AwaitingTool(_) => "awaiting-tool",
@@ -1525,7 +1550,7 @@ impl Because {
 /// `doc/pdf-a-conversion-limits.md` are three different answers to a failed requirement — a
 /// refusal, a loss somebody has to authorise, and a default that is right — and a converter
 /// that ran them together would be unable to say which one a given file got.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Decision {
     /// The *Mechanical* class: the requirement is met by a rewrite that loses nothing, every time.
     Mechanical(Rewrite),
@@ -1590,7 +1615,7 @@ pub enum Decision {
 impl Decision {
     /// Whether this decision lets the conversion proceed.
     #[must_use]
-    pub const fn proceeds(self) -> bool {
+    pub const fn proceeds(&self) -> bool {
         matches!(
             self,
             Self::Mechanical(_)
@@ -1602,19 +1627,19 @@ impl Decision {
 
     /// The rewrite this decision performs, where it performs one.
     #[must_use]
-    pub const fn rewrite(self) -> Option<Rewrite> {
+    pub const fn rewrite(&self) -> Option<Rewrite> {
         match self {
             Self::Mechanical(rewrite)
             | Self::Stated { rewrite, .. }
             | Self::Authorised { rewrite, .. }
-            | Self::Configured { rewrite, .. } => Some(rewrite),
+            | Self::Configured { rewrite, .. } => Some(*rewrite),
             Self::Unauthorised { .. } | Self::Refused(_) => None,
         }
     }
 
     /// A stable word for the report's machine-readable form.
     #[must_use]
-    pub const fn word(self) -> &'static str {
+    pub const fn word(&self) -> &'static str {
         match self {
             Self::Mechanical(_) => "mechanical",
             Self::Stated { .. } => "stated",
@@ -2086,13 +2111,13 @@ pub fn answered() -> Vec<&'static str> {
 /// Public for the same test and for the same reason as [`answered`]: a typo in one of these keys
 /// does not fail to compile, it quietly demotes a refusal that had an argument behind it to
 /// `NOT_BUILT_YET`'s "a later slice owes this" — which is the one sentence every row of
-/// `REFUSED_BY_NAME` exists to avoid saying.
+/// `refused_by_name_rows` exists to avoid saying.
 #[must_use]
 pub fn refused_by_name() -> Vec<&'static str> {
-    REFUSED_BY_NAME.iter().map(|(id, _)| *id).collect()
+    refused_by_name_rows().map(|(id, _)| *id).collect()
 }
 
-/// [`REFUSED_BY_NAME`]'s rows, one slice a family.
+/// The rows [`refused_by_name_rows`] reads, one slice a family.
 const REFUSED_BY_NAME_BY_FAMILY: &[&[(&str, Because)]] = &[
     fonts::REFUSED_BY_NAME,
     colour_and_graphics::REFUSED_BY_NAME,
@@ -2118,10 +2143,24 @@ const REFUSED_BY_NAME_BY_FAMILY: &[&[(&str, Because)]] = &[
 /// is the report saying something true. `super::census` is what counts the requirements that
 /// have reached none of the three, and `tests/archive_unconsidered.txt` holds that count where
 /// it is.
-pub(super) const REFUSED_BY_NAME: &[(&str, Because)] = &concatenated::<
-    (&str, Because),
-    { rows(REFUSED_BY_NAME_BY_FAMILY) },
->(REFUSED_BY_NAME_BY_FAMILY);
+///
+/// Read through the families rather than concatenated into one array as the other tables are:
+/// a [`Because`] can carry its cause and is therefore not `Copy`, which the const
+/// concatenation needs (ADR 6653).
+pub(super) fn refused_by_name_rows() -> impl Iterator<Item = &'static (&'static str, Because)> {
+    REFUSED_BY_NAME_BY_FAMILY
+        .iter()
+        .flat_map(|family| family.iter())
+}
+
+/// The refusal [`refused_by_name_rows`] holds for `requirement`, or [`NOT_BUILT_YET`]'s.
+fn refusal_by_name(requirement: &str) -> Because {
+    refused_by_name_rows()
+        .find(|(id, _)| *id == requirement)
+        .map_or(Because::NotBuiltYet(NOT_BUILT_YET), |(_, because)| {
+            because.clone()
+        })
+}
 
 /// Why a compound row is refused where none of the rules it names failed.
 ///
@@ -2388,7 +2427,7 @@ pub(super) fn decide(
         if judgement.id == pdf_archive::repairs::BASE_STANDARD {
             match &prepared.base_standard {
                 Ok(answered) => losses = answered.losses().iter().fold(losses, Losses::with),
-                Err(because) => return Decision::Refused(*because),
+                Err(because) => return Decision::Refused(because.clone()),
             }
         }
         return losing(
@@ -2406,7 +2445,7 @@ pub(super) fn decide(
     // program's own name the routes wrote, a Type 0 font named from its descendant as ISO 32000-2
     // §9.7.6.1's Table 119 composes it, or an object the output no longer reaches (a descriptor a
     // route replaced, a font only a photographed page named), the row is answered by the
-    // substitution, at its losses. Anywhere else it keeps `REFUSED_BY_NAME`'s sentence.
+    // substitution, at its losses. Anywhere else it keeps `refused_by_name_rows`'s sentence.
     if judgement.id == super::fonts::UTF8_NAMES_ROW
         && let Ok(substitutes) = prepared.substitutes.as_ref()
         && substitutes.font_names_restated
@@ -2452,12 +2491,7 @@ pub(super) fn decide(
         .iter()
         .find(|remedy| remedy.requirement == judgement.id)
     else {
-        return Decision::Refused(
-            REFUSED_BY_NAME
-                .iter()
-                .find(|(id, _)| *id == judgement.id)
-                .map_or(Because::NotBuiltYet(NOT_BUILT_YET), |(_, because)| *because),
-        );
+        return Decision::Refused(refusal_by_name(judgement.id));
     };
     if let Answer::AsUnderlying(rules) = remedy.answer {
         return decide_as_underlying(input, rules, (authorised, configured), prepared);
@@ -2549,12 +2583,7 @@ fn decide_as_underlying(
             .iter()
             .find(|remedy| remedy.requirement == judgement.id)
         else {
-            return Decision::Refused(
-                REFUSED_BY_NAME
-                    .iter()
-                    .find(|(id, _)| *id == judgement.id)
-                    .map_or(Because::NotBuiltYet(NOT_BUILT_YET), |(_, because)| *because),
-            );
+            return Decision::Refused(refusal_by_name(judgement.id));
         };
         // A compound naming a compound would need an order this table does not have; the rows
         // `Answer::AsUnderlying` names are ordinary ones, and one that were not is passed over
@@ -2564,7 +2593,10 @@ fn decide_as_underlying(
         }
         let decision = configured(judgement.id)
             .unwrap_or_else(|| answer_of(remedy.answer, authorised, prepared));
-        if best.is_none_or(|held| constraint(decision) > constraint(held)) {
+        if best
+            .as_ref()
+            .is_none_or(|held| constraint(&decision) > constraint(held))
+        {
             best = Some(decision);
         }
     }
@@ -2574,7 +2606,7 @@ fn decide_as_underlying(
 }
 
 /// How much one decision constrains the conversion, for [`decide_as_underlying`]'s ordering.
-const fn constraint(decision: Decision) -> u8 {
+const fn constraint(decision: &Decision) -> u8 {
     match decision {
         Decision::Mechanical(_) => 0,
         Decision::Stated { .. } => 1,
@@ -2626,7 +2658,7 @@ fn stated_where_free(
         )
     };
     match free {
-        Err(because) => Decision::Refused(*because),
+        Err(because) => Decision::Refused(because.clone()),
         Ok(true) => Decision::Stated {
             rewrite,
             reinterprets,
@@ -2774,7 +2806,7 @@ fn answer_of(answer: Answer, authorised: Authorisations, prepared: &Prepared) ->
         // fact about the file, so the preparation decides it and this routes on the answer
         // (`doc/adr/1210`).
         Answer::Mechanical(Rewrite::PageBoundaryRemoved) => match &prepared.boundaries {
-            Err(because) => Decision::Refused(*because),
+            Err(because) => Decision::Refused(because.clone()),
             Ok(removals) if removals.costs_nothing() => {
                 Decision::Mechanical(Rewrite::PageBoundaryRemoved)
             }
@@ -2795,7 +2827,7 @@ fn answer_of(answer: Answer, authorised: Authorisations, prepared: &Prepared) ->
         // written and the printed one is the loss `printed-rendition`, as `CONDITIONAL` says
         // (`doc/adr/4187`).
         Answer::Mechanical(Rewrite::ImageAlternatesAndOpi) => match &prepared.shown_alternates {
-            Err(because) => Decision::Refused(*because),
+            Err(because) => Decision::Refused(because.clone()),
             Ok(shown) if shown.printed_differs => losing(
                 Losses::one(Loss::PrintedRendition),
                 Rewrite::ImageAlternatesAndOpi,
@@ -2888,7 +2920,7 @@ fn answer_of(answer: Answer, authorised: Authorisations, prepared: &Prepared) ->
             }
         }
         Answer::Stated(family, Rewrite::OutputIntent, reinterprets) => match &prepared.intent {
-            Err(because) => Decision::Refused(*because),
+            Err(because) => Decision::Refused(because.clone()),
             // ISO 19005 section 6.2.4.3 licenses a device colour space through a destination
             // profile **of its own family**, so a row naming one is answered by this intent only
             // where the profile in hand is that family's. A row naming none is answered by any
@@ -3004,7 +3036,7 @@ fn base_standard_answered(prepared: &Prepared, authorised: Authorisations) -> De
             Decision::Mechanical(Rewrite::WholeFileRewritten)
         }
         Ok(answered) => losing(answered.losses(), Rewrite::RunWrittenAsDrawn, authorised),
-        Err(because) => Decision::Refused(*because),
+        Err(because) => Decision::Refused(because.clone()),
     }
 }
 

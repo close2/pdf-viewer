@@ -186,7 +186,7 @@ fn written(report: &Converted, output: Option<Vec<u8>>) -> Vec<u8> {
             .conversion
             .decided
             .iter()
-            .filter_map(|decided| match decided.decision {
+            .filter_map(|decided| match &decided.decision {
                 Decision::Refused(because) => {
                     Some(format!("{}: {}", decided.requirement, because.sentence()))
                 }
@@ -385,7 +385,7 @@ fn a_machines_face_whose_licence_forbids_embedding_is_the_loss_machine_face() {
         .decided
         .iter()
         .find(|decided| decided.requirement == "fonts/font-programs-embedded")
-        .map(|decided| decided.decision)
+        .map(|decided| decided.decision.clone())
         .expect("the font is not embedded");
     assert!(
         matches!(

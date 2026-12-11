@@ -208,7 +208,7 @@ impl Parents {
                         _ => Err(Because::NotBuiltYet(NOT_AN_IDENTITY)),
                     };
                     for descendant in named {
-                        found.record(descendant, mode.map(|mode| (id, mode)));
+                        found.record(descendant, mode.clone().map(|mode| (id, mode)));
                     }
                 }
                 for (_, value) in dict.iter() {

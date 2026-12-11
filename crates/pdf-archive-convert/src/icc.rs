@@ -405,7 +405,7 @@ impl Alternates {
         self.refused
             .iter()
             .find(|(reading, _)| reading.site() == requirement)
-            .map(|(_, because)| *because)
+            .map(|(_, because)| because.clone())
     }
 
     /// Why the output intent in hand does not license these families, where it does not: grey

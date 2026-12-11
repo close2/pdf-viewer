@@ -210,7 +210,7 @@ fn data_no_filter_decodes_is_refused_by_name() {
         assert!(
             refusals.contains("syntax/stream-data-undecodable")
                 || conversion(&report).decided.iter().any(|decided| matches!(
-                    decided.decision,
+                    &decided.decision,
                     Decision::Refused(because)
                         if because.sentence().contains("syntax/stream-data-undecodable")
                 )),

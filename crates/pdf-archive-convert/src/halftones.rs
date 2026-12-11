@@ -91,7 +91,7 @@ pub(super) fn removal(document: &Document, input: &pdf_archive::Report) -> Resul
             return Err(refused);
         }
         for finding in places {
-            let id = finding.place.object.ok_or(refused)?;
+            let id = finding.place.object.ok_or(refused.clone())?;
             let object = document.get(id);
             let halftone = match &object {
                 Object::Dictionary(dict) => dict,
@@ -244,7 +244,7 @@ pub(super) fn defaults(document: &Document, input: &pdf_archive::Report) -> Resu
     let refused = Because::NotBuiltYet(TYPE_NOT_REACHED);
     let mut halftones = BTreeSet::new();
     let mut states = BTreeSet::new();
-    for id in complete_findings(input, TYPE_SITE).ok_or(refused)? {
+    for id in complete_findings(input, TYPE_SITE).ok_or(refused.clone())? {
         let object = document.get(id);
         let dict = match &object {
             Object::Dictionary(dict) => dict,
@@ -278,7 +278,7 @@ pub(super) fn defaults(document: &Document, input: &pdf_archive::Report) -> Resu
                     .is_some_and(|named| halftones.contains(&named));
             if by_ht {
                 states.insert(holder);
-            } else if names_any(value, &halftones, 0).ok_or(refused)? {
+            } else if names_any(value, &halftones, 0).ok_or(refused.clone())? {
                 return Err(refused);
             }
         }
@@ -345,7 +345,7 @@ fn states_stating(
 ) -> Result<Sites, Because> {
     let refused = Because::NotBuiltYet(KEY_NOT_REACHED);
     let mut at = BTreeSet::new();
-    for id in complete_findings(input, site).ok_or(refused)? {
+    for id in complete_findings(input, site).ok_or(refused.clone())? {
         let states = match &document.get(id) {
             Object::Dictionary(dict) => dict.get(key).is_some(),
             _ => false,

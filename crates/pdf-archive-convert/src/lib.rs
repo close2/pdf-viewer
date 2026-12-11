@@ -92,7 +92,7 @@
 //! wrote one anyway would be producing a file wearing a conformance claim it had not earned,
 //! which is the failure section 7 of that document exists to prevent.
 //!
-//! **And "cannot meet" is two different sentences**, which `decision::REFUSED_BY_NAME` exists
+//! **And "cannot meet" is two different sentences**, which `decision::refused_by_name_rows` exists
 //! to keep apart: a slice this converter still owes, and an act it will never perform. A user
 //! told the first comes back tomorrow for the same answer if it was really the second.
 //!
@@ -246,7 +246,7 @@ pub use config::{
     Winner, WriteModeSource, sites,
 };
 pub use decision::{
-    Authorisations, Because, Conditional, Decision, Loss, Losses, answered, conditional,
+    Authorisations, Because, Cause, Conditional, Decision, Loss, Losses, answered, conditional,
     refused_by_name,
 };
 pub use fallback::Fallback;
@@ -1064,7 +1064,7 @@ fn decide_every_failure(
             citation: judgement.citation.clone(),
             asks: judgement.asks,
             places,
-            decision,
+            decision: decision.clone(),
             changed: 0,
             noted: judgement.noted.clone(),
             in_this_file: printing_costs_nothing(&decision, &prepared),
@@ -1198,13 +1198,13 @@ fn met_by_the_replacement(decided: &mut [Decided], prepared: &Prepared) {
     let replacements: Vec<Decision> = decided
         .iter()
         .filter(|row| prepare::PACKET_REQUIREMENTS.contains(&row.requirement))
-        .map(|row| row.decision)
+        .map(|row| row.decision.clone())
         .collect();
     let replacement = replacements
         .iter()
         .find(|decision| !decision.proceeds())
         .or_else(|| replacements.first())
-        .copied()
+        .cloned()
         .unwrap_or(Decision::Refused(Because::NotBuiltYet(
             REPLACEMENT_NOT_DECIDED,
         )));
@@ -1212,7 +1212,7 @@ fn met_by_the_replacement(decided: &mut [Decided], prepared: &Prepared) {
         .iter_mut()
         .filter(|row| met.contains(&row.requirement))
     {
-        row.decision = replacement;
+        row.decision = replacement.clone();
     }
 }
 
@@ -1310,13 +1310,13 @@ fn met_by_the_retyping(decided: &mut [Decided], prepared: &Prepared) {
         .find(|row| row.requirement == font_files::REQUIREMENT)
         .map_or(
             Decision::Refused(Because::NotBuiltYet(REFILING_NOT_DECIDED)),
-            |row| row.decision,
+            |row| row.decision.clone(),
         );
     for row in decided
         .iter_mut()
         .filter(|row| prepared.ended_by_retyping.contains(row.requirement))
     {
-        row.decision = refiling;
+        row.decision = refiling.clone();
     }
 }
 
@@ -1356,7 +1356,7 @@ fn appended_pages(remedies: &Remedies, id: &str, prepared: &Prepared) -> Option<
             }
         }
         Ok(_) => Decision::Refused(Because::NotBuiltYet(NOTHING_TO_PRESERVE)),
-        Err(because) => Decision::Refused(*because),
+        Err(because) => Decision::Refused(because.clone()),
     })
 }
 
@@ -1444,7 +1444,7 @@ fn configured(
                 }
             }
             Ok(_) => Decision::Refused(Because::NotBuiltYet(NOTHING_TO_PRESERVE)),
-            Err(because) => Decision::Refused(*because),
+            Err(because) => Decision::Refused(because.clone()),
         });
     }
     if plan
@@ -1497,7 +1497,7 @@ fn configured(
                 }
             }
             Ok(composed) => carrying_nothing(id, prepared, composed),
-            Err(because) => Decision::Refused(*because),
+            Err(because) => Decision::Refused(because.clone()),
         });
     }
     if let Some(kept) = kept_where_it_is(plan, id, prepared) {
@@ -1638,7 +1638,7 @@ fn unstated(
         }
         Ok(_) if handed_on => Because::NotBuiltYet(statement::NOTHING_LISTED),
         Ok(_) => Because::NotBuiltYet(statement::NOTHING_STATED),
-        Err(because) => *because,
+        Err(because) => because.clone(),
     };
     Some((handed_on.then_some(preservation.no_page_carries), because))
 }
@@ -1660,12 +1660,12 @@ fn kept_where_it_is(plan: &ArchivePlan, id: &'static str, prepared: &Prepared) -
     }
     let (obstacle, rewrite, warns) = match id {
         in_place::PRINTABLE_AND_VISIBLE => (
-            prepared.hidden_annotations.as_ref().err().copied(),
+            prepared.hidden_annotations.as_ref().err().cloned(),
             Rewrite::HiddenAnnotationShown,
             in_place::SHOWN,
         ),
         cmaps::SITE => (
-            prepared.shipped_cmaps.as_ref().err().copied(),
+            prepared.shipped_cmaps.as_ref().err().cloned(),
             Rewrite::ShippedCMapEmbedded,
             cmaps::EMBEDDED,
         ),
@@ -1675,12 +1675,12 @@ fn kept_where_it_is(plan: &ArchivePlan, id: &'static str, prepared: &Prepared) -
             in_place::GIVEN_PRINT,
         ),
         in_place::NO_REFERENCE_XOBJECTS => (
-            prepared.reference_xobjects.as_ref().err().copied(),
+            prepared.reference_xobjects.as_ref().err().cloned(),
             Rewrite::ReferenceXObjectProxied,
             in_place::PROXIED,
         ),
         _ if transcode::SITES.contains(&id) => (
-            prepared.transcodes.as_ref().err().copied(),
+            prepared.transcodes.as_ref().err().cloned(),
             Rewrite::Jpeg2000TranscodedToFlate,
             transcode::TRANSCODED,
         ),
@@ -1891,8 +1891,8 @@ fn signature_decision(plan: &ArchivePlan, prepared: &Prepared) -> Option<Signatu
     if found.each.is_empty() {
         return None;
     }
-    let decision = match found.obstacle {
-        Some(because) => Decision::Refused(because),
+    let decision = match &found.obstacle {
+        Some(because) => Decision::Refused(because.clone()),
         None if plan.authorised.grants(Loss::SignatureAssertion) => Decision::Authorised {
             losses: Losses::one(Loss::SignatureAssertion),
             rewrite: Rewrite::SignatureValueRemoved,
@@ -3080,7 +3080,7 @@ fn configured_prepared(
             .hidden_annotations
             .as_ref()
             .err()
-            .map(|because| Decision::Refused(*because));
+            .map(|because| Decision::Refused(because.clone()));
     }
     (id == in_place::PRINTABLE_AND_VISIBLE).then_some(match &prepared.hidden_annotations {
         Ok(_) => Decision::Configured {
@@ -3088,7 +3088,7 @@ fn configured_prepared(
             rewrite: Rewrite::AnnotationFlagsByShape,
             warns: in_place::BY_SHAPE,
         },
-        Err(because) => Decision::Refused(*because),
+        Err(because) => Decision::Refused(because.clone()),
     })
 }
 

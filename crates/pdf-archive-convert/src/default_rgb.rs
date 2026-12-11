@@ -139,7 +139,7 @@ pub(super) fn prepare(
     if intent.family == DeviceFamily::Rgb {
         let contexts = page_contexts
             .as_ref()
-            .map_err(|because| *because)?
+            .map_err(Clone::clone)?
             .as_ref()
             .ok_or(Because::NotBuiltYet(BY_THE_INTENT))?;
         contexts.selected(survey.ok_or(Because::NotBuiltYet(NOTHING_IN_RGB))?)?;
@@ -148,7 +148,7 @@ pub(super) fn prepare(
         return Err(Because::NotBuiltYet(NOTHING_IN_RGB));
     }
     let missing = Because::NotBuiltYet(NO_SPARE_OBJECT);
-    let profile = spare.take(document).ok_or(missing)?;
+    let profile = spare.take(document).ok_or(missing.clone())?;
     let at = spare.take(document).ok_or(missing)?;
     let icc_based = Object::Array(
         vec![

@@ -108,12 +108,12 @@ pub(super) fn describe(
     if elsewhere {
         return Err(refused);
     }
-    let survey = survey.ok_or(refused)?;
+    let survey = survey.ok_or(refused.clone())?;
     let mut out = Described::default();
     let mut procedures_at: BTreeMap<String, ObjectId> = BTreeMap::new();
     for id in named {
         let resolved = document.get(id);
-        let font = super::sites::dictionary_of(&resolved).ok_or(refused)?;
+        let font = super::sites::dictionary_of(&resolved).ok_or(refused.clone())?;
         if document
             .get_key(font, "Subtype")
             .as_name()
@@ -124,10 +124,10 @@ pub(super) fn describe(
                 super::decision::THE_GLYPH_IS_NOT_IN_THE_PROGRAM,
             ));
         }
-        let shown = shown_codes(survey, id).ok_or(refused)?;
+        let shown = shown_codes(survey, id).ok_or(refused.clone())?;
         let (encoding, procedures) =
             given_glyphs(document, font, &shown, spare, &mut procedures_at, &mut out)
-                .ok_or(refused)?;
+                .ok_or(refused.clone())?;
         out.at.insert(id, (encoding, procedures));
     }
     Ok(out)

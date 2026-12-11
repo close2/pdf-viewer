@@ -236,10 +236,10 @@ pub(super) fn removal(
             out.citation.clone_from(&judgement.citation);
         }
         for finding in places {
-            let id = finding.place.object.ok_or(refused)?;
+            let id = finding.place.object.ok_or(refused.clone())?;
             let object = document.get(id);
-            let state = object.as_dict().ok_or(refused)?;
-            let value = state.get(key).ok_or(refused)?;
+            let state = object.as_dict().ok_or(refused.clone())?;
+            let value = state.get(key).ok_or(refused.clone())?;
             if !matches!(value, Object::Name(name) if name.as_bytes() == b"Identity") {
                 out.stated.push(RemovedTransferFunction {
                     state: id,
@@ -279,18 +279,18 @@ fn halftone_removal(
         out.citation.clone_from(&judgement.citation);
     }
     for finding in places {
-        let holder_id = finding.place.object.ok_or(refused)?;
+        let holder_id = finding.place.object.ok_or(refused.clone())?;
         let holder = document.get(holder_id);
-        let holder = holder.as_dict().ok_or(refused)?;
-        let key = finding.place.name.as_deref().ok_or(refused)?;
+        let holder = holder.as_dict().ok_or(refused.clone())?;
+        let key = finding.place.name.as_deref().ok_or(refused.clone())?;
         // The finding's key is `HT` on a graphics state, and a colourant's name on a type 5
         // halftone: in both, the value is the halftone that states the entry.
         let at = holder
             .get(key)
             .and_then(Object::as_reference)
-            .ok_or(refused)?;
+            .ok_or(refused.clone())?;
         let object = document.get(at);
-        let halftone = object.as_dict().ok_or(refused)?;
+        let halftone = object.as_dict().ok_or(refused.clone())?;
         let Some(value) = halftone.get("TransferFunction") else {
             return Err(Because::NotBuiltYet(HALFTONE_FUNCTION_MISSING));
         };

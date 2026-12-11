@@ -47,7 +47,7 @@ fn main() {
     );
     for target in Target::ALL {
         let rows: Vec<Standing> = census(target).map(|(_, standing)| standing).collect();
-        let count = |wanted: fn(Standing) -> bool| rows.iter().filter(|it| wanted(**it)).count();
+        let count = |wanted: fn(&Standing) -> bool| rows.iter().filter(|it| wanted(it)).count();
         println!(
             "{:<7} {:>6} {:>7} {:>7} {:>7} {:>7} {:>7} {:>7} {:>13}",
             target.to_string(),

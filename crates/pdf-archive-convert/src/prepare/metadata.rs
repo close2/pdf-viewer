@@ -545,7 +545,7 @@ pub(super) fn prepare_properties(
         let mut bytes = bytes;
         for property in misused {
             let candidate = xmp::one_item_bag_as_seq(&bytes, &property.name)
-                .map_err(|_| Because::NotBuiltYet(PACKET_NOT_CUTTABLE))?;
+                .map_err(|error| Because::not_built_yet_from(PACKET_NOT_CUTTABLE, error))?;
             if answers(&candidate, &bytes, &property.name, catalog) {
                 bytes = candidate;
                 restated.push(property);
@@ -557,7 +557,7 @@ pub(super) fn prepare_properties(
             // the property is read first, because the rename reaches every `rdf:Seq` it holds.
             if holds_only_short_sequences(&bytes, &property.name) {
                 let candidate = xmp::seq_as_bag(&bytes, &property.name)
-                    .map_err(|_| Because::NotBuiltYet(PACKET_NOT_CUTTABLE))?;
+                    .map_err(|error| Because::not_built_yet_from(PACKET_NOT_CUTTABLE, error))?;
                 if answers(&candidate, &bytes, &property.name, catalog) {
                     bytes = candidate;
                     unordered.push(property);
@@ -618,8 +618,8 @@ pub(super) fn prepare_properties(
             .iter()
             .map(|property| property.name.clone())
             .collect();
-        let cut =
-            xmp::remove(&bytes, &names).map_err(|_| Because::NotBuiltYet(PACKET_NOT_CUTTABLE))?;
+        let cut = xmp::remove(&bytes, &names)
+            .map_err(|error| Because::not_built_yet_from(PACKET_NOT_CUTTABLE, error))?;
         // Read back rather than trusted: the writer says what it cut and the packet says what it
         // holds, and only the second of those is what a validator will see.
         if !outside_their_schemas(&cut, catalog_packet.as_deref()).is_empty() {
@@ -650,7 +650,7 @@ fn simple_value_restated(
     catalog_packet: Option<&[u8]>,
 ) -> Result<Option<Vec<u8>>, Because> {
     let candidate = xmp::restate_simple_value(packet, name, restate)
-        .map_err(|_| Because::NotBuiltYet(PACKET_NOT_CUTTABLE))?;
+        .map_err(|error| Because::not_built_yet_from(PACKET_NOT_CUTTABLE, error))?;
     Ok(answers(&candidate, packet, name, catalog_packet).then_some(candidate))
 }
 
@@ -665,7 +665,7 @@ fn array_items_restated(
     catalog_packet: Option<&[u8]>,
 ) -> Result<Option<Vec<u8>>, Because> {
     let candidate = xmp::restate_array_items(packet, name, restate)
-        .map_err(|_| Because::NotBuiltYet(PACKET_NOT_CUTTABLE))?;
+        .map_err(|error| Because::not_built_yet_from(PACKET_NOT_CUTTABLE, error))?;
     Ok(answers(&candidate, packet, name, catalog_packet).then_some(candidate))
 }
 
@@ -738,7 +738,7 @@ fn one_item_as_its_item(packet: &[u8], name: &XmpName) -> Result<Option<Vec<u8>>
         return Ok(None);
     };
     let cut = xmp::remove(packet, std::slice::from_ref(name))
-        .map_err(|_| Because::NotBuiltYet(PACKET_NOT_CUTTABLE))?;
+        .map_err(|error| Because::not_built_yet_from(PACKET_NOT_CUTTABLE, error))?;
     let restated = xmp::Supplement {
         namespace: &name.namespace,
         prefix: &statement.prefix,
@@ -893,10 +893,10 @@ fn described(bytes: &[u8], schemas: &[xmp::SchemaDescription<'_>]) -> Result<Vec
         match xmp::describe_properties(&bytes, schema.namespace, schema.properties) {
             Ok(written) => bytes = written,
             Err(xmp::WriteError::NoPlaceForAProperty { found: 0, .. }) => new.push(schema.clone()),
-            Err(xmp::WriteError::NoPlaceForAProperty { .. }) => {
-                return Err(Because::NotBuiltYet(DESCRIPTION_NOT_EXTENDED));
+            Err(error @ xmp::WriteError::NoPlaceForAProperty { .. }) => {
+                return Err(Because::not_built_yet_from(DESCRIPTION_NOT_EXTENDED, error));
             }
-            Err(_) => return Err(Because::NotBuiltYet(CONTAINER_NOT_WRITTEN)),
+            Err(error) => return Err(Because::not_built_yet_from(CONTAINER_NOT_WRITTEN, error)),
         }
     }
     if new.is_empty() {
@@ -906,12 +906,13 @@ fn described(bytes: &[u8], schemas: &[xmp::SchemaDescription<'_>]) -> Result<Vec
     if states_a_container(bytes) {
         xmp::describe_into_container(bytes, schemas).map_err(|error| match error {
             xmp::WriteError::NoPlaceForASchema { .. } => {
-                Because::NotBuiltYet(CONTAINER_ALREADY_THERE)
+                Because::not_built_yet_from(CONTAINER_ALREADY_THERE, error)
             }
-            _ => Because::NotBuiltYet(CONTAINER_NOT_WRITTEN),
+            _ => Because::not_built_yet_from(CONTAINER_NOT_WRITTEN, error),
         })
     } else {
-        xmp::describe(bytes, schemas).map_err(|_| Because::NotBuiltYet(CONTAINER_NOT_WRITTEN))
+        xmp::describe(bytes, schemas)
+            .map_err(|error| Because::not_built_yet_from(CONTAINER_NOT_WRITTEN, error))
     }
 }
 
@@ -1221,7 +1222,7 @@ pub(super) fn prepare_field_descriptions(
             })
             .collect();
         let written = xmp::describe_fields(&bytes, &descriptions)
-            .map_err(|_| Because::NotBuiltYet(FIELD_NOT_WRITTEN))?;
+            .map_err(|error| Because::not_built_yet_from(FIELD_NOT_WRITTEN, error))?;
         // Read back rather than trusted, which is `prepare_properties`'s rule.
         if !pdf_archive::undescribed_fields(&written, inherited).is_empty() {
             return Err(Because::NotBuiltYet(FIELD_STILL_UNDESCRIBED));
@@ -1361,7 +1362,8 @@ fn cut_the_undeterminable(
     if names.is_empty() {
         return Ok((bytes.to_vec(), undescribed));
     }
-    let cut = xmp::remove(bytes, &names).map_err(|_| Because::NotBuiltYet(PACKET_NOT_CUTTABLE))?;
+    let cut = xmp::remove(bytes, &names)
+        .map_err(|error| Because::not_built_yet_from(PACKET_NOT_CUTTABLE, error))?;
     let left = pdf_archive::undescribed_schemas(&cut, catalog_packet);
     if left
         .iter()
@@ -1832,7 +1834,7 @@ pub(super) fn prepare_respellings(
         };
         let respelled = if faults.iter().any(|fault| fault.misspelled) {
             xmp::respell(&bytes, &required)
-                .map_err(|_| Because::NotBuiltYet(PACKET_NOT_RESPELLABLE))?
+                .map_err(|error| Because::not_built_yet_from(PACKET_NOT_RESPELLABLE, error))?
         } else {
             bytes
         };
@@ -1884,7 +1886,7 @@ fn restated_categories(
             })
             .map(|value| (*value).to_owned())
     })
-    .map_err(|_| Because::NotBuiltYet(CATEGORY_NOT_RESTATABLE))
+    .map_err(|error| Because::not_built_yet_from(CATEGORY_NOT_RESTATABLE, error))
 }
 
 /// Why a packet whose categories cannot be restated refuses the document.
@@ -2195,14 +2197,15 @@ fn prepare_metadata(
                     local: "ModifyDate".to_owned(),
                 }],
             )
-            .map_err(|_| Because::NotBuiltYet(PACKET_NOT_EDITABLE))?
+            .map_err(|error| Because::not_built_yet_from(PACKET_NOT_EDITABLE, error))?
         } else {
             packet
         };
         let packet = xmp::supplement(&packet, supplements)
-            .map_err(|_| Because::NotBuiltYet(PACKET_NOT_EDITABLE))?;
+            .map_err(|error| Because::not_built_yet_from(PACKET_NOT_EDITABLE, error))?;
         recorded.iter().try_fold(packet, |packet, event| {
-            xmp::record(&packet, event).map_err(|_| Because::NotBuiltYet(PACKET_NOT_EDITABLE))
+            xmp::record(&packet, event)
+                .map_err(|error| Because::not_built_yet_from(PACKET_NOT_EDITABLE, error))
         })
     };
     if let Some(at) = catalog.get("Metadata").and_then(Object::as_reference)
@@ -2222,7 +2225,7 @@ fn prepare_metadata(
         // ADR 4369), and cut where the packet is written.
         let restated = if schema_wanted {
             xmp::restate(&held, &IDENTIFICATION_URIS, &schema)
-                .map_err(|_| Because::NotBuiltYet(PACKET_NOT_EDITABLE))?
+                .map_err(|error| Because::not_built_yet_from(PACKET_NOT_EDITABLE, error))?
         } else {
             held
         };
@@ -3407,11 +3410,13 @@ fn cut_stray_character_data(
             producers_packet(document, &stream).ok_or(Because::NotBuiltYet(STRAYS_NOT_CUT))?
         };
         let cut = xmp::remove_stray_character_data(&bytes)
-            .map_err(|_| Because::NotBuiltYet(STRAYS_NOT_CUT))?;
-        let before = xmp::Xmp::parse(&bytes).map_err(|_| Because::NotBuiltYet(STRAYS_NOT_CUT))?;
-        let after = xmp::Xmp::parse(&cut).map_err(|_| Because::NotBuiltYet(STRAYS_NOT_CUT))?;
+            .map_err(|error| Because::not_built_yet_from(STRAYS_NOT_CUT, error))?;
+        let before = xmp::Xmp::parse(&bytes)
+            .map_err(|error| Because::not_built_yet_from(STRAYS_NOT_CUT, error))?;
+        let after = xmp::Xmp::parse(&cut)
+            .map_err(|error| Because::not_built_yet_from(STRAYS_NOT_CUT, error))?;
         let still = xmp::Xmp::stray_character_data(&cut)
-            .map_err(|_| Because::NotBuiltYet(STRAYS_NOT_CUT))?;
+            .map_err(|error| Because::not_built_yet_from(STRAYS_NOT_CUT, error))?;
         if !still.is_empty() || before.properties() != after.properties() {
             return Err(Because::NotBuiltYet(STRAYS_NOT_CUT));
         }
@@ -3553,4 +3558,33 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())
         .position(|window| window == needle)
+}
+
+#[cfg(test)]
+mod tests {
+    use pdf_model::xmp::SchemaDescription;
+
+    use crate::decision::Cause;
+
+    /// ADR 6653: bytes the XMP writer cannot describe a schema in are refused with the writer's
+    /// error, so the report says it was the packet that would not take the edit, and how.
+    #[test]
+    fn a_packet_the_writer_refuses_is_refused_with_the_writer_error() {
+        let schema = SchemaDescription {
+            name: "Example",
+            namespace: "http://ns.example.org/schema/",
+            prefix: "example",
+            properties: &[],
+        };
+        let refused = super::described(b"not an XMP packet", &[schema]).expect_err("no packet");
+        assert!(
+            matches!(refused.cause(), Some(Cause::XmpWrite(_))),
+            "{refused:?}"
+        );
+        assert!(
+            refused
+                .cause()
+                .is_some_and(|cause| cause.to_string().starts_with("editing the XMP packet: "))
+        );
+    }
 }

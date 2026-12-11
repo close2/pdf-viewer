@@ -28,7 +28,7 @@ use pdf_syntax::object::{Dictionary, Name, Object, ObjectId, Stream};
 use pdf_syntax::serialize::flate_encode;
 
 use super::COMPRESSION_LEVEL;
-use super::decision::Because;
+use super::decision::{Because, Cause};
 use super::derived::ImportedPages;
 use super::prepare::Spare;
 use super::preserve::Marks;
@@ -104,32 +104,67 @@ const IMAGE_PAGE_SIZE: &str = "the image's sides are too far apart for one page 
 /// Why an image is not drawn because no object number is free.
 const IMAGE_NO_NUMBER: &str = "no free object number was found for a drawn image's objects";
 
-/// Reads an image file of `shape`, or the sentence saying why it is not drawn.
+/// Why an image file is not drawn: the sentence, and the decoder's error where one stopped it.
+#[derive(Debug)]
+pub(super) struct NotDrawn {
+    /// The sentence the report gives.
+    why: &'static str,
+    /// What the decoder said, where a decoder refused the bytes (ADR 6653).
+    cause: Option<Cause>,
+}
+
+impl NotDrawn {
+    /// A PNG the decoder refused.
+    fn undecoded(error: png::DecodingError) -> Self {
+        Self {
+            why: PNG_DOES_NOT_DECODE,
+            cause: Some(error.into()),
+        }
+    }
+}
+
+impl From<&'static str> for NotDrawn {
+    fn from(why: &'static str) -> Self {
+        Self { why, cause: None }
+    }
+}
+
+/// The sentence, and after it the decoder's error where there is one.
+impl core::fmt::Display for NotDrawn {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match &self.cause {
+            Some(cause) => write!(formatter, "{}; stopped on {cause}", self.why),
+            None => formatter.write_str(self.why),
+        }
+    }
+}
+
+/// Reads an image file of `shape`, or why it is not drawn.
 ///
 /// `max_pixels` is the budget's per-image ceiling, checked against the header before a sample
 /// is decoded.
-pub(super) fn image(bytes: &[u8], shape: Shape, max_pixels: u64) -> Result<Image, &'static str> {
+pub(super) fn image(bytes: &[u8], shape: Shape, max_pixels: u64) -> Result<Image, NotDrawn> {
     match shape {
         Shape::Png => png_image(bytes, max_pixels),
-        Shape::Jpeg => jpeg_image(bytes, max_pixels),
-        Shape::Pdf => Err(PNG_DOES_NOT_DECODE),
+        Shape::Jpeg => jpeg_image(bytes, max_pixels).map_err(NotDrawn::from),
+        Shape::Pdf => Err(PNG_DOES_NOT_DECODE.into()),
     }
 }
 
 /// A PNG, decoded with palette and low bit depths expanded and its alpha split off.
-fn png_image(bytes: &[u8], max_pixels: u64) -> Result<Image, &'static str> {
+fn png_image(bytes: &[u8], max_pixels: u64) -> Result<Image, NotDrawn> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::EXPAND);
-    let mut reader = decoder.read_info().map_err(|_| PNG_DOES_NOT_DECODE)?;
+    let mut reader = decoder.read_info().map_err(NotDrawn::undecoded)?;
     let (width, height) = (reader.info().width, reader.info().height);
     if u64::from(width).saturating_mul(u64::from(height)) > max_pixels {
-        return Err(IMAGE_PAST_THE_BUDGET);
+        return Err(IMAGE_PAST_THE_BUDGET.into());
     }
     let size = reader.output_buffer_size().ok_or(PNG_DOES_NOT_DECODE)?;
     let mut buffer = vec![0; size];
     let frame = reader
         .next_frame(&mut buffer)
-        .map_err(|_| PNG_DOES_NOT_DECODE)?;
+        .map_err(NotDrawn::undecoded)?;
     buffer.truncate(frame.buffer_size());
     let (family, colour, with_alpha) = match frame.color_type {
         png::ColorType::Grayscale => (DeviceFamily::Gray, 1_usize, false),
@@ -138,7 +173,7 @@ fn png_image(bytes: &[u8], max_pixels: u64) -> Result<Image, &'static str> {
         png::ColorType::Rgba => (DeviceFamily::Rgb, 3, true),
         // `EXPAND` turns a palette into RGB samples, so this arm is a file the transformation
         // did not reach, and it is refused rather than guessed at.
-        png::ColorType::Indexed => return Err(PNG_DOES_NOT_DECODE),
+        png::ColorType::Indexed => return Err(PNG_DOES_NOT_DECODE.into()),
     };
     let bits: u8 = match frame.bit_depth {
         png::BitDepth::Sixteen => 16,
@@ -408,6 +443,22 @@ mod tests {
         assert_eq!(shape_of(b"\x89PNG\r\n\x1a\n...."), Some(Shape::Png));
         assert_eq!(shape_of(&[0xFF, 0xD8, 0xFF, 0xE0]), Some(Shape::Jpeg));
         assert_eq!(shape_of(b"plain text"), None);
+    }
+
+    /// ADR 6653: a PNG the decoder refuses is not drawn for the decoder's own reason, which the
+    /// sentence the report carries names after its own.
+    #[test]
+    fn a_png_the_decoder_refuses_names_the_decoder_error() {
+        let Err(not_drawn) = image(b"\x89PNG\r\n\x1a\nnot a chunk", Shape::Png, 1 << 20) else {
+            panic!("a PNG with no IHDR chunk is not drawn");
+        };
+        assert!(
+            matches!(not_drawn.cause, Some(Cause::Png(_))),
+            "{not_drawn:?}"
+        );
+        let said = not_drawn.to_string();
+        assert!(said.starts_with(PNG_DOES_NOT_DECODE), "{said}");
+        assert!(said.contains("; stopped on the PNG image: "), "{said}");
     }
 
     #[test]

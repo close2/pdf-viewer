@@ -4,7 +4,7 @@
 //! `doc/pdfa-blocking-issues.md` section 6 holds them with the files and structure.
 //!
 //! Whichever of [`super::REMEDIES`], [`super::CONDITIONAL`], [`super::SHAPES`] and
-//! [`super::REFUSED_BY_NAME`] this family has rows for reads them beside every other family's, and
+//! [`super::refused_by_name_rows`] this family has rows for reads them beside every other family's, and
 //! the dispatch in [`super`] reads only those four tables, so where a row is written decides
 //! nothing about its answer (`doc/adr/2634`).
 
@@ -438,7 +438,7 @@ pub(super) const SHAPES: &[(&str, &[Shape])] = &[
     ),
 ];
 
-/// This family's rows of [`super::REFUSED_BY_NAME`].
+/// This family's rows of [`super::refused_by_name_rows`].
 pub(super) const REFUSED_BY_NAME: &[(&str, Because)] = &[
     // ISO 19005-4 Annex A.2 requires the key to be *present*, which is the one requirement in
     // either part that a document can fail by holding nothing at all.
