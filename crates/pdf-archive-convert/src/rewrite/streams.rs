@@ -183,9 +183,12 @@ impl Rewriter<'_> {
             return Rewritten::Changed(self.with_its_dictionary_rewritten(id, restated, applied));
         }
         // And once more for a stream a stage decoded only in part, written as the bytes this
-        // reader decoded (`super::super::base_standard`, ADR 3522). The search leaves a stream whose
-        // one fault is cut ASCII data to the rewrite above, and a content repair above writes from
-        // the same decoded bytes.
+        // reader decoded (`super::super::base_standard`, ADR 3522), or for a content stream only
+        // its window decodes, written as the prefix the window drew (ADR 6430). The search leaves
+        // a stream whose one fault is cut ASCII data to the rewrite above, and a content repair
+        // above writes from the same decoded bytes. Each of those reads a stream's whole decode,
+        // which a window's prefix does not have, so none of them reaches such a stream and this
+        // branch is its one writer (ADR 2803, ADR 6461).
         if self.wants(Rewrite::DamagedDataAsDecoded)
             && let Some(restated) = self.damaged_data.and_then(|restated| restated.at.get(&id))
         {
@@ -629,6 +632,22 @@ pub(crate) fn reencoded_through_flate(
     let encoded = flate_encode(&data, COMPRESSION_LEVEL)?;
     Some(Object::Stream(std::sync::Arc::new(Stream {
         dict: with_flate(dict, &names, &parms, stop, encoded.len()),
+        data: encoded.into(),
+        decryption_failed: false,
+    })))
+}
+
+/// `data` written as one `FlateDecode` stream under `dict`, with every filter and every parameter
+/// dictionary `dict` names gone: the prefix a content stream's window drew where the whole decode
+/// refuses the data, which [`reencoded_through_flate`] cannot decode again
+/// (`super::super::base_standard`, ADR 6430). The bytes are past every stage the stream names, and
+/// a content stream has no image codec to keep.
+///
+/// `None` where the encoder fails.
+pub(crate) fn written_through_flate(dict: &Dictionary, data: &[u8]) -> Option<Object> {
+    let encoded = flate_encode(data, COMPRESSION_LEVEL)?;
+    Some(Object::Stream(std::sync::Arc::new(Stream {
+        dict: with_flate(dict, &[], &[], 0, encoded.len()),
         data: encoded.into(),
         decryption_failed: false,
     })))

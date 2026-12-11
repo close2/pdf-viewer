@@ -1,6 +1,8 @@
 # 6405 — Section 5.1's search asks a content stream again through the window that logged its damage
 
-Session 2775. Status: **implemented**. Amends ADR 3521's search. Context:
+Session 2775. Status: **implemented**. Amended by ADR 6461: a stream found this way is written as
+its window's prefix at `damaged-data-as-decoded` (ADR 6430), and `DRAWN_IN_PART` refuses only a
+prefix the encoder cannot write. Amends ADR 3521's search. Context:
 `crates/pdf-archive-convert/src/base_standard.rs` (`restated`, `first_damage`, `drawn_in_part`);
 ADR 6357 (a pumped part logs its damage as a whole decode does), ADR 3521 (section 5.1 over the
 log), ADR 3522 (damaged data written as decoded), ADR 0587 (the prefix that belongs to one route

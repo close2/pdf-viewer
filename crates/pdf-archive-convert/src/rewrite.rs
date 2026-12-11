@@ -26,7 +26,9 @@ mod reader_resources;
 mod streams;
 mod values;
 
-pub(super) use streams::{Cut, each_stage_in_front_of_the_codec, reencoded_through_flate};
+pub(super) use streams::{
+    Cut, each_stage_in_front_of_the_codec, reencoded_through_flate, written_through_flate,
+};
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -4624,7 +4626,7 @@ fn count(applied: &mut BTreeMap<Rewrite, usize>, rewrite: Rewrite) {
 /// `pdf_syntax::Document` keeps its own copy of this reading crate-private, so this is the
 /// same rule read again through the public API rather than a second reading of §7.4.1: the
 /// value is a name or an array of names, and anything else names no filter.
-fn chain_of(document: &Document, dict: &Dictionary) -> Vec<Vec<u8>> {
+pub(super) fn chain_of(document: &Document, dict: &Dictionary) -> Vec<Vec<u8>> {
     match document.get_key(dict, "Filter") {
         Object::Name(name) => vec![name.as_bytes().to_vec()],
         Object::Array(items) => items

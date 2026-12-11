@@ -1,7 +1,8 @@
 # 6430 — A content stream drawn only in part, written as its window's prefix, is the loss `damaged-data-as-decoded`
 
-Session 2778. Status: **accepted** for the reading; the construction is **not built**. Answers the
-question ADR 6405 left. Context: `crates/pdf-archive-convert/src/base_standard.rs` (`restated`,
+Session 2778. Status: **accepted** for the reading. The construction is built by ADR 6461, which
+found step 3's premise false: the run rewrite reads a stream's whole decode, not its window, so it
+never writes such a stream. Answers the question ADR 6405 left. Context: `crates/pdf-archive-convert/src/base_standard.rs` (`restated`,
 `first_damage`, `drawn_in_part`, `settled`); ADR 0587 (the prefix that belongs to one route only),
 ADR 3521 (section 5.1 over the log), ADR 3522 (damaged data written as decoded), ADR 2803 and ADR
 2638 (the run rewrite), ADR 6357 (a pumped part logs its damage); ISO 32000-2 §7.4.1, §7.4.3 and

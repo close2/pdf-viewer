@@ -10,6 +10,7 @@
 
 use super::*;
 use pdf_archive_convert::profiles::{Contribution, named};
+use pdf_syntax::object::Object;
 
 const SITE: &str = "conformance/adheres-to-the-base-standard";
 
@@ -218,27 +219,112 @@ fn data_no_filter_decodes_is_refused_by_name() {
     }
 }
 
-/// A page's content stream whose `ASCII85Decode` data ends in a group past 2^32, which ISO 32000-2
-/// §7.4.3 says shall cause an error: the window draws the groups before it and the reader logs
-/// that as damage (ADR 6357), while the whole decode refuses the data (ADR 0587). The search finds
-/// the stream through its window and, with no decoded bytes to restate it from, refuses it by its
-/// own sentence where no photograph takes it off its page (ADR 6405).
+/// `0 0 10 10 re f \n` in base 85, four groups of five characters (ISO 32000-2 §7.4.3), then the
+/// group `uuuuu`, whose value is past 2^32 - 1 and which §7.4.3 therefore says "shall cause an
+/// error": the window draws the four groups before it and the reader logs that as damage (ADR
+/// 6357), while the whole decode refuses the data (ADR 0587).
+const WINDOW_DRAWS_A_PREFIX: &[u8] = b"0H`%l0ea_)0HbCI+D)`'uuuuu~>";
+
+/// What the window draws of [`WINDOW_DRAWS_A_PREFIX`]: the four groups before the impossible one.
+const THE_PREFIX: &[u8] = b"0 0 10 10 re f \n";
+
+/// With nothing authorised, a content stream only its window decodes is refused naming the loss
+/// writing its prefix would take: the prefix is this reader's recovery and not the standard's
+/// data, so writing it is ADR 3522's loss `damaged-data-as-decoded` (ADR 6430).
 #[test]
-fn a_content_stream_only_its_window_decodes_is_refused_by_its_own_sentence() {
-    // `0 0 10 10 re f \n` in base 85, then the group no four bytes encode to.
-    let data = b"0H`%l0ea_)0HbCI+D)`'uuuuu~>";
+fn a_content_stream_only_its_window_decodes_is_refused_naming_the_loss_with_nothing_authorised() {
     for target in TARGETS {
-        let source = a_page_under(target, "/Filter /ASCII85Decode", data);
-        let (report, output) = convert(&source, target, authorised_by("as-shown", target));
-        assert!(output.is_none(), "{target}");
-        let Decision::Refused(because) = decision(&report, SITE) else {
-            panic!("{target}: {}", conversion(&report).render());
-        };
-        let sentence = because.sentence();
+        let source = a_page_under(target, "/Filter /ASCII85Decode", WINDOW_DRAWS_A_PREFIX);
+        let (report, output) = convert(&source, target, Authorisations::default());
         assert!(
-            sentence.contains("decodes only in part as this reader draws it")
-                && sentence.contains("ADR 6405"),
-            "{target}: {sentence}"
+            matches!(
+                decision(&report, SITE),
+                Decision::Unauthorised {
+                    losses,
+                    rewrite: Rewrite::DamagedDataAsDecoded,
+                } if losses == Losses::one(Loss::DamagedDataAsDecoded)
+            ),
+            "{target}: {}",
+            conversion(&report).render()
         );
+        assert!(
+            conversion(&report)
+                .render()
+                .contains("damaged-data-as-decoded"),
+            "{target}: the report names the loss"
+        );
+        assert!(output.is_none(), "{target}");
+    }
+}
+
+/// With the loss authorised (`discard`), a content stream only its window decodes is written as
+/// the prefix the window drew, one `FlateDecode` stream with no other filter and no parameters,
+/// since the bytes are already past every stage the producer named (ADR 6430). Section 5.1 then
+/// holds, and the file's own history names the stream.
+#[test]
+fn a_content_stream_only_its_window_decodes_is_written_as_the_prefix_it_draws() {
+    for profile in ["as-if-printed", "as-shown"] {
+        for target in TARGETS {
+            let source = a_page_under(target, "/Filter /ASCII85Decode", WINDOW_DRAWS_A_PREFIX);
+            let (report, output) = convert(&source, target, authorised_by(profile, target));
+            assert_eq!(
+                decision(&report, SITE),
+                Decision::Authorised {
+                    losses: Losses::one(Loss::DamagedDataAsDecoded),
+                    rewrite: Rewrite::DamagedDataAsDecoded,
+                },
+                "{profile} at {target}: {}",
+                conversion(&report).render()
+            );
+            let output = written(&report, output);
+            let held = holds(&output, target);
+            assert_eq!(held.verdict(), Verdict::Conforms, "{}", held.render());
+            assert_eq!(page_contents(&output), vec![THE_PREFIX.to_vec()]);
+            let document = Document::open(output.clone()).expect("the output opens");
+            let page = pdf_model::Pages::new(&document)
+                .get(0)
+                .expect("the output has a page");
+            let contents = document
+                .get_key(&page.dict, "Contents")
+                .as_stream()
+                .cloned()
+                .expect("a content stream");
+            let filter = contents
+                .dict
+                .get("Filter")
+                .and_then(Object::as_name)
+                .map(|name| name.as_bytes().to_vec());
+            assert_eq!(
+                filter.as_deref(),
+                Some(&b"FlateDecode"[..]),
+                "{profile} at {target}"
+            );
+            assert!(contents.dict.get("DecodeParms").is_none());
+            let restated = &conversion(&report).damaged_data_restated;
+            assert_eq!(restated.len(), 1, "{profile} at {target}");
+            assert_eq!(restated[0].stage, "ASCII85Decode");
+            assert_eq!(restated[0].damage, "broken part way through");
+            assert_eq!(restated[0].encoded, WINDOW_DRAWS_A_PREFIX.len());
+            assert_eq!(
+                conversion(&report).photographed,
+                [] as [pdf_archive_convert::PhotographedPage; 0],
+                "{profile} at {target}: the restatement answers the row, not a photograph"
+            );
+            let packet = String::from_utf8(document_packet(&output)).expect("the packet is UTF-8");
+            assert!(
+                packet.contains(&restated[0].sentence()),
+                "{profile} at {target}: the history names the stream:\n{packet}"
+            );
+            // For veraPDF, the second reader of every archive fixture's output.
+            if let Some(directory) = std::env::var_os("PDF_ARCHIVE_ARTIFACTS") {
+                let part = match target {
+                    Target::Two(_) => "2b",
+                    Target::Four(_) => "4",
+                };
+                let path = std::path::Path::new(&directory)
+                    .join(format!("window-prefix-{profile}-{part}.pdf"));
+                std::fs::write(path, &output).expect("the artifact is written");
+            }
+        }
     }
 }
