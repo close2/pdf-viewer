@@ -1885,7 +1885,7 @@ impl App {
             Err(error) => println!(
                 "note: Launch: {} could not be handed over — {}",
                 crate::said(name),
-                crate::said(&error)
+                crate::said(&error.to_string())
             ),
         }
     }

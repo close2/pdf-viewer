@@ -248,7 +248,7 @@ fn entry_of(text: TextControl) -> ControlKind {
 ///
 /// # Errors
 ///
-/// [`crate::policy::read_chosen`]'s refusal, worded for a person. A path that could not be read is
+/// [`crate::policy::read_chosen`]'s [`crate::ReadRefusal`]. A path that could not be read is
 /// a file-select control with nothing behind it, and committing the path as ordinary text would put
 /// the wrong value under the right name (trap 5), so a window that is refused abandons the typing
 /// instead of committing it.
@@ -256,7 +256,7 @@ pub fn commit_of(
     control: Option<&ControlKind>,
     field: impl FieldAddress,
     pathname: &str,
-) -> Result<Option<viewer_core::Edit>, String> {
+) -> Result<Option<viewer_core::Edit>, crate::ReadRefusal> {
     // Table 231 bit 21 is asked through `may_choose_file` rather than matched here, so that the
     // window offering the chooser and this, which reads what came back, cannot disagree about
     // which fields take a file (ADR 1240).
@@ -358,7 +358,7 @@ impl TypedPaths {
             },
             Err(refusal) => Commit {
                 commands: vec![viewer_core::Command::CancelField { field }],
-                refusal: Some(refusal),
+                refusal: Some(refusal.to_string()),
             },
         }
     }

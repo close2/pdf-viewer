@@ -574,7 +574,9 @@ fn four_levels_decide_whether_a_link_reaches_this_machine() {
     for level in Links::ALL {
         assert_eq!(links(level.as_str()), Ok(level));
     }
-    let complaint = links("off").expect_err("`off` is RESTRICTIONS's word and means the other end");
+    let complaint = links("off")
+        .expect_err("`off` is RESTRICTIONS's word and means the other end")
+        .to_string();
     for level in Links::ALL {
         assert!(
             complaint.contains(level.as_str()),
@@ -643,7 +645,8 @@ fn a_scheme_this_machine_will_not_start_a_handler_for_is_refused_at_every_level(
 fn a_uris_embedded_file_is_not_written_and_a_persons_is() {
     assert_eq!(may_write_extracted(Extraction::Asked), Ok(()));
     let refused = may_write_extracted(Extraction::Fragment)
-        .expect_err("a URI's fragment is not a person asking");
+        .expect_err("a URI's fragment is not a person asking")
+        .to_string();
     assert!(refused.contains("was not written to disk"), "{refused}");
     assert!(
         refused.contains("§O.2.1"),
@@ -710,10 +713,12 @@ fn a_restriction_level_can_be_set_for_one_operation_at_a_time() {
 
     // And a word this program does not have is a sentence naming the alternatives, never a guess.
     let complaint = viewer_host::restrictions("copy:maybe", RestrictionPolicy::default())
-        .expect_err("`maybe` is not a level");
+        .expect_err("`maybe` is not a level")
+        .to_string();
     assert!(complaint.contains("off, on, ask or warn"), "{complaint}");
     let complaint = viewer_host::restrictions("scribble:on", RestrictionPolicy::default())
-        .expect_err("`scribble` is not an operation");
+        .expect_err("`scribble` is not an operation")
+        .to_string();
     assert!(complaint.contains("annotate"), "{complaint}");
     assert!(
         viewer_host::restrictions("", RestrictionPolicy::default()).is_err(),
@@ -1317,10 +1322,10 @@ fn table_231_bit_21_makes_a_persons_text_a_file_rather_than_a_value() {
     let path = written.to_string_lossy().into_owned();
 
     // The flag clear: the text is §7.9.2.2's text string and nothing is opened.
-    assert_eq!(
+    assert!(matches!(
         viewer_host::commit_of(Some(&entry(false)), "plain", &path),
         Ok(None)
-    );
+    ));
 
     // The flag set: the pathname stays the field's text and the contents come with it.
     let Ok(Some(viewer_core::Edit::ChooseFile {
@@ -1341,10 +1346,10 @@ fn table_231_bit_21_makes_a_persons_text_a_file_rather_than_a_value() {
 
     // §12.7.6.3's own words for a value that is gone are "its V entry shall be removed", and
     // there is no path to read behind nothing.
-    assert_eq!(
+    assert!(matches!(
         viewer_host::commit_of(Some(&entry(true)), "upload", ""),
         Ok(None)
-    );
+    ));
 
     // A path that names nothing is a file-select control with nothing behind it, said rather than
     // taken as ordinary text — which would be the wrong value under the right name (trap 5).
@@ -1354,7 +1359,7 @@ fn table_231_bit_21_makes_a_persons_text_a_file_rather_than_a_value() {
         &format!("{path}.no-such-file"),
     );
     assert!(
-        refused.is_err_and(|said| said.contains("cannot read")),
+        refused.is_err_and(|said| said.to_string().contains("cannot read")),
         "the refusal names the path"
     );
     let _ = std::fs::remove_file(&written);
@@ -1484,6 +1489,7 @@ fn only_a_file_select_control_offers_a_chooser() {
         let said = viewer_host::may_choose_file(Some(&refused));
         assert!(
             said.as_ref()
+                .map_err(ToString::to_string)
                 .is_err_and(|why| why.contains("§12.7.5.3") && why.contains("bit 21")),
             "{refused:?} may not offer a chooser, and the refusal names the clause: {said:?}"
         );
@@ -1492,7 +1498,10 @@ fn only_a_file_select_control_offers_a_chooser() {
     // A widget no control was built for is not a file-select control either, and the answer has
     // to be the same as `commit_of`'s for the same argument — which is what this gate exists for.
     assert!(viewer_host::may_choose_file(None).is_err());
-    assert_eq!(viewer_host::commit_of(None, "unbuilt", "/etc"), Ok(None));
+    assert!(matches!(
+        viewer_host::commit_of(None, "unbuilt", "/etc"),
+        Ok(None)
+    ));
 }
 
 /// Table 153's two drawable views are two presentations of one collection, and they differ.
@@ -2104,8 +2113,9 @@ fn a_remote_go_to_is_confined_to_the_documents_directory_at_every_level() {
     for level in RemoteDocuments::ALL {
         assert_eq!(remote_documents(level.as_str()), Ok(level));
     }
-    let complaint =
-        remote_documents("on").expect_err("`on` is RESTRICTIONS's word and means the other end");
+    let complaint = remote_documents("on")
+        .expect_err("`on` is RESTRICTIONS's word and means the other end")
+        .to_string();
     for level in RemoteDocuments::ALL {
         assert!(
             complaint.contains(level.as_str()),
@@ -2129,7 +2139,9 @@ fn the_separation_simulation_is_a_preference_with_two_words() {
     assert_eq!(separations("on"), Ok(true));
     assert_eq!(separations("off"), Ok(false));
     for word in ["ask", "warn", "refuse", "", "yes"] {
-        let complaint = separations(word).expect_err("{word} is not one of the two");
+        let complaint = separations(word)
+            .expect_err("{word} is not one of the two")
+            .to_string();
         assert!(
             complaint.contains("on, off") && complaint.contains(SEPARATIONS),
             "the complaint names the option and both its words: {complaint}"
@@ -2460,7 +2472,9 @@ fn a_link_note_carries_no_escape_sequence_from_the_document() {
     for said in [
         uri_note(hostile, None),
         uri_note(hostile, Some("links are off")),
-        viewer_host::handable_uri("x\u{1b}[2J:here").expect_err("no scheme handed over"),
+        viewer_host::handable_uri("x\u{1b}[2J:here")
+            .expect_err("no scheme handed over")
+            .to_string(),
     ] {
         assert!(
             !said.chars().any(viewer_host::untrusted::escaped),

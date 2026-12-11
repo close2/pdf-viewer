@@ -126,8 +126,8 @@ impl App {
                     });
                     return;
                 }
-                Err(sentence) => {
-                    println!("note: {}", crate::said(&sentence));
+                Err(refusal) => {
+                    println!("note: {}", crate::said(&refusal.to_string()));
                     self.arrivals.settle(id);
                 }
             }
@@ -156,8 +156,8 @@ impl App {
                 password,
                 fragment,
             }),
-            Err(sentence) => {
-                println!("note: {}", crate::said(&sentence));
+            Err(refusal) => {
+                println!("note: {}", crate::said(&refusal.to_string()));
                 self.given_up(id);
             }
         }

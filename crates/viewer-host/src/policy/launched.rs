@@ -112,14 +112,10 @@ impl LaunchedDocuments {
 /// # Errors
 ///
 /// The sentence to print, naming every word this option takes — `links`' shape.
-pub fn launched_documents(word: &str) -> Result<LaunchedDocuments, String> {
-    LaunchedDocuments::parse(word).ok_or_else(|| {
-        format!(
-            "{LAUNCHED_DOCUMENTS}{word}: no such level. One of {}",
-            LaunchedDocuments::ALL
-                .map(LaunchedDocuments::as_str)
-                .join(", ")
-        )
+pub fn launched_documents(word: &str) -> Result<LaunchedDocuments, super::SettingError> {
+    LaunchedDocuments::parse(word).ok_or_else(|| super::SettingError::NoSuchWord {
+        setting: super::Setting::LaunchedDocuments,
+        word: word.to_owned(),
     })
 }
 
@@ -261,8 +257,8 @@ pub fn asked_to_hand_over(name: &str, path: &Path) -> crate::restriction::Questi
 ///
 /// # Errors
 ///
-/// The sentence to say where the handler could not be started.
-pub fn hand_over(path: &Path) -> Result<(), String> {
+/// [`super::HandOverError`]'s variant for a handler that could not be started.
+pub fn hand_over(path: &Path) -> Result<(), super::HandOverError> {
     super::start_handler(path.as_os_str(), path.display().to_string())
 }
 
@@ -357,7 +353,9 @@ mod tests {
         for level in LaunchedDocuments::ALL {
             assert_eq!(launched_documents(level.as_str()), Ok(level));
         }
-        let wrong = launched_documents("maybe").expect_err("not a level");
+        let wrong = launched_documents("maybe")
+            .expect_err("not a level")
+            .to_string();
         assert!(wrong.contains("refuse, ask, warn, open"), "{wrong}");
     }
 }

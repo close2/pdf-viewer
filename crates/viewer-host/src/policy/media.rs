@@ -111,12 +111,10 @@ impl MediaFiles {
 /// # Errors
 ///
 /// The sentence to print, naming every word this option takes — `links`' shape.
-pub fn media_files(word: &str) -> Result<MediaFiles, String> {
-    MediaFiles::parse(word).ok_or_else(|| {
-        format!(
-            "{MEDIA_FILES}{word}: no such level. One of {}",
-            MediaFiles::ALL.map(MediaFiles::as_str).join(", ")
-        )
+pub fn media_files(word: &str) -> Result<MediaFiles, super::SettingError> {
+    MediaFiles::parse(word).ok_or_else(|| super::SettingError::NoSuchWord {
+        setting: super::Setting::MediaFiles,
+        word: word.to_owned(),
     })
 }
 

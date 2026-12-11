@@ -96,9 +96,9 @@ impl Settings {
     ///
     /// # Errors
     ///
-    /// The sentence to print, naming the level that is wrong and the ones that would have been
-    /// right — each word's own parser's sentence, unchanged.
-    pub fn take(&mut self, word: &str) -> Result<Option<&'static str>, String> {
+    /// [`super::SettingError`], whose sentence names the level that is wrong and the ones that
+    /// would have been right — each word's own parser's refusal, unchanged.
+    pub fn take(&mut self, word: &str) -> Result<Option<&'static str>, super::SettingError> {
         if word == IGNORE_RESTRICTIONS {
             self.restrictions =
                 viewer_core::RestrictionPolicy::uniform(viewer_core::RestrictionLevel::Off);

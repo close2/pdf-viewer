@@ -261,13 +261,14 @@ impl ReaderWords {
                 .next()
                 .map(|value| value.into().to_string_lossy().into_owned())
                 .ok_or_else(|| format!("{DOCUMENT_MEMO} wants a whole number of mebibytes"))?;
-            self.document_memo = Some(document_memo(&value)?);
+            self.document_memo =
+                Some(document_memo(&value).map_err(|refusal| refusal.to_string())?);
         } else if word == SCRIPTS {
             let level = rest
                 .next()
                 .map(|value| value.into().to_string_lossy().into_owned())
                 .ok_or_else(|| format!("{SCRIPTS} wants one of off, ask, warn, on"))?;
-            self.scripts = scripts(&level)?;
+            self.scripts = scripts(&level).map_err(|refusal| refusal.to_string())?;
         } else if word == crate::submit::reach::PROXY {
             let value = rest
                 .next()

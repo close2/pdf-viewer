@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use crate::commit::{Abandoned, Committed, Pending, Staged, StagedId};
+use crate::commit::{Abandoned, Committed, OwnKey, Pending, Staged, StagedId};
 use crate::consent::Consenting;
 use crate::error::{Refused, VfsError};
 use crate::generation::CommitError;
@@ -572,20 +572,39 @@ impl Vfs {
         // operation can see a tree that belongs to neither — and `ours` is what makes the next
         // one `Provenance::Ours` rather than looking like somebody else's edit.
         held.current = None;
-        let written = self.backing.generation();
-        held.ours = written.as_ref().ok().copied();
-        let next = match self.current_in(held) {
+        let (to, next) = match self.backing.generation() {
+            Ok(written) => {
+                held.ours = OwnKey::Read(written);
+                (written, self.current_in(held))
+            }
+            // The key is the first thing read back, and its error is reported like any other
+            // failure to read the new file: `ours` then records that no key is known to be this
+            // tree's (ADR 6509).
+            Err(error) => {
+                held.ours = OwnKey::Unread;
+                let document = self.backing.describe();
+                (from, Err(VfsError::Backing { document, error }))
+            }
+        };
+        let next = match next {
             Ok(next) => next,
             // **The document has changed, and that is what is reported** (review 2395's F13):
             // the replacement above is the commit, so an error from here on would tell
             // `close(2)` that a write which landed did not, and a second `flush` would apply it
-            // again. What failed is reading the new file back — a worker that could not be
-            // started, a count that could not be read — and `ours` stays set, so the next
-            // operation that reads it knows it for this tree's own.
+            // again. What failed is reading the new file back — its key, a worker that could not
+            // be started, a count that could not be read — and `ours` stays as the commit left
+            // it, so the next operation knows the key read back for this tree's own, and says
+            // so where none could be read.
             Err(error) => {
+                let counted = if held.ours == OwnKey::Unread {
+                    ", as another program's edit, because the key this write left could not be \
+                     read"
+                } else {
+                    ""
+                };
                 let sentence = format!(
                     "the update was written to the document, and reading the document back \
-                     failed: {error}; the next operation reads it again"
+                     failed: {error}; the next operation reads it again{counted}"
                 );
                 if held.foreign_edits == foreign_before {
                     match steps.last() {
@@ -603,7 +622,7 @@ impl Vfs {
                     path: path.to_owned(),
                     meaning: Write::Refused(Reason::LayoutIsNotWritable),
                     from,
-                    to: written.unwrap_or(from),
+                    to,
                     pages: current.pages,
                     warnings,
                     unserved: Some(sentence),

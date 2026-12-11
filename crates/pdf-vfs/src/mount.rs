@@ -8,7 +8,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::commit::Provenance;
+use crate::commit::{OwnKey, Provenance};
 use crate::consent::{Consenting, Questions};
 use crate::error::VfsError;
 use crate::generation::{Generation, Snapshot, Witness};
@@ -113,17 +113,19 @@ impl Vfs {
         // an entry keyed by a generation the document no longer has.
         self.cache.retain(generation);
         // Whose edit this is. `ours` is set by [`Vfs::flush`] under this same lock, so the only
-        // way a generation is `Ours` is that this tree wrote the key that produced it; a key
-        // that arrived any other way is somebody else's, whether or not a write of ours ever
-        // happened.
-        let provenance = if held.current.is_none() && held.ours.is_none() {
-            Provenance::Opened
-        } else if held.ours.take() == Some(generation) {
-            Provenance::Ours
-        } else {
-            held.ours = None;
-            held.foreign_edits = held.foreign_edits.saturating_add(1);
-            Provenance::Foreign
+        // way a generation is `Ours` is that this tree wrote the key that produced it and read it
+        // back; a key that arrived any other way is somebody else's, whether or not a write of
+        // ours ever happened. After a write of ours whose key could not be read, no key can be
+        // told from one another program's edit left after it, and an edit counted as foreign
+        // makes a write staged before it `ESTALE` where one counted as ours would rebase that
+        // write over it (ADR 6509).
+        let provenance = match std::mem::take(&mut held.ours) {
+            OwnKey::Absent if held.current.is_none() => Provenance::Opened,
+            OwnKey::Read(ours) if ours == generation => Provenance::Ours,
+            OwnKey::Absent | OwnKey::Read(_) | OwnKey::Unread => {
+                held.foreign_edits = held.foreign_edits.saturating_add(1);
+                Provenance::Foreign
+            }
         };
         let current = Arc::new(Current {
             generation,

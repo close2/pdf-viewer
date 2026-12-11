@@ -356,7 +356,7 @@ struct Serving {
     current: Option<Arc<Current>>,
     /// The key this tree's own last commit left on the file, until the generation for it is
     /// built. [`Provenance`] is what it is for.
-    ours: Option<Generation>,
+    ours: commit::OwnKey,
     /// The writes in flight, by their tokens.
     staged: std::collections::BTreeMap<u64, Staged>,
     /// The next token, which is never reused inside one mount.

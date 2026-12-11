@@ -1250,7 +1250,7 @@ impl NativeWindow for Window {
     }
 
     /// Owed to the host, which opens it with the platform's opener (ADR 3280).
-    fn hand_link_over(&mut self, uri: &str) -> Result<(), String> {
+    fn hand_link_over(&mut self, uri: &str) -> Result<(), viewer_host::HandOverError> {
         self.link_for_the_host(uri)
     }
 

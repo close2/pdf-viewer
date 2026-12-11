@@ -826,7 +826,7 @@ fn read_and_supply<W: NativeWindow + ?Sized>(
     let bytes = match read {
         Ok(bytes) => Some(bytes),
         Err(refusal) => {
-            window.say(&crate::policy::supply_note(purpose, &refusal));
+            window.say(&crate::policy::supply_note(purpose, &refusal.to_string()));
             None
         }
     };

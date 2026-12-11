@@ -594,8 +594,9 @@ impl Arriving {
     ///
     /// # Errors
     ///
-    /// [`crate::open_chosen`]'s sentence, where the path names nothing that can be opened.
-    pub fn bytes(&self) -> Result<pdf_syntax::FileBytes, String> {
+    /// [`crate::open_chosen`]'s [`crate::ReadRefusal`], where the path names nothing that can be
+    /// opened.
+    pub fn bytes(&self) -> Result<pdf_syntax::FileBytes, crate::ReadRefusal> {
         match &self.held {
             Some(bytes) => Ok(bytes.clone()),
             None => crate::open_chosen(&self.named.path),

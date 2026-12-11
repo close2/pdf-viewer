@@ -151,7 +151,7 @@ fn the_command_line_word_reads_each_level() {
     for level in EmbeddedDocuments::ALL {
         assert_eq!(embedded_documents(level.as_str()), Ok(level));
     }
-    let Err(complaint) = embedded_documents("off") else {
+    let Err(complaint) = embedded_documents("off").map_err(|refusal| refusal.to_string()) else {
         panic!("off is a restriction's word, not this act's");
     };
     assert!(complaint.starts_with(EMBEDDED_DOCUMENTS), "{complaint}");

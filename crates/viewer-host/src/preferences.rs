@@ -131,11 +131,12 @@ impl Preferences {
     ///
     /// # Errors
     ///
-    /// The budget is not a whole number of mebibytes: [`crate::policy::document_memo`]'s sentence,
-    /// and neither preference changes, because a dialogue accepted with one bad field has not said
-    /// what the reader wanted of the other.
+    /// The budget is not a whole number of mebibytes: the sentence of
+    /// [`crate::policy::document_memo`]'s [`crate::SettingError::NotABudget`], which is what the
+    /// window says, and neither preference changes, because a dialogue accepted with one bad
+    /// field has not said what the reader wanted of the other.
     pub fn set(&mut self, author: &str, memo: &str) -> Result<(Vec<Command>, String), String> {
-        let bytes = crate::policy::document_memo(memo)?;
+        let bytes = crate::policy::document_memo(memo).map_err(|refusal| refusal.to_string())?;
         let author = Some(author.trim().to_owned()).filter(|name| !name.is_empty());
         self.author = author;
         self.memo = Some(bytes);

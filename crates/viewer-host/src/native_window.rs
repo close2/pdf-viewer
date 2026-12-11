@@ -1587,8 +1587,8 @@ pub trait NativeWindow {
     ///
     /// # Errors
     ///
-    /// The sentence to say where nothing was handed over.
-    fn hand_link_over(&mut self, uri: &str) -> Result<(), String> {
+    /// The [`crate::HandOverError`] to say where nothing was handed over.
+    fn hand_link_over(&mut self, uri: &str) -> Result<(), crate::HandOverError> {
         crate::open_uri(uri)
     }
 
@@ -3126,8 +3126,8 @@ pub trait NativeWindow {
                     });
                     return;
                 }
-                Err(sentence) => {
-                    self.say(&sentence);
+                Err(refusal) => {
+                    self.say(&refusal.to_string());
                     self.state_mut().arrivals.settle(id);
                 }
             }
@@ -3156,8 +3156,8 @@ pub trait NativeWindow {
                 password,
                 fragment,
             }),
-            Err(sentence) => {
-                self.say(&sentence);
+            Err(refusal) => {
+                self.say(&refusal.to_string());
                 self.given_up(id);
             }
         }

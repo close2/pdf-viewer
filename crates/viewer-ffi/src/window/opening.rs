@@ -103,7 +103,10 @@ impl Window {
     /// URIs: §12.6.4.8's link, which the level or the person let through, owed as the record a
     /// media clip's URL is (ADR 3280). The schemes handed over are every window's, checked here
     /// before the host is given anything.
-    pub(super) fn link_for_the_host(&mut self, uri: &str) -> Result<(), String> {
+    pub(super) fn link_for_the_host(
+        &mut self,
+        uri: &str,
+    ) -> Result<(), viewer_host::HandOverError> {
         viewer_host::handable_uri(uri)?;
         self.owing.owe(Owed::OpenUri(uri.to_owned()));
         Ok(())

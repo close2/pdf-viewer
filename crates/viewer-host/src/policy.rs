@@ -88,6 +88,7 @@ use pdf_signature::x509::Instant;
 use viewer_core::{Extraction, Purpose, ReferenceFiles, TrustPolicy};
 
 mod document_acts;
+mod errors;
 mod launched;
 mod media;
 mod recipient;
@@ -98,6 +99,9 @@ pub use document_acts::{
     Entering, FULL_SCREEN, FullScreen, IMPORT_DATA, ImportedData, Importing,
     asked_to_enter_full_screen, asked_to_import, entering_full_screen, full_screen,
     full_screen_declined, import_declined, imported_data, importing,
+};
+pub use errors::{
+    ChooserRefusal, ExtractionRefusal, HandOverError, ReadRefusal, Setting, SettingError,
 };
 pub(crate) use launched::begins_as_a_program;
 pub use launched::{
@@ -159,13 +163,13 @@ pub const RESTRICTIONS: &str = "--restrictions=";
 ///
 /// # Errors
 ///
-/// A sentence naming the word that is wrong and what the alternatives are, for a host to print. An
-/// empty list is an error rather than a no-op: a person who typed `--restrictions=` meant
-/// something.
+/// [`SettingError`]'s variant for the word that is wrong, whose sentence names the alternatives,
+/// for a host to print. An empty list is [`SettingError::NoRestrictions`] rather than a no-op: a
+/// person who typed `--restrictions=` meant something.
 pub fn restrictions(
     list: &str,
     standing: viewer_core::RestrictionPolicy,
-) -> Result<viewer_core::RestrictionPolicy, String> {
+) -> Result<viewer_core::RestrictionPolicy, SettingError> {
     use pdf_model::restriction::Level;
     use viewer_core::{RestrictionLevel, RestrictionPolicy};
 
@@ -175,33 +179,27 @@ pub fn restrictions(
         Level::Ask => RestrictionLevel::Ask,
         Level::Warn => RestrictionLevel::Warn,
     };
-    let levels = "off, on, ask or warn";
     if list.is_empty() {
-        return Err(format!(
-            "--restrictions= wants {levels}, or an operation and one of them"
-        ));
+        return Err(SettingError::NoRestrictions);
     }
     let mut policy = standing;
     for entry in list.split(',') {
         match entry.split_once(':') {
             None => {
-                let level = Level::parse(entry)
-                    .ok_or_else(|| format!("--restrictions: {entry:?} is not {levels}"))?;
+                let level = Level::parse(entry).ok_or_else(|| SettingError::NotALevel {
+                    word: entry.to_owned(),
+                })?;
                 policy = RestrictionPolicy::uniform(named(level));
             }
             Some((operation, level)) => {
                 let operation = RestrictionPolicy::operation_named(operation).ok_or_else(|| {
-                    let words: Vec<&str> = RestrictionPolicy::OPERATIONS
-                        .iter()
-                        .map(|operation| RestrictionPolicy::word(*operation))
-                        .collect();
-                    format!(
-                        "--restrictions: {operation:?} is not one of {}",
-                        words.join(", ")
-                    )
+                    SettingError::NotAnOperation {
+                        word: operation.to_owned(),
+                    }
                 })?;
-                let level = Level::parse(level)
-                    .ok_or_else(|| format!("--restrictions: {level:?} is not {levels}"))?;
+                let level = Level::parse(level).ok_or_else(|| SettingError::NotALevel {
+                    word: level.to_owned(),
+                })?;
                 policy = policy.with(operation, named(level));
             }
         }
@@ -404,10 +402,11 @@ fn file_specification_components(name: &str) -> Vec<String> {
 ///
 /// # Errors
 ///
-/// The refusal, worded for a person, whether it came from the policy or from the filesystem.
-pub fn read_import(directory: Option<&Path>, name: &str) -> Result<Vec<u8>, String> {
-    let path = resolve_import(directory, name).map_err(|refusal| refusal.to_string())?;
-    std::fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))
+/// [`ReadRefusal::Import`] with the policy's refusal, or [`ReadRefusal::Unreadable`] with the
+/// file system's.
+pub fn read_import(directory: Option<&Path>, name: &str) -> Result<Vec<u8>, ReadRefusal> {
+    let path = resolve_import(directory, name)?;
+    std::fs::read(&path).map_err(|source| ReadRefusal::Unreadable { path, source })
 }
 
 /// How many bytes of a person's chosen file this program will take into memory.
@@ -442,17 +441,13 @@ pub const CHOSEN_FILE_LIMIT: u64 = 64 * 1024 * 1024;
 ///
 /// # Errors
 ///
-/// The sentence to say to the person: this field is not one whose value is a file.
-pub fn may_choose_file(control: Option<&crate::form::ControlKind>) -> Result<(), String> {
+/// [`ChooserRefusal::NotAFileSelect`]: this field is not one whose value is a file.
+pub fn may_choose_file(control: Option<&crate::form::ControlKind>) -> Result<(), ChooserRefusal> {
     match control {
         Some(crate::form::ControlKind::Entry {
             file_select: true, ..
         }) => Ok(()),
-        _ => Err(
-            "this field's value is its text rather than a file, so there is no file to choose \
-             for it (ISO 32000-2 §12.7.5.3, Table 231 bit 21)"
-                .to_owned(),
-        ),
+        _ => Err(ChooserRefusal::NotAFileSelect),
     }
 }
 
@@ -479,28 +474,33 @@ pub fn may_choose_file(control: Option<&crate::form::ControlKind>) -> Result<(),
 ///
 /// # Errors
 ///
-/// The sentence to say to the person: the path names nothing, names something that is not a file,
-/// names one this process may not read, or names one over [`CHOSEN_FILE_LIMIT`].
-pub fn read_chosen(pathname: &str) -> Result<Vec<u8>, String> {
+/// The [`ReadRefusal`] to say to the person: the path names nothing ([`ReadRefusal::Unnamed`]),
+/// names something that is not a file ([`ReadRefusal::NotAFile`]), names one this process may not
+/// read ([`ReadRefusal::Unreadable`]), or names one over [`CHOSEN_FILE_LIMIT`]
+/// ([`ReadRefusal::OverTheLimit`]).
+pub fn read_chosen(pathname: &str) -> Result<Vec<u8>, ReadRefusal> {
     CHOSEN_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if pathname.is_empty() {
-        return Err("no file is named, so there is nothing to submit for this field".to_owned());
+        return Err(ReadRefusal::Unnamed);
     }
     let path = Path::new(pathname);
-    let stated = std::fs::metadata(path)
-        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let unreadable = |source| ReadRefusal::Unreadable {
+        path: path.to_path_buf(),
+        source,
+    };
+    let stated = std::fs::metadata(path).map_err(unreadable)?;
     if !stated.is_file() {
-        return Err(format!("{} is not a file", path.display()));
+        return Err(ReadRefusal::NotAFile {
+            path: path.to_path_buf(),
+        });
     }
     if stated.len() > CHOSEN_FILE_LIMIT {
-        return Err(format!(
-            "{} is {} bytes, over this program's {CHOSEN_FILE_LIMIT}-byte limit for a file-select \
-             control",
-            path.display(),
-            stated.len()
-        ));
+        return Err(ReadRefusal::OverTheLimit {
+            path: path.to_path_buf(),
+            size: stated.len(),
+        });
     }
-    std::fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))
+    std::fs::read(path).map_err(unreadable)
 }
 
 /// How many times this process has asked [`read_chosen`] for a file, refusals included.
@@ -540,19 +540,21 @@ pub fn chosen_reads() -> usize {
 ///
 /// # Errors
 ///
-/// The sentence to say to the person: the path names nothing, names something that is not a
-/// file, or names one this process may not open.
-pub fn open_chosen(path: &Path) -> Result<pdf_syntax::FileBytes, String> {
-    let stated = std::fs::metadata(path)
-        .map_err(|error| format!("cannot open {}: {error}", path.display()))?;
+/// The [`ReadRefusal`] to say to the person: the path names nothing or names one this process may
+/// not open ([`ReadRefusal::Unopenable`]), or names something that is not a file
+/// ([`ReadRefusal::NotADocument`]).
+pub fn open_chosen(path: &Path) -> Result<pdf_syntax::FileBytes, ReadRefusal> {
+    let unopenable = |source| ReadRefusal::Unopenable {
+        path: path.to_path_buf(),
+        source,
+    };
+    let stated = std::fs::metadata(path).map_err(unopenable)?;
     if !stated.is_file() {
-        return Err(format!(
-            "{} is not a file, so there is no document to open",
-            path.display()
-        ));
+        return Err(ReadRefusal::NotADocument {
+            path: path.to_path_buf(),
+        });
     }
-    pdf_syntax::FileBytes::on_disk(path)
-        .map_err(|error| format!("cannot open {}: {error}", path.display()))
+    pdf_syntax::FileBytes::on_disk(path).map_err(unopenable)
 }
 
 /// Which clause asked for a file, in the word a host prints in front of its sentence.
@@ -1403,14 +1405,12 @@ impl Links {
 ///
 /// # Errors
 ///
-/// The sentence to print, naming every word this option takes — [`restrictions`]'s shape, because
-/// a person meets both on the same command line.
-pub fn links(word: &str) -> Result<Links, String> {
-    Links::parse(word).ok_or_else(|| {
-        format!(
-            "{LINKS}{word}: no such level. One of {}",
-            Links::ALL.map(Links::as_str).join(", ")
-        )
+/// [`SettingError::NoSuchWord`], whose sentence names every word this option takes —
+/// [`restrictions`]'s shape, because a person meets both on the same command line.
+pub fn links(word: &str) -> Result<Links, SettingError> {
+    Links::parse(word).ok_or_else(|| SettingError::NoSuchWord {
+        setting: Setting::Links,
+        word: word.to_owned(),
     })
 }
 
@@ -1576,9 +1576,9 @@ pub fn asked_to_open(uri: &str) -> crate::restriction::Question {
 ///
 /// # Errors
 ///
-/// The sentence to say to the person, where nothing was started at all: a scheme this reader does
-/// not hand over, or a machine with no [`URI_HANDLER`] on its path.
-pub fn open_uri(uri: &str) -> Result<(), String> {
+/// The [`HandOverError`] to say to the person, where nothing was started at all: a scheme this
+/// reader does not hand over, or a machine with no [`URI_HANDLER`] on its path.
+pub fn open_uri(uri: &str) -> Result<(), HandOverError> {
     handable_uri(uri)?;
     start_handler(std::ffi::OsStr::new(uri), uri.to_owned())
 }
@@ -1588,16 +1588,14 @@ pub fn open_uri(uri: &str) -> Result<(), String> {
 ///
 /// # Errors
 ///
-/// The sentence to say to the person, naming the schemes that are handed over.
-pub fn handable_uri(uri: &str) -> Result<(), String> {
+/// [`HandOverError::NoScheme`], whose sentence names the schemes that are handed over.
+pub fn handable_uri(uri: &str) -> Result<(), HandOverError> {
     if scheme_of(uri).is_some_and(|scheme| LINK_SCHEMES.contains(&scheme.as_str())) {
         Ok(())
     } else {
-        Err(format!(
-            "{} names no scheme this reader hands to another program ({})",
-            said(uri),
-            LINK_SCHEMES.join(", ")
-        ))
+        Err(HandOverError::NoScheme {
+            uri: uri.to_owned(),
+        })
     }
 }
 
@@ -1605,14 +1603,14 @@ pub fn handable_uri(uri: &str) -> Result<(), String> {
 /// exit is said rather than left a zombie — [`open_uri`]'s URI and [`hand_over`]'s path alike.
 ///
 /// `handled` is how the argument is named in what is said about it.
-fn start_handler(argument: &std::ffi::OsStr, handled: String) -> Result<(), String> {
+fn start_handler(argument: &std::ffi::OsStr, handled: String) -> Result<(), HandOverError> {
     let mut child = std::process::Command::new(URI_HANDLER)
         .arg(argument)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .map_err(|error| format!("{URI_HANDLER} could not be started: {error}"))?;
+        .map_err(|source| HandOverError::NotStarted { source })?;
     std::thread::Builder::new()
         .name("uri-handler".to_owned())
         .spawn(move || match child.wait() {
@@ -1625,7 +1623,7 @@ fn start_handler(argument: &std::ffi::OsStr, handled: String) -> Result<(), Stri
                 );
             }
         })
-        .map_err(|error| format!("no thread to wait for {URI_HANDLER} on: {error}"))?;
+        .map_err(|source| HandOverError::NoWaiter { source })?;
     Ok(())
 }
 
@@ -1663,12 +1661,14 @@ pub fn link(uri: &str, level: Links) -> Link {
 
 /// [`link`] with the opener a host supplies: [`open_uri`] for a window on this machine's desktop,
 /// and a record its host carries out for a window hosted through the C ABI, whose host has the
-/// platform's own opener (ADR 3280). The level and every sentence are this function's either way.
+/// platform's own opener (ADR 3280). The level and every sentence are this function's either way,
+/// and an opener's refusal is said by its `Display`, so each opener keeps its own error type
+/// ([`HandOverError`] for [`open_uri`], ADR 6510).
 #[must_use]
-pub fn link_through(
+pub fn link_through<E: std::fmt::Display>(
     uri: &str,
     level: Links,
-    open: impl FnOnce(&str) -> Result<(), String>,
+    open: impl FnOnce(&str) -> Result<(), E>,
 ) -> Link {
     match may_open_uri(uri, level) {
         Opening::Proceed => Link::Say(handed_over(uri, None, open)),
@@ -1690,10 +1690,10 @@ pub fn answered(uri: &str, proceed: bool) -> String {
 
 /// [`answered`] with the opener a host supplies, as [`link_through`] takes it (ADR 3280).
 #[must_use]
-pub fn answered_through(
+pub fn answered_through<E: std::fmt::Display>(
     uri: &str,
     proceed: bool,
-    open: impl FnOnce(&str) -> Result<(), String>,
+    open: impl FnOnce(&str) -> Result<(), E>,
 ) -> String {
     if proceed {
         return handed_over(uri, None, open);
@@ -1710,17 +1710,17 @@ pub fn answered_through(
 /// `note` is what the level adds after the fact — [`Links::Warn`]'s sentence — and it is appended
 /// only where the URI actually went somewhere, because a warning about an act that did not happen
 /// would be a sentence about nothing.
-fn handed_over(
+fn handed_over<E: std::fmt::Display>(
     uri: &str,
     note: Option<&str>,
-    open: impl FnOnce(&str) -> Result<(), String>,
+    open: impl FnOnce(&str) -> Result<(), E>,
 ) -> String {
     match open(uri) {
         Ok(()) => match note {
             Some(note) => format!("{} — {note}", uri_note(uri, None)),
             None => uri_note(uri, None),
         },
-        Err(why) => uri_note(uri, Some(&why)),
+        Err(why) => uri_note(uri, Some(&why.to_string())),
     }
 }
 
@@ -1759,15 +1759,16 @@ pub const SEPARATIONS: &str = "--separations=";
 ///
 /// # Errors
 ///
-/// The sentence to print, naming both words this option takes — [`links`]'s shape, because a
-/// person meets them on the same command line.
-pub fn separations(word: &str) -> Result<bool, String> {
+/// [`SettingError::NoSuchWord`], whose sentence names both words this option takes — [`links`]'s
+/// shape, because a person meets them on the same command line.
+pub fn separations(word: &str) -> Result<bool, SettingError> {
     match word {
         "on" => Ok(true),
         "off" => Ok(false),
-        _ => Err(format!(
-            "{SEPARATIONS}{word}: no such setting. One of on, off"
-        )),
+        _ => Err(SettingError::NoSuchWord {
+            setting: Setting::Separations,
+            word: word.to_owned(),
+        }),
     }
 }
 
@@ -1916,14 +1917,12 @@ impl RemoteDocuments {
 ///
 /// # Errors
 ///
-/// The sentence to print, naming every word this option takes — [`links`]'s shape, because a
-/// person meets both on the same command line.
-pub fn remote_documents(word: &str) -> Result<RemoteDocuments, String> {
-    RemoteDocuments::parse(word).ok_or_else(|| {
-        format!(
-            "{REMOTE_DOCUMENTS}{word}: no such level. One of {}",
-            RemoteDocuments::ALL.map(RemoteDocuments::as_str).join(", ")
-        )
+/// [`SettingError::NoSuchWord`], whose sentence names every word this option takes — [`links`]'s
+/// shape, because a person meets both on the same command line.
+pub fn remote_documents(word: &str) -> Result<RemoteDocuments, SettingError> {
+    RemoteDocuments::parse(word).ok_or_else(|| SettingError::NoSuchWord {
+        setting: Setting::RemoteDocuments,
+        word: word.to_owned(),
     })
 }
 
@@ -2116,15 +2115,12 @@ pub const EMBEDDED_DOCUMENTS: &str = "--embedded-documents=";
 ///
 /// # Errors
 ///
-/// The sentence to print, naming every word this option takes — [`links`]' shape.
-pub fn embedded_documents(word: &str) -> Result<EmbeddedDocuments, String> {
-    EmbeddedDocuments::parse(word).ok_or_else(|| {
-        format!(
-            "{EMBEDDED_DOCUMENTS}{word}: no such level. One of {}",
-            EmbeddedDocuments::ALL
-                .map(EmbeddedDocuments::as_str)
-                .join(", ")
-        )
+/// [`SettingError::NoSuchWord`], whose sentence names every word this option takes — [`links`]'
+/// shape.
+pub fn embedded_documents(word: &str) -> Result<EmbeddedDocuments, SettingError> {
+    EmbeddedDocuments::parse(word).ok_or_else(|| SettingError::NoSuchWord {
+        setting: Setting::EmbeddedDocuments,
+        word: word.to_owned(),
     })
 }
 
@@ -2140,13 +2136,12 @@ pub const SUBMISSIONS: &str = "--submissions=";
 ///
 /// # Errors
 ///
-/// The sentence to print, naming every word this option takes — [`links`]' shape.
-pub fn submissions(word: &str) -> Result<Submissions, String> {
-    Submissions::parse(word).ok_or_else(|| {
-        format!(
-            "{SUBMISSIONS}{word}: no such level. One of {}",
-            Submissions::ALL.map(Submissions::as_str).join(", ")
-        )
+/// [`SettingError::NoSuchWord`], whose sentence names every word this option takes — [`links`]'
+/// shape.
+pub fn submissions(word: &str) -> Result<Submissions, SettingError> {
+    Submissions::parse(word).ok_or_else(|| SettingError::NoSuchWord {
+        setting: Setting::Submissions,
+        word: word.to_owned(),
     })
 }
 
@@ -2164,19 +2159,17 @@ pub const DOCUMENT_MEMO: &str = "--document-memo";
 ///
 /// # Errors
 ///
-/// A value that is not a whole number of mebibytes, or one past what this machine can count in
-/// bytes. Refused rather than read as the default: a person who typed a budget believes it holds.
-pub fn document_memo(value: &str) -> Result<usize, String> {
+/// [`SettingError::NotABudget`], for a value that is not a whole number of mebibytes, or one past
+/// what this machine can count in bytes. Refused rather than read as the default: a person who
+/// typed a budget believes it holds.
+pub fn document_memo(value: &str) -> Result<usize, SettingError> {
     value
         .trim()
         .parse::<usize>()
         .ok()
         .and_then(|mebibytes| mebibytes.checked_mul(1 << 20))
-        .ok_or_else(|| {
-            format!(
-                "{DOCUMENT_MEMO} {value}: not a budget. A whole number of mebibytes, 0 for none \
-                 (64 where the word is not typed)"
-            )
+        .ok_or_else(|| SettingError::NotABudget {
+            value: value.to_owned(),
         })
 }
 
@@ -2244,13 +2237,12 @@ impl Scripts {
 ///
 /// # Errors
 ///
-/// The sentence to print, naming every word this option takes — [`links`]' shape.
-pub fn scripts(word: &str) -> Result<Scripts, String> {
-    Scripts::parse(word).ok_or_else(|| {
-        format!(
-            "{SCRIPTS} {word}: no such level. One of {}",
-            Scripts::ALL.map(Scripts::as_str).join(", ")
-        )
+/// [`SettingError::NoSuchWord`], whose sentence names every word this option takes — [`links`]'
+/// shape.
+pub fn scripts(word: &str) -> Result<Scripts, SettingError> {
+    Scripts::parse(word).ok_or_else(|| SettingError::NoSuchWord {
+        setting: Setting::Scripts,
+        word: word.to_owned(),
     })
 }
 
@@ -2754,22 +2746,14 @@ pub fn opening_embedded(name: &str, fragment: Option<&str>) -> String {
 ///
 /// # Errors
 ///
-/// The sentence to say to the person, where the file is not to be written.
-pub fn may_write_extracted(asked: Extraction) -> Result<(), String> {
+/// The [`ExtractionRefusal`] to say to the person, where the file is not to be written.
+pub fn may_write_extracted(asked: Extraction) -> Result<(), ExtractionRefusal> {
     match asked {
         Extraction::Asked => Ok(()),
-        Extraction::Fragment => Err(
-            "the URI's fragment asked for this embedded file rather than a person, so it was not \
-             written to disk — open it from the files panel to extract it (ISO 32000-2 §O.2.1)"
-                .to_owned(),
-        ),
+        Extraction::Fragment => Err(ExtractionRefusal::Fragment),
         // §12.5.6.15's "opportunity to view it or store it": the click extracted the file and
         // offered it, and the store is the person's next act, not this one (ADR 4032).
-        Extraction::Activated => Err(
-            "the annotation offers this file and asks for no copy on disk, so it was not written \
-             — choose it in the files panel to save it (ISO 32000-2 §12.5.6.15)"
-                .to_owned(),
-        ),
+        Extraction::Activated => Err(ExtractionRefusal::Activated),
     }
 }
 

@@ -210,6 +210,20 @@ impl Abandoned {
     }
 }
 
+/// What a mount knows of the key its own last commit left on the file, until the generation
+/// for that key is built: [`Provenance`] is decided by it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OwnKey {
+    /// No commit of this mount's is waiting for its generation.
+    #[default]
+    Absent,
+    /// The key read back from the file after this mount's commit replaced it.
+    Read(Generation),
+    /// This mount's commit replaced the file and the key could not be read after it, so the
+    /// next key this mount meets cannot be told from one another program's edit left (ADR 6509).
+    Unread,
+}
+
 /// Whose edit the generation being served is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Provenance {

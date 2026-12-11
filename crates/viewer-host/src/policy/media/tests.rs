@@ -71,7 +71,7 @@ fn the_default_is_ask_and_the_word_reads_four_levels() {
     for level in MediaFiles::ALL {
         assert_eq!(media_files(level.as_str()), Ok(level));
     }
-    let wrong = media_files("play").expect_err("not a level");
+    let wrong = media_files("play").expect_err("not a level").to_string();
     assert!(
         wrong.contains(MEDIA_FILES) && wrong.contains("refuse, ask, warn, open"),
         "{wrong}"

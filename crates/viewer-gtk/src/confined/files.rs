@@ -512,7 +512,7 @@ impl ConfinedWindow {
         let bytes = match viewer_host::read_import(directory.as_deref(), name) {
             Ok(bytes) => Some(bytes),
             Err(why) => {
-                self.say(&viewer_host::supply_note(purpose, &why));
+                self.say(&viewer_host::supply_note(purpose, &why.to_string()));
                 None
             }
         };

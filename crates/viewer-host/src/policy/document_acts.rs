@@ -110,12 +110,10 @@ impl FullScreen {
 /// # Errors
 ///
 /// The sentence to print, naming every word this option takes.
-pub fn imported_data(word: &str) -> Result<ImportedData, String> {
-    ImportedData::parse(word).ok_or_else(|| {
-        format!(
-            "{IMPORT_DATA}{word}: no such level. One of {}",
-            ImportedData::ALL.map(ImportedData::as_str).join(", ")
-        )
+pub fn imported_data(word: &str) -> Result<ImportedData, super::SettingError> {
+    ImportedData::parse(word).ok_or_else(|| super::SettingError::NoSuchWord {
+        setting: super::Setting::ImportData,
+        word: word.to_owned(),
     })
 }
 
@@ -124,12 +122,10 @@ pub fn imported_data(word: &str) -> Result<ImportedData, String> {
 /// # Errors
 ///
 /// The sentence to print, naming every word this option takes.
-pub fn full_screen(word: &str) -> Result<FullScreen, String> {
-    FullScreen::parse(word).ok_or_else(|| {
-        format!(
-            "{FULL_SCREEN}{word}: no such level. One of {}",
-            FullScreen::ALL.map(FullScreen::as_str).join(", ")
-        )
+pub fn full_screen(word: &str) -> Result<FullScreen, super::SettingError> {
+    FullScreen::parse(word).ok_or_else(|| super::SettingError::NoSuchWord {
+        setting: super::Setting::FullScreen,
+        word: word.to_owned(),
     })
 }
 
@@ -283,9 +279,9 @@ mod tests {
         for level in FullScreen::ALL {
             assert_eq!(full_screen(level.as_str()), Ok(level));
         }
-        let wrong = imported_data("open").unwrap_err();
+        let wrong = imported_data("open").unwrap_err().to_string();
         assert!(wrong.contains("refuse, ask, warn, read"), "{wrong}");
-        let wrong = full_screen("yes").unwrap_err();
+        let wrong = full_screen("yes").unwrap_err().to_string();
         assert!(wrong.contains("refuse, ask, warn, enter"), "{wrong}");
     }
 

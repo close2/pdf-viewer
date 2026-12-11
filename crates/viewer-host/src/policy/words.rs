@@ -115,9 +115,12 @@ impl Words {
             self.settings.scripts = self.reader.scripts;
             return Ok(Some(Taken::Reader));
         }
+        // The reader's own words refuse in sentences, so the command line's answer is one: the
+        // setting's refusal is said in its own (ADR 6510).
         Ok(self
             .settings
-            .take(&word.to_string_lossy())?
+            .take(&word.to_string_lossy())
+            .map_err(|refusal| refusal.to_string())?
             .map(Taken::Setting))
     }
 

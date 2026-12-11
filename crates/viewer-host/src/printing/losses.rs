@@ -95,13 +95,12 @@ impl PrintLosses {
 ///
 /// # Errors
 ///
-/// The sentence a window prints for a word that names no level.
-pub fn print_losses(word: &str) -> Result<PrintLosses, String> {
-    PrintLosses::parse(word).ok_or_else(|| {
-        format!(
-            "{PRINT_LOSSES}{word}: no such level. One of {}",
-            PrintLosses::ALL.map(PrintLosses::as_str).join(", ")
-        )
+/// [`crate::policy::SettingError::NoSuchWord`], whose sentence a window prints for a word that
+/// names no level.
+pub fn print_losses(word: &str) -> Result<PrintLosses, crate::policy::SettingError> {
+    PrintLosses::parse(word).ok_or_else(|| crate::policy::SettingError::NoSuchWord {
+        setting: crate::policy::Setting::PrintLosses,
+        word: word.to_owned(),
     })
 }
 

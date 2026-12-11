@@ -12,6 +12,8 @@
 //! - **F18**: the writes in flight in one mount are bounded together, by name.
 //! - **F19**: a duplicate descriptor's early `close` does not leave the document with the file
 //!   as it stood then (ADR 4136).
+//! - **A key not read back**: a commit whose new key the backing cannot answer says so, and the
+//!   next key is counted as another program's edit rather than as an opening (ADR 6509).
 
 #![expect(
     clippy::expect_used,
@@ -20,7 +22,7 @@
 )]
 
 use std::fmt::Write as _;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use pdf_vfs::generation::{Backing, CommitError, Generation};
@@ -451,4 +453,87 @@ fn pages_a_duplicate_inserted_are_not_inserted_again() {
         other => panic!("{other:?}"),
     }
     assert_eq!(vfs.pages().expect("counted"), 2);
+}
+
+/// A backing whose key cannot be read once, right after a commit of the mount's has replaced
+/// the file: what a file system that stops answering, or a program that renames the document
+/// away, looks like from the mount.
+#[derive(Debug)]
+struct Unkeyed {
+    inner: Arc<MemoryBacking>,
+    armed: AtomicBool,
+}
+
+impl Backing for Unkeyed {
+    fn generation(&self) -> std::io::Result<Generation> {
+        if self.armed.swap(false, Ordering::SeqCst) {
+            return Err(std::io::Error::other("the file system did not answer"));
+        }
+        self.inner.generation()
+    }
+    fn bytes(&self) -> std::io::Result<pdf_syntax::FileBytes> {
+        self.inner.bytes()
+    }
+    fn describe(&self) -> String {
+        self.inner.describe()
+    }
+    fn commit(&self, bytes: &[u8]) -> std::io::Result<()> {
+        self.inner.commit(bytes)
+    }
+    fn commit_over(
+        &self,
+        from: &Generation,
+        bytes: &[u8],
+        check: &dyn Fn(&pdf_syntax::FileBytes) -> Result<(), String>,
+    ) -> Result<(), CommitError> {
+        self.inner.commit_over(from, bytes, check)?;
+        self.armed.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// The commit replaced the file and its new key could not be read: the write is reported as
+/// landed with the key's error as its unserved sentence, and with no key of its own known, the
+/// next generation is another program's edit — so a write staged before it is `ESTALE` rather
+/// than rebased over an edit nobody can tell from this mount's (ADR 6509).
+#[test]
+fn a_commit_whose_key_cannot_be_read_back_says_so_and_claims_no_key_as_its_own() {
+    let backing = Arc::new(MemoryBacking::new("d.pdf", filed(&[])));
+    let vfs = Vfs::new(
+        Box::new(Unkeyed {
+            inner: Arc::clone(&backing),
+            armed: AtomicBool::new(false),
+        }),
+        Box::new(InProcessWorkers),
+        Config::default(),
+    );
+    let first = vfs.create("/attachments/a.txt").expect("created");
+    let second = vfs.create("/attachments/b.txt").expect("created");
+    vfs.write_at(first, 0, b"one").expect("staged");
+    vfs.write_at(second, 0, b"two").expect("staged");
+
+    let committed = vfs.flush(first).expect("the update was written");
+    let unserved = committed
+        .unserved
+        .as_deref()
+        .expect("and says its key was not read back");
+    assert!(
+        unserved.contains("the file system did not answer"),
+        "{unserved}"
+    );
+    assert!(unserved.contains("as another program's edit"), "{unserved}");
+    assert!(committed.warnings.iter().any(|warning| warning == unserved));
+    assert_eq!(
+        committed.to, committed.from,
+        "no key was read after the write"
+    );
+    assert_eq!(revisions(&on_disk(&backing)), 2);
+
+    assert_eq!(read(&vfs, "/attachments/a.txt"), b"one");
+    assert_eq!(vfs.provenance().expect("served"), Provenance::Foreign);
+    match vfs.flush(second) {
+        Err(VfsError::Changed { path }) => assert_eq!(path, "/attachments/b.txt"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(revisions(&on_disk(&backing)), 2, "nothing was rebased");
 }
