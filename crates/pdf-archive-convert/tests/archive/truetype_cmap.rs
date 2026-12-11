@@ -15,8 +15,8 @@ use pdf_syntax::object::{Dictionary, Object};
 use pdf_syntax::{Document, Limits};
 
 use super::{
-    Authorisations, Conforming, Decision, LIBERATION_SANS, Level, Loss, Rewrite, Target, Verdict,
-    conversion, convert, decision, holds, stream,
+    Authorisations, Conforming, Decision, Flavour, LIBERATION_SANS, Level, Loss, Rewrite, Target,
+    Verdict, conversion, convert, convert_with_plan, decision, holds, stream,
 };
 
 const DIFFERENCES: &str = "fonts/non-symbolic-truetype-differences-are-listed-names";
@@ -39,6 +39,21 @@ fn font_of(held: &Document) -> Dictionary {
 fn glyphs_of(bytes: &[u8]) -> Vec<Option<u16>> {
     let held = Document::open_with_limits(bytes.to_vec(), Limits::DEFAULT).expect("it opens");
     let font = LoadedFont::load(&held, &font_of(&held), "").expect("the font loads");
+    assert!(!font.is_substituted(), "the program is the document's own");
+    (0..=u8::MAX)
+        .map(|byte| font.glyph_index(Code::single_byte(byte)))
+        .collect()
+}
+
+/// [`glyphs_of`] for the font the first page names `F1`, wherever the file numbers it: a page a
+/// conversion composed around an annotation's appearance takes new numbers ahead of the font.
+fn glyphs_of_f1(bytes: &[u8]) -> Vec<Option<u16>> {
+    let held = Document::open_with_limits(bytes.to_vec(), Limits::DEFAULT).expect("it opens");
+    let page = pdf_model::Pages::new(&held).get(0).expect("a page");
+    let resources = held.get_key(&page.dict, "Resources");
+    let fonts = held.get_key(resources.as_dict().expect("resources"), "Font");
+    let font = held.get_key(fonts.as_dict().expect("a font resource"), "F1");
+    let font = LoadedFont::load(&held, font.as_dict().expect("the font"), "").expect("it loads");
     assert!(!font.is_substituted(), "the program is the document's own");
     (0..=u8::MAX)
         .map(|byte| font.glyph_index(Code::single_byte(byte)))
@@ -214,7 +229,7 @@ fn the_content_stream_is_the_producers_bytes() {
     let source = a_font_naming_a_glyph_outside_the_list();
     let (_, output) = convert(
         &source,
-        Target::Four(pdf_archive::Flavour::Plain),
+        Target::Four(Flavour::Plain),
         Authorisations::default(),
     );
     let output = output.expect("part 4 converts the same font");
@@ -402,28 +417,169 @@ fn programs_past_the_byte_budget_are_refused_with_their_own_sentence() {
     assert!(output.is_none());
 }
 
+/// The row the composite font of [`fonts_sharing`]'s `refused_font` fails, which the table refuses
+/// by name.
+const CMAP_NAMED: &str = "fonts/cmap-embedded-or-predefined";
+
 #[test]
-fn the_restatement_is_not_made_for_a_file_another_row_refuses() {
-    // A file failing a row the table refuses by name is refused whatever its fonts say, and
-    // copying every font's program first would be the conversion's largest cost spent on a
-    // refusal. The control is the same fonts without the failing one.
+fn a_font_rows_answer_does_not_wait_on_another_rows_refusal() {
+    // A row's answer is its own clause read against the file. A file failing a row the table
+    // refuses by name is refused all the same, and its TrueType font rows still say what this
+    // conversion does for them, as they say it for the same fonts without that row (ADR 6597).
     let target = Target::Two(Level::B);
     let control = fonts_sharing(4, LIBERATION_SANS, false);
     let (report, _) = convert(&control, target, Authorisations::default());
-    assert!(matches!(
-        decision(&report, DIFFERENCES),
-        Decision::Stated { .. }
-    ));
+    let answered = decision(&report, DIFFERENCES);
+    assert!(
+        matches!(
+            answered,
+            Decision::Stated {
+                rewrite: Rewrite::TrueTypeCmapRestated,
+                ..
+            }
+        ),
+        "{answered:?}"
+    );
     let refused_anyway = fonts_sharing(4, LIBERATION_SANS, true);
     let (report, output) = convert(&refused_anyway, target, Authorisations::default());
-    let Decision::Refused(because) = decision(&report, DIFFERENCES) else {
-        panic!("the font row is refused with the document");
-    };
-    assert!(
-        because.sentence().contains("no program was copied"),
-        "{because:?}"
+    assert_eq!(
+        decision(&report, DIFFERENCES),
+        answered,
+        "{}",
+        conversion(&report).render()
     );
-    assert!(output.is_none());
+    assert!(matches!(
+        decision(&report, CMAP_NAMED),
+        Decision::Refused(_)
+    ));
+    assert!(output.is_none(), "the named row still refuses the file");
+}
+
+/// [`a_font_naming_a_glyph_outside_the_list`] on a part 4 page, and with `clip` a Screen
+/// annotation on it playing an embedded clip, the file `keep-media = "attach"` files (ADR 6574).
+fn a_part_four_page_naming_a_glyph_outside_the_list(clip: bool) -> Vec<u8> {
+    // Objects 6 and 7 are the font and its descriptor, 8 and 9 the annotation and the clip's file
+    // specification; the binary objects follow: the program, then the clip and the appearance.
+    let program = if clip { 10 } else { 8 };
+    let mut objects = vec![
+        format!(
+            "<< /Type /Font /Subtype /TrueType /BaseFont /LiberationSans /FirstChar 65 \
+             /LastChar 66 /Widths [667 667] /FontDescriptor 7 0 R /Encoding << /Type /Encoding \
+             /BaseEncoding /WinAnsiEncoding /Differences [65 /{NAME_OUTSIDE_THE_LIST}] >> >>"
+        ),
+        format!(
+            "<< /Type /FontDescriptor /FontName /LiberationSans /Flags 32 /FontBBox [-543 -303 \
+             1300 980] /ItalicAngle 0 /Ascent 905 /Descent -212 /CapHeight 716 /StemV 80 \
+             /FontFile2 {program} 0 R >>"
+        ),
+    ];
+    let mut binary_objects = vec![stream(
+        &format!("/Length {}", LIBERATION_SANS.len()),
+        LIBERATION_SANS,
+    )];
+    let mut page = String::new();
+    if clip {
+        page.push_str("/Annots [8 0 R]");
+        objects.push(
+            "<< /Type /Annot /Subtype /Screen /Rect [20 30 40 60] /F 4 /AP << /N 12 0 R >> \
+             /A << /S /Rendition /OP 0 /AN 8 0 R /R << /S /MR /C << /S /MCD /CT (video/mp4) \
+             /D 9 0 R >> >> >> >>"
+                .to_owned(),
+        );
+        objects.push(
+            "<< /Type /Filespec /F (clip.mp4) /UF (clip.mp4) /EF << /F 11 0 R /UF 11 0 R >> \
+             /AFRelationship /Unspecified >>"
+                .to_owned(),
+        );
+        binary_objects.push(stream(
+            "/Type /EmbeddedFile /Subtype /video#2Fmp4 /Params << /ModDate \
+             (D:20260101000000Z) >> /Length 8",
+            b"\0\0\0\x18ftyp",
+        ));
+        binary_objects.push(stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 20 30] /Length 15",
+            b"0 0 20 30 re f\n",
+        ));
+    }
+    Conforming {
+        page,
+        resources: "/Font << /F1 6 0 R >> /ColorSpace << /CS0 [/CalGray << /WhitePoint \
+                    [0.9505 1.0 1.089] >>] >>"
+            .to_owned(),
+        contents: Some((
+            String::new(),
+            b"/CS0 cs 0 sc BT /F1 12 Tf 10 100 Td (AB) Tj ET".to_vec(),
+        )),
+        objects,
+        binary_objects,
+        ..Conforming::default()
+    }
+    .build()
+}
+
+/// The font rows `source` fails at `target`.
+fn font_rows_failed(source: &[u8], target: Target) -> Vec<&'static str> {
+    holds(source, target)
+        .failures()
+        .map(|failed| failed.id)
+        .filter(|id| id.starts_with("fonts/"))
+        .collect()
+}
+
+#[test]
+fn a_font_rows_answer_is_the_same_at_the_three_flavours() {
+    // ISO 19005-4 sections 6.2.10.4.1, 6.2.10.6 and 6.2.10.9 bind every conforming file, and Annex
+    // A.2 asks of a 4f file only an EmbeddedFiles key, so no font row's answer turns on the
+    // flavour. This page embeds no file: at 4f Annex A.2's row refuses it, and its font rows say
+    // what they say at 4 and 4e (ADR 6597).
+    let source = a_part_four_page_naming_a_glyph_outside_the_list(false);
+    let plain = Target::Four(Flavour::Plain);
+    let rows = font_rows_failed(&source, plain);
+    assert!(rows.contains(&DIFFERENCES), "{rows:?}");
+    let (at_four, output) = convert(&source, plain, Authorisations::default());
+    assert!(output.is_some(), "{}", conversion(&at_four).render());
+    for target in [Target::Four(Flavour::E), Target::Four(Flavour::F)] {
+        assert_eq!(font_rows_failed(&source, target), rows, "{target}");
+        let (report, _) = convert(&source, target, Authorisations::default());
+        for row in &rows {
+            assert_eq!(
+                decision(&report, row),
+                decision(&at_four, row),
+                "{target}: {row}\n{}",
+                conversion(&report).render()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_kept_clip_converts_a_restated_font_at_four_f() {
+    // `keep-media = "attach"` answers Annex A.2's row with the clip the Screen annotation played,
+    // so no row refuses this file at 4f, and its font is restated as it is at 4.
+    let target = Target::Four(Flavour::F);
+    let source = a_part_four_page_naming_a_glyph_outside_the_list(true);
+    let before = glyphs_of_f1(&source);
+    let (report, output) =
+        convert_with_plan(&source, &super::media_clips::keeping_the_clip(target));
+    let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
+    if let Some(directory) = std::env::var_os("PDF_ARCHIVE_ARTIFACTS") {
+        let path = std::path::Path::new(&directory).join("restated-font-kept-clip-4f.pdf");
+        std::fs::write(path, &output).expect("the artifact is written");
+    }
+    assert!(matches!(
+        decision(&report, DIFFERENCES),
+        Decision::Stated {
+            rewrite: Rewrite::TrueTypeCmapRestated,
+            ..
+        }
+    ));
+    let held = holds(&output, target);
+    assert_eq!(held.verdict(), Verdict::Conforms, "{}", held.render());
+    assert_eq!(
+        glyphs_of_f1(&output),
+        before,
+        "every code reaches the glyph it reached"
+    );
 }
 
 /// The row's whole case, in one place: its decision is the restatement, the output conforms, and

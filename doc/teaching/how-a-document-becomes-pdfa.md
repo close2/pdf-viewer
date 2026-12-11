@@ -263,6 +263,9 @@ recovered (ADR 2502).
    construction the decisions may call for — the output intent and which shipped profile it embeds
    (`shipped_for`), the XMP packet, the substitute faces, the appearance streams, the pages
    preserved — so that **a decision that cannot be carried out is a refusal rather than a plan**.
+   Each is made for its own rows whatever another row decides: a refusal elsewhere neither
+   withholds a row's construction nor answers for it, so a row's decision is the same under every
+   target that binds it the same way (ADR 6597).
    `crates/pdf-archive-convert/src/remedies.rs::Remedies` does the same for the `derive`,
    `supply` and fetched `preserve` rows, and a row whose program has not run yet is a request
    returned to the caller rather than a process started here.
@@ -373,7 +376,7 @@ flowchart TD
 `crates/pdf-archive-convert/src/prepare/colour_and_graphics.rs`,
 `crates/pdf-archive-convert/src/actions.rs`, `crates/pdf-archive-convert/src/relocated_by_default.rs`,
 `crates/pdf-archive-convert/src/hidden_for_good.rs`, ADR 0947, ADR 0816, ADR 2502, ADR 2516, ADR
-2596, ADR 2670, ADR 5725 and ADR 6269.
+2596, ADR 2670, ADR 5725, ADR 6269 and ADR 6597.
 Redraw it when a refusal joins or leaves the routes outside the decision list, when the
 decision table stops being one answer per requirement, when a sixth kind of *no* joins `Because`,
 when the configured answer stops coming before the table's, when a fifth place answers a

@@ -2178,14 +2178,6 @@ pub(super) fn rewrite_for(id: &str) -> Option<Rewrite> {
     }
 }
 
-/// Whether the table gives a requirement no answer at all, so that [`decide`] refuses it by name.
-///
-/// Asked by a preparation that is costly to make and could only matter to a document nothing
-/// else refuses (`doc/adr/2520`).
-pub(super) fn answers_nothing(id: &str) -> bool {
-    !WRITER_EMITS.contains(&id) && !REMEDIES.iter().any(|remedy| remedy.requirement == id)
-}
-
 /// The two transparency group rows, ISO 19005-2 section 6.2.10's and ISO 19005-4's.
 const PAGE_GROUP_ROWS: [&str; 2] = [
     "graphics/transparency-group-colour-spaces-obey-the-colour-rules",

@@ -111,11 +111,6 @@ const NO_PLACE_TO_RECORD: &str = "the DeviceN DefaultCMYK is allowed on conditio
      recorded in this file's own xmpMM:History naming the clause, and this document's XMP packet \
      will not take that entry — so the construction is not written either";
 
-/// Why no TrueType program was copied for a file another requirement refuses by name.
-const CMAP_NOT_PREPARED: &str = "another requirement this file fails is refused by name, so \
-     the file is refused whatever its TrueType fonts say, and no program was copied to find out \
-     whether their cmap could be restated (doc/adr/2520)";
-
 /// Why a font's `cmap` was not restated even though the conversion could prove it.
 const NO_PLACE_TO_RECORD_CMAP: &str = "restating a TrueType font's cmap writes the fonts it \
      reached into this file's own xmpMM:History naming the clause, and this document's XMP \
@@ -1676,11 +1671,10 @@ impl Prepared {
                 sites::standard_route_names(document, input, survey)
             });
             // The restatement answers a font the three rows' own preparations refuse, so it is
-            // made for them only where one of those rows failed and its preparation refused.
-            // And not at all where the table refuses another failed requirement by name: the
-            // document is refused whatever the fonts say, and a copy of each program is the most
-            // this conversion spends on a font. A photographed page can still answer such a row
-            // (`Loss::PageAsImage`).
+            // made for them only where one of those rows failed and its preparation refused. It
+            // is made whatever another row decides: a row's answer is its own clause read against
+            // the file, so a refusal elsewhere neither withholds it nor speaks for it, and the
+            // copies it costs are bounded as they are for a file that converts (`doc/adr/6597`).
             let rows = fonts::TRUETYPE_ENCODING_ROWS;
             let encoding_row_refused = [
                 (rows[0], standard_route.is_err()),
@@ -1707,33 +1701,17 @@ impl Prepared {
                     .any(|row| failed.contains(row))
                     || encoding_row_refused))
                 || notdef_too;
-            // The font name row is the table's fence, and the substitution answers it where it
-            // restated every name it failed at (ADR 2846), so it refuses nothing then.
-            let names_restated = |id: &str| {
-                id == fonts::UTF8_NAMES_ROW
-                    && substitutes
-                        .as_ref()
-                        .is_ok_and(|substitutes| substitutes.font_names_restated)
-            };
-            let refused_anyway = !plan.authorised.grants(Loss::PageAsImage)
-                && failed
-                    .iter()
-                    .any(|id| super::decision::answers_nothing(id) && !names_restated(id));
-            let cmap_restated = if asks && refused_anyway {
-                Err(Because::NotBuiltYet(CMAP_NOT_PREPARED))
-            } else {
-                asked(asks, || {
-                    fonts::truetype_cmaps_restated(
-                        document,
-                        input,
-                        &mut spare,
-                        &restated_programs,
-                        (encoding_row_refused, notdef_too),
-                        survey,
-                        substitutes.as_ref().ok(),
-                    )
-                })
-            };
+            let cmap_restated = asked(asks, || {
+                fonts::truetype_cmaps_restated(
+                    document,
+                    input,
+                    &mut spare,
+                    &restated_programs,
+                    (encoding_row_refused, notdef_too),
+                    survey,
+                    substitutes.as_ref().ok(),
+                )
+            });
             TrueTypeRoutes {
                 symbolic_encodings,
                 standard_encodings,

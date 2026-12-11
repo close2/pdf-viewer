@@ -14,7 +14,7 @@ const KEEP_THE_CLIP: &str = "[site.\"annotations/subtype-defined-in-iso-32000-2\
 /// [`KEEP_THE_CLIP`]'s plan and nothing else: section 6.6.1 does not admit the rendition action the
 /// Screen annotation carries either, and the removal that row answers carries the action with the
 /// annotation, under the row's own decision (ADR 2568).
-fn keeping_the_clip(target: Target) -> ArchivePlan {
+pub(super) fn keeping_the_clip(target: Target) -> ArchivePlan {
     plan_from(KEEP_THE_CLIP, target)
 }
 
