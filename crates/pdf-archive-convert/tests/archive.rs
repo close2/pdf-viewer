@@ -19458,6 +19458,8 @@ mod machine_cid;
 mod machine_face;
 #[path = "archive/no_descendant.rs"]
 mod no_descendant;
+#[path = "archive/same_kind_substitute.rs"]
+mod same_kind_substitute;
 #[path = "archive/twin_codes.rs"]
 mod twin_codes;
 

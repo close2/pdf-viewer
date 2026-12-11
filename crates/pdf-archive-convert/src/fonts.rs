@@ -758,6 +758,45 @@ pub(super) struct Substitutes {
     /// font or a descriptor whose font names the output writes as valid UTF-8, the Type 0 fonts'
     /// restated by Table 119 from their descendants' (`names`, `doc/adr/2846`).
     pub(super) font_names_restated: bool,
+    /// The `TrueType` fonts embedded over a face Table 124 admits under the file's own
+    /// dictionary whose stated encoding and `/Flags` reach, through the face's `cmap`, another
+    /// glyph than the window drew for a code the page shows. Each is owed the `cmap` restatement
+    /// that sends every code to the shipped face's own glyph (`truetype_cmap`, `doc/adr/2744`),
+    /// and the substitution stands only where that restatement is prepared for it
+    /// ([`owed_routes_restated`], `doc/adr/6685`).
+    pub(super) owed_route: BTreeSet<ObjectId>,
+}
+
+/// Why a face whose written route reaches other glyphs than the window drew is not embedded.
+pub(super) const ROUTE_NOT_RESTATED: &str = "a font this file does not embed is drawn from a face \
+     ISO 32000-2's Table 124 admits under the font's own dictionary, and once that face is \
+     embedded the encoding and flags the file states reach, through the face's cmap, a glyph other \
+     than the one this viewer drew for a code the page shows (§9.6.5.4); the cmap restatement that \
+     would send each code back to the face's own glyph was not prepared for it, so the face is not \
+     embedded: the conversion would change the page";
+
+/// `substitutes`, refused where a font it embedded is owed a `cmap` restatement that `restated`
+/// does not carry (`doc/adr/6685`).
+///
+/// The substitution writes the face and the file's own encoding route; the restatement writes
+/// the route that reaches the face's glyphs, held glyph by glyph to the shipped face's own code
+/// table. Each proves its own half, and a written font whose route alone would move a letter is
+/// written only beside the restatement that moves it back.
+pub(super) fn owed_routes_restated(
+    substitutes: Result<Substitutes, Because>,
+    restated: &Result<CmapRestated, Because>,
+) -> Result<Substitutes, Because> {
+    let substitutes = substitutes?;
+    let carried = |id: &ObjectId| {
+        restated
+            .as_ref()
+            .is_ok_and(|restated| restated.descriptors.contains_key(id))
+    };
+    if substitutes.owed_route.iter().all(carried) {
+        Ok(substitutes)
+    } else {
+        Err(Because::NotBuiltYet(ROUTE_NOT_RESTATED))
+    }
 }
 
 impl Substitutes {
@@ -2167,6 +2206,54 @@ fn embed_pass(
                 (spare, &mut substitutes),
             )?;
         }
+        // **A face the dictionary already admits is read back as it is written** (review 2380
+        // finding V05): every other route above has held its font to the window's drawing, and
+        // here the encoding and `/Flags` the file states choose the glyphs in a program they were
+        // never written for. A font made symbolic, or given empty glyphs by name, was proved
+        // as written above; a pack's face by its own code table; one drawn as nothing by
+        // `drawn_as_nothing`.
+        if restated.is_none() && made.is_none() && named_empty.is_empty() && !emptied {
+            match (&face, drawn) {
+                (Face::Shipped(shipped), Some(drawn)) => {
+                    match described::same_kind_face_proved(
+                        document,
+                        reading,
+                        (&font, shipped, drawn),
+                        row,
+                        (&entries, &descriptor_gains),
+                        (
+                            &program,
+                            fitting_written.as_ref().map(|(_, stretch)| *stretch),
+                        ),
+                    ) {
+                        Ok(()) => {}
+                        // A `TrueType` dictionary over a `glyf` face: §9.6.5.4's route is the
+                        // `cmap`'s, which the restatement of `truetype_cmap` restates to the
+                        // shipped face's own code table, so the difference is owed to it.
+                        Err(refusal)
+                            if described::drew_differently(&refusal)
+                                && row.key == "FontFile2"
+                                && let Some(id) = used.id =>
+                        {
+                            substitutes.owed_route.insert(id);
+                        }
+                        Err(refusal) => return Err(refusal),
+                    }
+                }
+                (Face::Supplied(..), _) => described::operator_face_proved(
+                    document,
+                    reading,
+                    (&font, &|byte| face.glyph(byte)),
+                    row,
+                    (&entries, &descriptor_gains),
+                    &program,
+                )?,
+                // A machine's face is proved above (`doc/adr/2773`), a pack's by its own code
+                // table, and a shipped face the window drew from no program draws nothing it
+                // could be held to.
+                (Face::Shipped(_) | Face::Machine(..) | Face::Pack(..), _) => {}
+            }
+        }
         let (mut losses, fitting) = match (drawn, &fitting_written) {
             // No shape is drawn, so no face's shapes and no fitting are lost or written: the loss
             // is the program the file held and the substitute another reader may have drawn.
@@ -3515,5 +3602,40 @@ mod tests {
         let whole = showing(&dict, b"A", true);
         assert!(super::shown_widths(&font, &whole, &[]).is_ok());
         assert!(super::shown_heights(&font, &whole).is_ok());
+    }
+
+    /// A font whose written route reaches other glyphs than the window drew stands only beside the
+    /// `cmap` restatement prepared for it (`doc/adr/6685`).
+    #[test]
+    fn a_font_owed_its_route_stands_only_beside_its_restatement() {
+        let font = ObjectId::new(6, 0);
+        let owing = || {
+            let mut substitutes = super::Substitutes::default();
+            substitutes.owed_route.insert(font);
+            Ok(substitutes)
+        };
+        let refused = |restated: &Result<super::CmapRestated, Because>| {
+            super::owed_routes_restated(owing(), restated).err()
+        };
+        let not_asked = Err(Because::NotBuiltYet("not asked"));
+        assert_eq!(
+            refused(&not_asked),
+            Some(Because::NotBuiltYet(super::ROUTE_NOT_RESTATED))
+        );
+        let mut other = super::CmapRestated::default();
+        other
+            .descriptors
+            .insert(ObjectId::new(9, 0), ObjectId::new(10, 0));
+        assert_eq!(
+            refused(&Ok(other)),
+            Some(Because::NotBuiltYet(super::ROUTE_NOT_RESTATED))
+        );
+        let mut carried = super::CmapRestated::default();
+        carried.descriptors.insert(font, ObjectId::new(10, 0));
+        assert_eq!(refused(&Ok(carried)), None);
+        assert!(
+            super::owed_routes_restated(Ok(super::Substitutes::default()), &not_asked).is_ok(),
+            "a substitution owing nothing needs no restatement"
+        );
     }
 }

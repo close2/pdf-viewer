@@ -974,7 +974,10 @@ impl Survey {
     /// and a reader of this survey that decides what that file holds — which glyphs a subset
     /// keeps, which codes a `ToUnicode` map states — has to see it before the file exists
     /// (ADR 6629). A stream is read as given: one that names a stream by reference names an
-    /// object `document` holds.
+    /// object `document` holds. A font it names as a direct dictionary is the construction's own,
+    /// written where no rewrite of `document`'s objects reaches it, and is read as no font: the
+    /// text shown in it is recorded nowhere, and the fonts `document` holds beside it are read as
+    /// everywhere else (ADR 6686).
     #[must_use]
     pub fn with_appearances(document: &Document, constructed: &BTreeMap<ObjectId, Object>) -> Self {
         Self::walked_with(document, None, constructed).0
@@ -1268,12 +1271,27 @@ impl Survey {
     }
 }
 
+/// Who wrote a stream the walk reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum WrittenBy {
+    /// The document: every stream it holds.
+    #[default]
+    Document,
+    /// A conversion, which will write the stream as an appearance the document does not hold yet.
+    /// A font such a stream names as a direct dictionary is the construction's own, written where
+    /// no rewrite of the document's objects reaches it (ADR 6686).
+    Construction,
+}
+
 /// The part of the graphics state this walk needs.
 #[derive(Clone, Default)]
 struct State {
     /// Whether the stream is being walked inside a soft mask's group, every stream that group
     /// invokes included: the route [`Walk::visited`] keys by (ADR 3790).
     within: Within,
+    /// Who wrote the stream: the document, or a conversion that will construct it
+    /// ([`Survey::with_appearances`]), every stream it invokes included.
+    written_by: WrittenBy,
     /// Whether §8.6.8's colour operators are ignored: in an uncoloured tiling pattern's cell,
     /// after a `d1`, and in every stream either invokes.
     uncoloured: bool,

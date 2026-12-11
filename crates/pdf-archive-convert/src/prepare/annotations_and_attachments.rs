@@ -365,8 +365,9 @@ pub(super) fn prepare_field_appearances(
 /// Built on a copy of `spare` and a record of subset names of its own, so the conversion's own
 /// numbering and naming are untouched: the construction reads the source document and nothing the
 /// embedding writes, so the streams the conversion writes afterwards show the same codes in the
-/// same fonts. Only a stream whose fonts are all objects the document holds is kept
-/// ([`names_only_the_documents_fonts`]). `annotations` is section 6.3.3's construction where it
+/// same fonts. Only a stream naming a font the document holds is kept
+/// ([`names_a_documents_font`]), and the survey reads the fonts the construction writes itself
+/// in it as no font at all (ADR 6686). `annotations` is section 6.3.3's construction where it
 /// was asked, with what that takes; `fields` says whether Table 224's was. A construction that
 /// refuses adds nothing, as the one it stands for writes nothing.
 pub(super) fn constructed_ahead(
@@ -414,7 +415,7 @@ pub(super) fn constructed_ahead(
         for (annotation, stream) in at {
             if let Some(stream) = numbered.get(stream) {
                 let held = held_in_place(stream, &numbered);
-                if names_only_the_documents_fonts(&held) {
+                if names_a_documents_font(&held) {
                     ahead.insert(*annotation, held);
                 }
             }
@@ -423,14 +424,16 @@ pub(super) fn constructed_ahead(
     ahead
 }
 
-/// Whether `stream` shows text and every font its resources name is an object the document holds.
+/// Whether `stream`'s resources name a font that is an object the document holds.
 ///
 /// A font dictionary the construction wrote itself — a `/DA` font no `/DR` defines, or a face from
 /// this machine — is held only inside the stream the conversion inserts, which no rewrite of the
 /// document's objects reaches, so the first pass could embed nothing for it: the second conversion
-/// reads it as the content it then is (ADR 2534). Such a stream is left out whole, since a survey
-/// reads a stream whole.
-fn names_only_the_documents_fonts(stream: &Object) -> bool {
+/// reads it as the content it then is (ADR 2534). The survey passes over such a font where it
+/// meets one in a constructed stream (`pdf_archive::Survey::with_appearances`), so a stream naming
+/// one beside a `/DR` font is still read for the `/DR` font's glyphs, which are the first pass's
+/// to keep (ADR 6686). A stream naming none of the document's fonts adds nothing to read.
+fn names_a_documents_font(stream: &Object) -> bool {
     let Object::Stream(stream) = stream else {
         return false;
     };
@@ -441,10 +444,9 @@ fn names_only_the_documents_fonts(stream: &Object) -> bool {
         .and_then(|resources| resources.get("Font"))
         .and_then(Object::as_dict);
     fonts.is_some_and(|fonts| {
-        fonts.iter().next().is_some()
-            && fonts
-                .iter()
-                .all(|(_, font)| matches!(font, Object::Reference(_)))
+        fonts
+            .iter()
+            .any(|(_, font)| matches!(font, Object::Reference(_)))
     })
 }
 

@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 
 use super::{
     Blending, DefaultSpace, DeviceColour, DeviceFamily, GroupSpace, IccProfile, IccSelection,
-    MAX_OBSERVATIONS, Observation, OpenedStream, Origin, Route, SpaceKind, State, Walk, below_one,
-    blends, classify, icc_entry, icc_profile,
+    MAX_OBSERVATIONS, Observation, OpenedStream, Origin, Route, SpaceKind, State, Walk, WrittenBy,
+    below_one, blends, classify, icc_entry, icc_profile,
 };
 
 /// What a finding says selected `DeviceRGB` where a 3D stream's `ColorSpace` entry did.
@@ -203,7 +203,11 @@ impl Walk<'_> {
             }
             self.three_d_artwork(&annotation, page, index, blending, own);
             if let Some(written) = written {
-                self.appearance(written, index, &state);
+                let constructed = State {
+                    written_by: WrittenBy::Construction,
+                    ..state.clone()
+                };
+                self.appearance(written, index, &constructed);
             }
             let appearances = self.document.get_key(&annotation, "AP");
             let Some(appearances) = appearances.as_dict() else {

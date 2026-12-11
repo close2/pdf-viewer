@@ -309,6 +309,73 @@ pub(super) fn machine_face_proved(
     )
 }
 
+/// Holds a face this program ships, embedded under the file's own dictionary with nothing restated
+/// because Table 124 already admits it there, to the viewer's drawing — [`proved`]'s check, over
+/// the dictionary and the descriptor exactly as they are written (review 2380 finding V05).
+///
+/// The window reaches the face's glyphs by the substitute's route: a code's name, through the
+/// encoding, looked up in the face. Once the face is embedded a reader selects by ISO 32000-2
+/// §9.6.5.2 or §9.6.5.4 under the file's own `/Flags` and `/Encoding` instead, so the two routes
+/// are asked of the same code and the font is written only where they reach the same glyph.
+/// `entries` and `gains` are what the dictionary and its descriptor are given: the subset or
+/// program name, a twin code's encoding, the widths the window laid the font out by.
+pub(super) fn same_kind_face_proved(
+    document: &Document,
+    used: &SelectedFont,
+    (source, face, drawn): (&LoadedFont, &ShippedFace, Drawn),
+    row: Table124,
+    (entries, gains): (&Dictionary, &Dictionary),
+    (program, written): (&[u8], Option<f32>),
+) -> Result<(), Because> {
+    let written = written_within(program, written)?;
+    let descriptor = held_descriptor(document, used, gains, program)?;
+    proved(
+        document,
+        used,
+        HeldTo {
+            source,
+            drawn,
+            face,
+            written,
+        },
+        entries,
+        &descriptor,
+        row,
+        program,
+    )
+}
+
+/// Holds an operator's face, embedded under the file's own dictionary with nothing restated, to
+/// the glyph the substitution chose for each code the page shows (review 2380 finding V05).
+///
+/// The window drew the font from another face, so the outlines are the operator's statement and
+/// are not compared; what is compared is the selection. `glyph` is the glyph the substitute's
+/// route reached in the operator's face, whose advance the program was restated to, and the font
+/// as written must reach that same glyph by ISO 32000-2 §9.6.5.2 or §9.6.5.4 — a code reaching
+/// `.notdef` on one route reaching it on the other — and advance every code as the window did.
+pub(super) fn operator_face_proved(
+    document: &Document,
+    used: &SelectedFont,
+    (source, glyph): (&LoadedFont, &dyn Fn(u8) -> Option<u16>),
+    row: Table124,
+    (entries, gains): (&Dictionary, &Dictionary),
+    program: &[u8],
+) -> Result<(), Because> {
+    let descriptor = held_descriptor(document, used, gains, program)?;
+    let converted = loaded_as_written(document, used, entries, &descriptor, row, program)?;
+    same_metrics(source, &converted)?;
+    let drawn = |glyph: Option<u16>| glyph.filter(|glyph| *glyph != pdf_font::NOTDEF_GLYPH);
+    for text in used.shown.keys() {
+        for code in source.decode(text) {
+            let chosen = u8::try_from(code.value()).ok().and_then(glyph);
+            if drawn(chosen) != drawn(converted.glyph_index(code)) {
+                return Err(Because::NotBuiltYet(DRAWN_DIFFERENTLY));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The restatement a `TrueType` dictionary needs to carry a face of the Latin-Greek-Cyrillic pack
 /// (`doc/adr/2938`): every pack face is a bare CFF program, which ISO 32000-2 §9.9's Table 124
 /// admits under a `Type1` dictionary as `/FontFile3 /Type1C` and under no key of a `TrueType`
@@ -1653,6 +1720,12 @@ const PROGRAM_NOT_MEASURED: &str = "the face this program ships for this standar
 const NOT_PROVED: &str = "the font this conversion would write could not be read back as an \
      embedded font by this program's own font reader, so whether it draws the page this reader \
      shows is not known, and it is not written";
+
+/// Whether `refusal` is [`proved`]'s for a code the font as written selects another glyph for,
+/// every advance and the scale having already agreed.
+pub(super) fn drew_differently(refusal: &Because) -> bool {
+    matches!(refusal, Because::NotBuiltYet(sentence) if *sentence == DRAWN_DIFFERENTLY)
+}
 
 /// Why a converted font whose glyph or outline proof failed is not written.
 const DRAWN_DIFFERENTLY: &str = "the embedded font read back by this program does not retain \

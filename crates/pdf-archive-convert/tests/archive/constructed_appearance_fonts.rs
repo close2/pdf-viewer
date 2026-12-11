@@ -7,6 +7,7 @@
 //! decides which glyphs a subset keeps from what is shown, and before ADR 6629 it saw only the
 //! pages: a glyph only the field showed was cut, and the second conversion (ADR 2534) could then
 //! only give it `.notdef`.
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use super::{
@@ -24,6 +25,11 @@ const EVERY_GLYPH_DEFINED: &str = "fonts/embedded-programs-define-every-glyph-sh
 /// showing `page` in it — or nothing at all, where `page` is `None` — and the field's value
 /// `value`, a §7.9.2.2 text string written as it goes in the file.
 fn a_form_in(base: Conforming, font: &[&str], page: Option<&str>, value: &str) -> Vec<u8> {
+    a_field_in(base, font, page, &format!("/FT /Tx /V {value}"))
+}
+
+/// [`a_form_in`] with the field's own entries `field`: its type, its flags, and its value.
+fn a_field_in(base: Conforming, font: &[&str], page: Option<&str>, field: &str) -> Vec<u8> {
     let (resources, contents) = page.map_or_else(
         || (String::new(), b"0 g 10 100 20 20 re f".to_vec()),
         |shown| {
@@ -36,8 +42,8 @@ fn a_form_in(base: Conforming, font: &[&str], page: Option<&str>, value: &str) -
     let mut objects: Vec<String> = font.iter().map(|object| (*object).to_owned()).collect();
     let widget = 6_usize.saturating_add(objects.len());
     objects.push(format!(
-        "<< /Type /Annot /Subtype /Widget /F 4 /Rect [10 10 190 40] /T (Total) /FT /Tx \
-         /V {value} /DA (/F1 12 Tf 0 g) >>"
+        "<< /Type /Annot /Subtype /Widget /F 4 /Rect [10 10 190 40] /T (Total) {field} \
+         /DA (/F1 12 Tf 0 g) >>"
     ));
     Conforming {
         catalog: format!(
@@ -164,6 +170,69 @@ fn a_glyph_only_a_field_shows_is_kept_in_the_subset_the_pages_ask_for() {
                     )
             }),
             "no glyph the field shows is answered by .notdef"
+        );
+    }
+}
+
+/// `text` as a §7.9.2.2 text string in UTF-16BE, written as the hexadecimal string it goes in the
+/// file as.
+fn utf16(text: &str) -> String {
+    let mut hex = String::from("<FEFF");
+    for unit in text.encode_utf16() {
+        let _ = write!(hex, "{unit:04X}");
+    }
+    hex.push('>');
+    hex
+}
+
+#[test]
+#[ignore = "needs the Latin-Greek-Cyrillic pack, a download that is not part of a checkout: \
+            QUORRA_LGC_PACK=<dir> names it (doc/lgc-pack.md)"]
+fn a_glyph_a_field_shows_beside_a_machine_face_is_kept_in_the_subset_the_pages_ask_for() {
+    // The page shows beta in the `/DR` font, which only the pack's serif face draws, so the
+    // embedding cuts that face to a subset. The field is rich text (§12.7.4.3, Table 228's
+    // `RichText` flag): a with ogonek in the `/DA` font, and an ideograph in a span set in
+    // Helvetica, which no compiled-in face draws, so the construction sets it in a face of this
+    // machine's (ADR 1660). The stream names the document's font beside one the construction
+    // writes itself, and before ADR 6686 it was left out of the fonts' survey whole: the subset
+    // held beta alone and the second conversion gave a with ogonek `.notdef`.
+    let directory = std::env::var_os("QUORRA_LGC_PACK")
+        .expect("QUORRA_LGC_PACK names the directory the pack was unpacked into");
+    let markup =
+        utf16("<body><p>\u{105}<span style=\"font-family:Helvetica\">\u{4E2D}</span></p></body>");
+    let field = format!(
+        "/FT /Tx /Ff 33554432 /V {} /RV {markup}",
+        utf16("\u{105}\u{4E2D}")
+    );
+    for (target, base) in both_parts() {
+        let source = a_field_in(
+            base,
+            TIMES_SHOWING_GREEK_POLISH_AND_CYRILLIC,
+            Some("A"),
+            &field,
+        );
+        let mut plan = a_supplied_font(target, "NotThisFont", &[]);
+        plan.lgc_pack = Some(LgcPack::new(Arc::new(Directory(directory.clone().into()))));
+        let mut authorised = Authorisations::default();
+        authorised.authorise(Loss::MachineFace);
+        plan.authorised = authorised;
+        let (report, output) = convert_with_plan(&source, &plan);
+        let held = holds(&output.expect("it converts"), target);
+        assert_eq!(held.verdict(), Verdict::Conforms, "{}", held.render());
+        let conversion = conversion(&report);
+        assert!(
+            !conversion.decided.iter().any(|decided| {
+                decided.requirement == EVERY_GLYPH_DEFINED
+                    || matches!(
+                        decided.decision,
+                        Decision::Stated {
+                            rewrite: Rewrite::NotdefGlyphGiven,
+                            ..
+                        }
+                    )
+            }),
+            "no glyph the field shows is answered by .notdef: {:?}",
+            conversion.settled
         );
     }
 }

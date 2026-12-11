@@ -1748,6 +1748,9 @@ impl Prepared {
                 cmap_restated,
             }
         };
+        // A face whose written route reaches other glyphs than the window drew stands only
+        // beside the restatement of its `cmap` (`doc/adr/6685`).
+        let substitutes = fonts::owed_routes_restated(substitutes, &truetype.cmap_restated);
         let cmap_history = truetype
             .cmap_restated
             .as_ref()

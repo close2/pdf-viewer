@@ -13,7 +13,7 @@ use pdf_syntax::object::ObjectId;
 
 use super::{
     Context, FontKey, Glyph, GlyphsShown, Mark, Operands, Replacement, SelectedFont, State, Walk,
-    widen,
+    WrittenBy, widen,
 };
 
 impl Walk<'_> {
@@ -74,7 +74,12 @@ impl Walk<'_> {
         };
         // Mode 3 alone is exempt: mode 7 adds the glyphs to the clipping path, which is a mark
         // on the page by way of everything drawn afterwards.
-        let font = self.select(&name, context, state.mode != 3, operands.strings);
+        let font = self.select(
+            &name,
+            context,
+            (state.mode != 3, state.written_by),
+            operands.strings,
+        );
         if font.is_none() {
             self.select_undefined(&name, context, state.mode != 3, operands.strings);
             // Whether an empty font would have done more than the reader did without one: see
@@ -152,11 +157,20 @@ impl Walk<'_> {
         &mut self,
         name: &[u8],
         context: &Context<'_>,
-        rendered: bool,
+        (rendered, written_by): (bool, WrittenBy),
         strings: &[Vec<u8>],
     ) -> Option<(Dictionary, Option<ObjectId>)> {
         let entry = self.look_up("Font", name, context, context.what)?;
         let id = entry.as_reference();
+        // **A font the construction writes itself is not one the document holds** (ADR 6686): a
+        // `/DA` font no `/DR` defines, or a face of the converting machine's, is written as a
+        // direct dictionary inside the stream the conversion inserts, where no rewrite of the
+        // document's objects reaches it, and the second conversion reads it as the content it
+        // then is (ADR 2534). The document's own fonts in the same stream are read here, so the
+        // glyphs it shows in them are the embedding's to keep.
+        if written_by == WrittenBy::Construction && id.is_none() {
+            return None;
+        }
         let Object::Dictionary(dict) = self.document.resolve(&entry) else {
             return None;
         };
