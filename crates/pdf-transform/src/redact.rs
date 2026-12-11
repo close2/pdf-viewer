@@ -918,7 +918,7 @@ fn font_without_program(
 ) -> Result<Object, Refusal> {
     let source = document.get(id);
     let Some(font) = source.as_dict() else {
-        return Ok(carry(assembly, document, &source, 0));
+        return carry(assembly, document, &source, 0);
     };
     let composite = document
         .get_key(font, "Subtype")
@@ -938,7 +938,7 @@ fn font_without_program(
                 for descendant in descendants.as_array().unwrap_or_default() {
                     let resolved = document.resolve(descendant);
                     let Some(cid_font) = resolved.as_dict() else {
-                        array.push(carry(assembly, document, descendant, 0));
+                        array.push(carry(assembly, document, descendant, 0)?);
                         continue;
                     };
                     let mut copy = Dictionary::new();
@@ -946,7 +946,7 @@ fn font_without_program(
                         let value = if key.as_bytes() == b"FontDescriptor" {
                             descriptor_without_program(assembly, document, value)?
                         } else {
-                            carry(assembly, document, value, 0)
+                            carry(assembly, document, value, 0)?
                         };
                         copy.insert(key.clone(), value);
                     }
@@ -957,7 +957,7 @@ fn font_without_program(
                 }
                 Object::Array(array.into())
             }
-            _ => carry(assembly, document, value, 0),
+            _ => carry(assembly, document, value, 0)?,
         };
         written.insert(key.clone(), value);
     }
@@ -973,7 +973,7 @@ fn descriptor_without_program(
 ) -> Result<Object, Refusal> {
     let resolved = document.resolve(value);
     let Some(descriptor) = resolved.as_dict() else {
-        return Ok(carry(assembly, document, value, 0));
+        return carry(assembly, document, value, 0);
     };
     let mut written = Dictionary::new();
     for (key, value) in descriptor.iter() {
@@ -983,7 +983,7 @@ fn descriptor_without_program(
         ) {
             continue;
         }
-        written.insert(key.clone(), carry(assembly, document, value, 0));
+        written.insert(key.clone(), carry(assembly, document, value, 0)?);
     }
     let added = assembly
         .add(Object::Dictionary(written))
@@ -4016,7 +4016,8 @@ fn write_document(
         Some(placed) => {
             let tree = restated_tree
                 .as_ref()
-                .map(|tree| restated_dict(&mut assembly, document, tree, (applied, &form_slots)));
+                .map(|tree| restated_dict(&mut assembly, document, tree, (applied, &form_slots)))
+                .transpose()?;
             place_catalog(
                 &mut assembly,
                 document,
@@ -4112,7 +4113,7 @@ fn write_document(
             .map_err(|error| Refusal::Assembly(error.to_string()))?;
     }
     for (slot, edited) in unsigned_slots {
-        let object = carry(&mut assembly, document, &edited, 0);
+        let object = carry(&mut assembly, document, &edited, 0)?;
         assembly
             .place(slot, object)
             .map_err(|error| Refusal::Assembly(error.to_string()))?;
@@ -4221,7 +4222,7 @@ fn place_restated(
     placed: (&[AppliedPage], &[Vec<ObjectId>]),
 ) -> Result<(), Refusal> {
     for (slot, item) in slots {
-        let dict = restated_dict(assembly, document, item, placed);
+        let dict = restated_dict(assembly, document, item, placed)?;
         assembly
             .place(*slot, Object::Dictionary(dict))
             .map_err(|error| Refusal::Assembly(error.to_string()))?;
@@ -4236,30 +4237,33 @@ fn restated_dict(
     document: &Document,
     item: &traces::Restated,
     (applied, form_slots): (&[AppliedPage], &[Vec<ObjectId>]),
-) -> Dictionary {
+) -> Result<Dictionary, Refusal> {
     let mut dict = Dictionary::new();
     for (key, value) in item.dict.iter() {
-        dict.insert(key.clone(), carry(assembly, document, value, 0));
+        dict.insert(key.clone(), carry(assembly, document, value, 0)?);
     }
     // Each copy named here was recorded by the walk of one of `applied`'s pages and given a slot
     // by `reserve_slots` from the same list, and that page's slot is taken before this runs, so
     // every lookup below answers; a miss would add no reference and leave the copy outside the
     // tree, which the element's report already counts as part of its content.
-    let mut copy_of = |copied: &traces::Copied| {
-        let at = applied
+    let mut copy_of = |copied: &traces::Copied| -> Result<Option<_>, Refusal> {
+        let Some(stream) = applied
             .iter()
-            .position(|page| page.page_id == copied.page)?;
-        let stream = form_slots
-            .get(at)
-            .and_then(|forms| forms.get(copied.copy))?;
-        let Object::Reference(page) = carry(assembly, document, &Object::Reference(copied.page), 0)
+            .position(|page| page.page_id == copied.page)
+            .and_then(|at| form_slots.get(at))
+            .and_then(|forms| forms.get(copied.copy))
         else {
-            return None;
+            return Ok(None);
         };
-        Some((page, *stream, copied.mcid))
+        let Object::Reference(page) =
+            carry(assembly, document, &Object::Reference(copied.page), 0)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some((page, *stream, copied.mcid)))
     };
     for (path, copied) in &item.added {
-        if let Some(reference) = copy_of(copied) {
+        if let Some(reference) = copy_of(copied)? {
             traces::add_references(&mut dict, path, &[reference]);
         }
     }
@@ -4269,7 +4273,7 @@ fn restated_dict(
     {
         let mut list = list.to_vec();
         for (position, copied) in &item.filled {
-            if let (Some(reference), Some(slot)) = (copy_of(copied), list.get_mut(*position)) {
+            if let (Some(reference), Some(slot)) = (copy_of(copied)?, list.get_mut(*position)) {
                 *slot = traces::marked_content_reference(reference);
             }
         }
@@ -4296,7 +4300,7 @@ fn restated_dict(
         tree.insert(Name::new(&b"Kids"[..]), Object::Array(kids.into()));
         dict.insert(Name::new(&b"ParentTree"[..]), Object::Dictionary(tree));
     }
-    dict
+    Ok(dict)
 }
 
 /// Every annotation the removal took, on any page.
@@ -4740,7 +4744,7 @@ fn place_catalog(
             }
             _ => value.clone(),
         };
-        written.insert(key.clone(), carry(assembly, document, &value, 0));
+        written.insert(key.clone(), carry(assembly, document, &value, 0)?);
     }
     assembly
         .place(placed, Object::Dictionary(written))
@@ -4906,7 +4910,7 @@ fn build_page(
         )));
     };
 
-    let surviving = surviving_annotations(assembly, document, source, page);
+    let surviving = surviving_annotations(assembly, document, source, page)?;
     let mut dict = Dictionary::new();
     let restated = !carried.private.is_empty()
         || !page.states.is_empty()
@@ -4919,7 +4923,7 @@ fn build_page(
         if skipped {
             continue;
         }
-        dict.insert(key.clone(), carry(assembly, document, value, 0));
+        dict.insert(key.clone(), carry(assembly, document, value, 0)?);
     }
     dict.insert(Name::new(&b"Contents"[..]), Object::Reference(content_id));
     if restated {
@@ -4929,7 +4933,7 @@ fn build_page(
         // any graphics state the edited content names added.
         let stated = with_states(document, &page.resources, &page.states);
         let stated = overlay::with_overlays(document, stated, &page.overlays);
-        let resources = carried.resources(assembly, document, &stated);
+        let resources = carried.resources(assembly, document, &stated)?;
         dict.insert(Name::new(&b"Resources"[..]), resources);
     }
     if let Some(annots) = surviving {
@@ -4998,7 +5002,7 @@ impl Carried<'_> {
         assembly: &mut Assembly<'_>,
         document: &Document,
         stated: &Dictionary,
-    ) -> Object {
+    ) -> Result<Object, Refusal> {
         let mut stated = without_overridden(document, stated, self.overrides);
         for (category, needed) in [
             ("XObject", !self.named.is_empty()),
@@ -5018,10 +5022,10 @@ impl Carried<'_> {
             document,
             &Object::Dictionary(stated),
             self.private,
-        );
+        )?;
         let resources = with_overrides(name_forms(resources, self.named), self.overrides);
         let Object::Dictionary(mut resources) = resources else {
-            return resources;
+            return Ok(resources);
         };
         if !self.masks.is_empty() {
             let mut table = match resources.get("ExtGState") {
@@ -5031,12 +5035,12 @@ impl Carried<'_> {
             for (name, state, slot) in self.masks {
                 table.insert(
                     Name::new(name.as_slice()),
-                    mask_state(assembly, document, state, *slot, self.private),
+                    mask_state(assembly, document, state, *slot, self.private)?,
                 );
             }
             resources.insert(Name::new(&b"ExtGState"[..]), Object::Dictionary(table));
         }
-        Object::Dictionary(resources)
+        Ok(Object::Dictionary(resources))
     }
 }
 
@@ -5048,7 +5052,7 @@ fn mask_state(
     state: &Object,
     slot: ObjectId,
     private: &HashMap<ObjectId, ObjectId>,
-) -> Object {
+) -> Result<Object, Refusal> {
     let resolved = document.resolve(state);
     let mut out = Dictionary::new();
     for (key, value) in resolved.as_dict().into_iter().flat_map(Dictionary::iter) {
@@ -5059,16 +5063,16 @@ fn mask_state(
                 let carried = if entry.as_bytes() == b"G" {
                     Object::Reference(slot)
                 } else {
-                    privatise(assembly, document, item, private)
+                    privatise(assembly, document, item, private)?
                 };
                 restated.insert(entry.clone(), carried);
             }
             out.insert(key.clone(), Object::Dictionary(restated));
         } else {
-            out.insert(key.clone(), privatise(assembly, document, value, private));
+            out.insert(key.clone(), privatise(assembly, document, value, private)?);
         }
     }
-    Object::Dictionary(out)
+    Ok(Object::Dictionary(out))
 }
 
 /// A stream's mask states paired with the slots their groups' copies were given.
@@ -5152,7 +5156,7 @@ fn place_holders(
                     })
             })
             .collect();
-        let object = restated_holder(assembly, document, &document.get(*holder), &entries);
+        let object = restated_holder(assembly, document, &document.get(*holder), &entries)?;
         assembly
             .place(*slot, object)
             .map_err(|error| Refusal::Assembly(error.to_string()))?;
@@ -5167,7 +5171,7 @@ fn restated_holder(
     document: &Document,
     value: &Object,
     entries: &[(&[Vec<u8>], &Object)],
-) -> Object {
+) -> Result<Object, Refusal> {
     let Object::Dictionary(dict) = value else {
         return carry(assembly, document, value, 0);
     };
@@ -5183,13 +5187,13 @@ fn restated_holder(
         let restated = if let Some((_, object)) = below.iter().find(|(rest, _)| rest.is_empty()) {
             (*object).clone()
         } else if below.is_empty() {
-            carry(assembly, document, item, 0)
+            carry(assembly, document, item, 0)?
         } else {
-            restated_holder(assembly, document, item, &below)
+            restated_holder(assembly, document, item, &below)?
         };
         out.insert(key.clone(), restated);
     }
-    Object::Dictionary(out)
+    Ok(Object::Dictionary(out))
 }
 
 /// A stream's overridden entries paired with the placed replacements.
@@ -5276,7 +5280,7 @@ fn place_built(
         Ok::<Dictionary, Refusal>(dict)
     };
     Ok(match built {
-        located::Built::Source(value) => privatise(assembly, document, value, private),
+        located::Built::Source(value) => privatise(assembly, document, value, private)?,
         located::Built::Dict(values) => Object::Dictionary(entries(assembly, values)?),
         located::Built::Array(items) => Object::Array(
             (items
@@ -5357,7 +5361,7 @@ fn privatise(
     document: &Document,
     value: &Object,
     private: &HashMap<ObjectId, ObjectId>,
-) -> Object {
+) -> Result<Object, Refusal> {
     let mut privatising = Privatising {
         document,
         private,
@@ -5382,42 +5386,52 @@ impl Privatising<'_, '_> {
     /// `value` carried, `hops` the references followed to reach it. A copy is made only of an
     /// object in [`Self::reaching`]; past [`MAX_DEPTH`] references the value is dropped, never
     /// carried by reference, because the original it would name is the graph the copy replaces.
-    fn carry(&mut self, assembly: &mut Assembly<'_>, value: &Object, hops: usize) -> Object {
-        match value {
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::Assembly`] where the assembly cannot number, fill or copy an object the value
+    /// needs: the redaction refuses rather than write a null where retained content stood.
+    fn carry(
+        &mut self,
+        assembly: &mut Assembly<'_>,
+        value: &Object,
+        hops: usize,
+    ) -> Result<Object, Refusal> {
+        Ok(match value {
             Object::Reference(id) => {
                 if let Some(placed) = self.private.get(id) {
-                    return Object::Reference(*placed);
+                    return Ok(Object::Reference(*placed));
                 }
                 if !self.reaching.contains(id) {
                     return carry(assembly, self.document, value, 0);
                 }
                 if let Some(copy) = self.copies.get(id) {
-                    return Object::Reference(*copy);
+                    return Ok(Object::Reference(*copy));
                 }
                 if hops >= MAX_DEPTH {
-                    return Object::Null;
+                    return Ok(Object::Null);
                 }
-                let Ok(slot) = assembly.reserve() else {
-                    return Object::Null;
-                };
+                let slot = assembly
+                    .reserve()
+                    .map_err(|error| Refusal::Assembly(error.to_string()))?;
                 self.copies.insert(*id, slot);
                 let object = self.document.get(*id);
-                let copy = self.carry(assembly, &object, hops.saturating_add(1));
-                match assembly.place(slot, copy) {
-                    Ok(()) => Object::Reference(slot),
-                    Err(_) => Object::Null,
-                }
+                let copy = self.carry(assembly, &object, hops.saturating_add(1))?;
+                assembly
+                    .place(slot, copy)
+                    .map_err(|error| Refusal::Assembly(error.to_string()))?;
+                Object::Reference(slot)
             }
             Object::Array(items) => Object::Array(
                 items
                     .iter()
                     .map(|item| self.carry(assembly, item, hops))
-                    .collect(),
+                    .collect::<Result<_, _>>()?,
             ),
             Object::Dictionary(dict) => {
                 let mut out = Dictionary::new();
                 for (key, entry) in dict.iter() {
-                    out.insert(key.clone(), self.carry(assembly, entry, hops));
+                    out.insert(key.clone(), self.carry(assembly, entry, hops)?);
                 }
                 Object::Dictionary(out)
             }
@@ -5427,7 +5441,7 @@ impl Privatising<'_, '_> {
                 let dict =
                     pdf_syntax::serialize::carried_stream_dictionary(self.document, &stream.dict);
                 for (key, entry) in dict.iter() {
-                    out.insert(key.clone(), self.carry(assembly, entry, hops));
+                    out.insert(key.clone(), self.carry(assembly, entry, hops)?);
                 }
                 Object::Stream(Arc::new(Stream {
                     dict: out,
@@ -5436,7 +5450,7 @@ impl Privatising<'_, '_> {
                 }))
             }
             other => other.clone(),
-        }
+        })
     }
 }
 
@@ -5539,7 +5553,7 @@ fn build_form(
         // graphics states, form copies and replaced shadings its edited content names; written
         // on the form itself, so a form that inherited the page's names now states them.
         let resources = with_states(document, &form.resources, &form.states);
-        let resources = carried.resources(assembly, document, &resources);
+        let resources = carried.resources(assembly, document, &resources)?;
         dict.insert(Name::new(&b"Resources"[..]), resources);
     }
     for (key, value) in source.dict.iter() {
@@ -5552,7 +5566,7 @@ fn build_form(
             _ => {
                 dict.insert(
                     key.clone(),
-                    privatise(assembly, document, value, carried.private),
+                    privatise(assembly, document, value, carried.private)?,
                 );
             }
         }
@@ -5625,7 +5639,7 @@ fn build_cleared_image(
                 b"Filter" | b"DecodeParms" | b"DP" | b"Length" | b"Alternates" => {}
                 key if STALE_IMAGE_ENTRIES.contains(&key) => {}
                 _ => {
-                    dict.insert(key.clone(), privatise(assembly, document, value, private));
+                    dict.insert(key.clone(), privatise(assembly, document, value, private)?);
                 }
             }
         }
@@ -5723,7 +5737,7 @@ fn own_dictionary(
             _ => false,
         };
         if !dropped {
-            dict.insert(key.clone(), privatise(assembly, document, value, private));
+            dict.insert(key.clone(), privatise(assembly, document, value, private)?);
         }
     }
     let space = match &own.space {
@@ -5867,8 +5881,14 @@ fn surviving_annotations(
     document: &Document,
     page: &Dictionary,
     applied: &AppliedPage,
-) -> Option<Object> {
-    let items = document.get_key(page, "Annots").as_array()?.to_vec();
+) -> Result<Option<Object>, Refusal> {
+    let Some(items) = document
+        .get_key(page, "Annots")
+        .as_array()
+        .map(<[Object]>::to_vec)
+    else {
+        return Ok(None);
+    };
     let mut kept = Vec::new();
     for item in &items {
         let resolved = document.resolve(item);
@@ -5885,19 +5905,29 @@ fn surviving_annotations(
                 .is_some_and(|dict| traces::meets(document, dict, &applied.removed.boxes)),
         };
         if !is_redact && !removed {
-            kept.push(carry(assembly, document, item, 0));
+            kept.push(carry(assembly, document, item, 0)?);
         }
     }
-    (!kept.is_empty()).then_some(Object::Array(kept.into()))
+    Ok((!kept.is_empty()).then_some(Object::Array(kept.into())))
 }
 
 /// One value with every reference copied into the assembly and restated in the output's
 /// numbering — the built page's entries, whose references must already be the output's.
-fn carry(assembly: &mut Assembly<'_>, document: &Document, value: &Object, depth: usize) -> Object {
+///
+/// # Errors
+///
+/// [`Refusal::Assembly`] where the assembly cannot copy an object the value names: the redaction
+/// refuses rather than write a null where retained content stood (review 2315 E08, ADR 6478).
+fn carry(
+    assembly: &mut Assembly<'_>,
+    document: &Document,
+    value: &Object,
+    depth: usize,
+) -> Result<Object, Refusal> {
     if depth >= MAX_DEPTH {
-        return Object::Null;
+        return Ok(Object::Null);
     }
-    match value {
+    Ok(match value {
         Object::Reference(id) => {
             // A reference to an object already placed — copied, or **replaced** by a reserved slot
             // (a redacted page, a cleared image) — maps to that slot without walking its source
@@ -5907,29 +5937,105 @@ fn carry(assembly: &mut Assembly<'_>, document: &Document, value: &Object, depth
             // bilevel image's bytes (principle 1, §12.5.6.23). A codec-free replacement stated its
             // resources inline, which is why the leak was latent until §7.4.7's globals stream.
             if let Some(mapped) = assembly.copied(0, *id) {
-                return Object::Reference(mapped);
+                return Ok(Object::Reference(mapped));
             }
-            match copy_closure(assembly, document, *id, true) {
-                Ok(mapped) => Object::Reference(mapped),
-                Err(_) => Object::Null,
-            }
+            Object::Reference(
+                copy_closure(assembly, document, *id, true)
+                    .map_err(|error| Refusal::Assembly(error.to_string()))?,
+            )
         }
         Object::Array(items) => Object::Array(
             items
                 .iter()
                 .map(|item| carry(assembly, document, item, depth.saturating_add(1)))
-                .collect(),
+                .collect::<Result<_, _>>()?,
         ),
         Object::Dictionary(dict) => {
             let mut out = Dictionary::new();
             for (key, entry) in dict.iter() {
                 out.insert(
                     key.clone(),
-                    carry(assembly, document, entry, depth.saturating_add(1)),
+                    carry(assembly, document, entry, depth.saturating_add(1))?,
                 );
             }
             Object::Dictionary(out)
         }
         other => other.clone(),
+    })
+}
+
+#[cfg(test)]
+mod copy_refusal_tests {
+    //! A copy the assembly refuses is the redaction's refusal, never a null written where retained
+    //! content stood (review 2315 E08, ADR 6478). An assembly holding no source refuses every copy
+    //! it is asked for, which is how these reach the refusal a full assembly gives only past
+    //! `u32::MAX` objects.
+
+    use std::collections::HashMap;
+
+    use pdf_syntax::object::Object;
+    use pdf_syntax::serialize::Assembly;
+    use pdf_syntax::{Document, Limits, ObjectId};
+
+    use super::{carry, privatise};
+    use crate::Refusal;
+
+    /// A file of `objects`, numbered from 1 with object 1 the catalog, under a cross-reference
+    /// table whose offsets are the ones written.
+    fn file(objects: &[&str]) -> Document {
+        let mut bytes = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(bytes.len());
+            bytes.extend_from_slice(
+                format!("{} 0 obj\n{object}\nendobj\n", index.saturating_add(1)).as_bytes(),
+            );
+        }
+        let xref = bytes.len();
+        let size = objects.len().saturating_add(1);
+        bytes.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
+        for offset in offsets {
+            bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        bytes.extend_from_slice(
+            format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
+                .as_bytes(),
+        );
+        Document::open_with_limits(bytes, Limits::DEFAULT).expect("the fixture opens")
+    }
+
+    /// The assembly's own sentence for a copy from the first source of an assembly holding none.
+    fn refused_by_the_assembly(carried: &Result<Object, Refusal>) -> bool {
+        matches!(carried, Err(Refusal::Assembly(why)) if why.starts_with("this assembly holds 0 sources"))
+    }
+
+    /// A reference inside a carried value whose object the assembly cannot copy refuses the
+    /// value; the array is not carried with a null where the reference stood.
+    #[test]
+    fn a_reference_the_assembly_cannot_copy_refuses_the_value() {
+        let document = file(&["<< /Type /Catalog >>", "<< /Kept true >>"]);
+        let mut assembly = Assembly::new(Vec::new());
+        let value =
+            Object::Array(vec![Object::Integer(1), Object::Reference(ObjectId::new(2, 0))].into());
+        let carried = carry(&mut assembly, &document, &value, 0);
+        assert!(refused_by_the_assembly(&carried), "{carried:?}");
+    }
+
+    /// Object 2 reaches the replaced object 3, so it is copied privately; its `/Kept` entry
+    /// reaches nothing replaced and is carried by reference, which the assembly refuses. The
+    /// private copy is not placed holding a null for it.
+    #[test]
+    fn a_private_copy_whose_entry_cannot_be_carried_refuses_the_value() {
+        let document = file(&[
+            "<< /Type /Catalog >>",
+            "<< /Replaced 3 0 R /Kept 4 0 R >>",
+            "<< /Old true >>",
+            "<< /Kept true >>",
+        ]);
+        let private = HashMap::from([(ObjectId::new(3, 0), ObjectId::new(9, 0))]);
+        let mut assembly = Assembly::new(Vec::new());
+        let value = Object::Reference(ObjectId::new(2, 0));
+        let privatised = privatise(&mut assembly, &document, &value, &private);
+        assert!(refused_by_the_assembly(&privatised), "{privatised:?}");
     }
 }

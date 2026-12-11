@@ -144,7 +144,7 @@ pub(super) fn place_packets(
                     key.as_bytes(),
                     b"Filter" | b"DecodeParms" | b"Length" | b"DL"
                 ) {
-                    dict.insert(key.clone(), super::carry(assembly, document, value, 0));
+                    dict.insert(key.clone(), super::carry(assembly, document, value, 0)?);
                 }
             }
         }

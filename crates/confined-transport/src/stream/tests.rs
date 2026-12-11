@@ -95,7 +95,10 @@ fn an_item_past_the_credit_is_refused() {
     let (mut reception, _) = Reception::new(n(1), budget(10, 1 << 20)).unwrap();
     reception.accept(ITEM, &item(0, b"a")).unwrap();
     let wrong = reception.accept(ITEM, &item(1, b"b")).unwrap_err();
-    assert!(wrong.0.contains("past the credit"), "{wrong}");
+    assert!(
+        matches!(&wrong, super::Malformed::OutOfTurn(why) if why.contains("past the credit")),
+        "{wrong}"
+    );
 }
 
 /// Malformed replies mid-stream: out of sequence, a carriage this build does not read, a short

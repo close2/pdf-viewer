@@ -715,7 +715,7 @@ fn decode_described(payload: &[u8]) -> Result<(Option<Described>, &[u8]), WireEr
             let header = [VERSION, r0, r1, r2, r3, c0, c1, bits, encoding];
             let (format, _) = decode_request(&header)?;
             if let Some(refusal) = format.refusal() {
-                return Err(WireError::Inconsistent(refusal));
+                return Err(WireError::Inconsistent(refusal.to_string()));
             }
             let channel_mask = u32::from_le_bytes([m0, m1, m2, m3]);
             Ok((
@@ -830,7 +830,7 @@ pub fn decode_placed(payload: &[u8], total: u64) -> Result<Layout, WireError> {
         )));
     }
     if let Some(refusal) = format.refusal() {
-        return Err(WireError::Inconsistent(refusal));
+        return Err(WireError::Inconsistent(refusal.to_string()));
     }
     Ok(Layout {
         described: Described {

@@ -358,7 +358,7 @@ how-a-signature-is-verified.md	Stage 4	crates/pdf-pki/src/der.rs	98b0ac794069591
 how-a-signature-is-verified.md	Stage 4	crates/pdf-signature/src/policy.rs	7186adad9fca8046
 how-a-signature-is-verified.md	Stage 4	crates/pdf-signature/src/policy_rules.rs	43e60e839c8932af
 how-a-signature-is-verified.md	Stage 4	crates/pdf-signature/src/policy_rules/canonical_xml.rs	a248feba48e97bce
-how-a-signature-is-verified.md	Stage 4	crates/pdf-signature/src/policy_rules/certification_path.rs	20a15a038d8dbe89
+how-a-signature-is-verified.md	Stage 4	crates/pdf-signature/src/policy_rules/certification_path.rs	ca21a59691dad141
 how-a-signature-is-verified.md	Stage 4	crates/pdf-signature/src/policy_rules/revocation_checks.rs	a52a9e8a7c3c8c8c
 how-a-signature-is-verified.md	Stage 4	crates/pdf-signature/src/policy_rules/signer_attributes.rs	36d526e03bf2adf3
 how-a-signature-is-verified.md	Stage 4	crates/pdf-signature/src/policy_rules/ts_119_172_2.rs	0104d21007955b3c
@@ -395,7 +395,7 @@ how-text-is-selected-and-copied.md	Stage 1	crates/pdf-model/src/content/run	f44b
 how-text-is-selected-and-copied.md	Stage 1	crates/pdf-model/src/content/run.rs	9239adb2e5257942
 how-text-is-selected-and-copied.md	Stage 1	crates/pdf-model/src/content/text	6083b9e9d442927d
 how-text-is-selected-and-copied.md	Stage 1	crates/pdf-model/tests/text_layer.rs	005ecc80f574e352
-how-text-is-selected-and-copied.md	Stage 1	crates/pdf-transform/src/redact.rs	94c824312c2e19c9
+how-text-is-selected-and-copied.md	Stage 1	crates/pdf-transform/src/redact.rs	7adf58fd7f350d48
 how-text-is-selected-and-copied.md	Stage 1	crates/pdf-transform/tests/redact.rs	28c40b87158b7f2c
 how-text-is-selected-and-copied.md	Stage 2	crates/pdf-model/src/accessibility.rs	383b38ba2042cab6
 how-text-is-selected-and-copied.md	Stage 2	crates/pdf-model/src/content/marked.rs	e2fdf9e94e9d0391

@@ -144,7 +144,10 @@ impl Shape {
     /// An empty slot, a slot past four gibibytes, no slots or more than [`MAX_SLOTS`], or a ring
     /// past `budget`.
     pub fn new(slot_len: usize, slots: u32, budget: u64) -> Result<Self, RingError> {
-        let shape = Self::checked(slot_len, slots).map_err(|wrong| RingError::Shape(wrong.0))?;
+        // The host's own request rather than a worker's bytes: its kind is `Shape` whatever the
+        // decoder's was, and the decoder's sentence is what it says (ADR 6477).
+        let shape =
+            Self::checked(slot_len, slots).map_err(|wrong| RingError::Shape(wrong.to_string()))?;
         if shape.total_u64() > budget {
             return Err(RingError::Shape(format!(
                 "a ring of {slots} slots of {slot_len} bytes is {} bytes, past the {budget} its \
@@ -159,17 +162,17 @@ impl Shape {
         let slot_len = u32::try_from(slot_len)
             .ok()
             .and_then(NonZeroU32::new)
-            .ok_or_else(|| Malformed(format!("a ring slot of {slot_len} bytes")))?;
+            .ok_or_else(|| Malformed::OutOfRange(format!("a ring slot of {slot_len} bytes")))?;
         let slots = NonZeroU32::new(slots)
             .filter(|slots| slots.get() <= MAX_SLOTS)
             .ok_or_else(|| {
-                Malformed(format!(
+                Malformed::OutOfRange(format!(
                     "a ring of {slots} slots, where one to {MAX_SLOTS} is a ring"
                 ))
             })?;
         let shape = Self { slot_len, slots };
         usize::try_from(shape.total_u64()).map_err(|_| {
-            Malformed(format!(
+            Malformed::OutOfRange(format!(
                 "a ring of {} bytes, past this process's address space",
                 shape.total_u64()
             ))
@@ -237,13 +240,14 @@ impl Shape {
             crate::stream::be_u32(payload.get(4..)),
             payload.len(),
         ) else {
-            return Err(Malformed(format!(
+            return Err(Malformed::WrongLength(format!(
                 "a ring of {} bytes, which is {SHAPE_LEN}",
                 payload.len()
             )));
         };
-        let slot_len = usize::try_from(slot_len)
-            .map_err(|_| Malformed("a ring slot past this process's address space".to_owned()))?;
+        let slot_len = usize::try_from(slot_len).map_err(|_| {
+            Malformed::OutOfRange("a ring slot past this process's address space".to_owned())
+        })?;
         Self::checked(slot_len, slots)
     }
 }

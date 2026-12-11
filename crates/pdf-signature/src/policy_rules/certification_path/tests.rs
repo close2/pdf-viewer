@@ -236,6 +236,38 @@ fn with_no_instant_nothing_is_searched() {
     assert_eq!(found.verdict(), Verdict::Met);
 }
 
+/// A trust point whose certificate does not read is counted unexamined where the search meets it,
+/// before any path is asked of it, so no path is ever judged without its trust point (review 2315
+/// E10, ADR 6479). Alone it leaves the condition not evaluated and hands out no path; beside the
+/// root, the root's path is handed out whole, ending at the root.
+#[test]
+fn a_trust_point_that_does_not_read_is_unexamined_and_shortens_no_path() {
+    let held = hierarchy();
+    // A SEQUENCE whose stated length runs past the four bytes there are.
+    let unreadable = [0x30, 0x09, 0x02, 0x01];
+    let alone = searched(&trees(vec![point(&unreadable)]), &held, &at(WITHIN));
+    assert_eq!(alone.found, Found::NoTrustPoint);
+    assert_eq!(alone.unexamined, 1);
+    assert_eq!(alone.verdict(), Verdict::NotEvaluated);
+    assert!(alone.path.is_none(), "no path was asked of it");
+    let beside = searched(
+        &trees(vec![point(&unreadable), point(&held.root)]),
+        &held,
+        &at(WITHIN),
+    );
+    assert_eq!(beside.unexamined, 1);
+    assert_eq!(beside.verdict(), Verdict::Met);
+    let path = beside.path.expect("the root's path is handed out");
+    assert_eq!(
+        path.certificates()
+            .iter()
+            .map(|certificate| certificate.encoding.as_slice())
+            .collect::<Vec<_>>(),
+        [&held.signer[..], &held.intermediate[..], &held.root[..]],
+        "signer, intermediate, and the trust point it was validated under"
+    );
+}
+
 #[test]
 fn trust_points_past_the_bound_are_counted_unexamined_not_searched() {
     let held = hierarchy();

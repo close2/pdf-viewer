@@ -207,10 +207,36 @@ impl std::fmt::Display for Spent {
     }
 }
 
-/// A stream frame that does not read as one, in a sentence.
+/// A stream frame, or a ring's shape, that does not read as one: the kind a caller can act on,
+/// and the sentence the refusal says (ADR 6477).
+///
+/// The `Display` of each value is the sentence the refusal said when it was a bare string, so
+/// what a person reads, and what [`StreamError::Violation`] prints after its own words, did not
+/// change when the kinds were named.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("{0}")]
-pub struct Malformed(pub String);
+pub enum Malformed {
+    /// A frame that ends before a field its layout states.
+    #[error("{0}")]
+    Truncated(String),
+    /// A frame whose length is not one its layout gives.
+    #[error("{0}")]
+    WrongLength(String),
+    /// A grant, a slot, a count or a size outside what the wire allows: nothing where at least
+    /// one is required, or past a bound.
+    #[error("{0}")]
+    OutOfRange(String),
+    /// A carriage or an end's reason this build gives no meaning.
+    #[error("{0}")]
+    UnknownValue(String),
+    /// A frame the stream's contract does not allow where it came: after the end, out of
+    /// sequence, past the credit granted, of a kind a stream does not carry, or ending on a stop
+    /// the host had not sent.
+    #[error("{0}")]
+    OutOfTurn(String),
+    /// An item that contradicts the ring the worker holds.
+    #[error("{0}")]
+    Inconsistent(String),
+}
 
 /// Why a stream ended without its worker's [`END`] in the shape the host asked for.
 #[derive(Debug, thiserror::Error)]
@@ -221,7 +247,7 @@ pub enum StreamError {
     Transport(#[from] TransportError),
     /// The worker broke the stream's contract, and it was ended rather than asked anything more.
     #[error("the confined worker broke the stream's contract and was ended: {0}")]
-    Violation(String),
+    Violation(Malformed),
     /// One of the stream's budgets was spent; see [`Spent`] for whether the worker was kept.
     #[error("the stream spent its budget of {0}")]
     Spent(Spent),
@@ -262,7 +288,7 @@ pub fn decode_open(payload: &[u8]) -> Result<Opened<'_>, Malformed> {
         payload.get(1..OPEN_HEADER_LEN),
         payload.get(OPEN_HEADER_LEN..),
     ) else {
-        return Err(Malformed(format!(
+        return Err(Malformed::Truncated(format!(
             "an open request of {} bytes, shorter than its {OPEN_HEADER_LEN}-byte header",
             payload.len()
         )));
@@ -288,13 +314,13 @@ pub fn encode_credit(credit: NonZeroU32) -> [u8; CREDIT_LEN] {
 /// A payload that is not four bytes, or a grant of nothing.
 pub fn decode_credit(payload: &[u8]) -> Result<NonZeroU32, Malformed> {
     let bytes: [u8; CREDIT_LEN] = payload.try_into().map_err(|_| {
-        Malformed(format!(
+        Malformed::WrongLength(format!(
             "a grant of {} bytes, which is {CREDIT_LEN}",
             payload.len()
         ))
     })?;
     NonZeroU32::new(u32::from_be_bytes(bytes))
-        .ok_or_else(|| Malformed("a grant of no items".to_owned()))
+        .ok_or_else(|| Malformed::OutOfRange("a grant of no items".to_owned()))
 }
 
 /// An item's header, which its body follows.
@@ -327,28 +353,28 @@ pub fn decode_item(payload: &[u8]) -> Result<(u32, Body<'_>), Malformed> {
         payload.get(4),
         payload.get(ITEM_HEADER_LEN..),
     ) else {
-        return Err(Malformed(format!(
+        return Err(Malformed::Truncated(format!(
             "an item of {} bytes, shorter than its {ITEM_HEADER_LEN}-byte header",
             payload.len()
         )));
     };
-    let sequence: [u8; 4] = sequence
-        .try_into()
-        .map_err(|_| Malformed("an item's sequence number is not four bytes".to_owned()))?;
+    let sequence: [u8; 4] = sequence.try_into().map_err(|_| {
+        Malformed::WrongLength("an item's sequence number is not four bytes".to_owned())
+    })?;
     let body = if carriage == Carriage::Inline.byte() {
         Body::Inline(body)
     } else if carriage == Carriage::Slot.byte() {
         let (Some(slot), Some(length), SLOT_LEN) =
             (be_u32(body.get(..4)), be_u32(body.get(4..)), body.len())
         else {
-            return Err(Malformed(format!(
+            return Err(Malformed::WrongLength(format!(
                 "a slot item whose body is {} bytes, which is {SLOT_LEN}",
                 body.len()
             )));
         };
         Body::Slot { slot, length }
     } else {
-        return Err(Malformed(format!(
+        return Err(Malformed::UnknownValue(format!(
             "an item of carriage {carriage}, which this build does not read"
         )));
     };
@@ -376,10 +402,10 @@ pub fn encode_end(reason: Reason, closing: &[u8]) -> Vec<u8> {
 /// An empty payload, a reason this build does not know, or a closing past [`MAX_CLOSING`].
 pub fn decode_end(payload: &[u8]) -> Result<(Reason, &[u8]), Malformed> {
     let Some((&reason, closing)) = payload.split_first() else {
-        return Err(Malformed("an end with no reason".to_owned()));
+        return Err(Malformed::Truncated("an end with no reason".to_owned()));
     };
     if closing.len() > MAX_CLOSING {
-        return Err(Malformed(format!(
+        return Err(Malformed::OutOfRange(format!(
             "an end whose closing is {} bytes, past the {MAX_CLOSING} a closing may be",
             closing.len()
         )));
@@ -388,7 +414,7 @@ pub fn decode_end(payload: &[u8]) -> Result<(Reason, &[u8]), Malformed> {
         0 => Reason::Finished,
         1 => Reason::Stopped,
         other => {
-            return Err(Malformed(format!(
+            return Err(Malformed::UnknownValue(format!(
                 "an end of reason {other}, which this build does not know"
             )));
         }
@@ -557,7 +583,7 @@ impl Reception {
     /// The broken contract, where it was not an item the host had granted.
     pub fn refused(&mut self, kind: u8, length: usize) -> Result<(), Malformed> {
         if kind != ITEM {
-            return Err(Malformed(format!(
+            return Err(Malformed::OutOfTurn(format!(
                 "a frame of kind {kind} and {length} bytes inside a stream"
             )));
         }
@@ -575,7 +601,7 @@ impl Reception {
     /// does not read.
     pub fn accept<'a>(&mut self, kind: u8, payload: &'a [u8]) -> Result<Accepted<'a>, Malformed> {
         if self.ended {
-            return Err(Malformed(format!(
+            return Err(Malformed::OutOfTurn(format!(
                 "a frame of kind {kind} after the stream's end"
             )));
         }
@@ -583,7 +609,7 @@ impl Reception {
             ITEM => {
                 let (sequence, body) = decode_item(payload)?;
                 if sequence != self.received {
-                    return Err(Malformed(format!(
+                    return Err(Malformed::OutOfTurn(format!(
                         "item {sequence} where item {} was next",
                         self.received
                     )));
@@ -605,14 +631,14 @@ impl Reception {
             END => {
                 let (reason, closing) = decode_end(payload)?;
                 if reason == Reason::Stopped && !self.stop_sent {
-                    return Err(Malformed(
+                    return Err(Malformed::OutOfTurn(
                         "an end giving a stop the host had not sent".to_owned(),
                     ));
                 }
                 self.ended = true;
                 Ok(Accepted::Ended { reason, closing })
             }
-            other => Err(Malformed(format!(
+            other => Err(Malformed::OutOfTurn(format!(
                 "a frame of kind {other} inside a stream"
             ))),
         }
@@ -621,18 +647,18 @@ impl Reception {
     /// Whether a slot item names the slot the worker holds for it, and fits it.
     fn check_slot(&self, sequence: u32, slot: u32, length: u32) -> Result<(), Malformed> {
         let Some(ring) = self.ring else {
-            return Err(Malformed(format!(
+            return Err(Malformed::Inconsistent(format!(
                 "item {sequence} in ring slot {slot} on a worker that holds no ring"
             )));
         };
         let held = ring.slot_of(sequence);
         if slot != held {
-            return Err(Malformed(format!(
+            return Err(Malformed::Inconsistent(format!(
                 "item {sequence} in ring slot {slot}, where the worker holds slot {held} for it"
             )));
         }
         if usize::try_from(length).map_or(true, |length| length > ring.slot_len()) {
-            return Err(Malformed(format!(
+            return Err(Malformed::OutOfRange(format!(
                 "item {sequence} of {length} bytes in a ring slot of {}",
                 ring.slot_len()
             )));
@@ -642,7 +668,7 @@ impl Reception {
 
     fn count_item(&mut self) -> Result<(), Malformed> {
         self.outstanding = self.outstanding.checked_sub(1).ok_or_else(|| {
-            Malformed(format!(
+            Malformed::OutOfTurn(format!(
                 "an item past the credit granted, after {} items",
                 self.received
             ))
@@ -915,7 +941,7 @@ impl<'h> Stream<'h> {
             Framed::Discarded { kind, length } => {
                 self.reception
                     .refused(kind, length)
-                    .map_err(|wrong| StreamError::Violation(wrong.0))?;
+                    .map_err(StreamError::Violation)?;
                 Ok(Step::Again)
             }
             Framed::Frame(kind, mut payload) => {
@@ -934,10 +960,10 @@ impl<'h> Stream<'h> {
                             .copy_from_ring(slot, length)
                             .map(Step::Item)
                             .ok_or_else(|| {
-                                StreamError::Violation(format!(
+                                StreamError::Violation(Malformed::Inconsistent(format!(
                                     "an item in ring slot {slot} of {length} bytes, which the \
                                      ring does not have"
-                                ))
+                                )))
                             })
                     }
                     Ok(Accepted::Discarded) => Ok(Step::Again),
@@ -948,7 +974,7 @@ impl<'h> Stream<'h> {
                         }
                         Ok(Step::Ended(reason, closing))
                     }
-                    Err(wrong) => Err(StreamError::Violation(wrong.0)),
+                    Err(wrong) => Err(StreamError::Violation(wrong)),
                 }
             }
         }
@@ -993,9 +1019,10 @@ pub fn read_control(input: &mut impl Read) -> Result<Control, std::io::Error> {
         Some((CREDIT, CREDIT_LEN)) => {
             let mut payload = [0u8; CREDIT_LEN];
             input.read_exact(&mut payload)?;
+            // The typed refusal rides inside the error, so a caller that asks can still name it.
             decode_credit(&payload)
                 .map(Control::Credit)
-                .map_err(|wrong| invalid(wrong.0))
+                .map_err(|wrong| std::io::Error::new(std::io::ErrorKind::InvalidData, wrong))
         }
         Some((STOP, 0)) => Ok(Control::Stop),
         Some((kind, length)) => Err(invalid(format!(

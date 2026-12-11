@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
 use confined_transport::ring::{self, RingError, Shape};
-use confined_transport::stream::{Budget, Spent, StreamError};
+use confined_transport::stream::{Budget, Malformed, Spent, StreamError};
 use confined_transport::{Canceller, Host, TransportError};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_stream-witness");
@@ -323,7 +323,10 @@ fn a_malformed_item_mid_stream_ends_the_worker() {
     assert!(stream.next_item().unwrap().is_some());
     let outcome = stream.next_item();
     assert!(
-        matches!(outcome, Err(StreamError::Violation(ref why)) if why.contains("carriage")),
+        matches!(
+            outcome,
+            Err(StreamError::Violation(Malformed::UnknownValue(ref why))) if why.contains("carriage")
+        ),
         "{outcome:?}"
     );
     drop(stream);

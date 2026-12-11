@@ -843,7 +843,13 @@ fn attempt(
         }
     }
     Attempt {
-        path: owned_path(&validation.path, pool, target, signer, &point.certificate),
+        path: owned_path(
+            &validation.path,
+            pool,
+            target,
+            signer,
+            (&point.certificate, anchor),
+        ),
         left_off: if point.mandated_path.is_some() {
             left_off(pool, &validation.path, target, &point.certificate)
         } else {
@@ -896,12 +902,17 @@ fn left_off(
 }
 
 /// The validated path, owned, with the trust point's certificate appended.
+///
+/// The trust point arrives as its encoding beside the certificate [`search`] read it as and
+/// validated the path under, so it is appended from that reading: a trust point whose encoding
+/// does not read never reaches here, because `search` counts it unexamined before asking any path
+/// of it (ADR 6479).
 fn owned_path(
     validated: &[&Certificate<'_>],
     pool: &[(&[u8], Certificate<'_>)],
     target: &Certificate<'_>,
     signer: crate::der::Value<'_>,
-    trust_point: &[u8],
+    (trust_point, anchor): (&[u8], &Certificate<'_>),
 ) -> Path {
     let mut certificates: Vec<PathCertificate> = validated
         .iter()
@@ -920,13 +931,11 @@ fn owned_path(
             }
         })
         .collect();
-    if let Ok(point) = x509::parse(trust_point) {
-        certificates.push(PathCertificate {
-            encoding: trust_point.to_vec(),
-            signature_algorithm: point.signature_algorithm.to_vec(),
-            key_bits: key_bits(&point.public_key),
-        });
-    }
+    certificates.push(PathCertificate {
+        encoding: trust_point.to_vec(),
+        signature_algorithm: anchor.signature_algorithm.to_vec(),
+        key_bits: key_bits(&anchor.public_key),
+    });
     Path { certificates }
 }
 

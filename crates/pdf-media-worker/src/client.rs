@@ -54,9 +54,11 @@ pub const PROCESSOR_BUDGET: Duration = Duration::from_secs(1);
 /// Why a sound or a video track was not decoded.
 #[derive(Debug, thiserror::Error)]
 pub enum MediaError {
-    /// Table 305's entries describe no samples this program decodes; the sentence says which.
+    /// Table 305's entries describe no samples this program decodes; the refusal says which. It
+    /// is the host's own reading of the entries, before anything crosses to the worker, so it
+    /// keeps its kind (ADR 6477).
     #[error("{0}")]
-    Format(String),
+    Format(crate::sound::SoundError),
     /// The decoded samples would pass the bound the caller gave.
     #[error("the sound decodes to {samples} samples, past the {limit} this player holds")]
     TooLarge {

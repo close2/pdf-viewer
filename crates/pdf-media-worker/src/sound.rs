@@ -92,6 +92,42 @@ impl Encoding {
     }
 }
 
+/// Why a sound's entries describe no samples this decoder reads, or why a run is more than one
+/// request may decode: each sentence is one shape, so each variant holds the values it names
+/// (ADR 6477).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SoundError {
+    /// `/R` of zero samples per second.
+    #[error("a sound whose /R is zero samples per second has no speed")]
+    NoRate,
+    /// `/C` of zero channels.
+    #[error("a sound of no channels holds no samples")]
+    NoChannels,
+    /// `/B` outside the 1 to 32 bits this decoder reads.
+    #[error("a {0}-bit sample is outside the 1 to 32 bits this decoder reads")]
+    Bits(u8),
+    /// A G.711 encoding whose codes are not eight bits.
+    #[error("a G.711 code is eight bits, and the sound states {0}-bit codes")]
+    CompandedBits(u8),
+    /// A little-endian WAVE sample that is not two, three or four whole bytes.
+    #[error(
+        "a little-endian WAVE sample is two, three or four whole bytes, and the sound states {0} \
+         bits"
+    )]
+    LittleEndianBits(u8),
+    /// An IEEE float WAVE sample that is not 32 bits.
+    #[error("an IEEE float WAVE sample is 32 bits, and the sound states {0} bits")]
+    FloatBits(u8),
+    /// A run whose whole frames hold more samples than one request may decode.
+    #[error("{samples} samples are past the {limit} one request may decode")]
+    PastTheLimit {
+        /// The samples the run's whole frames hold.
+        samples: u64,
+        /// The most one request may decode.
+        limit: usize,
+    },
+}
+
 /// Table 305's entries for a sound whose samples the object holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SoundFormat {
@@ -106,46 +142,33 @@ pub struct SoundFormat {
 }
 
 impl SoundFormat {
-    /// The sentence saying why these entries describe no samples this decoder reads, or `None`.
+    /// Why these entries describe no samples this decoder reads, or `None`.
     ///
     /// The worker asks it of every request rather than trusting the host's reading, because a
     /// format is a claim about bytes the worker is about to walk.
     #[must_use]
-    pub fn refusal(&self) -> Option<String> {
+    pub fn refusal(&self) -> Option<SoundError> {
         if self.rate == 0 {
-            return Some("a sound whose /R is zero samples per second has no speed".to_owned());
+            return Some(SoundError::NoRate);
         }
         if self.channels == 0 {
-            return Some("a sound of no channels holds no samples".to_owned());
+            return Some(SoundError::NoChannels);
         }
         if !(1..=32).contains(&self.bits) {
-            return Some(format!(
-                "a {}-bit sample is outside the 1 to 32 bits this decoder reads",
-                self.bits
-            ));
+            return Some(SoundError::Bits(self.bits));
         }
         if self.encoding.is_companded() && self.bits != 8 {
             // §13.3: "If the encoding is muLaw, R shall be 8000 samples per channel, C shall be 1
             // channel, and B shall be 8 bits per channel." G.711's codes are eight bits (its
             // section 3.1); the rate and the channels do not change how a code is read.
-            return Some(format!(
-                "a G.711 code is eight bits, and the sound states {}-bit codes",
-                self.bits
-            ));
+            return Some(SoundError::CompandedBits(self.bits));
         }
         if self.encoding == Encoding::Little && !matches!(self.bits, 16 | 24 | 32) {
             // A WAVE sample of nine bits or more sits in two, three or four whole bytes (`crate::wave`).
-            return Some(format!(
-                "a little-endian WAVE sample is two, three or four whole bytes, and the sound \
-                 states {} bits",
-                self.bits
-            ));
+            return Some(SoundError::LittleEndianBits(self.bits));
         }
         if self.encoding == Encoding::Float && self.bits != 32 {
-            return Some(format!(
-                "an IEEE float WAVE sample is 32 bits, and the sound states {} bits",
-                self.bits
-            ));
+            return Some(SoundError::FloatBits(self.bits));
         }
         None
     }
@@ -218,8 +241,13 @@ pub fn sample_counts(format: &SoundFormat, len: usize) -> (u64, u64) {
 ///
 /// # Errors
 ///
-/// [`SoundFormat::refusal`]'s sentence, and a run whose samples would pass `max_samples`.
-pub fn decode(format: &SoundFormat, bytes: &[u8], max_samples: usize) -> Result<Decoded, String> {
+/// [`SoundFormat::refusal`]'s refusal, and [`SoundError::PastTheLimit`] for a run whose samples
+/// would pass `max_samples`.
+pub fn decode(
+    format: &SoundFormat,
+    bytes: &[u8],
+    max_samples: usize,
+) -> Result<Decoded, SoundError> {
     if let Some(refusal) = format.refusal() {
         return Err(refusal);
     }
@@ -227,8 +255,9 @@ pub fn decode(format: &SoundFormat, bytes: &[u8], max_samples: usize) -> Result<
     let count = usize::try_from(framed)
         .ok()
         .filter(|count| *count <= max_samples)
-        .ok_or_else(|| {
-            format!("{framed} samples are past the {max_samples} one request may decode")
+        .ok_or(SoundError::PastTheLimit {
+            samples: framed,
+            limit: max_samples,
         })?;
     let mut samples = Vec::with_capacity(count);
     let mut reader = BitReader::new(bytes, format.bits);

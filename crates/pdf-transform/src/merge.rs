@@ -1293,7 +1293,7 @@ fn assemble<'a>(
 
     let intents = plan_intents(documents, &contributing);
     for page in &pages {
-        let built = build_page(&mut merge, page, tree, &intents);
+        let built = build_page(&mut merge, page, tree, &intents)?;
         merge
             .assembly
             .place(page.placed, built)
@@ -1747,12 +1747,16 @@ fn report_losses(
 /// flattened onto it, §14.11.5's array written on where the merge put it there, §7.7.3.3's
 /// `/Rotate` where an edit decided one, and every reference and renamed destination in it
 /// carried.
+///
+/// # Errors
+///
+/// [`Refusal::Assembly`] where a duplicated page's annotations cannot be numbered.
 fn build_page(
     merge: &mut Merge<'_>,
     page: &PlacedPage,
     tree: ObjectId,
     intents: &Intents,
-) -> Object {
+) -> Result<Object, Refusal> {
     let (from, source) = (page.at, page.id);
     let structure_key = merge
         .structure
@@ -1774,7 +1778,7 @@ fn build_page(
     // built so that an annotation naming another — §12.5.6.14's `/Popup`, §12.5.6.10's `/IRT` —
     // names the copy on this page rather than the original on the other one.
     if page.duplicate {
-        merge.redirect = duplicate_annotations(merge, from, &dict);
+        merge.redirect = duplicate_annotations(merge, from, &dict)?;
     }
     let mut out = Dictionary::new();
     for (key, value) in dict.iter() {
@@ -1838,42 +1842,60 @@ fn build_page(
             drop(merge.assembly.place(*placed, copy));
         }
     }
-    Object::Dictionary(out)
+    Ok(Object::Dictionary(out))
 }
 
 /// Every annotation of a page about to be duplicated, given a number of its own.
 ///
 /// Only an annotation that is an indirect object: one written directly into the `/Annots` array
 /// is a value rather than an object, so the copy of the array is already a copy of it.
+///
+/// # Errors
+///
+/// [`Refusal::Assembly`] where the assembly cannot number another object: the page is not built
+/// with an annotation left unmapped (review 2315 E09, ADR 6478).
 fn duplicate_annotations(
     merge: &mut Merge<'_>,
     from: usize,
     page: &Dictionary,
-) -> BTreeMap<(usize, ObjectId), ObjectId> {
-    let mut out = BTreeMap::new();
+) -> Result<BTreeMap<(usize, ObjectId), ObjectId>, Refusal> {
     let Some(Object::Array(items)) = page.get("Annots").map(|value| {
         merge
             .documents
             .get(from)
             .map_or_else(|| value.clone(), |document| document.resolve(value))
     }) else {
-        return out;
+        return Ok(BTreeMap::new());
     };
-    for item in items.iter() {
-        let Some(id) = item.as_reference() else {
-            continue;
-        };
-        if !matches!(
-            merge.documents.get(from).map(|document| document.get(id)),
-            Some(Object::Dictionary(_))
-        ) {
-            continue;
-        }
-        if let Ok(placed) = merge.assembly.reserve() {
-            out.insert((from, id), placed);
-        }
-    }
-    out
+    let annotations: Vec<ObjectId> = items
+        .iter()
+        .filter_map(Object::as_reference)
+        .filter(|id| {
+            matches!(
+                merge.documents.get(from).map(|document| document.get(*id)),
+                Some(Object::Dictionary(_))
+            )
+        })
+        .collect();
+    numbered(from, annotations, || merge.assembly.reserve())
+}
+
+/// Each of `ids`, from source `from`, given the number `reserve` hands out, or the first refusal.
+///
+/// The numbering is passed in, rather than read from a [`Merge`], because the assembly refuses
+/// only past `u32::MAX` objects: no test can build an assembly that far, and a refusal a test
+/// cannot reach is one nothing checks is kept.
+fn numbered(
+    from: usize,
+    ids: Vec<ObjectId>,
+    mut reserve: impl FnMut() -> Result<ObjectId, AssemblyError>,
+) -> Result<BTreeMap<(usize, ObjectId), ObjectId>, Refusal> {
+    ids.into_iter()
+        .map(|id| {
+            let placed = reserve().map_err(|error| Refusal::Assembly(error.to_string()))?;
+            Ok(((from, id), placed))
+        })
+        .collect()
 }
 
 /// One duplicated annotation: the source's entries with `/P` naming the page it is now on.
@@ -3338,5 +3360,47 @@ mod catalog_tests {
                 "/{key} has one fate, not {fates:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod numbering_tests {
+    //! A duplicated page's annotations are each given a number, or the merge refuses: none is left
+    //! unmapped for the page's copy to name the original by (review 2315 E09, ADR 6478).
+
+    use std::collections::BTreeMap;
+
+    use pdf_syntax::ObjectId;
+    use pdf_syntax::serialize::AssemblyError;
+
+    use super::numbered;
+    use crate::Refusal;
+
+    #[test]
+    fn every_annotation_is_given_the_next_number() {
+        let mut next = 10;
+        let numbers = numbered(1, vec![ObjectId::new(4, 0), ObjectId::new(7, 0)], || {
+            next += 1;
+            Ok(ObjectId::new(next, 0))
+        });
+        let expected = BTreeMap::from([
+            ((1, ObjectId::new(4, 0)), ObjectId::new(11, 0)),
+            ((1, ObjectId::new(7, 0)), ObjectId::new(12, 0)),
+        ]);
+        assert!(
+            matches!(&numbers, Ok(map) if *map == expected),
+            "{numbers:?}"
+        );
+    }
+
+    #[test]
+    fn a_number_the_assembly_refuses_is_the_merges_refusal() {
+        let numbers = numbered(0, vec![ObjectId::new(4, 0)], || {
+            Err(AssemblyError::TooManyObjects)
+        });
+        assert!(
+            matches!(&numbers, Err(Refusal::Assembly(why)) if *why == AssemblyError::TooManyObjects.to_string()),
+            "{numbers:?}"
+        );
     }
 }

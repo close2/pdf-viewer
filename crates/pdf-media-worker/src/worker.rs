@@ -127,12 +127,10 @@ impl Worker {
         match kind {
             FRAME_LAYOUT => {
                 let request = decode_layout_request(&payload).map_err(|error| error.to_string())?;
-                Ok(encode_found(&wave::layout(
-                    request.window,
-                    request.at,
-                    request.total,
-                    request.described,
-                )?))
+                let found =
+                    wave::layout(request.window, request.at, request.total, request.described)
+                        .map_err(|error| error.to_string())?;
+                Ok(encode_found(&found))
             }
             FRAME_BOX => {
                 let (total, at, header) =
@@ -195,7 +193,8 @@ impl Worker {
             }
             _ => {
                 let (format, run) = decode_request(&payload).map_err(|error| error.to_string())?;
-                let decoded = sound::decode(&format, run, MAX_SAMPLES_PER_REQUEST)?;
+                let decoded = sound::decode(&format, run, MAX_SAMPLES_PER_REQUEST)
+                    .map_err(|error| error.to_string())?;
                 Ok((FRAME_SAMPLES, encode_samples(&decoded)))
             }
         }

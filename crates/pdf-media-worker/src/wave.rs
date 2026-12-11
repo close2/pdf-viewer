@@ -47,7 +47,7 @@
 //! outside the base GUID, a block alignment that disagrees with the channels and the width, a `data`
 //! chunk before the `fmt ` chunk, and a `fmt ` chunk longer than one window.
 
-use crate::sound::{Encoding, SoundFormat};
+use crate::sound::{Encoding, SoundError, SoundFormat};
 
 /// What a `fmt ` chunk states: the samples' format in the decoder's own terms, and an extensible
 /// file's `dwChannelMask`.
@@ -111,33 +111,62 @@ const EXTENSIBLE_BYTES: usize = FORMAT_BYTES + 2 + 2 + 4 + 16;
 /// The bytes of the RIFF header: `RIFF`, the size and `WAVE`.
 const RIFF_HEADER: u64 = 12;
 
+/// Why a WAVE file's chunks do not read as samples this player decodes: the kind a caller can act
+/// on, and the sentence the refusal says (ADR 6477).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum WaveError {
+    /// A file that does not begin as the RIFF WAVE form does.
+    #[error("the file does not begin as a RIFF WAVE file does (\"RIFF\", a size, \"WAVE\")")]
+    NotWave,
+    /// A file that ends before its `data` chunk, or a chunk or a field cut short.
+    #[error("{0}")]
+    Truncated(String),
+    /// A `data` chunk ahead of the `fmt ` chunk it is read by.
+    #[error(
+        "the file's data chunk comes before its fmt chunk, and the RIFF WAVE form places the \
+         format first"
+    )]
+    DataBeforeFormat,
+    /// A chunk longer than a window, or a size past any file this player reads.
+    #[error("{0}")]
+    PastABound(String),
+    /// A format tag, a sample width or a `SubFormat` this player does not decode.
+    #[error("{0}")]
+    Unsupported(String),
+    /// Fields that contradict each other, or a window that does not hold what it was asked for.
+    #[error("{0}")]
+    Inconsistent(String),
+    /// A format whose entries describe no samples the sound decoder reads.
+    #[error(transparent)]
+    Sound(#[from] SoundError),
+}
+
 /// Reads one window of a WAVE file of `total` bytes: `window` is the file from `at`, and
 /// `described` the format an earlier window read.
 ///
 /// # Errors
 ///
-/// The sentence the worker refuses with: a file that is not RIFF WAVE, a format this program does
-/// not decode, a header that disagrees with itself, a file that ends before its `data` chunk, or a
-/// window that does not hold the one chunk header it begins with.
+/// [`WaveError`]: a file that is not RIFF WAVE, a format this program does not decode, a header
+/// that disagrees with itself, a file that ends before its `data` chunk, or a window that does not
+/// hold the one chunk header it begins with.
 pub fn layout(
     window: &[u8],
     at: u64,
     total: u64,
     mut described: Option<Described>,
-) -> Result<Found, String> {
+) -> Result<Found, WaveError> {
     let mut chunk = at;
     if at == 0 {
         let (Some(b"RIFF"), Some(b"WAVE")) = (window.get(0..4), window.get(8..12)) else {
-            return Err(
-                "the file does not begin as a RIFF WAVE file does (\"RIFF\", a size, \"WAVE\")"
-                    .to_owned(),
-            );
+            return Err(WaveError::NotWave);
         };
         chunk = RIFF_HEADER;
     }
     loop {
         if chunk >= total {
-            return Err("the file ends before its data chunk".to_owned());
+            return Err(WaveError::Truncated(
+                "the file ends before its data chunk".to_owned(),
+            ));
         }
         // Where `chunk` falls in the window; past it, the next window begins there.
         let within = usize::try_from(chunk.saturating_sub(at)).unwrap_or(usize::MAX);
@@ -149,14 +178,16 @@ pub fn layout(
             return if chunk > at {
                 Ok(onward)
             } else {
-                Err(format!(
+                Err(WaveError::Inconsistent(format!(
                     "a window of {} bytes at {at} does not hold the chunk header it begins with",
                     window.len()
-                ))
+                )))
             };
         };
         let [i0, i1, i2, i3, s0, s1, s2, s3] = *header else {
-            return Err("a chunk header of the wrong length".to_owned());
+            return Err(WaveError::Truncated(
+                "a chunk header of the wrong length".to_owned(),
+            ));
         };
         let id = [i0, i1, i2, i3];
         let size = u32::from_le_bytes([s0, s1, s2, s3]);
@@ -170,22 +201,18 @@ pub fn layout(
                     return if chunk > at {
                         Ok(onward)
                     } else {
-                        Err(format!(
+                        Err(WaveError::PastABound(format!(
                             "the file's fmt chunk of {size} bytes is longer than the {} bytes \
                              this player reads a chunk from",
                             window.len()
-                        ))
+                        )))
                     };
                 };
                 described = Some(read_format(fields)?);
             }
             b"data" => {
                 let Some(described) = described else {
-                    return Err(
-                        "the file's data chunk comes before its fmt chunk, and the RIFF WAVE form \
-                         places the format first"
-                            .to_owned(),
-                    );
+                    return Err(WaveError::DataBeforeFormat);
                 };
                 let offset = chunk.saturating_add(8);
                 let length = u64::from(size).min(total.saturating_sub(offset));
@@ -202,18 +229,22 @@ pub fn layout(
         chunk = chunk
             .checked_add(8)
             .and_then(|body| body.checked_add(padded))
-            .ok_or_else(|| "a chunk's size runs past any file this player reads".to_owned())?;
+            .ok_or_else(|| {
+                WaveError::PastABound(
+                    "a chunk's size runs past any file this player reads".to_owned(),
+                )
+            })?;
     }
 }
 
 /// The `fmt ` chunk's fields, read and checked.
-fn read_format(fields: &[u8]) -> Result<Described, String> {
+fn read_format(fields: &[u8]) -> Result<Described, WaveError> {
     let Some((common, extension)) = fields.split_first_chunk::<FORMAT_BYTES>() else {
-        return Err(format!(
+        return Err(WaveError::Truncated(format!(
             "the file's fmt chunk holds {} bytes, fewer than the {FORMAT_BYTES} every format \
              begins with",
             fields.len()
-        ));
+        )));
     };
     let [t0, t1, c0, c1, r0, r1, r2, r3, _, _, _, _, a0, a1, b0, b1] = *common;
     let mut tag = u16::from_le_bytes([t0, t1]);
@@ -228,10 +259,10 @@ fn read_format(fields: &[u8]) -> Result<Described, String> {
     let (encoding, container_bits) = match tag {
         PCM => {
             if !(1..=32).contains(&bits) {
-                return Err(format!(
+                return Err(WaveError::Unsupported(format!(
                     "the file states {bits}-bit PCM samples, outside the 1 to 32 bits this player \
                      reads"
-                ));
+                )));
             }
             let width = bits.div_ceil(8).saturating_mul(8);
             let encoding = if width == 8 {
@@ -243,18 +274,18 @@ fn read_format(fields: &[u8]) -> Result<Described, String> {
         }
         IEEE_FLOAT => {
             if bits != 32 {
-                return Err(format!(
+                return Err(WaveError::Unsupported(format!(
                     "the file states {bits}-bit IEEE float samples, and this player reads the \
                      32-bit kind"
-                ));
+                )));
             }
             (Encoding::Float, 32)
         }
         ALAW | MULAW => {
             if bits != 8 {
-                return Err(format!(
+                return Err(WaveError::Inconsistent(format!(
                     "the file states {bits}-bit G.711 codes, and a G.711 code is eight bits"
-                ));
+                )));
             }
             let encoding = if tag == ALAW {
                 Encoding::ALaw
@@ -264,18 +295,18 @@ fn read_format(fields: &[u8]) -> Result<Described, String> {
             (encoding, 8)
         }
         other => {
-            return Err(format!(
+            return Err(WaveError::Unsupported(format!(
                 "the file's format tag {other:#06x} is not PCM (1), IEEE float (3), A-law (6) or \
                  µ-law (7), the formats this player decodes (RFC 2361)"
-            ));
+            )));
         }
     };
     let expected = u32::from(channels).saturating_mul(u32::from(container_bits / 8));
     if u32::from(block_align) != expected {
-        return Err(format!(
+        return Err(WaveError::Inconsistent(format!(
             "the file's block alignment of {block_align} bytes is not its {channels} channel(s) \
              of {container_bits}-bit samples"
-        ));
+        )));
     }
     let format = SoundFormat {
         rate,
@@ -284,7 +315,7 @@ fn read_format(fields: &[u8]) -> Result<Described, String> {
         encoding,
     };
     match format.refusal() {
-        Some(refusal) => Err(refusal),
+        Some(refusal) => Err(WaveError::Sound(refusal)),
         None => Ok(Described {
             format,
             channel_mask,
@@ -294,27 +325,27 @@ fn read_format(fields: &[u8]) -> Result<Described, String> {
 
 /// An extensible `fmt ` chunk's tail after the common fields: the short-form tag its `SubFormat`
 /// names, and its channel mask. `bits` is the container's width and `length` the chunk's.
-fn extensible(extension: &[u8], bits: u16, length: usize) -> Result<(u16, u32), String> {
+fn extensible(extension: &[u8], bits: u16, length: usize) -> Result<(u16, u32), WaveError> {
     let Some(&[_, _, v0, v1, m0, m1, m2, m3, g0, g1, g2, g3, ref tail @ ..]) =
         extension.first_chunk::<{ EXTENSIBLE_BYTES - FORMAT_BYTES }>()
     else {
-        return Err(format!(
+        return Err(WaveError::Truncated(format!(
             "the file's extensible fmt chunk holds {length} bytes, fewer than the \
              {EXTENSIBLE_BYTES} its SubFormat ends at"
-        ));
+        )));
     };
     let valid = u16::from_le_bytes([v0, v1]);
     if valid > bits {
-        return Err(format!(
+        return Err(WaveError::Inconsistent(format!(
             "the file states {valid} valid bits in a {bits}-bit container"
-        ));
+        )));
     }
     if *tail != BASE_GUID_TAIL || [g2, g3] != [0, 0] {
-        return Err(
+        return Err(WaveError::Unsupported(
             "the file's extensible SubFormat is not a GUID that names a format tag, so it \
              names no format this player decodes"
                 .to_owned(),
-        );
+        ));
     }
     Ok((
         u16::from_le_bytes([g0, g1]),
@@ -398,7 +429,7 @@ mod tests {
 
     /// The whole file in one window.
     fn read(file: &[u8]) -> Result<Layout, String> {
-        match layout(file, 0, file.len() as u64, None)? {
+        match layout(file, 0, file.len() as u64, None).map_err(|error| error.to_string())? {
             Found::Placed(found) => Ok(found),
             Found::Onward { at, .. } => Err(format!("onward at {at}")),
         }
@@ -411,7 +442,7 @@ mod tests {
         for windows in 1..64 {
             let window = &file[usize::try_from(at).expect("a test file")..];
             let window = window.get(..size).unwrap_or(window);
-            match layout(window, at, total, described)? {
+            match layout(window, at, total, described).map_err(|error| error.to_string())? {
                 Found::Placed(found) => return Ok((found, windows)),
                 Found::Onward {
                     at: next,
@@ -577,14 +608,22 @@ mod tests {
         assert!(read(&body).is_err());
         let wave = file(PCM, 1, 8000, 16, 2, &[(b"junk", &[0; 64])], &[0, 1]);
         let short = layout(&wave[84..86], 84, wave.len() as u64, None).expect_err("short");
-        assert!(short.contains("does not hold the chunk header"), "{short}");
+        assert!(
+            matches!(&short, WaveError::Inconsistent(why) if why.contains("does not hold the chunk header")),
+            "{short}"
+        );
         let long = file_with(PCM, 1, 8000, 16, 2, &[], &[0; 64], &[0, 1]);
         let refused = layout(&long[12..40], 12, long.len() as u64, None).expect_err("long fmt");
-        assert!(refused.contains("longer than the 28 bytes"), "{refused}");
+        assert!(
+            matches!(&refused, WaveError::PastABound(why) if why.contains("longer than the 28 bytes")),
+            "{refused}"
+        );
         let cut = &wave[..84];
         assert_eq!(
             layout(cut, 0, cut.len() as u64, None),
-            Err("the file ends before its data chunk".to_owned())
+            Err(WaveError::Truncated(
+                "the file ends before its data chunk".to_owned()
+            ))
         );
         assert!(read(&file(PCM, 0, 8000, 16, 0, &[], &[])).is_err());
     }
