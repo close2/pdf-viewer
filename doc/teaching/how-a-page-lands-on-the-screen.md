@@ -395,7 +395,10 @@ between their pictures is a backend defect and not a difference in how the docum
 interpreted — a far tighter test than comparing against another PDF viewer (that crate's own
 documentation). Coverage in `render-cpu` is computed as **area**: the integral of §8.5.3.3's winding
 number over §10.7.4's half-open pixel square, in `crates/render-cpu/src/area.rs` (ADR 1082), with
-nothing between the geometry and the level. The window's lane must agree with it within a stated
+nothing between the geometry and the level. Where a mark may overlap itself, that integral is not yet
+the area of the set the rule fills, so the mark's rows are settled from the set's own boundary
+(ADR 1341). What a mark overlaps beyond the region being drawn is found once for each mark and span
+of columns, however many regions it is cut into (ADR 6309). The window's lane must agree with it within a stated
 tolerance, and the CPU is correct before it is fast (ADR 0002). Where the specification is silent —
 §10.7 leaves scan conversion to the device — the choice made is written down as a choice.
 
@@ -475,8 +478,8 @@ flowchart TD
 `raster/crates/raster-scene/src/scene/builder.rs`, `raster/crates/raster-gpu/src/device/render.rs`,
 `raster/crates/raster-gpu/src/shaders/rect.wgsl`, `raster/crates/raster-gpu/src/startup.rs`,
 `raster/crates/raster-gpu/src/raster.rs`, `crates/viewer-device/src/renderer/sharp.rs`,
-`crates/viewer-device/src/renderer/lanes.rs`, ADR 1201, ADR 1082, ADR 0139, ADR 0697, ADR 1831 and
-`doc/oracle-and-corpus.md`. Redraw it when a rasteriser is added or retired, when the oracle
+`crates/viewer-device/src/renderer/lanes.rs`, ADR 1201, ADR 1082, ADR 1341, ADR 6309, ADR 0139,
+ADR 0697, ADR 1831 and `doc/oracle-and-corpus.md`. Redraw it when a rasteriser is added or retired, when the oracle
 changes, when the window's lane changes the order of scene, viewport and device, or when
 ADR 1201 is superseded (it supersedes the *record* of ADR 0002 and is the current account of
 which rasteriser does what).

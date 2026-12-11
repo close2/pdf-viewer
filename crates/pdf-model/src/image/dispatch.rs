@@ -160,7 +160,10 @@ pub(super) fn decode_parts_in(
         // shear every row.
         width: raster_width,
         height: raster_height,
-        data: Arc::from(rgba.as_slice()),
+        // Moved rather than copied, so the decoded samples are given back here and not when this
+        // function returns: a mask is decoded beside this raster below, and a copy left alive to
+        // the end held every image twice while its mask was read (ADR 6310).
+        data: Arc::from(rgba),
         // §8.9.5.3, and Table 87's default of false. The entry is a hint about what to do
         // when the image is magnified, so it travels with the samples and the backends
         // decide what to make of it.
@@ -204,8 +207,7 @@ pub(super) fn decode_parts_in(
     // happen, kept in the order the clauses rank them.
     let picture = match &mask {
         MaskEntry::Explicit(stencil) => {
-            let (image, mask_shortfall) =
-                apply_explicit_mask(document, &image, resources, stencil)?;
+            let (image, mask_shortfall) = apply_explicit_mask(document, image, resources, stencil)?;
             shortfall =
                 shortfall.or_else(|| mask_shortfall.map(|detail| format!("its /Mask: {detail}")));
             Picture::Complete(image)

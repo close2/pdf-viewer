@@ -95,6 +95,8 @@
 //!   lies — up to `scan`'s `MEASURED_LIMIT`, past which an `f32` coordinate no longer carries the
 //!   precision this integral is built on (ADR 2058).
 
+use std::collections::HashMap;
+
 use tiny_skia::{FillRule, Path, PathSegment, Point, Transform};
 
 mod union;
@@ -313,7 +315,16 @@ pub(crate) fn fill(
     at: Transform,
 ) -> bool {
     let suspect = overlapping
-        || suspected_beyond((&mut buffers.cells, &mut buffers.windows), path, at, region);
+        || suspected_beyond(
+            (
+                &mut buffers.cells,
+                &mut buffers.windows,
+                &mut buffers.suspicions,
+            ),
+            path,
+            at,
+            region,
+        );
     for run in region.runs() {
         if !fill_run(
             buffers,
@@ -492,8 +503,26 @@ const CLOSED: f32 = 1.0 / 510.0;
 /// ([`whole_span_fits`]) keeps the suspicion of its own runs, as ADR 1819 §5 leaves it, and
 /// `render_cpu::drawn_row_by_row` keeps such a fill's rows forbidden for that reason. A mark the
 /// surface does not clamp costs one comparison.
+///
+/// # A mark divided into many regions is accumulated once per column span
+///
+/// The rows outside a region are most of a tall mark, so asking this afresh for every region
+/// costs the mark's whole area once per region — and a clip divided into thousands of regions is
+/// what a tiling pattern hands the clip cache: each cell's chain is the painted path cut to the
+/// cell's own few rows, and `poppler-94351-0.pdf` builds about 75 000 of them under one page-wide
+/// path, which cost 24 ms a build here and did not finish in two minutes (ADR 6309). So the
+/// mark's rows are accumulated once, over its whole span, and [`Suspicions`] keeps the first and
+/// last row that overlaps, which is all the question needs: an overlapping row lies outside the
+/// region exactly where the first is above it or the last below it.
+///
+/// **Exact, and not a saving with a departure in it.** [`Accumulator::accumulate`] evaluates each
+/// row from the edge's device coordinates and the row's own device `y` (`first + row`), so a row's
+/// deposits are the same bits whichever span of rows it is accumulated in, and the pieces above
+/// and below a region are the whole span less the region's rows. The columns are not like that —
+/// a crossing past the region's last column folds on to it ([`Accumulator::crossing`]) — so the
+/// answer is kept per `(left, width)`, the two numbers the accumulator's columns are made of.
 fn suspected_beyond(
-    (cells, windows): (&mut Vec<f32>, &mut Vec<Window>),
+    (cells, windows, suspicions): (&mut Vec<f32>, &mut Vec<Window>, &mut Suspicions),
     path: &Path,
     at: Transform,
     region: Region,
@@ -513,27 +542,123 @@ fn suspected_beyond(
     if top >= own.0 && bottom <= own.1 {
         return false;
     }
-    let columns = (region.width as usize).saturating_add(1);
     if !(bottom - top).is_finite() || !whole_span_fits(bottom - top, region.width) {
         return false;
     }
-    [(top, own.0), (own.1, bottom)]
-        .into_iter()
-        .filter(|(from, until)| until > from)
-        .any(|(from, until)| {
-            let rows = floored(until - from);
-            let (values, windows) = prepared(cells, windows, (columns.saturating_mul(rows), rows));
-            let mut accumulator = Accumulator {
-                values,
-                columns,
-                rows,
-                origin: (f32_of(region.left), from),
-                limit: f32_of(region.width),
-                windows,
-            };
-            trace(&mut accumulator, path, at);
-            (0..rows).any(|row| accumulator.window_cells(row).is_some_and(overlaps))
-        })
+    let overlapping = suspicions.rows(path, at, (region.left, region.width), || {
+        overlapping_rows((cells, windows), path, at, (region, top, bottom))
+    });
+    overlapping.is_some_and(|(first, last)| first < own.0 || last >= own.1)
+}
+
+/// The device rows from `top` to `bottom` of `path` drawn under `at`, accumulated over `region`'s
+/// columns: the first and the last whose cells show the mark overlapping itself, or `None`.
+fn overlapping_rows(
+    (cells, windows): (&mut Vec<f32>, &mut Vec<Window>),
+    path: &Path,
+    at: Transform,
+    (region, top, bottom): (Region, f32, f32),
+) -> Option<(f32, f32)> {
+    let columns = (region.width as usize).saturating_add(1);
+    let rows = floored(bottom - top);
+    #[cfg(test)]
+    tests::count_suspicion_cells(columns.saturating_mul(rows));
+    let (values, windows) = prepared(cells, windows, (columns.saturating_mul(rows), rows));
+    let mut accumulator = Accumulator {
+        values,
+        columns,
+        rows,
+        origin: (f32_of(region.left), top),
+        limit: f32_of(region.width),
+        windows,
+    };
+    trace(&mut accumulator, path, at);
+    let overlaps_at = |row: &usize| accumulator.window_cells(*row).is_some_and(overlaps);
+    let first = (0..rows).find(overlaps_at)?;
+    let last = (0..rows).rev().find(overlaps_at).unwrap_or(first);
+    Some((top + index_as_f32(first), top + index_as_f32(last)))
+}
+
+/// Cells [`overlapping_rows`] has accumulated on this thread, for a test that counts what a mark's
+/// suspicion costs.
+#[cfg(test)]
+pub(crate) fn suspicion_cells() -> usize {
+    tests::suspicion_cells()
+}
+
+/// What [`suspected_beyond`] found of the marks it was last asked about, kept for as long as their
+/// regions keep coming (ADR 6309).
+///
+/// Bounded, because a page names as many marks and spans as it likes: at most [`MARKS_KEPT`]
+/// marks, each at most [`SPANS_KEPT`] spans, the oldest mark dropped first and a mark's spans
+/// dropped together when it passes its count. Dropping costs an accumulation and nothing else. A
+/// mark is kept as a copy of its path and compared whole, so an entry answers only for the mark it
+/// was found of; a transform with a `NaN` in it never equals itself, and is accumulated each time.
+#[derive(Debug, Default)]
+pub(crate) struct Suspicions {
+    /// The marks, oldest first.
+    marks: Vec<MarkSuspicions>,
+}
+
+/// One mark's spans in [`Suspicions`].
+#[derive(Debug)]
+struct MarkSuspicions {
+    /// The mark's path.
+    path: Path,
+    /// The transform it was drawn under.
+    at: Transform,
+    /// By `(left, width)`, the first and last device row that overlaps, or `None`.
+    spans: HashMap<(u32, u32), Option<(f32, f32)>>,
+}
+
+/// How many marks [`Suspicions`] keeps: a clip chain's steps are its marks, and the steps of a
+/// chain deeper than this are accumulated each time, as every mark was before.
+const MARKS_KEPT: usize = 8;
+
+/// How many column spans [`Suspicions`] keeps of one mark, two numbers each. A tiling's cells
+/// share one span per column of cells, and `poppler-94351-0.pdf`'s widest tiling has 281.
+const SPANS_KEPT: usize = 4096;
+
+impl Suspicions {
+    /// What `accumulate` answers for `path` under `at` over the columns `span` names, asked of it
+    /// once per mark and span.
+    fn rows(
+        &mut self,
+        path: &Path,
+        at: Transform,
+        span: (u32, u32),
+        accumulate: impl FnOnce() -> Option<(f32, f32)>,
+    ) -> Option<(f32, f32)> {
+        let known = self
+            .marks
+            .iter()
+            .position(|mark| mark.at == at && mark.path == *path);
+        let index = known.unwrap_or_else(|| {
+            if self.marks.len() >= MARKS_KEPT {
+                self.marks.remove(0);
+            }
+            self.marks.push(MarkSuspicions {
+                path: path.clone(),
+                at,
+                spans: HashMap::new(),
+            });
+            self.marks.len().saturating_sub(1)
+        });
+        let Some(mark) = self.marks.get_mut(index) else {
+            // Unreachable: `index` was found in, or pushed on to, the list just above; answering
+            // without the memo is what this function did before there was one.
+            return accumulate();
+        };
+        if let Some(found) = mark.spans.get(&span) {
+            return *found;
+        }
+        if mark.spans.len() >= SPANS_KEPT {
+            mark.spans.clear();
+        }
+        let found = accumulate();
+        mark.spans.insert(span, found);
+        found
+    }
 }
 
 /// Whether a mark `rows` device rows tall, on a surface `width` pixels wide, is measured in one
@@ -622,9 +747,26 @@ pub(crate) struct Buffers {
     union: union::Union,
     /// The marks declined to the library's converter since these buffers were last asked.
     declined: Vec<UnionDecline>,
+    /// What [`suspected_beyond`] found of the marks it was last asked about (ADR 6309).
+    suspicions: Suspicions,
 }
 
 impl Buffers {
+    /// Buffers that start from what an earlier set found of the marks they are about to be asked
+    /// about again: a clip cache's chains are measured in buffers of their own, one set a chain,
+    /// and its marks repeat from chain to chain (ADR 6309).
+    pub(crate) fn with_suspicions(suspicions: Suspicions) -> Self {
+        Self {
+            suspicions,
+            ..Self::default()
+        }
+    }
+
+    /// What these buffers found of the marks they were asked about, for the next set.
+    pub(crate) fn take_suspicions(&mut self) -> Suspicions {
+        std::mem::take(&mut self.suspicions)
+    }
+
     /// Keeps a decline for the draw's caller.
     pub(crate) fn keep(&mut self, declined: UnionDecline) {
         self.declined.push(declined);
@@ -2520,7 +2662,10 @@ mod tests {
                   the test itself, and an index that is out of range is the test failing"
     )]
 
-    use super::{Region, boundary_accumulated, fill, region};
+    use super::{
+        Accumulator, Region, Suspicions, boundary_accumulated, f32_of, fill, floored, overlaps,
+        prepared, region, suspected_beyond, trace, whole_span_fits,
+    };
 
     thread_local! {
         /// Whether [`super::Accumulator::measure_row`] walks every row of a suspect mark, which is
@@ -2542,6 +2687,125 @@ mod tests {
     /// See [`OPEN_ROW`].
     pub(super) fn an_open_row_is_planted() -> bool {
         OPEN_ROW.with(std::cell::Cell::get)
+    }
+
+    thread_local! {
+        /// Cells [`super::overlapping_rows`] accumulated on this thread: what a mark's suspicion
+        /// cost, which a test reads to see that a mark is accumulated once per span.
+        static SUSPICION_CELLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Adds to [`SUSPICION_CELLS`].
+    pub(super) fn count_suspicion_cells(cells: usize) {
+        SUSPICION_CELLS.with(|counted| counted.set(counted.get().saturating_add(cells)));
+    }
+
+    /// [`SUSPICION_CELLS`] so far, on this thread.
+    pub(crate) fn suspicion_cells() -> usize {
+        SUSPICION_CELLS.with(std::cell::Cell::get)
+    }
+
+    /// [`super::suspected_beyond`] as it was before [`Suspicions`]: the rows above the region and
+    /// the rows below it, each accumulated in a piece of its own — the reference the memo is held
+    /// to.
+    fn suspected_in_two_pieces(
+        path: &tiny_skia::Path,
+        at: tiny_skia::Transform,
+        region: Region,
+    ) -> bool {
+        let Some(bounds) = path.bounds().transform(at) else {
+            return false;
+        };
+        let (top, bottom) = (
+            (bounds.top() - 1.0).floor(),
+            (bounds.bottom() + 1.0).floor(),
+        );
+        let own = (f32_of(region.top), f32_of(region.top + region.height));
+        if top >= own.0 && bottom <= own.1 {
+            return false;
+        }
+        let columns = region.width as usize + 1;
+        if !whole_span_fits(bottom - top, region.width) {
+            return false;
+        }
+        let (mut cells, mut windows) = (Vec::new(), Vec::new());
+        [(top, own.0), (own.1, bottom)]
+            .into_iter()
+            .filter(|(from, until)| until > from)
+            .any(|(from, until)| {
+                let rows = floored(until - from);
+                let (values, windows) = prepared(&mut cells, &mut windows, (columns * rows, rows));
+                let mut accumulator = Accumulator {
+                    values,
+                    columns,
+                    rows,
+                    origin: (f32_of(region.left), from),
+                    limit: f32_of(region.width),
+                    windows,
+                };
+                trace(&mut accumulator, path, at);
+                (0..rows).any(|row| accumulator.window_cells(row).is_some_and(overlaps))
+            })
+    }
+
+    /// The suspicion a mark's rows outside a region carry is the same answer whether the rows are
+    /// accumulated in the two pieces around each region or once over the mark's whole span and
+    /// kept: every band of a star whose middle winds twice, at every column span, reads the
+    /// reference's answer, and the memo is asked many times while it accumulates once per span
+    /// (ADR 6309).
+    #[test]
+    fn a_marks_suspicion_kept_across_regions_is_the_suspicion_found_afresh() {
+        let mut star = tiny_skia::PathBuilder::new();
+        let point = |k: f32| {
+            let angle = std::f32::consts::FRAC_PI_2 + k * std::f32::consts::TAU * 2.0 / 5.0;
+            (100.3 + 80.0 * angle.cos(), 100.7 - 80.0 * angle.sin())
+        };
+        let (x, y) = point(0.0);
+        star.move_to(x, y);
+        for k in 1..5 {
+            let (x, y) = point(k as f32);
+            star.line_to(x, y);
+        }
+        star.close();
+        let star = star.finish().expect("a closed star");
+        let at = tiny_skia::Transform::from_row(1.0, 0.0, 0.0, 1.0, 0.25, 0.5);
+        let mut suspicions = Suspicions::default();
+        let (mut cells, mut windows) = (Vec::new(), Vec::new());
+        let (mut asked, mut suspect) = (0, 0);
+        let before = suspicion_cells();
+        for right in [60_u32, 101, 140, 205] {
+            for top in (0..200_u32).step_by(7) {
+                for height in [3_u32, 11] {
+                    let Some(region) = region(&star, at, (right, height), (0, top)) else {
+                        continue;
+                    };
+                    let kept = suspected_beyond(
+                        (&mut cells, &mut windows, &mut suspicions),
+                        &star,
+                        at,
+                        region,
+                    );
+                    assert_eq!(
+                        kept,
+                        suspected_in_two_pieces(&star, at, region),
+                        "rows {top}..{} under columns ..{right}",
+                        top + height
+                    );
+                    asked += 1;
+                    suspect += usize::from(kept);
+                }
+            }
+        }
+        assert!(
+            asked > 100 && suspect > 0 && suspect < asked,
+            "{suspect} of {asked} suspect"
+        );
+        // Four spans, each accumulated once over the star's 163 rows and at most 206 columns.
+        assert!(
+            suspicion_cells() - before <= 4 * 164 * 206,
+            "{} cells accumulated for {asked} regions over four column spans",
+            suspicion_cells() - before
+        );
     }
 
     /// A circle of radius 1 stroked at `8 w` with round joins, which bends more tightly than its
@@ -3093,7 +3357,7 @@ mod tests {
         let path = builder.finish().expect("three triangles");
         let mut union = super::union::Union::default();
         union.start();
-        super::trace(&mut union, &path, tiny_skia::Transform::identity());
+        trace(&mut union, &path, tiny_skia::Transform::identity());
         assert_eq!(union.settle(), Ok(()), "the mark is not declined");
         // Every point the boundary passes through is left as often as it is reached.
         let mut balance = std::collections::BTreeMap::<(u32, u32), i32>::new();

@@ -264,7 +264,7 @@ how-a-page-lands-on-the-screen.md	Stage 4	crates/pdf-render/src/blending.rs	4f9d
 how-a-page-lands-on-the-screen.md	Stage 4	crates/pdf-render/src/display_list.rs	f9452a3afa38ba66
 how-a-page-lands-on-the-screen.md	Stage 4	crates/pdf-render/src/medium.rs	3992669aed2ba34b
 how-a-page-lands-on-the-screen.md	Stage 4	crates/pdf-render/src/transfer_channel.rs	acdead87643f0f24
-how-a-page-lands-on-the-screen.md	Stage 5	crates/render-cpu/src/area.rs	cb2a648fb0a1b96c
+how-a-page-lands-on-the-screen.md	Stage 5	crates/render-cpu/src/area.rs	56adb64cc27941ae
 how-a-page-lands-on-the-screen.md	Stage 5	crates/render-cpu/src/encode.rs	4da714e0c11143f8
 how-a-page-lands-on-the-screen.md	Stage 5	crates/render-cpu/src/fill.rs	99adfcc62d8101c5
 how-a-page-lands-on-the-screen.md	Stage 5	crates/render-cpu/src/lib.rs	bd4a9671b43e793c

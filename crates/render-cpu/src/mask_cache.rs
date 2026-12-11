@@ -232,6 +232,10 @@ pub(crate) struct MaskCache {
     /// The marks a clip chain's own buffers declined to the library's converter, kept until the
     /// draw asks (ADR 2280); the marks [`MaskCache::scratch`]'s buffers declined are kept there.
     declined: Vec<area::UnionDecline>,
+    /// What the chains' marks were found to be by `crate::area`'s suspicion of overlap, carried
+    /// from one chain's buffers to the next: a tiling's cells are chains under one painted path,
+    /// and that path is asked the same question for every cell (ADR 6309).
+    suspicions: area::Suspicions,
     /// Buffers finished transparency groups handed back, for the next group of this band to draw
     /// into instead of allocating its own (ADR 5565): a buffer the width of the surface, allocated
     /// zeroed for every group, was `memset`'s 12.4 % of `poppler-57-0` at 1:1. At most
@@ -341,6 +345,7 @@ impl MaskCache {
             reach: Arc::new(HashMap::new()),
             composited: Arc::new(Composited::new(COMPOSITED_LIMIT)),
             declined: Vec::new(),
+            suspicions: area::Suspicions::default(),
             group_buffers: Vec::new(),
             #[cfg(test)]
             converted: 0,
@@ -1085,8 +1090,9 @@ impl MaskCache {
         band: Band,
     ) -> Result<(), CpuRasterError> {
         // One accumulator for the whole chain, on [`scan::Scratch`]'s own terms: `crate::area`
-        // clears it per mark and grows it to the largest the chain holds.
-        let mut cells = area::Buffers::default();
+        // clears it per mark and grows it to the largest the chain holds. What it finds of the
+        // chain's marks outlives it, for the next chain under the same ones (ADR 6309).
+        let mut cells = area::Buffers::with_suspicions(std::mem::take(&mut self.suspicions));
         // One scratch mask for the whole chain, allocated from the same width and height as
         // the mask above so that the two are the same size by construction. `tiny-skia`
         // allocates one per `intersect_path` call; the chain needs only one, and the
@@ -1123,6 +1129,7 @@ impl MaskCache {
         }
         let Some(scratch) = scratch.as_mut() else {
             self.declined.extend(cells.take_declined());
+            self.suspicions = cells.take_suspicions();
             return Ok(());
         };
         for shape in nested {
@@ -1142,6 +1149,7 @@ impl MaskCache {
             )?;
         }
         self.declined.extend(cells.take_declined());
+        self.suspicions = cells.take_suspicions();
         Ok(())
     }
 
@@ -1693,11 +1701,8 @@ mod tests {
         );
     }
 
-    /// A page two thousand units wide, a wedge across the whole of it, and `count` tiling cells
-    /// nested in the wedge: squares turned half a right angle, each at a fractional place
-    /// of its own — `poppler-57-0`'s hatch, whose cells each carry their own `/BBox` clip inside
-    /// the fill's (Table 74, ADR 5365).
-    fn cells_in_a_wide_wedge(count: u16) -> (DisplayList, Vec<ClipId>, TargetSpec) {
+    /// A page two thousand units wide and a wedge across the whole of it, as a clip.
+    fn a_wide_wedge() -> (DisplayList, ClipId) {
         let mut list = DisplayList::new(Size::new(2000.0, 300.0));
         let mut wedge = Path::new();
         wedge.push(PathCommand::MoveTo(Point::new(0.0, 100.3)));
@@ -1713,6 +1718,15 @@ mod tests {
                 parent: None,
             })
             .expect("under the clip limit");
+        (list, wedge)
+    }
+
+    /// A page two thousand units wide, a wedge across the whole of it, and `count` tiling cells
+    /// nested in the wedge: squares turned half a right angle, each at a fractional place
+    /// of its own — `poppler-57-0`'s hatch, whose cells each carry their own `/BBox` clip inside
+    /// the fill's (Table 74, ADR 5365).
+    fn cells_in_a_wide_wedge(count: u16) -> (DisplayList, Vec<ClipId>, TargetSpec) {
+        let (mut list, wedge) = a_wide_wedge();
         let mut square = Path::new();
         square.push(PathCommand::MoveTo(Point::new(-1.05, -1.05)));
         square.push(PathCommand::LineTo(Point::new(2.25, -1.05)));
@@ -1773,6 +1787,71 @@ mod tests {
             rows,
             cache.converted / rows.max(1),
             target.width
+        );
+    }
+
+    /// `columns` × `rows` tiling cells in [`cells_in_a_wide_wedge`]'s wedge, laid out as a tiling
+    /// lays them: every cell of one column of the painting at the same `x`.
+    fn a_grid_of_cells_in_a_wide_wedge(
+        columns: u16,
+        rows: u16,
+    ) -> (DisplayList, Vec<ClipId>, TargetSpec) {
+        let (mut list, wedge) = a_wide_wedge();
+        let mut square = Path::new();
+        square.push(PathCommand::MoveTo(Point::new(-1.05, -1.05)));
+        square.push(PathCommand::LineTo(Point::new(1.05, -1.05)));
+        square.push(PathCommand::LineTo(Point::new(1.05, 1.05)));
+        square.push(PathCommand::LineTo(Point::new(-1.05, 1.05)));
+        square.push(PathCommand::Close);
+        let mut ids = Vec::new();
+        for row in 0..rows {
+            for column in 0..columns {
+                let (x, y) = (
+                    3.3 + f32::from(column) * 241.0,
+                    105.4 + f32::from(row) * 7.0,
+                );
+                ids.push(
+                    list.add_clip(Clip {
+                        path: square.clone(),
+                        transform: Transform::new(0.97, 0.0, 0.0, 0.97, x, y),
+                        fill_rule: FillRule::NonZero,
+                        parent: Some(wedge),
+                    })
+                    .expect("under the clip limit"),
+                );
+            }
+        }
+        let target = TargetSpec::for_page(&list, 1.0, 1 << 30).expect("valid target");
+        (list, ids, target)
+    }
+
+    /// The painted path's rows outside a cell's band are accumulated once for each column of
+    /// cells, and not once for each cell: `crate::area`'s suspicion of overlap is a question about
+    /// the whole mark, and `poppler-94351-0.pdf` asked it of one page-wide path for each of about
+    /// 75 000 cells, at 24 ms a cell (ADR 6309).
+    #[test]
+    fn a_painted_paths_rows_are_accumulated_once_for_each_column_of_cells() {
+        let (columns, rows) = (8_u16, 12_u16);
+        let (list, ids, target) = a_grid_of_cells_in_a_wide_wedge(columns, rows);
+        let mut cache = MaskCache::new(Surface::whole(target), true, MASK_BUDGET);
+        let before = crate::area::suspicion_cells();
+        for &id in &ids {
+            assert!(
+                cache
+                    .get(&list, id)
+                    .expect("a cell's chain builds")
+                    .is_some(),
+                "every cell lies inside the wedge"
+            );
+        }
+        let accumulated = crate::area::suspicion_cells() - before;
+        // The wedge's 102 rows, at most the page's 2000 columns and the fold column, once a column.
+        let once_a_column = usize::from(columns) * 102 * 2001;
+        assert!(
+            accumulated <= once_a_column,
+            "{} cells in {columns} columns accumulated {accumulated} cells of the wedge's rows, \
+             where once a column is at most {once_a_column}",
+            ids.len()
         );
     }
 

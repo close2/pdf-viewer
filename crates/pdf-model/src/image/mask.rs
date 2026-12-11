@@ -9,7 +9,7 @@ use pdf_syntax::{Dictionary, Document, ImageStream, Object, Stream};
 use crate::colour::Conversion;
 
 use super::cache::MaskCache;
-use super::combine::{MaskSamples, combine_on_the_finer_grid};
+use super::combine::{MaskSamples, combine_on_the_finer_grid, opacity_multiplied_in_place};
 use super::dispatch::positive_integer;
 use super::jpx::jpx_sample_domain;
 use super::space::colour_space;
@@ -739,9 +739,21 @@ fn stencil(document: &Document, dict: &Dictionary) -> bool {
 /// The second half of the answer is the stencil's own [`Flattened::shortfall`], where its
 /// filter stopped on damaged data: the places it did deliver mask as the clause says, and the
 /// caller reports the rest beside the drawing.
+///
+/// # What is held while the two are combined
+///
+/// The stencil is kept as one byte a sample — whether it marks — rather than as the four of the
+/// raster it decodes to, and that raster is dropped before the combination is made; and where the
+/// stencil is on the image's own grid, which §8.9.6.3 permits and every scan with a mask of its
+/// own resolution states, the image's opacity is multiplied in where it lies rather than into a
+/// third raster ([`opacity_multiplied_in_place`]). `GHOSTSCRIPT-696257-0.pdf` masks a
+/// 112 716 800-sample photograph with a stencil of the same grid, and held the image, the
+/// stencil's raster and the combination at once: three of 450 MB (ADR 6310). The arithmetic is
+/// [`combine_on_the_finer_grid`]'s: a stencil's opacity is all or nothing, and the alpha is the
+/// rounded product either way.
 pub(super) fn apply_explicit_mask(
     document: &Document,
-    image: &Image,
+    image: Image,
     resources: &Dictionary,
     stream: &Stream,
 ) -> Result<(Image, Option<String>), ImageError> {
@@ -768,10 +780,148 @@ pub(super) fn apply_explicit_mask(
     // The sense is the clause's — the mask indicates which places on the page are painted and
     // which are masked out — so a sample that marks paints and one that does not is left
     // unchanged.
-    let masked =
-        combine_on_the_finer_grid(image, MaskSamples::of_raster(&stencil), |colour, sample| {
-            let marks = sample.get(3).is_some_and(|alpha| *alpha != 0);
-            (colour, if marks { u8::MAX } else { 0 })
-        });
+    let (width, height) = (stencil.width, stencil.height);
+    let marks: Vec<u8> = stencil
+        .data
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&[_, _, _, alpha]| if alpha == 0 { 0 } else { u8::MAX })
+        .collect();
+    drop(stencil);
+    let marks = MaskSamples {
+        width,
+        height,
+        data: &marks,
+        stride: 1,
+    };
+    let mut image = image;
+    if opacity_multiplied_in_place(&mut image, marks) {
+        return Ok((image, shortfall));
+    }
+    let masked = combine_on_the_finer_grid(&image, marks, |colour, sample| {
+        // not a repair: a sample of the plane built just above, one byte a sample, not a value the
+        // file states.
+        (colour, sample.first().copied().unwrap_or(0))
+    });
     Ok((masked, shortfall))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use pdf_render::{Color, Image, SampleAlpha};
+    use pdf_syntax::{Dictionary, Document, ObjectId};
+
+    use crate::colour::Conversion;
+
+    use super::super::combine::{MaskSamples, combine_on_the_finer_grid};
+    use super::apply_explicit_mask;
+
+    /// A file whose object 3 is an `/ImageMask` stencil of `width` × `height` samples stated by
+    /// `rows`, one bit a sample and each row ending on a byte boundary (§8.9.5.2).
+    fn stencil_file(width: u32, height: u32, rows: &[u8]) -> Document {
+        let mut file = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        offsets.push(file.len());
+        file.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        offsets.push(file.len());
+        file.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n");
+        offsets.push(file.len());
+        file.extend_from_slice(
+            format!(
+                "3 0 obj\n<< /Type /XObject /Subtype /Image /ImageMask true /Width {width} \
+                 /Height {height} /BitsPerComponent 1 /Length {} >>\nstream\n",
+                rows.len()
+            )
+            .as_bytes(),
+        );
+        file.extend_from_slice(rows);
+        file.extend_from_slice(b"\nendstream\nendobj\n");
+        let at = file.len();
+        file.extend_from_slice(b"xref\n0 4\n0000000000 65535 f \n");
+        for offset in &offsets {
+            file.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        file.extend_from_slice(
+            format!("trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{at}\n%%EOF\n").as_bytes(),
+        );
+        Document::open(file).expect("the fixture opens")
+    }
+
+    /// The image a stencil is applied to: 8 × 5, its bytes all different and its alpha among
+    /// them, so that the product's rounding meets every level the alpha takes.
+    fn base() -> Image {
+        Image {
+            width: 8,
+            height: 5,
+            data: (0..160_u8).map(|index| index.wrapping_mul(37)).collect(),
+            interpolate: false,
+            sample_alpha: SampleAlpha::Shape,
+        }
+    }
+
+    /// §8.9.6.3's stencil on the image's own grid is multiplied into the image's raster where it
+    /// lies, and on any other grid into one raster on the finer grid; either way the result is
+    /// the stencil's decoded raster read as all or nothing and combined over a third raster,
+    /// which is what was held at once before the stencil became a plane (ADR 6310).
+    #[test]
+    fn a_stencil_on_the_images_grid_is_applied_in_the_images_own_raster() {
+        let cases: [(u32, u32, Vec<u8>, bool); 3] = [
+            (
+                8,
+                5,
+                vec![0b1010_0110, 0xFF, 0x00, 0b0101_1001, 0b1100_0011],
+                true,
+            ),
+            (
+                16,
+                10,
+                (0..20_u8).map(|row| row.wrapping_mul(73)).collect(),
+                false,
+            ),
+            (
+                4,
+                5,
+                vec![0b1010_0000, 0b0110_0000, 0, 0b1111_0000, 0b1001_0000],
+                false,
+            ),
+        ];
+        for (width, height, rows, one_grid) in cases {
+            let document = stencil_file(width, height, &rows);
+            let object = document.get(ObjectId::new(3, 0));
+            let stream = object.as_stream().expect("object 3 is the stencil");
+            let stencil = crate::image::decode(
+                &document,
+                stream,
+                &Dictionary::new(),
+                Color::BLACK,
+                &Conversion::device(),
+            )
+            .expect("the stencil decodes")
+            .image;
+            let expected = combine_on_the_finer_grid(
+                &base(),
+                MaskSamples::of_raster(&stencil),
+                |colour, sample| {
+                    let marks = sample.get(3).is_some_and(|alpha| *alpha != 0);
+                    (colour, if marks { u8::MAX } else { 0 })
+                },
+            );
+            let image = base();
+            let held = Arc::as_ptr(&image.data).cast::<u8>();
+            let (masked, shortfall) =
+                apply_explicit_mask(&document, image, &Dictionary::new(), stream)
+                    .expect("the stencil applies");
+            assert_eq!(shortfall, None, "{width} × {height}");
+            assert_eq!(masked, expected, "{width} × {height}");
+            assert_eq!(
+                std::ptr::eq(Arc::as_ptr(&masked.data).cast::<u8>(), held),
+                one_grid,
+                "{width} × {height}: the image's own raster is the answer exactly where the grids \
+                 are one"
+            );
+        }
+    }
 }
