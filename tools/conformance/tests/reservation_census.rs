@@ -221,8 +221,13 @@ const READ: &[(&str, &str, &str)] = &[
     ),
     (
         "pdf-model/src/image/unpack.rs",
-        "per_byte.saturating_mul(1024)",
-        "constant: per_byte (<= 8) * 1024",
+        "per_byte.saturating_mul(256).saturating_mul(BYTES)",
+        "constant: per_byte (<= 8) * 256 * BYTES (1 or 4)",
+    ),
+    (
+        "pdf-model/src/image/unpack.rs",
+        "width.saturating_mul(height)",
+        "bounded: width*height <= MAX_SAMPLES (2^28, image.rs:93) asked at dispatch before any route; sixteen_bit_grey's one byte a sample",
     ),
     (
         "pdf-model/src/image/unpack.rs",

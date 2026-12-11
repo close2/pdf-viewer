@@ -783,10 +783,32 @@ pub(super) fn stencil_plane(
     // The sense is the clause's — the mask indicates which places on the page are painted and
     // which are masked out — so a sample that marks paints and one that does not is left
     // unchanged.
+    let (width, height) = (stencil.width, stencil.height);
+    let marks = match stencil.layout {
+        // A stencil this crate decodes arrives as its coverage of an opaque paint, a byte a sample
+        // (`unpack::one_byte_raster`), and a sample marks exactly where its coverage is not zero, so
+        // the plane is the raster itself, taken over rather than read into a second one (ADR 6605).
+        SampleLayout::Coverage {
+            paint: [_, _, _, u8::MAX],
+        } => {
+            let mut marks = Arc::try_unwrap(stencil.data)
+                // not a repair: a raster something else still holds is copied, the bytes the same.
+                .unwrap_or_else(|shared| Vec::clone(&shared));
+            for covered in &mut marks {
+                if *covered != 0 {
+                    *covered = u8::MAX;
+                }
+            }
+            marks
+        }
+        SampleLayout::Rgba | SampleLayout::Grey | SampleLayout::Coverage { .. } => {
+            marks_of(&stencil)
+        }
+    };
     Ok(StencilPlane {
-        width: stencil.width,
-        height: stencil.height,
-        marks: marks_of(&stencil),
+        width,
+        height,
+        marks,
         shortfall,
     })
 }

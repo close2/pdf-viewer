@@ -9,7 +9,7 @@ use pdf_syntax::{Dictionary, Document, ImageStream, Object, ObjectId};
 
 use super::ImageError;
 use super::space::{ColourSpace, Decode, Dictionaries, colour_space};
-use super::unpack::{Painting, Samples, unpack};
+use super::unpack::{Painting, Raster, Samples, unpack_into};
 
 /// Decodes a JBIG2 image through the sandbox.
 ///
@@ -19,7 +19,7 @@ use super::unpack::{Painting, Samples, unpack};
 /// page, which is most of why JBIG2 compresses text so well.
 ///
 /// What comes back is packed one bit per pixel in `DeviceGray`'s sense, so it feeds
-/// [`unpack`] exactly as any other 1-bit image does.
+/// [`unpack_into`] exactly as any other 1-bit image does.
 ///
 /// **A stream that ends inside a segment is drawn from the segments it does carry**, and the second
 /// half of the answer is the sentence the worker composed about it — see
@@ -32,7 +32,7 @@ pub(super) fn decode_jbig2(
     source: &ImageStream,
     (width, height): (u32, u32),
     painting: Painting,
-) -> Result<(Arc<Vec<u8>>, Option<String>), ImageError> {
+) -> Result<(Raster, Option<String>), ImageError> {
     let Dictionaries {
         document,
         dict,
@@ -45,10 +45,9 @@ pub(super) fn decode_jbig2(
         colour_space(document, dict, resources, painting.into)?
     };
     let decode = Decode::read(document, dict, &space, 1);
-    let rgba = unpack(
+    let raster = unpack_into(
         &bilevel.rows,
-        width,
-        height,
+        (width, height),
         &Samples {
             bits: 1,
             space: &space,
@@ -60,8 +59,9 @@ pub(super) fn decode_jbig2(
             into: painting.into,
             matte: painting.matte,
         },
+        painting.one_byte,
     )?;
-    Ok((rgba, bilevel.stopped_by))
+    Ok((raster, bilevel.stopped_by))
 }
 
 /// The one-bit rows a `JBIG2Decode` filter delivers (§7.4.7), read through the sandbox with the

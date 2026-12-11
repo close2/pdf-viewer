@@ -455,6 +455,9 @@ fn region_samples(
                 ..
             } => {
                 let mut samples = Vec::new();
+                // The raster as the four bytes a sample its layout states (ADR 6453): a grey
+                // or a stencil's coverage is held one byte a sample (ADR 6605).
+                let rgba = image.rgba_samples();
                 for row in 0..image.height {
                     for col in 0..image.width {
                         let u = (col as f32 + 0.5) / image.width as f32;
@@ -468,12 +471,7 @@ fn region_samples(
                         });
                         if inside {
                             let at = ((row * image.width + col) * 4) as usize;
-                            samples.push([
-                                image.data[at],
-                                image.data[at + 1],
-                                image.data[at + 2],
-                                image.data[at + 3],
-                            ]);
+                            samples.push([rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]]);
                         }
                     }
                 }
@@ -2663,7 +2661,7 @@ fn read_back_codec_image(bytes: &[u8]) -> (u32, u32, Vec<u8>, bool) {
     (
         flattened.image.width,
         flattened.image.height,
-        flattened.image.data.to_vec(),
+        flattened.image.rgba_samples().into_owned(),
         is_flate_rgb,
     )
 }
@@ -2853,7 +2851,7 @@ fn read_back_bilevel_image(bytes: &[u8]) -> (u32, u32, Vec<u8>, bool) {
     (
         flattened.image.width,
         flattened.image.height,
-        flattened.image.data.to_vec(),
+        flattened.image.rgba_samples().into_owned(),
         is_flate_gray_1bit,
     )
 }
@@ -2985,8 +2983,8 @@ fn decode_fixture_rgba(bytes: &[u8]) -> Vec<u8> {
     )
     .expect("the fixture image decodes")
     .image
-    .data
-    .to_vec()
+    .rgba_samples()
+    .into_owned()
 }
 
 /// 2324-D16: the original a page's copy was made from is still in the output for the page that

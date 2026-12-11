@@ -9,7 +9,7 @@ use pdf_syntax::{Document, ImageStream, Object};
 
 use super::ImageError;
 use super::space::{ColourSpace, Decode, Dictionaries, colour_space};
-use super::unpack::{Painting, Samples, unpack};
+use super::unpack::{Painting, Raster, Samples, unpack_into};
 
 /// How many scan lines the filter is asked for, from Table 11's `/Rows` and `/EndOfBlock` and
 /// the image dictionary's `/Height`.
@@ -125,7 +125,7 @@ pub(super) fn decode_ccitt(
     source: &ImageStream,
     (width, height): (u32, u32),
     painting: Painting,
-) -> Result<(Arc<Vec<u8>>, Option<String>), ImageError> {
+) -> Result<(Raster, Option<String>), ImageError> {
     let Dictionaries {
         document,
         dict,
@@ -140,10 +140,12 @@ pub(super) fn decode_ccitt(
         colour_space(document, dict, resources, painting.into)?
     };
     let decode = Decode::read(document, dict, &space, 1);
-    let mut rgba = unpack(
+    // Rows the decoder never delivered are left unpainted below, which a stencil's coverage of zero
+    // states and a grey byte does not, so a short grey page is written in four bytes (ADR 6605).
+    let one_byte = painting.one_byte && (painting.is_mask || shortfall.is_none());
+    let mut raster = unpack_into(
         &bilevel.rows,
-        width,
-        height,
+        (width, height),
         &Samples {
             bits: 1,
             space: &space,
@@ -155,15 +157,17 @@ pub(super) fn decode_ccitt(
             into: painting.into,
             matte: painting.matte,
         },
+        one_byte,
     )?;
     if shortfall.is_some() {
+        let sample_bytes = raster.layout.bytes_per_sample();
         leave_unpainted(
-            Arc::make_mut(&mut rgba).as_mut_slice(),
+            Arc::make_mut(&mut raster.data).as_mut_slice(),
             bilevel.delivered,
-            width,
+            (width, sample_bytes),
         );
     }
-    Ok((rgba, shortfall))
+    Ok((raster, shortfall))
 }
 
 /// The one-bit rows a `CCITTFaxDecode` filter delivers (§7.4.6) under Table 11's parameters,
@@ -289,11 +293,11 @@ pub(super) fn ccitt_bilevel(
 ///
 /// The worker's padding of those rows is a fill for the wire's fixed size and not a statement
 /// about the page, and the RGBA the unpacker made of it is cleared here for that reason.
-fn leave_unpainted(rgba: &mut [u8], delivered: u32, width: u32) {
+fn leave_unpainted(raster: &mut [u8], delivered: u32, (width, sample_bytes): (u32, usize)) {
     let painted = (delivered as usize)
         .saturating_mul(width as usize)
-        .saturating_mul(4);
-    if let Some(rest) = rgba.get_mut(painted..) {
+        .saturating_mul(sample_bytes);
+    if let Some(rest) = raster.get_mut(painted..) {
         rest.fill(0);
     }
 }

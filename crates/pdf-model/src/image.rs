@@ -59,6 +59,7 @@ mod device_scale;
 mod dispatch;
 mod jbig2;
 mod jpx;
+mod layout;
 mod mask;
 mod soft_mask;
 mod space;

@@ -28,6 +28,7 @@ use super::dct::{DecodedJpeg, dct_frame, decode_dct, decode_jpeg, samples_of_fra
 use super::device_scale::SoftMaskAtDeviceScale;
 use super::jbig2::{decode_jbig2, jbig2_bilevel};
 use super::jpx::decode_jpx;
+use super::layout;
 use super::mask::{MaskEntry, apply_explicit_mask, contradicted_frame, mask_entry, stencil_plane};
 use super::soft_mask::{
     MaskPlane, SoftMaskEntry, Softened, apply_soft_mask, eager_soft_mask, prematte_alpha,
@@ -36,7 +37,7 @@ use super::soft_mask::{
 use super::space::{ColourSpace, Decode, Dictionaries, colour_space};
 use super::unpack::{
     MatteTable, Painting, Prematte, Samples, carried_rows, matted_eight_bit_device_tables, unpack,
-    unpack_matted_eight_bit_device,
+    unpack_into, unpack_matted_eight_bit_device,
 };
 use super::{ImageError, InFlight, MAX_SAMPLES, Parts, Picture, sample_alpha};
 
@@ -134,6 +135,7 @@ pub(super) fn decode_parts_in(
         into,
         matte: prematte.as_ref(),
         whole_grid: pairs_with_a_mask(&entry, &mask),
+        one_byte: layout::alpha_left_alone(&entry, &mask),
     };
     let (decoded, eager_mask) = samples_beside_the_mask(
         at,
@@ -142,12 +144,13 @@ pub(super) fn decode_parts_in(
         (&entry, one_grid, eager_mask),
     );
     let SamplesOnGrid {
-        rgba,
+        samples: rgba,
         grid: (raster_width, raster_height),
         opacity_included: opacity_came_with_the_samples,
         stencil_opacity,
         shortfall,
         mask_in_alpha,
+        layout,
     } = decoded?;
     let (raster_height, stated_height) = placed(raster_height, height, source.codec.is_none());
     // §7.4.8's disagreement is read off the grid the codec has just built on, rather than off a
@@ -178,7 +181,9 @@ pub(super) fn decode_parts_in(
         // left rows unpainted, which is shape 0 as well. Only a soft mask changes it, and
         // each of the three places below that applies one says so.
         sample_alpha: SampleAlpha::Shape,
-        layout: pdf_render::SampleLayout::Rgba,
+        // Four bytes a sample, or one where the route wrote one (ADR 6605); see
+        // `layout::alpha_left_alone` for why nothing below writes this raster's alpha then.
+        layout,
     };
     // A mask's own shortfall joins the base's, named for the entry it came through; the base's
     // takes precedence because a report names one thing and the picture is the thing.
@@ -466,8 +471,11 @@ fn soft_masked(
 
 /// One decode route's answer: samples, the grid they are on, and whether opacity came along.
 pub(super) struct SamplesOnGrid {
-    /// Straight-alpha RGBA8, row by row on [`Self::grid`].
-    pub(super) rgba: Arc<Vec<u8>>,
+    /// The samples, row by row on [`Self::grid`], in [`Self::layout`]: straight-alpha RGBA8, or
+    /// one byte a sample where the route wrote one.
+    pub(super) samples: Arc<Vec<u8>>,
+    /// How [`Self::samples`] holds a sample (ADR 6605).
+    pub(super) layout: pdf_render::SampleLayout,
     /// The grid the samples are actually on, which is the dictionary's except where a
     /// self-describing codestream states another, or where samples behind no codec stop short
     /// of the dictionary's rows (`carried_rows`); see [`samples_of`].
@@ -477,7 +485,7 @@ pub(super) struct SamplesOnGrid {
     /// is [`Self::stencil_opacity`].
     pub(super) opacity_included: bool,
     /// A §8.9.6.2 stencil's `/SMaskInData` opacity, read as a plane of its own rather than
-    /// multiplied into [`Self::rgba`]'s alpha, which stays the stencil's shape.
+    /// multiplied into [`Self::samples`]' alpha, which stays the stencil's shape.
     ///
     /// §11.6.4.2 makes a stencil's painted areas its shape and §11.6.4.3 makes an opacity that
     /// arrived with the samples the other quantity, so the pair is carried to the device the
@@ -532,26 +540,28 @@ fn samples_of(
     match source.codec.as_deref() {
         Some(b"DCTDecode" | b"DCT") => decode_dct(at, source, (width, height), painting, in_flight),
         Some(b"JBIG2Decode") => {
-            let (rgba, shortfall) = decode_jbig2(at, source, (width, height), painting)?;
+            let (raster, shortfall) = decode_jbig2(at, source, (width, height), painting)?;
             Ok(SamplesOnGrid {
-                rgba,
+                samples: raster.data,
                 grid: (width, height),
                 opacity_included: false,
                 stencil_opacity: None,
                 shortfall,
                 mask_in_alpha: false,
+                layout: raster.layout,
             })
         }
         Some(b"JPXDecode") => decode_jpx(at, source, (width, height), painting),
         Some(b"CCITTFaxDecode" | b"CCF") => {
-            let (rgba, shortfall) = decode_ccitt(at, source, (width, height), painting)?;
+            let (raster, shortfall) = decode_ccitt(at, source, (width, height), painting)?;
             Ok(SamplesOnGrid {
-                rgba,
+                samples: raster.data,
                 grid: (width, height),
                 opacity_included: false,
                 stencil_opacity: None,
                 shortfall,
                 mask_in_alpha: false,
+                layout: raster.layout,
             })
         }
         Some(other) => Err(ImageError::UnsupportedFilter {
@@ -602,10 +612,9 @@ fn samples_of(
                     space.components().saturating_mul(bits as usize),
                 )
             };
-            let rgba = unpack(
+            let raster = unpack_into(
                 &source.data,
-                width,
-                rows,
+                (width, rows),
                 &Samples {
                     bits,
                     space: &space,
@@ -615,14 +624,16 @@ fn samples_of(
                     into: painting.into,
                     matte: painting.matte,
                 },
+                painting.one_byte,
             )?;
             Ok(SamplesOnGrid {
-                rgba,
+                samples: raster.data,
                 grid: (width, rows),
                 opacity_included: false,
                 stencil_opacity: None,
                 shortfall: None,
                 mask_in_alpha: false,
+                layout: raster.layout,
             })
         }
     }

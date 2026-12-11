@@ -894,3 +894,403 @@ fn a_short_one_byte_raster_is_completed_as_its_twin() {
         assert_eq!(one_byte.rgba_samples(), twin.rgba_samples(), "{layout:?}");
     }
 }
+
+/// ADR 6605's writers: unpacks `data` in four bytes and as one, holds the two to the same pixels
+/// byte for byte, and answers the layout the one-byte route chose.
+fn written_beside_its_twin(
+    data: &[u8],
+    (width, height): (u32, u32),
+    samples: &super::unpack::Samples,
+) -> pdf_render::SampleLayout {
+    let image = |one_byte: bool| {
+        let raster = super::unpack::unpack_into(data, (width, height), samples, one_byte)
+            .expect("the samples unpack");
+        pdf_render::Image {
+            width,
+            height,
+            data: raster.data,
+            layout: raster.layout,
+            interpolate: false,
+            sample_alpha: pdf_render::SampleAlpha::Shape,
+        }
+    };
+    let (four, one) = (image(false), image(true));
+    assert_eq!(four.layout, pdf_render::SampleLayout::Rgba);
+    assert!(
+        one.is_consistent(),
+        "{:?}: {} bytes",
+        one.layout,
+        one.data.len()
+    );
+    assert_eq!(one.rgba_samples(), four.rgba_samples(), "{:?}", one.layout);
+    one.layout
+}
+
+/// Three rows of every byte value, as many samples a row as 256 bytes hold at `bits`.
+fn every_byte(bits: u32) -> (Vec<u8>, (u32, u32)) {
+    let row: Vec<u8> = (0..=u8::MAX).collect();
+    let width = 2048_u32.checked_div(bits).expect("a depth is never zero");
+    (row.repeat(3), (width, 3))
+}
+
+/// The samples of an image in `space`, painted into the device, with no key, matte or paint.
+fn plain<'a>(
+    space: &'a super::space::ColourSpace,
+    decode: &'a super::space::Decode,
+    into: &'a super::Conversion,
+    bits: u32,
+) -> super::unpack::Samples<'a> {
+    super::unpack::Samples {
+        bits,
+        space,
+        decode,
+        colour_key: None,
+        fill: pdf_render::Color::BLACK,
+        into,
+        matte: None,
+    }
+}
+
+/// The layout `space`'s route writes at `bits` under its default `/Decode`, held to its twin.
+fn layout_written(space: &super::space::ColourSpace, bits: u32) -> pdf_render::SampleLayout {
+    let into = super::Conversion::device();
+    let decode = super::space::Decode::from_pairs(&[], space, bits);
+    let (data, grid) = every_byte(bits);
+    written_beside_its_twin(&data, grid, &plain(space, &decode, &into, bits))
+}
+
+/// ISO 32000-2 §8.6.4.2: a `DeviceGray` sample is a level of grey, so its route writes one byte at
+/// each of Table 87's depths and under any `/Decode` (ADR 6605) — the eight-bit default a copy of
+/// the data's own bytes, sixteen bits by construction rather than by a table.
+#[test]
+fn device_grey_is_written_one_byte_at_every_depth() {
+    let space = super::space::ColourSpace::Gray;
+    let into = super::Conversion::device();
+    for bits in [1, 2, 4, 8, 16] {
+        for stated in [vec![], vec![1.0_f32, 0.0], vec![0.2, 0.7]] {
+            let decode = super::space::Decode::from_pairs(&stated, &space, bits);
+            let (data, grid) = every_byte(bits);
+            assert_eq!(
+                written_beside_its_twin(&data, grid, &plain(&space, &decode, &into, bits)),
+                pdf_render::SampleLayout::Grey,
+                "{bits}-bit grey under {stated:?}"
+            );
+        }
+    }
+}
+
+/// §8.6.5.2: in a `CalGray` space "A represents the gray component of a calibrated gray space",
+/// mapped onto the space's own white point scaled, so the clause makes every level a grey; whether
+/// this reader's conversion *answers* one is the table's to say, level by level. A one-bit image's
+/// two levels are black and the white point, both grey, and it is written one byte. At eight bits
+/// the conversion through XYZ leaves a few levels one unit off the axis in one channel — five of
+/// 256 under a D65 white and gamma 2.2, levels 51, 170, 171, 238 and 239 — and such an image is
+/// written in four bytes, so its pixels stay the ones the conversion makes (ADR 6605).
+#[test]
+fn cal_grey_is_written_one_byte_exactly_where_its_levels_answer_grey() {
+    let into = super::Conversion::device();
+    for (white, gamma) in [([0.9505, 1.0, 1.089], 2.2), ([0.9642, 1.0, 0.8249], 1.0)] {
+        let resolved = ColourSpace::CalGray {
+            white,
+            black: [0.0; 3],
+            gamma,
+        };
+        let answers: Vec<[u8; 4]> = (0..=u8::MAX)
+            .map(|level| {
+                let colour = into.paint(&resolved, &[f32::from(level) / 255.0]);
+                let channel = super::convert::channel;
+                [
+                    channel(colour.r),
+                    channel(colour.g),
+                    channel(colour.b),
+                    u8::MAX,
+                ]
+            })
+            .collect();
+        let space = super::space::ColourSpace::Resolved(resolved);
+        assert_eq!(
+            layout_written(&space, 1),
+            pdf_render::SampleLayout::Grey,
+            "one-bit CalGray, white {white:?}, gamma {gamma}"
+        );
+        let expected = if super::layout::neutral_levels(&answers).is_some() {
+            pdf_render::SampleLayout::Grey
+        } else {
+            pdf_render::SampleLayout::Rgba
+        };
+        assert_eq!(
+            layout_written(&space, 8),
+            expected,
+            "white {white:?}, gamma {gamma}"
+        );
+    }
+}
+
+/// §8.6.5.5: a one-component `ICCBased` space is written one byte where its profile's every level
+/// answers a grey — the monochrome display profile `pdf-colour` writes, whose curve multiplies the
+/// connection space's white — and in four bytes where one level does not: Table 65's `/Alternate`
+/// "may be any valid colour space (except a Pattern colour space) that has the number of
+/// components specified by N", and an `Indexed` one of red and blue is such a space.
+#[test]
+fn an_icc_space_is_written_one_byte_only_where_every_level_is_grey() {
+    let profile = crate::icc::Profile::parse(&crate::colour::srgb_grey_profile())
+        .expect("the grey profile parses");
+    let grey = super::space::ColourSpace::Resolved(ColourSpace::Icc {
+        profile: std::sync::Arc::new(profile),
+    });
+    assert_eq!(layout_written(&grey, 8), pdf_render::SampleLayout::Grey);
+    let coloured = super::space::ColourSpace::Resolved(ColourSpace::IccAlternate {
+        range: std::sync::Arc::from([(0.0_f32, 1.0_f32)]),
+        alternate: Box::new(ColourSpace::Indexed {
+            base: Box::new(ColourSpace::Rgb),
+            lookup: vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            high: 1,
+        }),
+    });
+    assert_eq!(layout_written(&coloured, 1), pdf_render::SampleLayout::Rgba);
+}
+
+/// §8.6.6.3: an `Indexed` sample is the palette entry it names, so a palette of greys is written
+/// one byte and one entry off the neutral axis keeps the image in four.
+#[test]
+fn an_indexed_space_is_written_one_byte_only_where_its_palette_is_grey() {
+    let indexed = |lookup: Vec<f32>| {
+        super::space::ColourSpace::Resolved(ColourSpace::Indexed {
+            base: Box::new(ColourSpace::Rgb),
+            high: lookup.len() / 3 - 1,
+            lookup,
+        })
+    };
+    let greys = indexed(vec![0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0]);
+    let one_colour = indexed(vec![0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0, 0.0]);
+    for bits in [2, 8] {
+        assert_eq!(layout_written(&greys, bits), pdf_render::SampleLayout::Grey);
+        assert_eq!(
+            layout_written(&one_colour, bits),
+            pdf_render::SampleLayout::Rgba
+        );
+    }
+}
+
+/// §8.9.6.2: a stencil's two answers are its paint and nothing, so it is written as its coverage
+/// of the paint, under either sense of `/Decode`, through a translucent paint, and where its data
+/// stops short, whose unpainted samples a coverage of zero states.
+#[test]
+fn a_stencil_is_written_as_its_coverage() {
+    let space = super::space::ColourSpace::Mask;
+    let into = super::Conversion::device();
+    let (data, grid) = every_byte(1);
+    for stated in [vec![], vec![1.0_f32, 0.0]] {
+        let decode = super::space::Decode::from_pairs(&stated, &space, 1);
+        let samples = super::unpack::Samples {
+            fill: pdf_render::Color {
+                r: 0.8,
+                g: 0.1,
+                b: 0.3,
+                a: 0.6,
+            },
+            ..plain(&space, &decode, &into, 1)
+        };
+        for carried in [data.len(), 300] {
+            let data = data.get(..carried).expect("a prefix of the rows");
+            assert!(
+                matches!(
+                    written_beside_its_twin(data, grid, &samples),
+                    pdf_render::SampleLayout::Coverage { .. }
+                ),
+                "{stated:?}, {carried} bytes"
+            );
+        }
+    }
+}
+
+/// §8.9.6.4's colour key clears the alpha of the samples it masks, and §7.3.8.2's short stream
+/// leaves the samples past its data unpainted: an opaque grey byte states neither, so either keeps
+/// a `DeviceGray` image in four bytes.
+#[test]
+fn a_colour_key_or_a_short_row_keeps_a_grey_image_in_four_bytes() {
+    let space = super::space::ColourSpace::Gray;
+    let into = super::Conversion::device();
+    let decode = super::space::Decode::from_pairs(&[], &space, 8);
+    let (data, grid) = every_byte(8);
+    let keyed = super::unpack::Samples {
+        colour_key: Some(&[(10, 20)]),
+        ..plain(&space, &decode, &into, 8)
+    };
+    assert_eq!(
+        written_beside_its_twin(&data, grid, &keyed),
+        pdf_render::SampleLayout::Rgba
+    );
+    let short = data.get(..data.len() - 100).expect("a prefix of the rows");
+    assert_eq!(
+        written_beside_its_twin(short, grid, &plain(&space, &decode, &into, 8)),
+        pdf_render::SampleLayout::Rgba
+    );
+}
+
+/// A one-object image file: the image is object 3, under `entries`, and `more` are objects 4 on.
+fn image_file(entries: &str, data: &[u8], more: &[(&str, &[u8])]) -> pdf_syntax::Document {
+    let mut file = b"%PDF-1.7\n".to_vec();
+    let mut offsets = vec![file.len()];
+    file.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    offsets.push(file.len());
+    file.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n");
+    for (number, (dict, bytes)) in std::iter::once((entries, data))
+        .chain(more.iter().copied())
+        .enumerate()
+    {
+        offsets.push(file.len());
+        file.extend_from_slice(
+            format!(
+                "{} 0 obj\n<< /Type /XObject /Subtype /Image {dict} /Length {} >>\nstream\n",
+                number.saturating_add(3),
+                bytes.len()
+            )
+            .as_bytes(),
+        );
+        file.extend_from_slice(bytes);
+        file.extend_from_slice(b"\nendstream\nendobj\n");
+    }
+    let at = file.len();
+    file.extend_from_slice(
+        format!(
+            "xref\n0 {}\n0000000000 65535 f \n",
+            offsets.len().saturating_add(1)
+        )
+        .as_bytes(),
+    );
+    for offset in &offsets {
+        file.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    file.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{at}\n%%EOF\n",
+            offsets.len().saturating_add(1)
+        )
+        .as_bytes(),
+    );
+    pdf_syntax::Document::open(file).expect("the fixture opens")
+}
+
+/// The layout `decode` gives the image of [`image_file`]'s fixture.
+fn decoded_layout(document: &pdf_syntax::Document) -> pdf_render::SampleLayout {
+    let object = document.get(pdf_syntax::ObjectId::new(3, 0));
+    let stream = object.as_stream().expect("object 3 is the image");
+    crate::image::decode(
+        document,
+        stream,
+        &pdf_syntax::Dictionary::new(),
+        pdf_render::Color::BLACK,
+        &crate::colour::Conversion::device(),
+    )
+    .expect("the image decodes")
+    .image
+    .layout
+}
+
+/// What the image dictionary asks after the samples decides whether they may be one byte
+/// (`layout::alpha_left_alone`): a grey image alone and a stencil are, and a grey image under
+/// §8.9.6.4's colour key, §8.9.6.3's stencil or §11.6.5.2's soft mask, each of which writes its
+/// alpha, is not (ADR 6605).
+#[test]
+fn a_mask_that_writes_the_alpha_keeps_four_bytes() {
+    let rows: Vec<u8> = (0..40_u8).map(|index| index.wrapping_mul(53)).collect();
+    let grey = "/Width 8 /Height 5 /BitsPerComponent 8 /ColorSpace /DeviceGray";
+    let stencil = "/Width 8 /Height 5 /ImageMask true";
+    let alone = image_file(grey, &rows, &[]);
+    assert_eq!(decoded_layout(&alone), pdf_render::SampleLayout::Grey);
+    assert!(matches!(
+        decoded_layout(&image_file(stencil, &rows[..5], &[])),
+        pdf_render::SampleLayout::Coverage { .. }
+    ));
+    let keyed = image_file(&format!("{grey} /Mask [0 100]"), &rows, &[]);
+    assert_eq!(decoded_layout(&keyed), pdf_render::SampleLayout::Rgba);
+    let explicit = image_file(
+        &format!("{grey} /Mask 4 0 R"),
+        &rows,
+        &[(stencil, &rows[..5])],
+    );
+    assert_eq!(decoded_layout(&explicit), pdf_render::SampleLayout::Rgba);
+    let soft = image_file(&format!("{grey} /SMask 4 0 R"), &rows, &[(grey, &rows)]);
+    assert_eq!(decoded_layout(&soft), pdf_render::SampleLayout::Rgba);
+}
+
+/// A frame's case: the image's colour entries, the frame, the objects from 4 on, and whether the
+/// frame is written one byte a sample.
+type FrameCase<'a> = (&'a str, &'a [u8], &'a [(&'a str, &'a [u8])], bool);
+
+/// §7.4.8's grey frame through `dct::grey_frame`: written one byte under each space the table
+/// admits, and the same pixels as the four-byte route's conversion of the decoder's three equal
+/// channels; a frame of three components under a grey dictionary goes the four-byte way.
+#[test]
+fn a_grey_frame_is_written_one_byte_as_its_twin() {
+    let grey: &[u8] = include_bytes!("../../tests/cut/grey.jpg");
+    let colour: &[u8] = include_bytes!("../../tests/cut/hv.jpg");
+    let frame = "/Width 48 /Height 200 /BitsPerComponent 8 /Filter /DCTDecode";
+    let profile = crate::colour::srgb_grey_profile();
+    let calibrated = "/ColorSpace [/CalGray << /WhitePoint [0.9505 1 1.089] /Gamma 2.2 >>]";
+    let cases: [FrameCase<'_>; 6] = [
+        ("/ColorSpace /DeviceGray", grey, &[], true),
+        ("/ColorSpace /DeviceGray /Decode [1 0]", grey, &[], true),
+        (
+            "/ColorSpace [/ICCBased 4 0 R]",
+            grey,
+            &[("/N 1", &profile)],
+            true,
+        ),
+        // Five of its levels come back a unit off grey (`cal_grey_is_written_one_byte_…`).
+        (calibrated, grey, &[], false),
+        (
+            "/ColorSpace [/Indexed /DeviceRGB 1 <0000FF FF0000>]",
+            grey,
+            &[],
+            false,
+        ),
+        ("/ColorSpace /DeviceGray", colour, &[], false),
+    ];
+    let into = crate::colour::Conversion::device();
+    for (space, data, more, one_byte) in cases {
+        let document = image_file(&format!("{frame} {space}"), data, more);
+        let object = document.get(pdf_syntax::ObjectId::new(3, 0));
+        let stream = object.as_stream().expect("object 3 is the image");
+        let source = document.image_stream(stream).expect("the image's stream");
+        let resources = pdf_syntax::Dictionary::new();
+        let at = super::space::Dictionaries {
+            document: &document,
+            dict: &stream.dict,
+            resources: &resources,
+        };
+        let image = |allowed: bool| {
+            let painting = super::unpack::Painting {
+                is_mask: false,
+                fill: pdf_render::Color::BLACK,
+                colour_key: None,
+                into: &into,
+                matte: None,
+                whole_grid: false,
+                one_byte: allowed,
+            };
+            let samples =
+                super::dct::decode_dct(at, &source, (48, 200), painting, super::InFlight::Alone)
+                    .expect("the frame decodes");
+            pdf_render::Image {
+                width: samples.grid.0,
+                height: samples.grid.1,
+                data: samples.samples,
+                layout: samples.layout,
+                interpolate: false,
+                sample_alpha: pdf_render::SampleAlpha::Shape,
+            }
+        };
+        let (four, one) = (image(false), image(true));
+        assert_eq!(four.layout, pdf_render::SampleLayout::Rgba, "{space}");
+        let expected = if one_byte {
+            pdf_render::SampleLayout::Grey
+        } else {
+            pdf_render::SampleLayout::Rgba
+        };
+        assert_eq!(one.layout, expected, "{space}");
+        assert!(one.is_consistent(), "{space}");
+        assert_eq!(one.rgba_samples(), four.rgba_samples(), "{space}");
+    }
+}

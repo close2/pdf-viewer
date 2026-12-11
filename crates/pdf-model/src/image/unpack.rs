@@ -14,9 +14,12 @@ use rayon::slice::ParallelSliceMut as _;
 use crate::black_generation::BlackGeneration;
 use crate::colour::Conversion;
 
+use pdf_render::SampleLayout;
+
 use super::ImageError;
 use super::convert::{SampleMemo, channel};
 use super::dispatch::Premultiplied;
+use super::layout;
 use super::space::{ColourSpace, Decode};
 
 /// What a route needs beyond the bytes to turn samples into a raster.
@@ -42,6 +45,9 @@ pub(super) struct Painting<'a> {
     /// grid, unpainted past the data, because a mask raster is paired with this one by position
     /// (`dispatch::pairs_with_a_mask`, ADR 5877).
     pub(super) whole_grid: bool,
+    /// Whether the route may hold its raster one byte a sample: nothing after it writes the
+    /// raster's alpha ([`super::layout::alpha_left_alone`], ADR 6605).
+    pub(super) one_byte: bool,
 }
 
 /// §11.6.5.2's pre-blending, and what a reader needs to undo it.
@@ -228,11 +234,44 @@ pub(super) fn unpack(
     height: u32,
     samples: &Samples,
 ) -> Result<Arc<Vec<u8>>, ImageError> {
+    unpack_into(data, (width, height), samples, false).map(|raster| raster.data)
+}
+
+/// A raster a route wrote, and the layout it wrote it in.
+pub(super) struct Raster {
+    /// The samples, row by row, in [`Self::layout`].
+    pub(super) data: Arc<Vec<u8>>,
+    /// How [`Self::data`] holds a sample.
+    pub(super) layout: SampleLayout,
+}
+
+impl Raster {
+    /// A raster of four bytes a sample.
+    fn four_bytes(data: Arc<Vec<u8>>) -> Self {
+        Self {
+            data,
+            layout: SampleLayout::Rgba,
+        }
+    }
+}
+
+/// [`unpack`], written one byte a sample where `one_byte` allows it and the samples are a grey
+/// or a stencil by [`layout`]'s predicates (ADR 6605), and in four bytes otherwise.
+///
+/// `one_byte` is the caller's half of the question — whether anything after this route writes the
+/// raster's alpha ([`layout::alpha_left_alone`]) — and the samples are this function's half: the
+/// one-byte raster is written by [`one_byte_raster`] *instead of* the four-byte one, never from it.
+pub(super) fn unpack_into(
+    data: &[u8],
+    (width, height): (u32, u32),
+    samples: &Samples,
+    one_byte: bool,
+) -> Result<Raster, ImageError> {
     let &Samples {
         bits,
         space,
         decode,
-        colour_key,
+        colour_key: _,
         fill: _,
         into: _,
         matte,
@@ -252,7 +291,72 @@ pub(super) fn unpack(
         .saturating_mul(bits as usize);
     let row_bytes = row_bits.saturating_add(7) / 8;
     let palette = table_of_levels(data, (width_usize, height_usize), row_bytes, samples);
+    if one_byte
+        && let Some(raster) = one_byte_raster(
+            data,
+            (width_usize, height_usize),
+            row_bytes,
+            samples,
+            palette.as_deref(),
+        )
+    {
+        return Ok(raster);
+    }
 
+    if let Some(tables) = matted_eight_bit_device_tables(samples, width_usize, height_usize) {
+        return Ok(Raster::four_bytes(unpack_matted_eight_bit_device(
+            data,
+            (width_usize, height_usize),
+            (row_bytes, components),
+            &tables,
+            matte.map_or(&[][..], |matte| matte.alpha),
+        )));
+    }
+    if let Some(tables) = eight_bit_device_tables(samples) {
+        return Ok(Raster::four_bytes(unpack_eight_bit_device(
+            data,
+            width_usize,
+            height_usize,
+            row_bytes,
+            (&tables, decode.is_identity()),
+        )));
+    }
+    if let Some(table) = packed_pixels(samples, palette.as_deref()) {
+        return Ok(Raster::four_bytes(unpack_packed(
+            data,
+            (width_usize, height_usize),
+            row_bytes,
+            &table,
+        )));
+    }
+
+    Ok(Raster::four_bytes(unpack_each_sample(
+        data,
+        (width_usize, height_usize),
+        (row_bytes, components),
+        samples,
+        palette.as_deref(),
+    )))
+}
+
+/// [`unpack_into`]'s route for the samples no table holds: each converted by [`sample_rgba`], through
+/// a memo where a tuple fits its key.
+fn unpack_each_sample(
+    data: &[u8],
+    (width_usize, height_usize): (usize, usize),
+    (row_bytes, components): (usize, usize),
+    samples: &Samples,
+    palette: Option<&[pdf_render::Color]>,
+) -> Arc<Vec<u8>> {
+    let &Samples {
+        bits,
+        space,
+        decode: _,
+        colour_key,
+        fill: _,
+        into: _,
+        matte,
+    } = samples;
     // Only the arm that converts per sample needs one, and only where a tuple fits a key.
     // The memo's key packs each component in at least eight bits and at most 32 in all; see
     // `resolved_sample`. Where a tuple packs into 16 bits or fewer and the image has at least as
@@ -273,33 +377,6 @@ pub(super) fn unpack(
                 SampleMemo::for_pixels(pixels, pdf_render::Color::BLACK)
             }
         });
-
-    if let Some(tables) = matted_eight_bit_device_tables(samples, width_usize, height_usize) {
-        return Ok(unpack_matted_eight_bit_device(
-            data,
-            (width_usize, height_usize),
-            (row_bytes, components),
-            &tables,
-            matte.map_or(&[][..], |matte| matte.alpha),
-        ));
-    }
-    if let Some(tables) = eight_bit_device_tables(samples) {
-        return Ok(unpack_eight_bit_device(
-            data,
-            width_usize,
-            height_usize,
-            row_bytes,
-            (&tables, decode.is_identity()),
-        ));
-    }
-    if let Some(table) = packed_pixels(samples, palette.as_deref()) {
-        return Ok(unpack_packed(
-            data,
-            (width_usize, height_usize),
-            row_bytes,
-            &table,
-        ));
-    }
 
     let mut raster = shared_raster(pixels.saturating_mul(4));
     let (out, _) = Arc::make_mut(&mut raster).as_chunks_mut::<4>();
@@ -352,7 +429,7 @@ pub(super) fn unpack(
             }
             *pixel = sample_rgba(
                 samples,
-                palette.as_deref(),
+                palette,
                 &mut cache,
                 row,
                 x,
@@ -361,7 +438,110 @@ pub(super) fn unpack(
         }
     }
 
-    Ok(raster)
+    raster
+}
+
+/// [`unpack_into`]'s one-byte raster, or `None` where the samples are not held exactly so.
+///
+/// Two layouts, one question each, and both asked of the four bytes the four-byte route writes for
+/// each raw value of a sample ([`level_answers`], the table [`packed_pixels`] fills its runs from):
+///
+/// - §8.9.6.2's stencil is [`SampleLayout::Coverage`] where its two answers are its paint and
+///   nothing ([`layout::coverage_levels`]). A sample the data never carried is nothing too, which
+///   a coverage of zero states, so a stencil that stops short is held so as well.
+/// - A space of [`layout::grey_family`] is [`SampleLayout::Grey`] where every level it answers is
+///   a grey and opaque ([`layout::neutral_levels`]), and only where the data carries every sample
+///   of the grid: §7.3.8.2's short stream leaves the rest unpainted, transparent black, and a grey
+///   byte states an opaque sample.
+///
+/// A sixteen-bit `DeviceGray` image has no table — 65 536 levels — and needs none: its route
+/// writes each sample's level of §8.9.5.2's map into all three channels and an opaque alpha
+/// (`sample_rgba`), so its levels are grey by §8.6.4.2's construction and [`sixteen_bit_grey`]
+/// writes the level alone. A sixteen-bit space of any other family stays four bytes, because
+/// nothing has tabulated its levels to ask.
+fn one_byte_raster(
+    data: &[u8],
+    (width, height): (usize, usize),
+    row_bytes: usize,
+    samples: &Samples,
+    palette: Option<&[pdf_render::Color]>,
+) -> Option<Raster> {
+    let stencil = matches!(samples.space, ColourSpace::Mask);
+    if !stencil && !layout::grey_family(samples.space) {
+        return None;
+    }
+    let carried = data.len() >= row_bytes.saturating_mul(height);
+    if samples.bits == 16 {
+        let grey = matches!(samples.space, ColourSpace::Gray)
+            && samples.colour_key.is_none()
+            && samples.matte.is_none();
+        return (grey && carried)
+            .then(|| sixteen_bit_grey(data, (width, height), row_bytes, samples.decode));
+    }
+    let LevelAnswers {
+        per_byte,
+        shift,
+        answers,
+    } = level_answers(samples, palette)?;
+    let (levels, layout) = if stencil {
+        let (layout, coverage) = layout::coverage_levels(&answers)?;
+        (coverage, layout)
+    } else if carried {
+        (layout::neutral_levels(&answers)?, SampleLayout::Grey)
+    } else {
+        return None;
+    };
+    // Where each level is its own byte — §8.9.5.2's default `/Decode` on an eight-bit `DeviceGray`
+    // image, `PDFBOX-1350-0`'s whole 2.27 GiB — the raster is the data's own bytes, and one copy of
+    // them is the whole decode rather than a table read per sample (ADR 6605).
+    if per_byte == 1
+        && levels
+            .iter()
+            .enumerate()
+            .all(|(value, &level)| usize::from(level) == value)
+    {
+        let grid = data.get(..width.saturating_mul(height))?;
+        return Some(Raster {
+            data: Arc::new(grid.to_vec()),
+            layout,
+        });
+    }
+    let table = packed_runs(levels.as_chunks::<1>().0, (per_byte, shift, samples.bits))?;
+    Some(Raster {
+        data: unpack_packed(data, (width, height), row_bytes, &table),
+        layout,
+    })
+}
+
+/// A sixteen-bit `DeviceGray` image's levels, one byte a sample: the byte [`sample_rgba`] writes
+/// into each of its three colour channels, §8.9.5.2's map of the sample (§8.6.4.2).
+fn sixteen_bit_grey(
+    data: &[u8],
+    (width, height): (usize, usize),
+    row_bytes: usize,
+    decode: &Decode,
+) -> Raster {
+    let mut raster = shared_raster(width.saturating_mul(height));
+    if width > 0 {
+        for (y, levels) in Arc::make_mut(&mut raster)
+            .chunks_exact_mut(width)
+            .enumerate()
+        {
+            let start = y.saturating_mul(row_bytes);
+            let row = data
+                .get(start..start.saturating_add(row_bytes))
+                // not a repair: the caller found the data carrying every row, so the range is in
+                // range; the default is unreachable and no value of the file's.
+                .unwrap_or_default();
+            for (x, level) in levels.iter_mut().enumerate() {
+                *level = decode.channel(0, index_of(row, x, 16));
+            }
+        }
+    }
+    Raster {
+        data: raster,
+        layout: SampleLayout::Grey,
+    }
 }
 
 /// [`unpack`]'s table of colours for a one-component image of at most eight bits, indexed by the
@@ -727,6 +907,19 @@ pub(super) fn packed_pixels(
     samples: &Samples,
     palette: Option<&[pdf_render::Color]>,
 ) -> Option<PackedPixels> {
+    let LevelAnswers {
+        per_byte,
+        shift,
+        answers,
+    } = level_answers(samples, palette)?;
+    packed_runs(&answers, (per_byte, shift, samples.bits))
+}
+
+/// What the route writes for each raw value of a one-component sample of at most eight bits, the
+/// table both [`packed_pixels`] and [`one_byte_raster`] are built from, or `None` where a sample's
+/// colour is not a function of its value alone (§8.9.6.4's colour key, §11.6.5.2's matte) or the
+/// samples are not one component of Table 87's depths to eight.
+fn level_answers(samples: &Samples, palette: Option<&[pdf_render::Color]>) -> Option<LevelAnswers> {
     // Table 87's depths to eight, as how many samples a byte holds and how far right a byte's
     // first sample is shifted to read it.
     let (per_byte, shift) = match samples.bits {
@@ -739,6 +932,7 @@ pub(super) fn packed_pixels(
     if samples.space.components() != 1 || samples.colour_key.is_some() || samples.matte.is_some() {
         return None;
     }
+
     // A row whose first sample is `value` is that value in the byte's high-order bits, which is
     // where §8.9.3 puts a row's first unit; `at` is read only by a matte, which is excluded above.
     // not a repair: a shift of this reader's own sample packing, not a value the file states.
@@ -748,7 +942,31 @@ pub(super) fn packed_pixels(
             sample_rgba(samples, palette, &mut None, &row, 0, 0)
         })
         .collect();
-    let mut runs = Vec::with_capacity(per_byte.saturating_mul(1024));
+    Some(LevelAnswers {
+        per_byte,
+        shift,
+        answers,
+    })
+}
+
+/// [`level_answers`]'s table: the four bytes the route writes for each raw value of a sample, and
+/// how a byte packs the samples it holds.
+struct LevelAnswers {
+    /// How many samples one byte of a row holds.
+    per_byte: usize,
+    /// How far right a byte's first sample is shifted to read it.
+    shift: u32,
+    /// The four bytes written for each raw value, indexed by it.
+    answers: Vec<[u8; 4]>,
+}
+
+/// The runs [`unpack_packed`] copies, one per byte value: the answers of the `per_byte` samples
+/// that byte packs, `BYTES` bytes each, first sample first.
+fn packed_runs<const BYTES: usize>(
+    answers: &[[u8; BYTES]],
+    (per_byte, shift, bits): (usize, u32, u32),
+) -> Option<PackedPixels> {
+    let mut runs = Vec::with_capacity(per_byte.saturating_mul(256).saturating_mul(BYTES));
     for byte in 0..=u8::MAX {
         // Each sample in turn moved to the high-order end and read from there.
         let mut rest = byte;
@@ -757,22 +975,25 @@ pub(super) fn packed_pixels(
             // states.
             let value = rest.checked_shr(shift).unwrap_or(0);
             runs.extend_from_slice(answers.get(usize::from(value))?);
-            rest = rest.checked_shl(samples.bits).unwrap_or(0);
+            rest = rest.checked_shl(bits).unwrap_or(0);
         }
     }
     Some(PackedPixels {
         runs,
-        run: per_byte.saturating_mul(4),
+        run: per_byte.saturating_mul(BYTES),
+        sample_bytes: BYTES,
     })
 }
 
-/// [`packed_pixels`]'s table: for each value of a byte, the RGBA pixels its samples stand for,
-/// `run` bytes apiece and laid end to end.
+/// [`packed_pixels`]'s table: for each value of a byte, the pixels its samples stand for, `run`
+/// bytes apiece and laid end to end — RGBA, or one byte a sample for [`one_byte_raster`].
 pub(super) struct PackedPixels {
     /// 256 runs, the one for byte `b` at `b × run`.
     runs: Vec<u8>,
-    /// The bytes of one run: four for each sample a byte holds.
+    /// The bytes of one run: [`Self::sample_bytes`] for each sample a byte holds.
     run: usize,
+    /// The bytes one sample takes in the raster the runs are copied into: four, or one.
+    sample_bytes: usize,
 }
 
 /// [`unpack`] for the images [`packed_pixels`] admits: each byte of a row one copy of the
@@ -792,7 +1013,7 @@ fn unpack_packed(
     row_bytes: usize,
     table: &PackedPixels,
 ) -> Arc<Vec<u8>> {
-    let pixel_row = width.saturating_mul(4);
+    let pixel_row = width.saturating_mul(table.sample_bytes);
     let mut raster = shared_raster(pixel_row.saturating_mul(height));
     let out = Arc::make_mut(&mut raster);
     if pixel_row == 0 {
@@ -806,6 +1027,8 @@ fn unpack_packed(
         16 => fill_packed_rows::<16>,
         8 => fill_packed_rows::<8>,
         4 => fill_packed_rows::<4>,
+        2 => fill_packed_rows::<2>,
+        1 => fill_packed_rows::<1>,
         _ => return raster,
     };
     for (y, row_pixels) in out.chunks_exact_mut(pixel_row).enumerate() {

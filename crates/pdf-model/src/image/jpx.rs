@@ -139,7 +139,7 @@ pub(super) fn decode_jpx(
     let carried = matte_alpha_on(painting.matte, (width, height), grid);
     let on_grid = (painting.matte.zip(carried.as_deref())).map(|(m, alpha)| m.carried(alpha));
     Ok(SamplesOnGrid {
-        rgba: jpx_samples_to_rgba(
+        samples: jpx_samples_to_rgba(
             &raster,
             &space,
             &reading,
@@ -153,6 +153,7 @@ pub(super) fn decode_jpx(
         stencil_opacity: None,
         shortfall,
         mask_in_alpha: false,
+        layout: pdf_render::SampleLayout::Rgba,
     })
 }
 
@@ -654,7 +655,7 @@ fn jpx_stencil(
     });
     let packed = pack_bits(&samples, raster.width, raster.height);
     Ok(SamplesOnGrid {
-        rgba: unpack(
+        samples: unpack(
             &packed,
             raster.width,
             raster.height,
@@ -678,6 +679,7 @@ fn jpx_stencil(
         stencil_opacity,
         shortfall: None,
         mask_in_alpha: false,
+        layout: pdf_render::SampleLayout::Rgba,
     })
 }
 

@@ -232,7 +232,7 @@ how-a-glyph-reaches-the-screen.md	The whole walk	crates/pdf-render/src/display_l
 how-a-glyph-reaches-the-screen.md	The whole walk	crates/render-cpu/src/lib.rs	2ecc9456d2e693d0
 how-a-glyph-reaches-the-screen.md	The whole walk	crates/render-gpu/src/lib.rs	dd04aa41f1fd6f61
 how-a-glyph-reaches-the-screen.md	The whole walk	crates/render-raster/src/lib.rs	68717567ae094139
-how-a-page-lands-on-the-screen.md	Stage 1	crates/pdf-model/src/image.rs	abe7dcaffb80722b
+how-a-page-lands-on-the-screen.md	Stage 1	crates/pdf-model/src/image.rs	17ae493317177b48
 how-a-page-lands-on-the-screen.md	Stage 1	crates/pdf-sandbox/src/lib.rs	57d388c317f25160
 how-a-page-lands-on-the-screen.md	Stage 1	crates/pdf-syntax/src/crypt.rs	f42bc359d7f974a5
 how-a-page-lands-on-the-screen.md	Stage 1	crates/pdf-syntax/src/document	0bbd890b71406a40
@@ -400,7 +400,7 @@ how-text-is-selected-and-copied.md	Stage 1	crates/pdf-model/src/content/run.rs	9
 how-text-is-selected-and-copied.md	Stage 1	crates/pdf-model/src/content/text	6083b9e9d442927d
 how-text-is-selected-and-copied.md	Stage 1	crates/pdf-model/tests/text_layer.rs	005ecc80f574e352
 how-text-is-selected-and-copied.md	Stage 1	crates/pdf-transform/src/redact.rs	203c2523b10d88bf
-how-text-is-selected-and-copied.md	Stage 1	crates/pdf-transform/tests/redact.rs	edfcd0954672f7e3
+how-text-is-selected-and-copied.md	Stage 1	crates/pdf-transform/tests/redact.rs	04d333882298d7cf
 how-text-is-selected-and-copied.md	Stage 2	crates/pdf-model/src/accessibility.rs	383b38ba2042cab6
 how-text-is-selected-and-copied.md	Stage 2	crates/pdf-model/src/content/marked.rs	e2fdf9e94e9d0391
 how-text-is-selected-and-copied.md	Stage 2	crates/pdf-model/src/content/report.rs	9f6bf8bd097d5378

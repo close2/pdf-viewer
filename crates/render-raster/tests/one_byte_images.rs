@@ -18,6 +18,8 @@
 mod gpu_lock;
 #[path = "../../../tools/conformance/test-support/gpu_lock_hook.rs"]
 mod gpu_lock_hook;
+#[path = "../../../tools/conformance/test-support/written_images.rs"]
+mod written_images;
 
 use std::sync::Arc;
 
@@ -126,6 +128,51 @@ fn a_one_byte_image_draws_as_its_twin() {
                 assert_eq!(
                     comparison.max_error, 0,
                     "{what}: the one-byte image drew up to {} levels from its twin",
+                    comparison.max_error
+                );
+            }
+        }
+    }
+}
+
+/// **An image `pdf-model` wrote one byte a sample draws on the device as its twin does** (ADR
+/// 6605): the decoder's own `Grey` raster of a `DeviceGray` image and `Coverage` of a stencil
+/// mask, rather than layouts built by hand, magnified under both samplers and reduced past the
+/// device's area average, at two scales.
+#[test]
+fn a_written_grey_and_coverage_draw_as_their_twins() {
+    let mut backend = backend();
+    let magnified = Transform::scale(120.0, 80.0).then(Transform::translate(40.0, 60.0));
+    let reduced = Transform::scale(30.0, 26.0).then(Transform::translate(10.0, 10.0));
+    for (width, height, interpolate, transform) in [
+        (5, 4, false, magnified),
+        (5, 4, true, magnified),
+        (300, 260, false, reduced),
+    ] {
+        let (grey, coverage) = written_images::written(width, height);
+        for written in [grey, coverage] {
+            let image = Image {
+                interpolate,
+                ..written
+            };
+            let wanted_image = written_images::twin(&image);
+            for scale in [1.0, 2.0] {
+                let what = format!(
+                    "written {:?} {width}x{height}, interpolate {interpolate}, at scale {scale}",
+                    image.layout
+                );
+                let wanted_page = page(&[(&wanted_image, transform)]);
+                let target = TargetSpec::for_page(&wanted_page, scale, 1 << 24).expect("target");
+                let wanted = backend
+                    .rasterize(&wanted_page, target)
+                    .expect("the device draws the twin");
+                let drawn = backend
+                    .rasterize(&page(&[(&image, transform)]), target)
+                    .unwrap_or_else(|error| panic!("{what}: {error}"));
+                let comparison = raster_compare::compare(&wanted, &drawn).expect("same size");
+                assert_eq!(
+                    comparison.max_error, 0,
+                    "{what}: the written image drew up to {} levels from its twin",
                     comparison.max_error
                 );
             }

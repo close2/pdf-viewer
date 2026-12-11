@@ -197,7 +197,10 @@ fn drawn(bytes: Vec<u8>) -> Vec<u8> {
             _ => None,
         })
         .expect("the page draws its image");
-    source.at(pdf_render::Transform::IDENTITY).data.to_vec()
+    source
+        .at(pdf_render::Transform::IDENTITY)
+        .rgba_samples()
+        .into_owned()
 }
 
 /// The same pre-blended samples, once behind `DCTDecode` and once raw, give the same bytes.

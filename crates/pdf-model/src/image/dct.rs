@@ -8,12 +8,14 @@
 
 use std::sync::Arc;
 
+use pdf_render::SampleLayout;
 use pdf_sandbox::{JpegOutput, SandboxError};
 use pdf_syntax::ImageStream;
 
 use super::convert::convert_channels;
 use super::dispatch::{SamplesOnGrid, matte_through_unpack};
-use super::space::Dictionaries;
+use super::layout;
+use super::space::{Dictionaries, colour_space};
 use super::unpack::Painting;
 use super::{ImageError, InFlight, MAX_SAMPLES};
 
@@ -32,8 +34,96 @@ pub(super) fn decode_dct(
     painting: Painting,
     in_flight: InFlight,
 ) -> Result<SamplesOnGrid, ImageError> {
+    if let Some(samples) = grey_frame(at, source, painting, in_flight) {
+        return Ok(samples);
+    }
     let frame = dct_frame(at, source, in_flight)?;
     samples_of_frame(at, frame, grid, painting)
+}
+
+/// A `DCTDecode` frame of one component written as [`SampleLayout::Grey`], the codec asked for its
+/// one channel rather than for the four-byte raster [`samples_of_frame`] converts — or `None` where
+/// the image is not held so, and [`decode_dct`] takes the four-byte route as before.
+///
+/// **The same pixels as that route, by construction.** It asks the decoder for the frame's
+/// luminance written to the three colour channels of each pixel and opaque (`JpegOutput::Raster`
+/// for a frame of one component), and [`convert_channels`] maps each pixel by itself. So that
+/// function is run here over one pixel of each of the 256 levels, and the image is held one byte a
+/// sample only where every answer is a grey and opaque ([`layout::neutral_levels`]); each sample is
+/// then the level its luminance answers, which [`SampleLayout::grey_sample`] expands to exactly the
+/// pixel the four-byte route writes. The luminance is the bytes that route reads
+/// (`JpegOutput::Luminance`, which `soft_mask::grey_plane_of_frame` already asks for a mask and
+/// holds to the four-byte route's first channel).
+///
+/// The family is [`layout::grey_family`]'s, and nothing after the route may write the alpha
+/// (`Painting::one_byte`); §8.9.6.4's colour key is compared on the frame's channels and §11.6.5.2's
+/// `/Matte` inverted in them, so either keeps the four-byte route, as a stencil does.
+///
+/// A frame the decoder will not give as one channel — a frame of three components under a grey
+/// space, which §7.4.8 does not let the dictionary state, or one it refuses outright — is decoded
+/// again by the four-byte route, whose refusal is the image's as it always was: the cost of a
+/// file that is malformed, paid once (ADR 6605).
+fn grey_frame(
+    at: Dictionaries,
+    source: &ImageStream,
+    painting: Painting,
+    in_flight: InFlight,
+) -> Option<SamplesOnGrid> {
+    if !painting.one_byte
+        || painting.is_mask
+        || painting.colour_key.is_some()
+        || painting.matte.is_some()
+    {
+        return None;
+    }
+    // not a repair: a space that does not read is the four-byte route's to word, as it was.
+    let space = colour_space(at.document, at.dict, at.resources, painting.into).ok()?;
+    if !layout::grey_family(&space) {
+        return None;
+    }
+    let mut levels: Vec<u8> = (0..=u8::MAX)
+        .flat_map(|level| [level, level, level, u8::MAX])
+        .collect();
+    // not a repair: a conversion that refuses is the four-byte route's to report, in its order.
+    convert_channels(at, false, 3, &mut levels, painting.into).ok()?;
+    let levels = layout::neutral_levels(levels.as_chunks::<4>().0)?;
+    let decoded = jpeg_of(
+        &source.data,
+        colour_transform(at, source),
+        JpegOutput::Luminance,
+        in_flight,
+    );
+    // not a repair: a frame the decoder will not give as one channel takes the four-byte route,
+    // which decodes and words it; no value is substituted.
+    let mut frame = decoded.ok()?;
+    if levels
+        .iter()
+        .enumerate()
+        .any(|(value, &level)| usize::from(level) != value)
+    {
+        for sample in &mut frame.samples {
+            // not a repair: `levels` holds one entry for each of a byte's 256 values.
+            *sample = levels.get(usize::from(*sample)).copied().unwrap_or(*sample);
+        }
+    }
+    Some(SamplesOnGrid {
+        samples: Arc::new(frame.samples),
+        layout: SampleLayout::Grey,
+        grid: frame.grid,
+        opacity_included: false,
+        stencil_opacity: None,
+        shortfall: None,
+        mask_in_alpha: false,
+    })
+}
+
+/// §7.4.8 Table 13's `/ColorTransform`, as the image's `/DecodeParms` states it.
+fn colour_transform(at: Dictionaries, source: &ImageStream) -> Option<i64> {
+    source
+        .parms
+        .as_ref()
+        .map(|parms| at.document.get_key(parms, "ColorTransform"))
+        .and_then(|value| value.as_integer())
 }
 
 /// A `DCTDecode` image's frame, decoded by the codec and nothing more: what [`samples_of_frame`]
@@ -58,12 +148,7 @@ pub(super) fn dct_frame(
     // the DecodeParms entry in the stream's dictionary", and this clause's own "the
     // parameter need not be present in the encoded data but shall be specified in the
     // filter parameter dictionary". ADR 1183.
-    let stated = source
-        .parms
-        .as_ref()
-        .map(|parms| at.document.get_key(parms, "ColorTransform"))
-        .and_then(|value| value.as_integer());
-    decode_jpeg(&source.data, stated, in_flight)
+    decode_jpeg(&source.data, colour_transform(at, source), in_flight)
 }
 
 /// [`decode_dct`]'s second step: the frame [`dct_frame`] decoded, made the image's samples under
@@ -136,12 +221,13 @@ pub(super) fn samples_of_frame(
         }
     }
     Ok(SamplesOnGrid {
-        rgba,
+        samples: rgba,
         grid,
         opacity_included: false,
         stencil_opacity: None,
         shortfall,
         mask_in_alpha,
+        layout: SampleLayout::Rgba,
     })
 }
 

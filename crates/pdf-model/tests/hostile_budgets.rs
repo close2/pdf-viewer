@@ -2365,8 +2365,10 @@ fn marked_content_nested_inside_the_bound_is_read() {
     );
 }
 
-/// An image `XObject` numbered `number` of `side` x `side` `DeviceGray` zeros, deflated and carried
-/// as hexadecimal so the body stays text.
+/// An image `XObject` numbered `number` of `side` x `side` zeros, deflated and carried as
+/// hexadecimal so the body stays text. The zeros index a palette of black and red, which is not
+/// grey, so the raster is held four bytes a sample (ADR 6605) as the account's arithmetic in the
+/// tests below counts it; a `DeviceGray` image would be held one.
 fn zero_image(number: usize, side: usize) -> String {
     use std::io::Write as _;
     let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
@@ -2386,7 +2388,7 @@ fn zero_image(number: usize, side: usize) -> String {
     hex.push('>');
     format!(
         "{number} 0 obj\n<< /Type /XObject /Subtype /Image /Width {side} /Height {side} \
-         /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} \
+         /ColorSpace [/Indexed /DeviceRGB 1 <000000FF0000>] /BitsPerComponent 8 /Length {} \
          /Filter [/ASCIIHexDecode /FlateDecode] >>\nstream\n{hex}\nendstream\nendobj\n",
         hex.len()
     )

@@ -21,6 +21,8 @@
 mod counting_allocator;
 #[path = "../../../tools/conformance/test-support/hostile_shapes.rs"]
 mod hostile_shapes;
+#[path = "../../../tools/conformance/test-support/written_images.rs"]
+mod written_images;
 
 mod alternate_images_audit;
 mod banded_decodes;
@@ -59,3 +61,4 @@ mod jpx_ordinary_opacity_audit;
 mod predictor_image_bpc_spec_audit;
 mod resident_headroom;
 mod walks_on_own_threads;
+mod written_one_byte;

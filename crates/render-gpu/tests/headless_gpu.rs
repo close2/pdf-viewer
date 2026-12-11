@@ -34,6 +34,8 @@
 
 #[path = "../../../tools/conformance/test-support/gpu_lock.rs"]
 mod gpu_lock;
+#[path = "../../../tools/conformance/test-support/written_images.rs"]
+mod written_images;
 
 use pdf_render::{Rasterizer, TargetSpec};
 use raster_compare::Comparison;
@@ -921,6 +923,66 @@ fn the_gpu_draws_a_one_byte_image_as_its_twin() {
                 assert_eq!(
                     comparison.max_error, 0,
                     "{what}: the one-byte raster drew up to {} levels from its twin",
+                    comparison.max_error
+                );
+            }
+        }
+    }
+}
+
+/// **An image `pdf-model` wrote one byte a sample draws on the GPU as its twin does** (ADR 6605):
+/// the decoder's own `Grey` raster of a `DeviceGray` image and `Coverage` of a stencil mask, which
+/// this backend expands where it uploads them, magnified under both samplers and reduced past the
+/// area average, at two scales.
+#[test]
+fn the_gpu_draws_a_written_grey_and_coverage_as_their_twins() {
+    use pdf_render::{BlendMode, Command, DisplayList, Image, Size, Transform};
+
+    let _gpu = gpu_lock::Hold::unless_software("vello-device");
+    let page = |image: &Image, transform: Transform| {
+        let mut list = DisplayList::new(Size::new(200.0, 200.0));
+        list.push(Command::Image {
+            image: image.clone().into(),
+            transform,
+            alpha: 1.0,
+            clip: None,
+            mask: None,
+            blend: BlendMode::Normal,
+        });
+        list
+    };
+    let magnified = Transform::scale(120.0, 80.0).then(Transform::translate(40.0, 60.0));
+    let reduced = Transform::scale(30.0, 26.0).then(Transform::translate(10.0, 10.0));
+    let mut gpu = gpu();
+    for (width, height, interpolate, transform) in [
+        (5, 4, false, magnified),
+        (5, 4, true, magnified),
+        (300, 260, false, reduced),
+    ] {
+        let (grey, coverage) = written_images::written(width, height);
+        for written in [grey, coverage] {
+            let one_byte = Image {
+                interpolate,
+                ..written
+            };
+            let twin = written_images::twin(&one_byte);
+            for scale in [1.0, 2.0] {
+                let what = format!(
+                    "written {:?} {width}x{height}, interpolate {interpolate}, at scale {scale}",
+                    one_byte.layout
+                );
+                let target = TargetSpec::for_page(&page(&twin, transform), scale, GENEROUS)
+                    .expect("valid target");
+                let wanted = gpu
+                    .rasterize(&page(&twin, transform), target)
+                    .expect("the GPU draws the twin");
+                let drawn = gpu
+                    .rasterize(&page(&one_byte, transform), target)
+                    .unwrap_or_else(|error| panic!("{what}: {error}"));
+                let comparison = raster_compare::compare(&wanted, &drawn).expect("same size");
+                assert_eq!(
+                    comparison.max_error, 0,
+                    "{what}: the written raster drew up to {} levels from its twin",
                     comparison.max_error
                 );
             }

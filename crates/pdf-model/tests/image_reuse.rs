@@ -610,32 +610,49 @@ fn a_raster_is_not_shared_across_fill_colours() {
         a: 1.0,
     };
 
-    let in_red = cached(
-        &mut cache,
-        &document,
-        &stream,
-        &resources,
-        red,
-        &Conversion::device(),
-    );
-    let in_blue = cached(
-        &mut cache,
+    // The coverage is held a byte a sample and the paint in the layout (ADR 6605), so the two
+    // rasters are compared as the samples they stand for.
+    let mut masks = MaskCache::default();
+    let mut painted = |cache: &mut RasterCache, fill: Color| {
+        let parts = cache
+            .parts(
+                &document,
+                NamedStream::allocation(&stream),
+                &resources,
+                fill,
+                &Conversion::device(),
+                &mut masks,
+            )
+            .expect("the fixture decodes");
+        stood_for(&parts)
+    };
+    let in_red = painted(&mut cache, red);
+    let in_blue = painted(&mut cache, blue);
+
+    assert_ne!(in_red, in_blue, "the fixture does not distinguish the two");
+    let alone = decode_parts(
         &document,
         &stream,
         &resources,
         blue,
         &Conversion::device(),
-    );
-
-    assert_ne!(
-        &*in_red, &*in_blue,
-        "the fixture does not distinguish the two"
-    );
+        &mut MaskCache::default(),
+    )
+    .expect("the fixture decodes");
     assert_eq!(
-        &*in_blue,
-        &*decoded(&document, &stream, &resources, blue, &Conversion::device()),
+        in_blue,
+        stood_for(&alone),
         "the second fill colour was answered with the first's raster"
     );
+}
+
+/// The four bytes each sample of a picture's raster stands for, whatever layout holds them.
+fn stood_for(parts: &Parts) -> Vec<u8> {
+    match &parts.picture {
+        Picture::Complete(image) | Picture::Masked { base: image, .. } => {
+            image.rgba_samples().into_owned()
+        }
+    }
 }
 
 /// **§11.4.7 and §11.6.5.1**: the same samples painted into a different quantity are different
