@@ -56,6 +56,7 @@ fn image() -> ImageSpec {
         width: SIDE,
         height: SIDE,
         data: Arc::from(data),
+        layout: raster_scene::SampleLayout::Rgba,
     }
 }
 

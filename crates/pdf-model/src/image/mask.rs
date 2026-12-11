@@ -878,6 +878,7 @@ mod tests {
             data: Arc::new((0..160_u8).map(|index| index.wrapping_mul(37)).collect()),
             interpolate: false,
             sample_alpha: SampleAlpha::Shape,
+            layout: pdf_render::SampleLayout::Rgba,
         }
     }
 

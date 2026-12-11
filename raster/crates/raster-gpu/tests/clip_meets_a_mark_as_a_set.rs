@@ -138,6 +138,7 @@ fn image_scene(device: &mut Device, right: f32, clip_right: f32, clip_bottom: f3
             width: 1,
             height: 1,
             data: Arc::from(vec![0_u8, 0, 0, 255]),
+            layout: raster_scene::SampleLayout::Rgba,
         })
         .unwrap();
     let mut builder = SceneBuilder::new();

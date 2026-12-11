@@ -15,7 +15,7 @@ use std::borrow::Cow;
 
 use pdf_render::{
     BlendMode, ClipId, Color, Command, DisplayList, Image, ImageSource, LineJoin, Paint, Rect,
-    ShadingKind, SoftMask, SoftMaskKind, Stroke, TargetSpec,
+    SampleLayout, ShadingKind, SoftMask, SoftMaskKind, Stroke, TargetSpec,
 };
 
 use super::markup;
@@ -139,8 +139,24 @@ impl AffineTransfer {
     /// (ADR 5094). Exact at a sample drawn as one pixel; where the consumer interpolates or
     /// reduces, a convex combination of samples, the map is the line the tables lie within half a
     /// level of, so the two orders agree within that half level and the rounding after it.
+    ///
+    /// A grey image stays grey where the three tables agree, since its three channels are one level
+    /// and every table answers it alike; any other one-byte image is mapped as the four bytes each
+    /// sample stands for, which is its four-byte twin's mapping (ADR 6453).
     pub(crate) fn image(&self, image: &Image) -> Image {
-        let mut data = image.data.to_vec();
+        let [red, green, blue] = &self.tables;
+        if image.layout == SampleLayout::Grey && red == green && green == blue {
+            let data: Vec<u8> = image
+                .data
+                .iter()
+                .map(|&level| red[usize::from(level)])
+                .collect();
+            return Image {
+                data: data.into(),
+                ..image.clone()
+            };
+        }
+        let mut data = image.rgba_samples().into_owned();
         for sample in data.as_chunks_mut::<4>().0 {
             for (value, table) in sample.iter_mut().zip(&self.tables) {
                 *value = table[usize::from(*value)];
@@ -148,6 +164,7 @@ impl AffineTransfer {
         }
         Image {
             data: data.into(),
+            layout: SampleLayout::Rgba,
             ..image.clone()
         }
     }

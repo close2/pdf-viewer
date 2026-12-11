@@ -184,6 +184,7 @@ fn an_image_placement_is_the_image_lane() {
             width: 1,
             height: 1,
             data: Arc::new(vec![255_u8, 0, 0, 255]),
+            layout: raster_scene::SampleLayout::Rgba,
         })
         .expect("consistent image");
     let mut builder = SceneBuilder::new();
@@ -324,6 +325,7 @@ fn the_four_lanes_partition_a_mixed_page_s_marks() {
             width: 1,
             height: 1,
             data: Arc::new(vec![0_u8, 255, 0, 255]),
+            layout: raster_scene::SampleLayout::Rgba,
         })
         .expect("consistent image");
 

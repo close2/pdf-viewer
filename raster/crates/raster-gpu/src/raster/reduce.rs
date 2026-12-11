@@ -148,6 +148,7 @@ pub(crate) fn area_averaged(spec: &ImageSpec, reduced: Reduction, threads: usize
         width,
         height,
         data: area_averaged_cells(spec, reduced, 0..width, 0..height, threads, |_| ()).into(),
+        layout: raster_scene::SampleLayout::Rgba,
     }
 }
 
@@ -542,6 +543,7 @@ mod tests {
             width,
             height,
             data: Arc::from(data),
+            layout: raster_scene::SampleLayout::Rgba,
         }
     }
 

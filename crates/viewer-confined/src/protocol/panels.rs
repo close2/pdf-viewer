@@ -1087,7 +1087,11 @@ pub(super) fn encode_thumbnail(writer: &mut Writer, thumbnail: &Thumbnail) {
     let Image {
         width,
         height,
-        data,
+        // Four bytes a sample cross whatever the layout holds them as: a thumbnail is a few
+        // thousand samples, so a one-byte layout saves nothing worth a byte an untrusted side
+        // could contradict, and the host reads one layout (ADR 6453).
+        data: _,
+        layout: _,
         interpolate,
         // §12.3.4's thumbnail is a picture of a page, not a page's image: nothing in §11
         // composites it, so its alpha states the rectangle it covers and nothing else. Read
@@ -1098,7 +1102,7 @@ pub(super) fn encode_thumbnail(writer: &mut Writer, thumbnail: &Thumbnail) {
     writer
         .u32(*width)
         .u32(*height)
-        .bytes(data)
+        .bytes(&image.rgba_samples())
         .bool(*interpolate)
         .bool(*permitted_colour_space)
         .bool(*permitted_subtype);
@@ -1140,6 +1144,7 @@ pub(super) fn decode_thumbnail(reader: &mut Reader<'_>) -> Result<Thumbnail, Pro
             // rectangle it covers, which is what `Shape` says, and a byte carrying one
             // constant would be a byte an untrusted side could contradict.
             sample_alpha: pdf_render::SampleAlpha::Shape,
+            layout: pdf_render::SampleLayout::Rgba,
         },
         permitted_colour_space: reader.bool("a thumbnail's colour space flag")?,
         permitted_subtype: reader.bool("a thumbnail's subtype flag")?,

@@ -127,6 +127,7 @@ fn white_image(device: &mut Device) -> ImageId {
             width: 2,
             height: 2,
             data: Arc::new(vec![255_u8; 16]),
+            layout: raster_scene::SampleLayout::Rgba,
         })
         .unwrap()
 }

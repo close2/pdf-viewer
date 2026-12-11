@@ -2080,6 +2080,7 @@ impl pdf_render::ImageAtDeviceScale for HeldOpen {
             data: Arc::from(vec![0xFF; 4]),
             interpolate: false,
             sample_alpha: pdf_render::SampleAlpha::Shape,
+            layout: pdf_render::SampleLayout::Rgba,
         }
     }
 

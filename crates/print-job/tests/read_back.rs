@@ -263,6 +263,7 @@ fn an_image_reads_back_within_a_level() {
             data: data.into(),
             interpolate: true,
             sample_alpha: SampleAlpha::Opacity,
+            layout: pdf_render::SampleLayout::Rgba,
         }),
         transform: Transform::new(120.0, 10.0, -5.0, 70.0, 40.0, 15.0),
         alpha: 0.8,
@@ -643,6 +644,7 @@ fn image(width: u32, height: u32, interpolate: bool, transform: Transform) -> Co
             data: samples(width, height).into(),
             interpolate,
             sample_alpha: SampleAlpha::Opacity,
+            layout: pdf_render::SampleLayout::Rgba,
         }),
         transform,
         alpha: 1.0,
@@ -772,4 +774,82 @@ fn nested_rectangle_clips_are_their_innermost_and_crossing_ones_stay_a_region() 
         [Construct::NestedTooDeep]
     );
     assert!(compared.within_bound(), "{compared:?}");
+}
+
+/// A grey image is written as a grey PNG and a stencil's coverage as the four bytes it stands for,
+/// and each reads back as its four-byte twin does, within a level of the oracle; one coverage plane
+/// under two paints is two images, so two parts rather than the first served twice (ADR 6453).
+#[test]
+fn one_byte_images_read_back_as_their_four_byte_twins() {
+    use pdf_render::SampleLayout;
+
+    let (width, height) = (24_u32, 18_u32);
+    let levels: Arc<Vec<u8>> = Arc::new(
+        (0..width.saturating_mul(height))
+            .map(|i| u8::try_from(i.wrapping_mul(7) & 0xFF).unwrap_or(0))
+            .collect(),
+    );
+    let coverage: Arc<Vec<u8>> = Arc::new(
+        (0..width.saturating_mul(height))
+            .map(|i| if i.is_multiple_of(3) { 0 } else { 255 })
+            .collect(),
+    );
+    let image = |data: &Arc<Vec<u8>>, layout| Image {
+        width,
+        height,
+        data: Arc::clone(data),
+        layout,
+        interpolate: true,
+        sample_alpha: SampleAlpha::Shape,
+    };
+    let one_byte = [
+        image(&levels, SampleLayout::Grey),
+        image(
+            &coverage,
+            SampleLayout::Coverage {
+                paint: [200, 30, 90, 255],
+            },
+        ),
+        image(
+            &coverage,
+            SampleLayout::Coverage {
+                paint: [10, 140, 250, 255],
+            },
+        ),
+    ];
+    let twins = one_byte.clone().map(|image| Image {
+        data: image.rgba_samples().into_owned().into(),
+        layout: SampleLayout::Rgba,
+        ..image
+    });
+    let placed = [
+        Transform::new(48.0, 0.0, 0.0, 36.0, 10.0, 20.0),
+        Transform::new(48.0, 0.0, 0.0, 36.0, 75.0, 20.0),
+        Transform::new(48.0, 0.0, 0.0, 36.0, 140.0, 20.0),
+    ];
+    let page_of = |images: &[Image; 3]| {
+        let mut list = page();
+        for (image, transform) in images.iter().zip(placed) {
+            list.push(Command::Image {
+                image: ImageSource::Decoded(image.clone()),
+                transform,
+                alpha: 1.0,
+                clip: None,
+                mask: None,
+                blend: BlendMode::Normal,
+            });
+        }
+        list
+    };
+    let (written, compared) = round_trip(&page_of(&one_byte));
+    assert!(compared.within_bound(), "{compared:?}");
+    assert_eq!(
+        written.samples_encoded, 3,
+        "a coverage under two paints is two parts"
+    );
+    let (twins_written, _) = round_trip(&page_of(&twins));
+    let read = xps::read(&written.package, &Limits::default()).expect("the package reads back");
+    let twins_read =
+        xps::read(&twins_written.package, &Limits::default()).expect("the package reads back");
+    assert_eq!(read[0].commands(), twins_read[0].commands());
 }

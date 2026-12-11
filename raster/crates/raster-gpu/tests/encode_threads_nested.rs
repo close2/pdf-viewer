@@ -273,6 +273,7 @@ fn nested_page(device: &mut Device, reversed: bool) -> Scene {
             data: std::sync::Arc::new(vec![
                 255_u8, 240, 0, 255, 0, 200, 255, 255, 255, 0, 160, 255, 40, 255, 90, 255,
             ]),
+            layout: raster_scene::SampleLayout::Rgba,
         })
         .unwrap();
     let mut builder = SceneBuilder::new();

@@ -1499,6 +1499,7 @@ impl MeshRaster {
                 // the shading paints, which is §11.6.4.2's shape (ADR 1017's reading,
                 // `SampleAlpha`'s own doc comment).
                 sample_alpha: crate::SampleAlpha::Shape,
+                layout: crate::SampleLayout::Rgba,
             },
         })
     }
@@ -1735,6 +1736,7 @@ impl RadialRaster {
                 // the shading paints, which is §11.6.4.2's shape (ADR 1017's reading,
                 // `SampleAlpha`'s own doc comment).
                 sample_alpha: crate::SampleAlpha::Shape,
+                layout: crate::SampleLayout::Rgba,
             },
         })
     }
@@ -1839,6 +1841,7 @@ impl ShadingRaster {
                 // the shading paints, which is §11.6.4.2's shape (ADR 1017's reading,
                 // `SampleAlpha`'s own doc comment).
                 sample_alpha: crate::SampleAlpha::Shape,
+                layout: crate::SampleLayout::Rgba,
             },
         })
     }

@@ -178,6 +178,7 @@ pub(super) fn decode_parts_in(
         // left rows unpainted, which is shape 0 as well. Only a soft mask changes it, and
         // each of the three places below that applies one says so.
         sample_alpha: SampleAlpha::Shape,
+        layout: pdf_render::SampleLayout::Rgba,
     };
     // A mask's own shortfall joins the base's, named for the entry it came through; the base's
     // takes precedence because a report names one thing and the picture is the thing.

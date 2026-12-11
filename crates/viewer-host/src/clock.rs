@@ -455,6 +455,7 @@ mod tests {
             interpolate: false,
             // A viewport's own pixels, whose alpha nothing in §11 reads: the rectangle.
             sample_alpha: pdf_render::SampleAlpha::Shape,
+            layout: pdf_render::SampleLayout::Rgba,
         }
     }
 

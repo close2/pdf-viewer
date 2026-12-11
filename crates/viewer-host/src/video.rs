@@ -1025,6 +1025,7 @@ impl VideoPlayer {
                     data: Arc::new(part.data),
                     interpolate: true,
                     sample_alpha: SampleAlpha::Shape,
+                    layout: pdf_render::SampleLayout::Rgba,
                 }),
                 // §8.9.4's image space puts an image's first row at the unit square's `y = 1`, so
                 // that edge goes to the quadrilateral's first side.
@@ -1054,6 +1055,7 @@ impl VideoPlayer {
                     data: Arc::new(bar.data),
                     interpolate: false,
                     sample_alpha: SampleAlpha::Shape,
+                    layout: pdf_render::SampleLayout::Rgba,
                 }),
                 transform: Transform {
                     a: x1 - x0,

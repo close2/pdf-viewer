@@ -98,6 +98,7 @@ fn spec_from(width: u32, height: u32, texels: &[[u8; 4]]) -> MeshSpec {
             width,
             height,
             data: Arc::new(data),
+            layout: raster_scene::SampleLayout::Rgba,
         },
     }
 }

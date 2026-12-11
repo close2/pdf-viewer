@@ -136,6 +136,7 @@ impl SoftMaskAtDeviceScale {
             // a command's image: [`MaskedAtDeviceScale::samples`] reads it and nothing else
             // does. Its own alpha channel is the rectangle, which is `Shape`.
             sample_alpha: SampleAlpha::Shape,
+            layout: pdf_render::SampleLayout::Rgba,
         }
     }
 

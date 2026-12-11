@@ -45,7 +45,7 @@ pub use error::{
 pub use function::{FnOp, FnRange, MAX_PROGRAM_LENGTH, check_program};
 pub use geom::{Affine, Point, Rect, Segment, Size, axis_aligned_rect};
 pub use ids::{ClipId, FunctionId, ImageId, MaskId, MeshId, OutlineId, RampId, ResourceId};
-pub use image::ImageSpec;
+pub use image::{ImageSpec, SampleLayout};
 pub use mask::{MaskKind, Transfer};
 pub use mesh::MeshSpec;
 pub use paint::{Color, LineCap, LineJoin, Paint, ShadingKind, Stop, Stroke};

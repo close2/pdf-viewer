@@ -1079,6 +1079,7 @@ mod tests {
             width: 4,
             height: 4,
             data: Arc::new(vec![0_u8; 4]),
+            layout: raster_scene::SampleLayout::Rgba,
         };
         assert!(matches!(
             store.upload_image(&inconsistent),
@@ -1090,6 +1091,7 @@ mod tests {
             width: 2,
             height: 2,
             data: Arc::new(vec![0_u8; 16]),
+            layout: raster_scene::SampleLayout::Rgba,
         };
         store.upload_image(&good).expect("consistent image");
         assert_eq!(store.in_use_bytes(), 16);

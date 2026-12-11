@@ -16,7 +16,7 @@
 //! function of where the pixel is on the page; the library is then handed one sample per device
 //! pixel at whole pixels, where its sampler cannot change one.
 
-use pdf_render::Transform;
+use pdf_render::{SampleLayout, Transform};
 
 use crate::surface::ToDevice;
 use crate::{CpuRasterError, scan};
@@ -140,14 +140,37 @@ pub fn unsmoothed_on_device(
     let region = Region::reached(on_page, (0, 0), extent)?;
     let (width, height) = (region.width(), region.height());
     let count = (width as usize).checked_mul(height as usize)?;
-    let mut centred = vec![[0_u8; 4]; count];
-    sampled_into(
-        image.data.as_chunks::<4>().0,
-        (image.width, image.height),
-        on_page,
-        region,
-        &mut centred,
-    );
+    let grid = (image.width, image.height);
+    // A one-byte image is sampled in its own bytes and each chosen byte expanded to the four it
+    // stands for, so the pixels are its four-byte twin's (ADR 6453). No pixel keeps the byte it
+    // starts with: `sampled_into` clamps every centre's index to the grid, and the grid is the
+    // whole of a consistent image's samples, so every centre takes one.
+    let one_byte = || {
+        let mut centred = vec![0_u8; count];
+        sampled_into(&image.data, grid, on_page, region, &mut centred);
+        centred
+    };
+    let data = match image.layout {
+        SampleLayout::Rgba => {
+            let mut centred = vec![[0_u8; 4]; count];
+            sampled_into(
+                image.data.as_chunks::<4>().0,
+                grid,
+                on_page,
+                region,
+                &mut centred,
+            );
+            centred.into_flattened()
+        }
+        SampleLayout::Grey => one_byte()
+            .into_iter()
+            .flat_map(SampleLayout::grey_sample)
+            .collect(),
+        SampleLayout::Coverage { paint } => one_byte()
+            .into_iter()
+            .flat_map(|covered| SampleLayout::coverage_sample(paint, covered))
+            .collect(),
+    };
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -159,7 +182,7 @@ pub fn unsmoothed_on_device(
         top,
         width,
         height,
-        data: centred.into_flattened(),
+        data,
     })
 }
 

@@ -58,6 +58,7 @@ pub fn image_spec(shape: &Archetype) -> Option<ImageSpec> {
             width: side,
             height: side,
             data: Arc::new(pixels),
+            layout: raster_scene::SampleLayout::Rgba,
         }
     })
 }

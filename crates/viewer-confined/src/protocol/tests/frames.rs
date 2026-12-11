@@ -217,6 +217,7 @@ fn a_page_of(x: f32, grey: u8) -> pdf_render::DisplayList {
             data: vec![grey; 16].into(),
             interpolate: false,
             sample_alpha: SampleAlpha::Opacity,
+            layout: pdf_render::SampleLayout::Rgba,
         }),
         transform: Transform::IDENTITY,
         alpha: 1.0,
@@ -1245,4 +1246,92 @@ fn a_print_page_carries_its_colour_marks_across_holding_the_decoded_lists_paths(
         std::sync::Arc::ptr_eq(&colours[0].profile, &colours[1].profile),
         "one profile, one part"
     );
+}
+
+/// A page of one image per layout in `images`, each a mark at the identity.
+fn a_page_of_images(images: Vec<pdf_render::Image>) -> pdf_render::DisplayList {
+    use pdf_render::{BlendMode, Command as Mark, DisplayList, ImageSource, Transform};
+
+    let mut list = DisplayList::new(Size::new(10.0, 20.0));
+    for image in images {
+        list.push(Mark::Image {
+            image: ImageSource::Decoded(image),
+            transform: Transform::IDENTITY,
+            alpha: 1.0,
+            clip: None,
+            mask: None,
+            blend: BlendMode::Normal,
+        });
+    }
+    list
+}
+
+/// An image crosses in the layout it was held in, one byte a sample where that is one, and the
+/// layout is what tells four grey samples from one RGBA sample of the same four bytes: the three
+/// images below share one entry of the samples table and decode as three images (ADR 6453).
+#[test]
+fn an_images_layout_crosses_with_its_samples() {
+    use pdf_render::{Image, SampleAlpha, SampleLayout};
+
+    let bytes = std::sync::Arc::new(vec![0x40_u8, 0x80, 0xC0, 0xFF]);
+    let image = |side: u32, layout: SampleLayout| Image {
+        width: side,
+        height: side,
+        data: std::sync::Arc::clone(&bytes),
+        layout,
+        interpolate: false,
+        sample_alpha: SampleAlpha::Shape,
+    };
+    let sent = a_page_of_images(vec![
+        image(2, SampleLayout::Grey),
+        image(
+            2,
+            SampleLayout::Coverage {
+                paint: [1, 2, 3, 255],
+            },
+        ),
+        image(1, SampleLayout::Rgba),
+    ]);
+    let reply = decode_answer_reusing(
+        &a_frame_carrying(0, 100, 200, &sent),
+        &mut HeldLists::default(),
+    )
+    .expect("a frame of one-byte images decodes");
+    let received = the_list_of(&reply);
+    assert_eq!(received.commands(), sent.commands());
+    let samples: Vec<_> = received
+        .commands()
+        .iter()
+        .filter_map(|mark| match mark {
+            pdf_render::Command::Image {
+                image: pdf_render::ImageSource::Decoded(image),
+                ..
+            } => Some(std::sync::Arc::clone(&image.data)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(samples.len(), 3);
+    assert!(
+        samples
+            .windows(2)
+            .all(|pair| std::sync::Arc::ptr_eq(&pair[0], &pair[1])),
+        "one run of samples crossed once and is held once"
+    );
+
+    // A grey image stated over four bytes a sample is refused: its samples are held to its layout.
+    let inconsistent = a_page_of_images(vec![Image {
+        width: 1,
+        height: 1,
+        ..image(2, SampleLayout::Grey)
+    }]);
+    assert!(matches!(
+        decode_answer_reusing(
+            &a_frame_carrying(0, 100, 200, &inconsistent),
+            &mut HeldLists::default(),
+        ),
+        Err(ProtocolError::Unbuildable {
+            what: "an image",
+            ..
+        })
+    ));
 }

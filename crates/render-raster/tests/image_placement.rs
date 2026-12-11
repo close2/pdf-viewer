@@ -86,6 +86,7 @@ fn quadrants() -> Image {
         // than shading it.
         interpolate: false,
         sample_alpha: pdf_render::SampleAlpha::Shape,
+        layout: pdf_render::SampleLayout::Rgba,
     }
 }
 

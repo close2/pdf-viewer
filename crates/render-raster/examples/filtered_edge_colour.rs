@@ -70,6 +70,7 @@ fn main() {
             // §11.6.4.2: a stencil's alpha is its shape, "1.0 for painted areas and 0.0 for
             // masked areas", which is what this fixture's alternating samples are.
             sample_alpha: SampleAlpha::Shape,
+            layout: pdf_render::SampleLayout::Rgba,
         }
         .into(),
         transform: Transform::scale(160.0, 160.0).then(Transform::translate(20.0, 20.0)),

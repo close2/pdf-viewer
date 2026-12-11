@@ -181,6 +181,7 @@ fn a_mask_multiplied_in_place_is_the_combination() {
             .into(),
         interpolate: false,
         sample_alpha: pdf_render::SampleAlpha::Opacity,
+        layout: pdf_render::SampleLayout::Rgba,
     };
     let plane = |raster: pdf_render::Image| {
         super::soft_mask::MaskPlane::of_decoded(super::Flattened {
@@ -648,6 +649,7 @@ fn a_matte_inverted_with_its_opacity_is_the_inversion_then_the_multiplication() 
             data: inverted.into(),
             interpolate: false,
             sample_alpha: pdf_render::SampleAlpha::Shape,
+            layout: pdf_render::SampleLayout::Rgba,
         };
         let plane = super::combine::MaskSamples {
             width: image.width,
@@ -677,6 +679,7 @@ fn a_combined_raster_is_its_sources_nearest_samples() {
             .into(),
         interpolate: false,
         sample_alpha: pdf_render::SampleAlpha::Opacity,
+        layout: pdf_render::SampleLayout::Rgba,
     };
     for ((iw, ih), (mw, mh)) in [((6, 4), (6, 4)), ((3, 4), (6, 5)), ((7, 2), (2, 9))] {
         let (image, mask) = (raster(iw, ih, 1), raster(mw, mh, 7));

@@ -200,6 +200,7 @@ pub(super) fn combine_on_the_finer_grid(
         width,
         height,
         data: raster,
+        layout: pdf_render::SampleLayout::Rgba,
         interpolate: image.interpolate,
         // The base's, and the caller's to correct: §8.9.6.3's explicit mask leaves the alpha
         // §11.6.4.2's shape, where §11.6.5.2's soft mask makes it §11.6.4.3's opacity, and

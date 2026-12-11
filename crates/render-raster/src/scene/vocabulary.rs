@@ -165,5 +165,6 @@ pub(super) fn spec(image: &Image) -> raster_scene::ImageSpec {
         width: image.width,
         height: image.height,
         data: Arc::clone(&image.data),
+        layout: raster_scene::SampleLayout::Rgba,
     }
 }

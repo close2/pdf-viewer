@@ -226,6 +226,7 @@ fn a_window_s_image_takes_the_sample_its_centre_maps_to_on_the_page() {
         data: data.into(),
         interpolate: false,
         sample_alpha: SampleAlpha::Shape,
+        layout: pdf_render::SampleLayout::Rgba,
     };
     let mut list = DisplayList::new(Size::new(WIDE as f32, TALL as f32));
     // Seven samples across 17.443 units and ten down 24.92: neither a sample's width nor its

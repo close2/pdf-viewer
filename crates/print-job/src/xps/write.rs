@@ -59,7 +59,8 @@ use std::sync::Arc;
 
 use pdf_render::{
     ClipId, Command, DisplayList, FillRule, Image, ImageSource, LineCap, LineJoin, Paint, Path,
-    PathCommand, Point, Raster, Rasterizer as _, Rect, SoftMaskId, Stroke, TargetSpec, Transform,
+    PathCommand, Point, Raster, Rasterizer as _, Rect, SampleLayout, SoftMaskId, Stroke,
+    TargetSpec, Transform,
 };
 
 use super::classify::{self, Construct, Link, Mitre};
@@ -888,9 +889,12 @@ struct ImageParts {
 /// keeps nothing alive that would not be.
 #[derive(Default)]
 struct SamplesKey {
-    /// The samples' address, width and height to their part.
-    by_identity: HashMap<(usize, u32, u32), usize>,
-    /// A fixed-key digest of width, height and samples to the samples written with it.
+    /// The samples' address, width, height and layout to their part.
+    ///
+    /// The layout is the key's because one buffer read in two layouts is two parts: a stencil's
+    /// coverage painted in two colours shares its bytes and is two PNGs (ADR 6453).
+    by_identity: HashMap<(usize, u32, u32, SampleLayout), usize>,
+    /// A fixed-key digest of width, height, layout and samples to the samples written with it.
     by_content: HashMap<u64, Vec<SamplesPart>>,
     /// Each `Arc` found by content under another address, held for its address.
     held: Vec<Arc<Vec<u8>>>,
@@ -900,16 +904,18 @@ struct SamplesKey {
 struct SamplesPart {
     width: u32,
     height: u32,
+    layout: SampleLayout,
     samples: Arc<Vec<u8>>,
     part: usize,
 }
 
 impl SamplesKey {
-    fn identity(image: &Image) -> (usize, u32, u32) {
+    fn identity(image: &Image) -> (usize, u32, u32, SampleLayout) {
         (
             Arc::as_ptr(&image.data).cast::<u8>() as usize,
             image.width,
             image.height,
+            image.layout,
         )
     }
 
@@ -921,13 +927,14 @@ impl SamplesKey {
             return Ok(part);
         }
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (image.width, image.height).hash(&mut hasher);
+        (image.width, image.height, image.layout).hash(&mut hasher);
         image.data.hash(&mut hasher);
         let digest = hasher.finish();
         let found = self.by_content.get(&digest).and_then(|bucket| {
             bucket.iter().find(|entry| {
                 entry.width == image.width
                     && entry.height == image.height
+                    && entry.layout == image.layout
                     && *entry.samples == *image.data
             })
         });
@@ -947,6 +954,7 @@ impl SamplesKey {
             .push(SamplesPart {
                 width: image.width,
                 height: image.height,
+                layout: image.layout,
                 samples: Arc::clone(&image.data),
                 part,
             });
@@ -3171,7 +3179,7 @@ fn digest(path: &Path) -> u64 {
 
 /// The decoded samples as PNG (ADR 4426 point 2), through [`crate::image::encode`].
 fn encode(image: &Image) -> Result<Vec<u8>, WriteError> {
-    crate::image::encode(image.width, image.height, &image.data).map_err(WriteError::Png)
+    crate::image::encode_image(image).map_err(WriteError::Png)
 }
 
 fn encode_raster(raster: &Raster) -> Result<Vec<u8>, WriteError> {

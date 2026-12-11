@@ -132,6 +132,7 @@ fn an_image_whose_edge_is_its_residue_clips_edge_keeps_that_edges_coverage() {
             width: 1,
             height: 1,
             data: Arc::from(vec![0_u8, 0, 0, 255]),
+            layout: raster_scene::SampleLayout::Rgba,
         })
         .unwrap();
     let mut builder = SceneBuilder::new();

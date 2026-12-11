@@ -23,9 +23,10 @@
 //!
 //! # Why the key is an address, and what makes that sound
 //!
-//! `(the source samples' address, the reduction's two factors)`, which is ADR 0297's key exactly:
-//! the reduced samples are a pure function of those three, so an entry answers for any placement
-//! that asks for the same factors, and for no other. [`pdf_render::Image::reduction`] exists to
+//! `(the source samples' address, their layout, the reduction's two factors)`, which is ADR 0297's
+//! key with the layout beside the address (ADR 6453): the reduced samples are a pure function of
+//! those four, so an entry answers for any placement that asks for the same factors, and for no
+//! other. [`pdf_render::Image::reduction`] exists to
 //! answer the factor half *before* the reduction is paid for.
 //!
 //! An address is only an identity while the allocation lives, so an entry **pins** the
@@ -43,7 +44,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use pdf_render::{Command, Image, ImageSource, Rect, Reduction, Transform};
+use pdf_render::{Command, Image, ImageSource, Rect, Reduction, SampleLayout, Transform};
 
 /// Largest total the reduced images may reach before the oldest are dropped, in bytes.
 ///
@@ -62,8 +63,11 @@ use pdf_render::{Command, Image, ImageSource, Rect, Reduction, Transform};
 /// without bounding the correctness of anything.
 const IMAGE_BUDGET: usize = 32 << 20;
 
-/// The samples' address and the reduction between them and what was produced.
-type Key = (usize, u32, u32);
+/// The samples' address, how they are held, and the reduction between them and what was produced.
+///
+/// The layout is the key's because one buffer read in two layouts is two images: a stencil's
+/// coverage painted in two colours shares its bytes and reduces to two rasters (ADR 6453).
+type Key = (usize, SampleLayout, u32, u32);
 
 /// One entry: the pinned identity and the reduced samples.
 struct Entry {
@@ -137,7 +141,7 @@ impl ReducedImages {
     /// so a memoised draw and a fresh one produce the same bytes by construction.
     pub(crate) fn reduced(&self, image: &Image, placement: Transform) -> Option<Image> {
         let Reduction { factors, .. } = image.reduction(placement)?;
-        let key = (address(&image.data), factors.0, factors.1);
+        let key = (address(&image.data), image.layout, factors.0, factors.1);
         if let Some(held) = self.held.lock().ok().and_then(|held| held.get(key)) {
             return Some(held);
         }
@@ -281,6 +285,7 @@ mod memo {
             // Every sample here is opaque and no mask is involved, so the alpha channel is
             // §11.6.4.2's rectangle — which is `Shape`, and which the reduction preserves.
             sample_alpha: SampleAlpha::Shape,
+            layout: pdf_render::SampleLayout::Rgba,
         }
     }
 

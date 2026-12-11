@@ -58,6 +58,7 @@ fn black() -> Image {
         data: vec![0, 0, 0, 255].into(),
         interpolate: false,
         sample_alpha: SampleAlpha::Shape,
+        layout: pdf_render::SampleLayout::Rgba,
     }
 }
 

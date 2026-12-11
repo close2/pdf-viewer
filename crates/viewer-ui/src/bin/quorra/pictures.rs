@@ -309,6 +309,7 @@ fn picture_command(part: &pdf_render::Raster, quad: [f32; 8]) -> DrawCommand {
             // smoothing it is this window's choice, as the device's sampler makes it.
             interpolate: true,
             sample_alpha: SampleAlpha::Shape,
+            layout: pdf_render::SampleLayout::Rgba,
         }),
         transform: unit_square_onto(quad),
         alpha: 1.0,
@@ -342,6 +343,7 @@ impl App {
                 // Drawn at its own size, pixel for pixel.
                 interpolate: false,
                 sample_alpha: SampleAlpha::Shape,
+                layout: pdf_render::SampleLayout::Rgba,
             }),
             transform: unit_square_onto(covered),
             alpha: 1.0,
@@ -393,6 +395,7 @@ mod tests {
                 data: samples.concat().into(),
                 interpolate: false,
                 sample_alpha: pdf_render::SampleAlpha::Shape,
+                layout: pdf_render::SampleLayout::Rgba,
             }),
             transform: unit_square_onto([0.0, 0.0, 2.0, 0.0, 2.0, 2.0, 0.0, 2.0]),
             alpha: 1.0,

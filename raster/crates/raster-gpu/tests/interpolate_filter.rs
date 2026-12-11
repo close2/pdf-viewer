@@ -90,6 +90,7 @@ fn checkerboard() -> ImageSpec {
         width: SAMPLES,
         height: SAMPLES,
         data: Arc::new(data),
+        layout: raster_scene::SampleLayout::Rgba,
     }
 }
 

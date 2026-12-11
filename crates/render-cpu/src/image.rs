@@ -4,7 +4,7 @@
 //! The reduction of a large image before it is filtered is `crate::reduced_images`'s, shared by
 //! every strip and every redraw.
 
-use pdf_render::Transform;
+use pdf_render::{SampleLayout, Transform};
 
 use crate::compose::premultiply;
 use crate::surface::ToDevice;
@@ -100,22 +100,37 @@ impl CpuRasterizer {
                 height: image.height,
             },
         )?;
-        for (target, source) in samples
-            .pixels_mut()
-            .iter_mut()
-            .zip(image.data.as_chunks::<4>().0)
-        {
-            let a = source[3];
+        let premultiplied = |[red, green, blue, a]: [u8; 4]| {
             // `from_rgba` rejects a channel exceeding its alpha, which `premultiply`
             // cannot produce; a fully transparent pixel is the safe fallback if it ever
             // does, since it changes nothing on the page.
-            *target = tiny_skia::PremultipliedColorU8::from_rgba(
-                premultiply(source[0], a),
-                premultiply(source[1], a),
-                premultiply(source[2], a),
+            tiny_skia::PremultipliedColorU8::from_rgba(
+                premultiply(red, a),
+                premultiply(green, a),
+                premultiply(blue, a),
                 a,
             )
-            .unwrap_or(tiny_skia::PremultipliedColorU8::TRANSPARENT);
+            .unwrap_or(tiny_skia::PremultipliedColorU8::TRANSPARENT)
+        };
+        // A one-byte sample is premultiplied as the four bytes its layout states, so a grey
+        // image or a stencil's coverage is the pixmap its four-byte twin is (ADR 6453).
+        let pixels = samples.pixels_mut().iter_mut();
+        match image.layout {
+            SampleLayout::Rgba => {
+                for (target, source) in pixels.zip(image.data.as_chunks::<4>().0) {
+                    *target = premultiplied(*source);
+                }
+            }
+            SampleLayout::Grey => {
+                for (target, &level) in pixels.zip(image.data.iter()) {
+                    *target = premultiplied(SampleLayout::grey_sample(level));
+                }
+            }
+            SampleLayout::Coverage { paint } => {
+                for (target, &covered) in pixels.zip(image.data.iter()) {
+                    *target = premultiplied(SampleLayout::coverage_sample(paint, covered));
+                }
+            }
         }
 
         let width = f32::from(u16::try_from(image.width).unwrap_or(u16::MAX));

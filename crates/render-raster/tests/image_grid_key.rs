@@ -31,6 +31,7 @@ fn image(width: u32, height: u32, data: &Arc<Vec<u8>>) -> Image {
         data: Arc::clone(data),
         interpolate: false,
         sample_alpha: SampleAlpha::Shape,
+        layout: pdf_render::SampleLayout::Rgba,
     }
 }
 

@@ -282,6 +282,7 @@ fn a_frame_whose_pipeline_will_not_build_is_refused_by_name_and_only_that_frame(
             width: 2,
             height: 2,
             data: Arc::from(vec![255_u8; 16]),
+            layout: raster_scene::SampleLayout::Rgba,
         })
         .expect("a two-by-two image uploads");
     let mut builder = SceneBuilder::new();

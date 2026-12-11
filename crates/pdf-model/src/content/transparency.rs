@@ -817,6 +817,7 @@ mod tests {
             // §11.6.4.3's mask opacity: what `image::decode_parts` states for an image with an
             // `/SMask` of its own.
             sample_alpha: pdf_render::SampleAlpha::Opacity,
+            layout: pdf_render::SampleLayout::Rgba,
         };
         let parts = vec![
             fill(

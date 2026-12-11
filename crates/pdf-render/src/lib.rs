@@ -94,7 +94,7 @@ pub use mitre::{mitre_wedges, sharpest_admitted_mitre};
 pub use outline::{marked_bounds, stroked_bounds};
 pub use paint::{
     BlendMode, Color, DeferredImage, DeviceHairline, FillRule, Grid, Image, ImageAtDeviceScale,
-    ImageSource, LineCap, LineJoin, Overprint, Paint, Reduction, SampleAlpha, Stroke,
+    ImageSource, LineCap, LineJoin, Overprint, Paint, Reduction, SampleAlpha, SampleLayout, Stroke,
     device_hairline, paint_space, thinnest_line,
 };
 pub use press_conversion::{InkCube, PressConversion, split as split_onto_press};

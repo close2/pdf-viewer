@@ -122,6 +122,7 @@ fn striped(side: u32, run: u32) -> Image {
         interpolate: true,
         // §11.6.4.2: an image with no mask has shape 1.0 inside its rectangle.
         sample_alpha: SampleAlpha::Shape,
+        layout: pdf_render::SampleLayout::Rgba,
     }
 }
 

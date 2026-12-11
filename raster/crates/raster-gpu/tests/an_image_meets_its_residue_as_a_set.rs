@@ -80,6 +80,7 @@ fn a_quarter_turned_image_under_a_polygon_clip_meets_each_pixel_as_a_set() {
                 width: 1,
                 height: 1,
                 data: Arc::from(vec![0_u8, 0, 0, 255]),
+                layout: raster_scene::SampleLayout::Rgba,
             })
             .unwrap();
         let mut builder = SceneBuilder::new();
@@ -184,6 +185,7 @@ fn an_oblique_images_edge_is_its_area_and_meets_a_polygon_clip_as_a_set() {
                     width: 1,
                     height: 1,
                     data: Arc::from(vec![0_u8, 0, 0, 255]),
+                    layout: raster_scene::SampleLayout::Rgba,
                 })
                 .unwrap();
             let mut builder = SceneBuilder::new();

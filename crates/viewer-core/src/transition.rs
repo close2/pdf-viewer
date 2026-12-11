@@ -272,6 +272,7 @@ fn changes(carried: &Image, other: &Image, rectangular: bool) -> Image {
         width: carried.width,
         height: carried.height,
         data: data.into(),
+        layout: pdf_render::SampleLayout::Rgba,
         interpolate: carried.interpolate,
         sample_alpha: carried.sample_alpha,
     }
@@ -363,6 +364,7 @@ pub fn drawable(raster: &Raster) -> Option<Image> {
         // A page's own pixels are not a document's image, and nothing in §11 reads their
         // alpha; the rectangle they cover is all they state, which is `Shape`.
         sample_alpha: pdf_render::SampleAlpha::Shape,
+        layout: pdf_render::SampleLayout::Rgba,
     })
 }
 
@@ -1553,6 +1555,7 @@ mod tests {
             data: data.into(),
             interpolate: false,
             sample_alpha: pdf_render::SampleAlpha::Shape,
+            layout: pdf_render::SampleLayout::Rgba,
         }
     }
 

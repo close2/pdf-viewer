@@ -110,6 +110,7 @@ fn image_of(w: u32, h: u32, samples: &[[u8; 4]]) -> ImageSpec {
         width: w,
         height: h,
         data: Arc::new(samples.iter().flatten().copied().collect::<Vec<u8>>()),
+        layout: raster_scene::SampleLayout::Rgba,
     }
 }
 
@@ -133,8 +134,12 @@ fn an_uploaded_image_is_one_raster_on_one_grid() {
         width,
         height,
         data,
+        layout,
     } = spec.clone();
-    assert_eq!((width, height), (2, 1));
+    assert_eq!(
+        (width, height, layout),
+        (2, 1, raster_scene::SampleLayout::Rgba)
+    );
     // One grid's worth of samples, exactly: §8.9.6.3's second raster would need its own
     // `Width` and `Height`, and there is nowhere here to put them.
     assert_eq!(data.len() as u32, width * height * 4);
@@ -144,6 +149,7 @@ fn an_uploaded_image_is_one_raster_on_one_grid() {
             width: 2,
             height: 1,
             data: Arc::new(vec![0_u8; 4]),
+            layout: raster_scene::SampleLayout::Rgba,
         }
         .is_consistent(),
         "a buffer that is not exactly one grid is refused rather than reinterpreted"

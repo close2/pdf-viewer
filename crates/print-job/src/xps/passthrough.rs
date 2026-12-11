@@ -116,7 +116,9 @@ fn decide(image: &Image, marks: &[ImageMark]) -> Result<Passed, ImageAsPng> {
     if (width, height) != (image.width, image.height) {
         return Err(ImageAsPng::Undecoded);
     }
-    if *samples != *image.data {
+    // A one-byte image is compared as the four bytes it stands for, which is what the decode
+    // answers in (ADR 6453).
+    if *samples != *image.rgba_samples() {
         return Err(ImageAsPng::NotTheOraclesSamples);
     }
     Ok(Passed {

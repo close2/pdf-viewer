@@ -421,6 +421,7 @@ fn every_panel_answer_round_trips() {
             interpolate: true,
             // What `decode_thumbnail` states for every thumbnail; see its comment.
             sample_alpha: pdf_render::SampleAlpha::Shape,
+            layout: pdf_render::SampleLayout::Rgba,
         },
         permitted_colour_space: false,
         permitted_subtype: false,

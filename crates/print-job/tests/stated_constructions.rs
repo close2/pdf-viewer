@@ -476,6 +476,7 @@ fn four_samples(sample_alpha: u8) -> pdf_render::Image {
         data: data.into(),
         interpolate: false,
         sample_alpha: pdf_render::SampleAlpha::Shape,
+        layout: pdf_render::SampleLayout::Rgba,
     }
 }
 

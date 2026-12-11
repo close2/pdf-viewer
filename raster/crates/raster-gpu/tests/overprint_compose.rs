@@ -297,6 +297,7 @@ fn a_one_element_group_carries_the_mode() {
             width: 1,
             height: 1,
             data: Arc::new(texel.to_vec()),
+            layout: raster_scene::SampleLayout::Rgba,
         })
         .unwrap();
     let kept = [false, true, false];

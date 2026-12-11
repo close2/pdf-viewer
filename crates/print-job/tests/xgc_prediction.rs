@@ -59,6 +59,7 @@ fn page() -> DisplayList {
             data: vec![128_u8; 10 * 20 * 4].into(),
             interpolate: true,
             sample_alpha: SampleAlpha::Opacity,
+            layout: pdf_render::SampleLayout::Rgba,
         }),
         transform: Transform::new(50.0, 0.0, 0.0, 50.0, 20.0, 20.0),
         alpha: 1.0,

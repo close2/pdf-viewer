@@ -79,6 +79,7 @@ fn page_with(samples: &Arc<Vec<u8>>, (width, height): (u32, u32)) -> DisplayList
             data: Arc::clone(samples),
             interpolate: true,
             sample_alpha: SampleAlpha::Shape,
+            layout: pdf_render::SampleLayout::Rgba,
         }),
         transform: Transform::new(120.0, 0.0, 0.0, 80.0, 40.0, 10.0),
         alpha: 1.0,

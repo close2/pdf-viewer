@@ -55,6 +55,7 @@ fn make(width: u32, height: u32, opaque: bool) -> Image {
         interpolate: false,
         // A benchmark's fixture is nobody's document image; §11 never reads its alpha.
         sample_alpha: SampleAlpha::Shape,
+        layout: pdf_render::SampleLayout::Rgba,
     }
 }
 

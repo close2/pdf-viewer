@@ -43,6 +43,7 @@ fn checkerboard(device: &mut Device) -> raster_scene::ImageId {
             width: 8,
             height: 8,
             data: Arc::from(data),
+            layout: raster_scene::SampleLayout::Rgba,
         })
         .unwrap()
 }

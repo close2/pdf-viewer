@@ -83,6 +83,7 @@ fn figure_resources(
             width: 64,
             height: 64,
             data: std::sync::Arc::clone(&texels),
+            layout: raster_scene::SampleLayout::Rgba,
         })
         .unwrap();
     let ramp = device
@@ -105,6 +106,7 @@ fn figure_resources(
                 width: 64,
                 height: 64,
                 data: texels,
+                layout: raster_scene::SampleLayout::Rgba,
             },
         })
         .unwrap();

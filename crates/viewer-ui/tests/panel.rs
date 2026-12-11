@@ -1158,6 +1158,7 @@ fn the_pages_tab_draws_a_thumbnail_and_a_click_goes_to_its_page() {
         interpolate: false,
         // §12.3.4's thumbnail, whose alpha is the rectangle it covers (ADR 1022).
         sample_alpha: pdf_render::SampleAlpha::Shape,
+        layout: pdf_render::SampleLayout::Rgba,
     };
     // **The panel is fetched a row at a time** (ADR 0564), so what a fixture supplies is what a
     // host has *already* fetched — `viewer_host::Miniatures`, filled for the rows it is about to

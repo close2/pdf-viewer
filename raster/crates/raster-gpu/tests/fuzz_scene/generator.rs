@@ -146,6 +146,7 @@ fn image_spec(rng: &mut Rng) -> ImageSpec {
         width,
         height,
         data: Arc::new(vec![byte; len]),
+        layout: raster_scene::SampleLayout::Rgba,
     };
     match choice {
         0 => filled(0, height, 0),

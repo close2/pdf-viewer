@@ -262,6 +262,7 @@ fn an_image_is_named_under_its_documents_resources() {
             data: data.into(),
             interpolate: true,
             sample_alpha: SampleAlpha::Opacity,
+            layout: pdf_render::SampleLayout::Rgba,
         }),
         transform: Transform::new(60.0, 0.0, 0.0, 45.0, 100.0, 20.0),
         alpha: 1.0,

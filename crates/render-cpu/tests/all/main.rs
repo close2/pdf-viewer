@@ -42,6 +42,7 @@ mod image_clip_intersection;
 mod image_placement;
 mod interrupted_draw;
 mod knockout_element_coverage;
+mod one_byte_images;
 mod overlapping_portions;
 mod page_past_the_tile;
 mod path_closure_raster_audit;

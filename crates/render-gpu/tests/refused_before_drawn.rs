@@ -99,6 +99,7 @@ fn a_page_past_the_group_bound_is_refused_before_its_masks_are_drawn() {
         data: Arc::from(vec![0_u8; 4]),
         interpolate: false,
         sample_alpha: SampleAlpha::Shape,
+        layout: pdf_render::SampleLayout::Rgba,
     };
     list.add_soft_mask(SoftMask {
         commands: vec![image_command(unbuildable, Transform::IDENTITY)],
@@ -145,6 +146,7 @@ fn an_image_wider_than_the_atlas_is_refused_by_name() {
         data: Arc::from(samples),
         interpolate: false,
         sample_alpha: SampleAlpha::Shape,
+        layout: pdf_render::SampleLayout::Rgba,
     };
     // §8.9.4: the unit square onto the whole page, one sample per pixel.
     list.push(image_command(

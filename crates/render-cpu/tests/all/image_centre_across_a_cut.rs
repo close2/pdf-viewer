@@ -46,6 +46,7 @@ fn stencil() -> Image {
         data: data.into(),
         interpolate: false,
         sample_alpha: SampleAlpha::Shape,
+        layout: pdf_render::SampleLayout::Rgba,
     }
 }
 
@@ -125,6 +126,7 @@ fn a_centre_on_a_samples_edge_takes_the_sample_whose_corner_it_is() {
         data: data.into(),
         interpolate: false,
         sample_alpha: SampleAlpha::Shape,
+        layout: pdf_render::SampleLayout::Rgba,
     };
     let side = 260.0;
     for origin in 0..200_u16 {

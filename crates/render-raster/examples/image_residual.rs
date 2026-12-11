@@ -128,6 +128,7 @@ fn image(content: Content, side: u32) -> Image {
         // that varies between the rungs.
         interpolate: true,
         sample_alpha: SampleAlpha::Shape,
+        layout: pdf_render::SampleLayout::Rgba,
     }
 }
 

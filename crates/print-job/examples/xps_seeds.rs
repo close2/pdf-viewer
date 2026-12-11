@@ -205,6 +205,7 @@ fn jpeg_seed() -> Vec<u8> {
             data: Arc::clone(&samples),
             interpolate: true,
             sample_alpha: SampleAlpha::Shape,
+            layout: pdf_render::SampleLayout::Rgba,
         }),
         transform: Transform::new(80.0, 0.0, 0.0, 40.0, 10.0, 5.0),
         alpha: 1.0,

@@ -232,6 +232,7 @@ impl Encoder<'_> {
                 width: target.width,
                 height: target.height,
                 data: pixels.into(),
+                layout: raster_scene::SampleLayout::Rgba,
             },
         };
         let id = self.handing_over(|device| device.upload_mesh(&mesh))?;

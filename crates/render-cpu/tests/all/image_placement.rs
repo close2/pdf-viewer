@@ -72,6 +72,7 @@ fn quadrants() -> Image {
         interpolate: false,
         // Four opaque samples and no mask: §11.6.4.2's rectangle, which is `Shape`.
         sample_alpha: pdf_render::SampleAlpha::Shape,
+        layout: pdf_render::SampleLayout::Rgba,
     }
 }
 

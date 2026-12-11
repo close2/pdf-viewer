@@ -359,6 +359,7 @@ impl Encoder<'_> {
             width: grid.width,
             height: grid.height,
             data: Arc::new(data),
+            layout: raster_scene::SampleLayout::Rgba,
         };
         let image = self.handing_over(|device| device.upload_image(&grid_spec))?;
         self.transient.push(image.into());

@@ -118,6 +118,7 @@ fn crossing(blend: BlendMode) -> DisplayList {
             data: data.into(),
             interpolate: true,
             sample_alpha: SampleAlpha::Opacity,
+            layout: pdf_render::SampleLayout::Rgba,
         }),
         transform: Transform::new(60.0, 25.0, -20.0, 70.0, 120.0, 8.0),
         alpha: 1.0,

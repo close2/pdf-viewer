@@ -71,9 +71,9 @@ use pdf_render::{
     BlackHalf, BlendMode, BlendingSpace, Clip, ClipId, Color, ColourCube, Command, Corners,
     DisplayList, FillRule, GreyCurve, GroupBlending, Image, ImageSource, InkCube, LineCap,
     LineJoin, Luminance, MAX_GROUP_DEPTH, Paint, PatchCorners, PatchGrid, PatchMesh, Path,
-    PathCommand, Point, PressConversion, Ramp, Rect, SampleAlpha, Shading, ShadingKind, Size,
-    SoftMask, SoftMaskId, SoftMaskKind, SpotColourant, SpotSeparation, Stop, Stroke, SurfacePatch,
-    Transfer, Transform, Triangle,
+    PathCommand, Point, PressConversion, Ramp, Rect, SampleAlpha, SampleLayout, Shading,
+    ShadingKind, Size, SoftMask, SoftMaskId, SoftMaskKind, SpotColourant, SpotSeparation, Stop,
+    Stroke, SurfacePatch, Transfer, Transform, Triangle,
 };
 
 use super::{ProtocolError, Reader, Writer};
@@ -1612,6 +1612,7 @@ fn write_command(
                     writer.u32(decoded.width).u32(decoded.height);
                     writer.bool(decoded.interpolate);
                     writer.u8(sample_alpha_tag(decoded.sample_alpha));
+                    write_layout(writer, decoded.layout);
                     writer.u32(tables.samples.intern("image samples", &decoded.data)?);
                 }
                 ImageSource::AtDeviceScale(_) => return Err(Uncodable::DeferredImage),
@@ -2038,6 +2039,46 @@ fn sample_alpha_tag(alpha: SampleAlpha) -> u8 {
         SampleAlpha::Shape => 0,
         SampleAlpha::Opacity => 1,
         SampleAlpha::Both => 2,
+    }
+}
+
+/// An image's [`SampleLayout`] on the wire: a tag, and a coverage's paint after it.
+///
+/// Written out both ways for [`blend_tag`]'s reason. A layout is not recoverable from the samples
+/// either — four grey samples and one RGBA sample are the same four bytes — so it is on the wire or
+/// it is lost, and [`Image::is_consistent`] on the reading side holds the samples to it (ADR 6453).
+fn write_layout(writer: &mut Writer, layout: SampleLayout) {
+    match layout {
+        SampleLayout::Rgba => {
+            writer.u8(0);
+        }
+        SampleLayout::Grey => {
+            writer.u8(1);
+        }
+        SampleLayout::Coverage { paint } => {
+            writer.u8(2);
+            for byte in paint {
+                writer.u8(byte);
+            }
+        }
+    }
+}
+
+fn read_layout(reader: &mut Reader<'_>) -> Result<SampleLayout, ProtocolError> {
+    match reader.u8("an image's sample layout")? {
+        0 => Ok(SampleLayout::Rgba),
+        1 => Ok(SampleLayout::Grey),
+        2 => {
+            let mut paint = [0; 4];
+            for byte in &mut paint {
+                *byte = reader.u8("a coverage's paint")?;
+            }
+            Ok(SampleLayout::Coverage { paint })
+        }
+        value => Err(ProtocolError::Unrecognised {
+            what: "an image's sample layout",
+            value: u32::from(value),
+        }),
     }
 }
 
@@ -2563,11 +2604,13 @@ fn read_image(
             let height = reader.u32("an image's height")?;
             let interpolate = reader.bool("an image's interpolation")?;
             let sample_alpha = read_sample_alpha(reader)?;
+            let layout = read_layout(reader)?;
             let data = read_shared(reader, "an image's samples", samples)?;
             let image = Image {
                 width,
                 height,
                 data,
+                layout,
                 interpolate,
                 sample_alpha,
             };
@@ -3243,6 +3286,7 @@ mod tests {
             // Not `Shape`, so that a codec which dropped the field would fail the round trip
             // rather than agree with its default (ADR 1022).
             sample_alpha: SampleAlpha::Opacity,
+            layout: SampleLayout::Rgba,
         }
     }
 
@@ -4291,6 +4335,7 @@ mod tests {
             .u32(1)
             .bool(false)
             .u8(sample_alpha_tag(SampleAlpha::Shape));
+        write_layout(&mut writer, SampleLayout::Rgba);
         writer.u32(0);
         write_transform(&mut writer, Transform::IDENTITY);
         writer.f32(1.0).u8(1).u32(0);
@@ -4325,6 +4370,7 @@ mod tests {
             .u32(4)
             .bool(false)
             .u8(sample_alpha_tag(SampleAlpha::Shape));
+        write_layout(&mut writer, SampleLayout::Rgba);
         writer.u32(0);
         write_transform(&mut writer, Transform::IDENTITY);
         writer.f32(1.0).u8(0).u8(0).u8(0);
@@ -4336,6 +4382,39 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// A layout this build does not define is refused, and so is a coverage cut off inside its
+    /// paint: a byte the samples are read by is a claim about them, the same as a dimension.
+    #[test]
+    fn an_image_layout_this_build_does_not_define_is_refused() {
+        let image_with_layout = |layout: &[u8]| {
+            let mut writer = head();
+            writer.usize(0);
+            writer.usize(1).bytes(&[0, 0, 0, 0]);
+            writer.usize(0).usize(0);
+            writer.usize(0).usize(0);
+            writer
+                .usize(1)
+                .u8(TAG_IMAGE)
+                .u8(1)
+                .u32(2)
+                .u32(2)
+                .bool(false)
+                .u8(sample_alpha_tag(SampleAlpha::Shape));
+            for &byte in layout {
+                writer.u8(byte);
+            }
+            writer.finish()
+        };
+        assert!(matches!(
+            decode(&image_with_layout(&[3])),
+            Err(ProtocolError::Unrecognised {
+                what: "an image's sample layout",
+                value: 3,
+            })
+        ));
+        assert!(decode(&image_with_layout(&[2, 1, 2])).is_err());
     }
 
     /// A clip table that cannot be rebuilt as the message numbers it is refused.

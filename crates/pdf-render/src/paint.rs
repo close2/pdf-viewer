@@ -799,18 +799,81 @@ pub enum SampleAlpha {
     Both,
 }
 
+/// How [`Image::data`] holds a sample: four bytes of colour, or one byte that stands for four.
+///
+/// Every backend draws straight-alpha RGBA8, and an image of one component — `DeviceGray`,
+/// `CalGray`, a stencil mask — paid four bytes for each of its samples to be held that way. A
+/// one-byte layout holds such an image at a quarter of the size and states the four bytes each of
+/// its samples stands for, so a reader expands a sample where it reads one and draws the pixels
+/// the four-byte raster would have drawn (ADR 6349, ADR 6453).
+///
+/// The expansion is stated here and nowhere else: [`SampleLayout::grey_sample`] and
+/// [`SampleLayout::coverage_sample`] are what a one-byte sample *is*, and each reader is held to
+/// them by a test that draws a one-byte image beside its [`SampleLayout::Rgba`] twin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SampleLayout {
+    /// Four bytes a sample: red, green, blue and straight alpha.
+    Rgba,
+    /// One byte a sample, a level of grey, opaque: the byte `g` is the sample `[g, g, g, 255]`.
+    Grey,
+    /// One byte a sample, a stencil mask's coverage (§8.9.6.2), painted in `paint`: see
+    /// [`SampleLayout::coverage_sample`].
+    Coverage {
+        /// The stencil's paint as straight-alpha RGBA8: the four bytes a wholly covered sample is.
+        paint: [u8; 4],
+    },
+}
+
+impl SampleLayout {
+    /// The bytes one sample takes in [`Image::data`].
+    #[must_use]
+    pub const fn bytes_per_sample(self) -> usize {
+        match self {
+            Self::Rgba => 4,
+            Self::Grey | Self::Coverage { .. } => 1,
+        }
+    }
+
+    /// The sample a [`SampleLayout::Grey`] byte stands for: its level in all three channels, opaque.
+    #[must_use]
+    pub const fn grey_sample(level: u8) -> [u8; 4] {
+        [level, level, level, u8::MAX]
+    }
+
+    /// The sample a [`SampleLayout::Coverage`] byte stands for: `paint` with its alpha scaled by
+    /// `coverage / 255`, rounded to nearest, and transparent black where `coverage` is zero.
+    ///
+    /// **Black, not `paint` at no alpha**, because an unpainted sample of a stencil is transparent
+    /// black in four bytes (`pdf-model`'s `image::unpack`): a reader that premultiplies cannot
+    /// tell the two apart and one that filters straight-alpha samples can, so a coverage of zero
+    /// stands for the bytes the four-byte raster held there.
+    #[must_use]
+    pub fn coverage_sample(paint: [u8; 4], coverage: u8) -> [u8; 4] {
+        if coverage == 0 {
+            return [0, 0, 0, 0];
+        }
+        let [red, green, blue, alpha] = paint;
+        let scaled = round_div(
+            u64::from(alpha).saturating_mul(u64::from(coverage)),
+            u64::from(u8::MAX),
+        );
+        [red, green, blue, scaled]
+    }
+}
+
 /// Decoded image samples, ready to draw.
 ///
-/// Always straight-alpha RGBA8, whatever the document's colour space and bit depth were:
-/// converting once when the image is decoded means no rasteriser needs to know about
-/// PDF colour spaces, which is the same reason [`Color`] is already resolved.
+/// Always straight-alpha RGBA8 as a reader sees it, whatever the document's colour space and bit
+/// depth were: converting once when the image is decoded means no rasteriser needs to know about
+/// PDF colour spaces, which is the same reason [`Color`] is already resolved. How each sample is
+/// *held* is [`Image::layout`]'s, four bytes or one that stands for four.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Image {
     /// Width in samples.
     pub width: u32,
     /// Height in samples.
     pub height: u32,
-    /// Row-major RGBA8 samples, top row first, with no row padding.
+    /// Row-major samples in [`Image::layout`], top row first, with no row padding.
     ///
     /// **A `Vec` behind the `Arc` rather than an `Arc<[u8]>`**, so that the buffer a decoder wrote
     /// its raster into is the one the display list keeps. An `Arc<[u8]>` keeps its counts in
@@ -820,6 +883,8 @@ pub struct Image {
     /// caches, a print job's marks, the confined protocol's tables — and `Arc::get_mut` is how a
     /// decode still holding the only handle writes into them where they lie.
     pub data: Arc<Vec<u8>>,
+    /// How [`Image::data`] holds each sample; see [`SampleLayout`].
+    pub layout: SampleLayout,
     /// Whether the samples may be smoothed when the image is drawn larger than its grid.
     ///
     /// ISO 32000-2 §8.9.5.3, the image dictionary's `/Interpolate`, whose default is false.
@@ -848,8 +913,33 @@ impl Image {
     pub fn is_consistent(&self) -> bool {
         let expected = (self.width as usize)
             .saturating_mul(self.height as usize)
-            .saturating_mul(4);
+            .saturating_mul(self.layout.bytes_per_sample());
         self.data.len() == expected && self.width > 0 && self.height > 0
+    }
+
+    /// The samples as four bytes each: borrowed where [`Image::layout`] holds them so, and each
+    /// one-byte sample expanded to the four it stands for otherwise.
+    ///
+    /// For a reader that has no use for one byte a sample — a writer of a format with no grey or
+    /// no paint, a comparison with a decoder's four-byte answer — and so pays the expansion once
+    /// rather than reading [`SampleLayout`] itself.
+    #[must_use]
+    pub fn rgba_samples(&self) -> Cow<'_, [u8]> {
+        match self.layout {
+            SampleLayout::Rgba => Cow::Borrowed(&self.data),
+            SampleLayout::Grey => Cow::Owned(
+                self.data
+                    .iter()
+                    .flat_map(|&level| SampleLayout::grey_sample(level))
+                    .collect(),
+            ),
+            SampleLayout::Coverage { paint } => Cow::Owned(
+                self.data
+                    .iter()
+                    .flat_map(|&covered| SampleLayout::coverage_sample(paint, covered))
+                    .collect(),
+            ),
+        }
     }
 
     /// Whether every sample is fully opaque.
@@ -869,16 +959,31 @@ impl Image {
     /// it (ADR 1433).
     #[must_use]
     pub fn is_opaque(&self) -> bool {
-        let opaque = |samples: &[u8]| {
-            samples
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .fold(u8::MAX, |alphas, sample| alphas & sample[3])
-                == u8::MAX
-        };
-        let (blocks, rest) = self.data.as_chunks::<256>();
-        blocks.iter().all(|samples| opaque(samples)) && opaque(rest)
+        match self.layout {
+            SampleLayout::Rgba => {
+                let opaque = |samples: &[u8]| {
+                    samples
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .fold(u8::MAX, |alphas, sample| alphas & sample[3])
+                        == u8::MAX
+                };
+                let (blocks, rest) = self.data.as_chunks::<256>();
+                blocks.iter().all(|samples| opaque(samples)) && opaque(rest)
+            }
+            // Opaque by the layout's own statement.
+            SampleLayout::Grey => true,
+            // A covered sample is opaque exactly where the paint is opaque and the coverage
+            // whole, so the coverage bytes are folded as the alphas are.
+            SampleLayout::Coverage { paint } => {
+                let whole = |coverage: &[u8]| {
+                    coverage.iter().fold(u8::MAX, |all, &covered| all & covered) == u8::MAX
+                };
+                let (blocks, rest) = self.data.as_chunks::<256>();
+                paint[3] == u8::MAX && blocks.iter().all(|block| whole(block)) && whole(rest)
+            }
+        }
     }
 
     /// Whether a backend should filter between samples when drawing under `placement`.
@@ -1082,6 +1187,13 @@ impl Image {
             width,
             height,
             data: data.into(),
+            // Four bytes whatever the source held: every source sample is read as the four bytes
+            // its layout states, so a one-byte image and its four-byte twin reduce to the same
+            // bytes. A coverage reduced is not a coverage of the same paint wherever a block's
+            // alpha rounds to zero over painted samples — its twin keeps the paint's colour at no
+            // alpha there, and a zero coverage is black — so the reduction does not keep the
+            // layout, and the reduced raster is the page's size rather than the source's (ADR 6453).
+            layout: SampleLayout::Rgba,
             interpolate: self.interpolate,
             // Averaging does not change what the alpha *is*: a stencil reduced is still a
             // stencil, with fractional coverage where its edges fell inside a block.
@@ -1126,13 +1238,22 @@ impl Image {
         sums: &mut Vec<u32>,
         row: &mut [u8],
     ) {
-        let line = (self.width as usize) * 4;
+        // A column of a grey band is summed once rather than three times: its three colour sums
+        // are the same sum and its alpha sum is 255 a sample, which is the block a four-byte twin
+        // of it sums, so every cell below is the twin's cell. A coverage band takes the general
+        // arithmetic, as a stencil's four-byte band did wherever one of its samples was unpainted.
+        let per_sample = match self.layout {
+            SampleLayout::Rgba => 4,
+            SampleLayout::Grey => 1,
+            SampleLayout::Coverage { .. } => 0,
+        };
+        let line = (self.width as usize) * per_sample;
         let band = if reciprocals.is_empty() || line == 0 {
             None
         } else {
             self.data
                 .get((y0 as usize) * line..(y1 as usize) * line)
-                .filter(|band| opaque_band(band))
+                .filter(|band| per_sample == 1 || opaque_band(band))
         };
         let Some(band) = band else {
             for (cell, &(x0, x1)) in row.as_chunks_mut::<4>().0.iter_mut().zip(spans) {
@@ -1150,18 +1271,24 @@ impl Image {
         let lines = y1 - y0;
         for (cell, &(x0, x1)) in row.as_chunks_mut::<4>().0.iter_mut().zip(spans) {
             let count = (x1 - x0) * lines;
-            // Four lanes written out rather than zipped: the compiler keeps them in registers,
-            // which the zipped form measured a fifth slower than (ADR 1457).
-            let mut block = [0u32; 4];
             let columns = sums
-                .get((x0 as usize) * 4..(x1 as usize) * 4)
+                .get((x0 as usize) * per_sample..(x1 as usize) * per_sample)
                 .unwrap_or_default();
-            for column in columns.as_chunks::<4>().0 {
-                block[0] += column[0];
-                block[1] += column[1];
-                block[2] += column[2];
-                block[3] += column[3];
-            }
+            let block = if per_sample == 1 {
+                let level = columns.iter().sum();
+                [level, level, level, 255 * count]
+            } else {
+                // Four lanes written out rather than zipped: the compiler keeps them in
+                // registers, which the zipped form measured a fifth slower than (ADR 1457).
+                let mut block = [0u32; 4];
+                for column in columns.as_chunks::<4>().0 {
+                    block[0] += column[0];
+                    block[1] += column[1];
+                    block[2] += column[2];
+                    block[3] += column[3];
+                }
+                block
+            };
             match reciprocals.get(count) {
                 Some(reciprocal) if count > 0 && block[3] == 255 * count => {
                     let mean = |sum: u32| {
@@ -1201,21 +1328,33 @@ impl Image {
         let mut colour = [0u64; 3];
         let mut alpha_sum = 0u64;
         let mut count = 0u64;
+        let mut add = |sample: [u8; 4]| {
+            let alpha = u64::from(sample[3]);
+            for (sum, component) in colour.iter_mut().zip(sample) {
+                *sum += u64::from(component) * alpha;
+            }
+            alpha_sum += alpha;
+            count += 1;
+        };
 
+        let bytes = self.layout.bytes_per_sample();
         for y in y0..y1 {
             let row = (y as usize) * (self.width as usize);
-            let from = (row + x0 as usize) * 4;
-            let to = (row + x1 as usize) * 4;
+            let from = (row + x0 as usize) * bytes;
+            let to = (row + x1 as usize) * bytes;
             let Some(span) = self.data.get(from..to) else {
                 continue;
             };
-            for sample in span.as_chunks::<4>().0 {
-                let alpha = u64::from(sample[3]);
-                for (sum, component) in colour.iter_mut().zip(sample) {
-                    *sum += u64::from(*component) * alpha;
-                }
-                alpha_sum += alpha;
-                count += 1;
+            // A one-byte sample is read as the four bytes it stands for, so its block is the one
+            // its four-byte twin's would be, sample for sample.
+            match self.layout {
+                SampleLayout::Rgba => span.as_chunks::<4>().0.iter().for_each(|&s| add(s)),
+                SampleLayout::Grey => span
+                    .iter()
+                    .for_each(|&level| add(SampleLayout::grey_sample(level))),
+                SampleLayout::Coverage { paint } => span
+                    .iter()
+                    .for_each(|&covered| add(SampleLayout::coverage_sample(paint, covered))),
             }
         }
 
@@ -1584,7 +1723,7 @@ fn round_div(numerator: u64, denominator: u64) -> u8 {
               what each fixture contains"
 )]
 mod resampling {
-    use super::{Bands, Image, SampleAlpha, Transform};
+    use super::{Bands, Image, SampleAlpha, SampleLayout, Transform};
 
     /// An image of `width` x `height` opaque samples, each carrying `f(x, y)` in red.
     fn image(width: u32, height: u32, f: impl Fn(u32, u32) -> u8) -> Image {
@@ -1600,6 +1739,7 @@ mod resampling {
             data: data.into(),
             interpolate: false,
             sample_alpha: SampleAlpha::Shape,
+            layout: SampleLayout::Rgba,
         }
     }
 
@@ -1748,6 +1888,7 @@ mod resampling {
             data: data.into(),
             interpolate: false,
             sample_alpha: SampleAlpha::Shape,
+            layout: SampleLayout::Rgba,
         };
 
         let reduced = source
@@ -1775,6 +1916,7 @@ mod resampling {
             data: [9, 9, 9, 0].repeat(4).into(),
             interpolate: false,
             sample_alpha: SampleAlpha::Shape,
+            layout: SampleLayout::Rgba,
         };
         let reduced = source
             .area_averaged(drawn_at(1.0, 1.0))
@@ -1836,6 +1978,7 @@ mod resampling {
                 data: Vec::new().into(),
                 interpolate: false,
                 sample_alpha: SampleAlpha::Shape,
+                layout: SampleLayout::Rgba,
             };
             assert!(
                 source.area_averaged(Transform::scale(4.0, 4.0)).is_none(),
@@ -1911,6 +2054,7 @@ mod resampling {
                 data: Vec::new().into(),
                 interpolate: false,
                 sample_alpha: SampleAlpha::Shape,
+                layout: SampleLayout::Rgba,
             };
             assert!(
                 source.reduction(Transform::scale(4.0, 4.0)).is_none(),
@@ -1965,6 +2109,7 @@ mod resampling {
                 data: data.into(),
                 interpolate: false,
                 sample_alpha: SampleAlpha::Shape,
+                layout: SampleLayout::Rgba,
             };
             for (across, down) in [(75.0, 64.0), (50.0, 35.0), (7.0, 5.0)] {
                 let reduced = image
@@ -2011,6 +2156,7 @@ mod resampling {
                 data: data.into(),
                 interpolate: false,
                 sample_alpha: SampleAlpha::Shape,
+                layout: SampleLayout::Rgba,
             }
         };
         // 192² = 36 864 samples is under the floor and 384² = 147 456 is over it, and both
@@ -2053,10 +2199,180 @@ mod resampling {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    reason = "test code: every sample is a literal pattern of indices under five thousand, taken \
+              modulo 256 before it becomes a byte"
+)]
+mod sample_layouts {
+    use super::{Image, SampleAlpha, SampleLayout, Transform};
+
+    /// `width` x `height` one-byte samples held as `layout`, each `f(x, y)`.
+    fn one_byte(
+        width: u32,
+        height: u32,
+        layout: SampleLayout,
+        f: impl Fn(u32, u32) -> u8,
+    ) -> Image {
+        let data: Vec<u8> = (0..height)
+            .flat_map(|y| (0..width).map(move |x| (x, y)))
+            .map(|(x, y)| f(x, y))
+            .collect();
+        Image {
+            width,
+            height,
+            data: data.into(),
+            layout,
+            interpolate: false,
+            sample_alpha: SampleAlpha::Shape,
+        }
+    }
+
+    /// The four-byte image `image` stands for.
+    fn twin(image: &Image) -> Image {
+        Image {
+            data: image.rgba_samples().into_owned().into(),
+            layout: SampleLayout::Rgba,
+            ..image.clone()
+        }
+    }
+
+    /// A stencil's coverage at whole, at none, and at the fractions a reduction makes between.
+    fn stencil_pattern(x: u32, y: u32) -> u8 {
+        match (x + 2 * y) % 7 {
+            0 | 3 => 0,
+            1 | 2 | 5 => 255,
+            4 => 96,
+            _ => 1,
+        }
+    }
+
+    /// The two samples `pdf-model`'s stencil route writes, and a grey level's three channels.
+    #[test]
+    fn a_one_byte_sample_stands_for_the_four_bytes_its_raster_held() {
+        assert_eq!(SampleLayout::grey_sample(0x5A), [0x5A, 0x5A, 0x5A, 255]);
+        let paint = [200, 30, 90, 255];
+        // §8.9.6.2: the fill where a sample paints, transparent black where it does not.
+        assert_eq!(SampleLayout::coverage_sample(paint, 255), paint);
+        assert_eq!(SampleLayout::coverage_sample(paint, 0), [0, 0, 0, 0]);
+        // Between them the alpha scales, rounded to nearest, and the colour stays the paint's.
+        assert_eq!(
+            SampleLayout::coverage_sample(paint, 128),
+            [200, 30, 90, 128]
+        );
+        assert_eq!(
+            SampleLayout::coverage_sample([1, 2, 3, 128], 128),
+            [1, 2, 3, 64]
+        );
+        assert_eq!(
+            SampleLayout::coverage_sample([1, 2, 3, 128], 1),
+            [1, 2, 3, 1]
+        );
+        assert_eq!(SampleLayout::Rgba.bytes_per_sample(), 4);
+        assert_eq!(SampleLayout::Grey.bytes_per_sample(), 1);
+        let grey = one_byte(2, 1, SampleLayout::Grey, |x, _| x as u8 * 9);
+        assert_eq!(*grey.rgba_samples(), [0, 0, 0, 255, 9, 9, 9, 255]);
+    }
+
+    /// A one-byte image is consistent at a byte a sample and opaque where its twin is: a grey
+    /// image always, a coverage where its paint is opaque and every sample whole — asked of a
+    /// sample in a whole block of the fold and of one in its remainder.
+    #[test]
+    fn consistency_and_opacity_are_read_through_the_layout() {
+        let grey = one_byte(3, 2, SampleLayout::Grey, |x, y| (x * 40 + y) as u8);
+        assert!(grey.is_consistent());
+        assert!(
+            !Image {
+                layout: SampleLayout::Rgba,
+                ..grey.clone()
+            }
+            .is_consistent()
+        );
+        assert!(grey.is_opaque() && twin(&grey).is_opaque());
+        for (paint, coverage, opaque) in [
+            ([9, 8, 7, 255], 255, true),
+            ([9, 8, 7, 255], 254, false),
+            ([9, 8, 7, 254], 255, false),
+        ] {
+            let covered = one_byte(300, 2, SampleLayout::Coverage { paint }, |x, _| {
+                if x == 299 { coverage } else { 255 }
+            });
+            assert_eq!(covered.is_opaque(), opaque, "{paint:?} at {coverage}");
+            assert_eq!(
+                twin(&covered).is_opaque(),
+                opaque,
+                "{paint:?} at {coverage}"
+            );
+        }
+    }
+
+    /// A one-byte image reduces to the bytes its four-byte twin reduces to, through both of the
+    /// average's routes: the column sums of an opaque band, and the block arithmetic of any
+    /// other — including a coverage that is whole throughout, which takes the block arithmetic
+    /// where its twin takes the sums.
+    #[test]
+    fn a_one_byte_image_reduces_as_its_four_byte_twin() {
+        let images = [
+            one_byte(61, 47, SampleLayout::Grey, |x, y| {
+                ((x * 37 + y * 11) % 256) as u8
+            }),
+            one_byte(
+                61,
+                47,
+                SampleLayout::Coverage {
+                    paint: [200, 30, 90, 255],
+                },
+                stencil_pattern,
+            ),
+            one_byte(
+                61,
+                47,
+                SampleLayout::Coverage {
+                    paint: [10, 140, 250, 128],
+                },
+                stencil_pattern,
+            ),
+            one_byte(
+                61,
+                47,
+                SampleLayout::Coverage {
+                    paint: [1, 2, 3, 255],
+                },
+                |_, _| 255,
+            ),
+            // Blocks past `SMALL_BLOCK` samples, where `Reciprocals` holds nothing.
+            one_byte(4000, 3, SampleLayout::Grey, |x, y| ((x + y) % 256) as u8),
+        ];
+        let placements = [
+            Transform::scale(23.0, 19.0),
+            Transform::scale(7.0, 5.0),
+            Transform::new(20.0, 3.0, -2.0, 17.0, 0.5, 0.25),
+            Transform::scale(1.0, 1.0),
+        ];
+        for image in &images {
+            for placement in placements {
+                let reduced = image.area_averaged(placement);
+                assert!(reduced.is_some(), "every placement here reduces");
+                assert_eq!(
+                    reduced,
+                    twin(image).area_averaged(placement),
+                    "{:?} under {placement:?}",
+                    image.layout
+                );
+                assert_eq!(reduced.map(|image| image.layout), Some(SampleLayout::Rgba));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod device_scale {
     use std::sync::Arc;
 
-    use super::{Grid, Image, ImageAtDeviceScale, ImageSource, SampleAlpha, Transform};
+    use super::{
+        Grid, Image, ImageAtDeviceScale, ImageSource, SampleAlpha, SampleLayout, Transform,
+    };
 
     /// A source that records nothing and answers with the grid it was asked for.
     ///
@@ -2074,6 +2390,7 @@ mod device_scale {
                 data: vec![u8::MAX; count.saturating_mul(4)].into(),
                 interpolate: false,
                 sample_alpha: SampleAlpha::Shape,
+                layout: SampleLayout::Rgba,
             }
         }
 
@@ -2147,6 +2464,7 @@ mod device_scale {
             data: vec![0u8; 24].into(),
             interpolate: false,
             sample_alpha: SampleAlpha::Shape,
+            layout: SampleLayout::Rgba,
         });
         let borrowed = ready.at(Transform::scale(600.0, 400.0));
         assert_eq!(

@@ -17,8 +17,40 @@
 
 use std::sync::Arc;
 
-/// A decoded image as uploaded to a device: straight-alpha RGBA8, row-major, top row
-/// first, no padding (section 3 of the brief) — the caller's own `Image` layout.
+/// How [`ImageSpec::data`] holds a sample — the caller's own `SampleLayout`, stated again here
+/// because this crate depends on nothing of the caller's (ADR 6453).
+///
+/// A device draws straight-alpha RGBA8, and an image of one component held four bytes a sample to
+/// be uploaded as that. A one-byte layout holds it at a quarter of the size and states the four
+/// bytes each sample stands for, which is what a device reads it as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SampleLayout {
+    /// Four bytes a sample: red, green, blue and straight alpha.
+    Rgba,
+    /// One byte a sample, a level of grey, opaque: the byte `g` is the sample `[g, g, g, 255]`.
+    Grey,
+    /// One byte a sample, a stencil mask's coverage, painted in `paint`: the byte `c` is `paint`
+    /// with its alpha scaled by `c / 255`, rounded to nearest, and `0` is `[0, 0, 0, 0]`.
+    Coverage {
+        /// The paint as straight-alpha RGBA8: the four bytes a wholly covered sample is.
+        paint: [u8; 4],
+    },
+}
+
+impl SampleLayout {
+    /// The bytes one sample takes in [`ImageSpec::data`].
+    #[must_use]
+    pub const fn bytes_per_sample(self) -> usize {
+        match self {
+            Self::Rgba => 4,
+            Self::Grey | Self::Coverage { .. } => 1,
+        }
+    }
+}
+
+/// A decoded image as uploaded to a device: straight-alpha RGBA8 as a device reads it, row-major,
+/// top row first, no padding (section 3 of the brief), each sample held as [`ImageSpec::layout`]
+/// states — the caller's own `Image` layout.
 ///
 /// The samples sit behind an `Arc` because the caller already holds them behind one;
 /// an upload borrows the same allocation rather than copying it. A `Vec` inside it, as
@@ -30,8 +62,10 @@ pub struct ImageSpec {
     pub width: u32,
     /// Height in samples. Nonzero for a consistent spec.
     pub height: u32,
-    /// `width × height × 4` bytes of straight-alpha RGBA8.
+    /// `width × height` samples, each [`SampleLayout::bytes_per_sample`] bytes of `layout`.
     pub data: Arc<Vec<u8>>,
+    /// How each sample of `data` is held.
+    pub layout: SampleLayout,
 }
 
 impl ImageSpec {
@@ -46,7 +80,7 @@ impl ImageSpec {
     pub fn is_consistent(&self) -> bool {
         let expected = (self.width as usize)
             .saturating_mul(self.height as usize)
-            .saturating_mul(4);
+            .saturating_mul(self.layout.bytes_per_sample());
         self.width > 0 && self.height > 0 && self.data.len() == expected
     }
 
@@ -61,16 +95,17 @@ impl ImageSpec {
 mod tests {
     use std::sync::Arc;
 
-    use super::ImageSpec;
+    use super::{ImageSpec, SampleLayout};
 
-    /// Consistency is dimensions-times-four bytes exactly, and no zero dimension —
-    /// brief section 4.7's boundary check, defined once.
+    /// Consistency is dimensions times the layout's bytes a sample exactly, and no zero
+    /// dimension — brief section 4.7's boundary check, defined once.
     #[test]
     fn consistency_checks_dimensions_and_length() {
         let good = ImageSpec {
             width: 2,
             height: 3,
             data: Arc::new(vec![0_u8; 24]),
+            layout: SampleLayout::Rgba,
         };
         assert!(good.is_consistent());
         let short = ImageSpec {
@@ -83,5 +118,26 @@ mod tests {
             ..good.clone()
         };
         assert!(!zero.is_consistent());
+        // Six samples of one byte are six bytes, and the four-byte length is now the wrong one.
+        for layout in [
+            SampleLayout::Grey,
+            SampleLayout::Coverage {
+                paint: [1, 2, 3, 255],
+            },
+        ] {
+            let one_byte = ImageSpec {
+                data: Arc::new(vec![0_u8; 6]),
+                layout,
+                ..good.clone()
+            };
+            assert!(one_byte.is_consistent());
+            assert!(
+                !ImageSpec {
+                    layout,
+                    ..good.clone()
+                }
+                .is_consistent()
+            );
+        }
     }
 }

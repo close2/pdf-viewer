@@ -1814,6 +1814,7 @@ fn upload(
         width,
         height,
         data: Arc::new(pixels.to_vec()),
+        layout: raster_scene::SampleLayout::Rgba,
     };
     let began = std::time::Instant::now();
     let uploaded = device.upload_image(&spec);

@@ -364,6 +364,7 @@ fn an_image() -> Image {
         data: data.into(),
         interpolate: true,
         sample_alpha: SampleAlpha::Shape,
+        layout: pdf_render::SampleLayout::Rgba,
     }
 }
 

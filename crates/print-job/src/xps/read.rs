@@ -1091,6 +1091,7 @@ impl<'a> PageReader<'a> {
                 data: data.into(),
                 interpolate: true,
                 sample_alpha: SampleAlpha::Opacity,
+                layout: pdf_render::SampleLayout::Rgba,
             }),
             transform: Transform::new(1.0, 0.0, 0.0, -1.0, 0.0, 1.0).then(placement),
             alpha: 1.0,
@@ -1245,6 +1246,8 @@ impl<'a> PageReader<'a> {
                 width,
                 height,
                 data: data.into(),
+                // `crate::image::decode` reads every colour type the writer uses as four bytes.
+                layout: pdf_render::SampleLayout::Rgba,
                 interpolate: true,
                 sample_alpha: if opaque {
                     SampleAlpha::Shape

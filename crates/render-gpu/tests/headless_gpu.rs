@@ -821,6 +821,7 @@ fn cpu_and_gpu_agree_on_an_image() {
             interpolate: false,
             // Opaque samples under no mask: §11.6.4.2's image rectangle, which is `Shape`.
             sample_alpha: pdf_render::SampleAlpha::Shape,
+            layout: pdf_render::SampleLayout::Rgba,
         }
         .into(),
         // Deliberately not the whole page, and not square, so that an inverted or
@@ -1252,6 +1253,7 @@ fn cpu_and_gpu_agree_on_a_deeply_reduced_image() {
             interpolate: false,
             // Opaque samples under no mask: §11.6.4.2's image rectangle, which is `Shape`.
             sample_alpha: pdf_render::SampleAlpha::Shape,
+            layout: pdf_render::SampleLayout::Rgba,
         }
         .into(),
         // Five samples per pixel across and ten down, so the two axes reduce by different
@@ -1983,6 +1985,7 @@ fn cpu_and_gpu_smooth_a_stencils_edges_without_darkening_its_colour() {
             // §11.6.4.2: a stencil's alpha is its shape, "1.0 for painted areas and 0.0 for
             // masked areas", which is what this fixture's alternating samples are.
             sample_alpha: pdf_render::SampleAlpha::Shape,
+            layout: pdf_render::SampleLayout::Rgba,
         }
         .into(),
         transform: Transform::scale(160.0, 160.0).then(Transform::translate(20.0, 20.0)),
