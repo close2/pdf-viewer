@@ -82,3 +82,6 @@ __pycache__/
 
 # What macOS Finder writes into every folder it opens: view settings, never source.
 .DS_Store
+
+# Round scratch files belong under ~/scratch/agent/rNNNN, never in the tree.
+/scratchpad/
