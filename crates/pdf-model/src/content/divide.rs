@@ -250,6 +250,9 @@ fn read<'r>(
         // A knockout page group's elements are composited as one group once the page is read
         // (ADR 3390), which a division's pieces would each have to carry.
         || interpreter.enclosing_knockout.is_some()
+        // A host's allowance of nested content streams is the page's, and pieces read at once
+        // would each count from nothing against it (ADR 6709).
+        || interpreter.view.form_entry_allowance().is_some()
     {
         interpreter.run_reader(reader, &inputs.page.resources, initial);
         return Some(Declined("the stream is not one this reader divides"));
@@ -1181,6 +1184,7 @@ struct PieceRun {
     notes: super::report::Notes,
     notes_raised: usize,
     operations: usize,
+    form_entries: u64,
     segments_without_a_current_point: usize,
     reach_scanned: usize,
     budget: super::list_budget::ListBudget,
@@ -1320,6 +1324,7 @@ impl Interpreter<'_> {
         self.unsupported.absorb(run.notes);
         self.notes_raised = self.notes_raised.saturating_add(run.notes_raised);
         self.operations = self.operations.saturating_add(run.operations);
+        self.form_entries = self.form_entries.saturating_add(run.form_entries);
         self.segments_without_a_current_point = self
             .segments_without_a_current_point
             .saturating_add(run.segments_without_a_current_point);
@@ -1481,8 +1486,7 @@ fn run_piece(
     let resources: &Dictionary = &inputs.page.resources;
     // The page's own initial state, made here rather than handed over: a graphics state holds a
     // pattern by `Rc` and stays on the thread that made it.
-    let initial = GraphicsState::initial(super::base_transform(inputs.page));
-    let initial = &initial;
+    let initial = &GraphicsState::initial(super::base_transform(inputs.page));
     let mut scratch = fresh();
     let composed = if spine.is_empty() {
         Composed::fresh(initial)
@@ -1567,6 +1571,7 @@ fn run_piece(
         notes: piece.unsupported,
         notes_raised: piece.notes_raised,
         operations: piece.operations,
+        form_entries: piece.form_entries,
         segments_without_a_current_point: piece.segments_without_a_current_point,
         reach_scanned: piece.reach_scanned,
         budget: piece.list_budget,

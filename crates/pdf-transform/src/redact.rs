@@ -279,7 +279,7 @@ use std::io::Write as _;
 use std::sync::Arc;
 
 use pdf_model::colour::ColourSpace;
-use pdf_model::content::{Interpretation, base_transform, interpret};
+use pdf_model::content::{Interpretation, base_transform};
 use pdf_model::image::ORDINARY_JPX_SAMPLES;
 use pdf_model::pdfua;
 use pdf_model::{Page, Pages};
@@ -398,13 +398,17 @@ pub fn partially_redacted_name(name: &str) -> String {
     reason = "one ordered application: plan each page, remove, overlay, write, then report"
 )]
 pub(crate) fn run(
-    plan: &RedactPlan,
+    (plan, form_entries): (&RedactPlan, Option<u64>),
     at: usize,
     documents: &[Document],
     sinks: &dyn Sinks,
     protect: Option<&Protect>,
     report: &mut Report,
 ) -> Result<(), Refusal> {
+    let ceilings = Ceilings {
+        image_samples: plan.image_samples.unwrap_or(ORDINARY_JPX_SAMPLES),
+        form_entries,
+    };
     let document = documents.get(at).ok_or(Refusal::NoSuchSource {
         at: plan.source,
         count: documents.len(),
@@ -472,8 +476,7 @@ pub(crate) fn run(
             });
             continue;
         };
-        let image_samples = plan.image_samples.unwrap_or(ORDINARY_JPX_SAMPLES);
-        match plan_page(document, &page, &regions, (&counts, image_samples)) {
+        match plan_page(document, &page, &regions, (&counts, ceilings)) {
             Ok(edit) => {
                 // §12.5.6.23: destroy the image data. Grouped and cleared per page, so a shared
                 // image's destroyed samples belong to this page's copy alone.
@@ -633,7 +636,7 @@ pub(crate) fn run(
         document,
         root,
         &mut applied,
-        (plan, &checks, !refused_pages.is_empty()),
+        (plan, ceilings, &checks, !refused_pages.is_empty()),
         &unsigning,
         sinks,
         protect,
@@ -1657,12 +1660,33 @@ struct ImageLayout {
     bits: usize,
 }
 
+/// The operator's ceilings one page's walk is held to: the `Budget`'s and the plan's.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Ceilings {
+    /// [`RedactPlan::image_samples`], or the viewer's own budget where it states none.
+    pub(super) image_samples: u64,
+    /// `Budget::form_entries`: the nested content streams one page may enter (ADR 6709).
+    pub(super) form_entries: Option<u64>,
+}
+
+/// [`pdf_model::content::interpret`] under a host's allowance of nested content streams — the
+/// same interpretation where it states none (ADR 6709).
+pub(super) fn interpret_allowed(
+    document: &Document,
+    page: &Page,
+    form_entries: Option<u64>,
+) -> Interpretation {
+    let mut state = pdf_model::view::ViewState::of(document);
+    state.set_form_entry_allowance(form_entries);
+    pdf_model::content::interpret_with(document, page, &state)
+}
+
 /// Plans one page's removal, or refuses it by name (trap 5: never cut it wrong).
 fn plan_page(
     document: &Document,
     page: &Page,
     regions: &[Redaction],
-    (counts, image_samples): (&HashMap<u32, usize>, u64),
+    (counts, ceilings): (&HashMap<u32, usize>, Ceilings),
 ) -> Result<PageEdit, String> {
     let content = page.content(document);
     let boxes: Vec<[f32; 4]> = regions
@@ -1673,7 +1697,7 @@ fn plan_page(
         document,
         page,
         &boxes,
-        (counts, image_samples),
+        (counts, ceilings),
         (&content, false),
     )
 }
@@ -1685,11 +1709,16 @@ fn walk_page(
     document: &Document,
     page: &Page,
     boxes: &[[f32; 4]],
-    (counts, image_samples): (&HashMap<u32, usize>, u64),
+    (counts, ceilings): (&HashMap<u32, usize>, Ceilings),
     (content, reading_back): (&[u8], bool),
 ) -> Result<PageEdit, String> {
     let draw = crate::render::page_to_draw(page, None, false);
-    let interpretation = interpret(document, &draw);
+    let interpretation = interpret_allowed(document, &draw, ceilings.form_entries);
+    // The walk reads the page through this interpretation, and what was drawn stops at the
+    // refused placement, so a page past the allowance is refused before it is walked.
+    if let Some(refusal) = interpretation.past_form_entry_allowance() {
+        return Err(refusal.to_string());
+    }
     let base = base_transform(page);
     let region_boxes: Vec<[f32; 4]> = boxes.iter().map(|user| map_box(base, *user)).collect();
 
@@ -1700,7 +1729,8 @@ fn walk_page(
         region_boxes.clone(),
         counts,
     );
-    walk.image_samples = image_samples;
+    walk.image_samples = ceilings.image_samples;
+    walk.form_entries = ceilings.form_entries;
     walk.reading_back = reading_back;
     let (edit, outcomes) = walk.run(content)?;
     // A form the region meets differently at two of its placements is one stream asked to be
@@ -1711,7 +1741,8 @@ fn walk_page(
         edit
     } else {
         let mut walk = Walk::new(document, page, &interpretation, region_boxes, counts);
-        walk.image_samples = image_samples;
+        walk.image_samples = ceilings.image_samples;
+        walk.form_entries = ceilings.form_entries;
         walk.reading_back = reading_back;
         walk.split = split;
         walk.run(content)?.0
@@ -1813,7 +1844,7 @@ impl Type3Marks {
         &self,
         document: &Document,
         page: &Page,
-        stroke: (f64, f64),
+        (stroke, form_entries): ((f64, f64), Option<u64>),
         code: u8,
     ) -> Result<Option<[f64; 4]>, String> {
         let Some(stream) = self.font.glyph(document, u32::from(code)) else {
@@ -1824,7 +1855,9 @@ impl Type3Marks {
             .and_then(|data| declared_glyph_box(&data));
         match declared.or(self.font_box) {
             Some(declared) => Ok(Some(declared)),
-            None => type3::measured_marks(document, page, &self.font, &stream, stroke),
+            None => {
+                type3::measured_marks(document, page, &self.font, &stream, (stroke, form_entries))
+            }
         }
     }
 }
@@ -2578,6 +2611,8 @@ struct Walk<'a> {
     /// The most samples a `JPXDecode` image is decoded to at full resolution
     /// ([`RedactPlan::image_samples`]).
     image_samples: u64,
+    /// The nested content streams a Type 3 glyph's measuring may enter (`Budget::form_entries`).
+    form_entries: Option<u64>,
     /// Whether this walk reads a written file back (`verify`) rather than plans a removal: the
     /// stream walked stops before the `/RO` forms drawn over the region, whose codes the
     /// interpreter placed after it; a shading's located data is not asked for again, because the
@@ -2695,6 +2730,7 @@ impl<'a> Walk<'a> {
             forms_open: Vec::new(),
             inside_shared: 0,
             image_samples: ORDINARY_JPX_SAMPLES,
+            form_entries: None,
             reading_back: false,
             inline_held: 0,
             form_outcomes: Vec::new(),
@@ -3955,7 +3991,7 @@ fn write_document(
     document: &Document,
     root: ObjectId,
     applied: &mut [AppliedPage],
-    (plan, checks, partial): (&RedactPlan, &[verify::Check], bool),
+    (plan, ceilings, checks, partial): (&RedactPlan, Ceilings, &[verify::Check], bool),
     unsigning: &Unsigning,
     sinks: &dyn Sinks,
     protect: Option<&Protect>,
@@ -4228,8 +4264,7 @@ fn write_document(
         &mut bytes,
     )
     .map_err(|error| Refusal::Assembly(format!("{}: {error}", expanded.name)))?;
-    let image_samples = plan.image_samples.unwrap_or(ORDINARY_JPX_SAMPLES);
-    verify::written(&bytes, protect, checks, image_samples).map_err(|found| {
+    verify::written(&bytes, protect, checks, ceilings).map_err(|found| {
         Refusal::Assembly(format!(
             "§12.5.6.23: {}: the written file was read back and {found}; it is refused rather \
              than reported as a redaction",

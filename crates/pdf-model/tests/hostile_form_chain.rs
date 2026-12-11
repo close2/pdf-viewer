@@ -130,3 +130,99 @@ fn a_path_a_form_ends_inside_does_not_reach_the_page() {
         );
     }
 }
+
+/// Interprets page one of `bytes` under `allowance`, as a host states it.
+#[expect(
+    clippy::expect_used,
+    reason = "test code: a fixture that does not open must fail loudly"
+)]
+fn under_allowance(bytes: Vec<u8>, allowance: Option<u64>) -> pdf_model::Interpretation {
+    let document = pdf_syntax::Document::open(bytes).expect("the fixture opens");
+    let page = pdf_model::Pages::new(&document)
+        .get(0)
+        .expect("the fixture has a page");
+    let mut state = pdf_model::view::ViewState::of(&document);
+    state.set_form_entry_allowance(allowance);
+    pdf_model::content::interpret_with(&document, &page, &state)
+}
+
+/// Forty forms, each placing the next twice, the last setting a colour: ADR 4075 does not admit
+/// `0 g` (a colour operator can report in some state), so every one of the 2^40 - 1 placements
+/// would be read. A host with no person to stop it states an allowance, and the page is refused by
+/// name at the first placement past it, inside the bounds (the owner's A2239, ADR 6709).
+#[test]
+fn forty_forms_that_set_a_colour_are_refused_by_name_past_a_hosts_allowance() {
+    let bytes = chain(40, "0 g", "/N Do /N Do");
+    let outcome = hostile_shapes::in_a_child(bounds(), move || {
+        let interpretation = under_allowance(bytes, Some(1_000));
+        assert_eq!(
+            interpretation.past_form_entry_allowance(),
+            Some(pdf_model::FormEntryRefusal {
+                allowance: 1_000,
+                entries: 1_001,
+            }),
+            "the refusal names the allowance and the entry past it: {:?}",
+            interpretation.unsupported
+        );
+        assert_eq!(
+            interpretation.unsupported.len(),
+            1,
+            "the allowance is the one report: {:?}",
+            interpretation.unsupported
+        );
+    });
+    println!(
+        "forty deep under an allowance: peak {:?} bytes, {:?}",
+        outcome.peak, outcome.processor
+    );
+    outcome.assert_within_bounds();
+}
+
+/// The interactive viewer states no allowance, and ADR 1809 holds: the same chain twelve deep is
+/// read at every one of its 2^12 - 1 placements, nothing is refused, and the count is a figure.
+/// Under an allowance of exactly that count it is still read whole, and one fewer refuses it —
+/// each placement is charged once and the boundary is the allowance itself.
+#[test]
+fn with_no_allowance_every_placement_is_read_and_none_is_refused() {
+    let entries = (1u64 << 12) - 1;
+    let unbounded = under_allowance(chain(12, "0 g", "/N Do /N Do"), None);
+    assert!(
+        unbounded.unsupported.is_empty(),
+        "no allowance, nothing refused: {:?}",
+        unbounded.unsupported
+    );
+    assert_eq!(
+        unbounded.form_entries, entries,
+        "each placement entered once"
+    );
+
+    let at = under_allowance(chain(12, "0 g", "/N Do /N Do"), Some(entries));
+    assert_eq!(
+        at.past_form_entry_allowance(),
+        None,
+        "an allowance met is not passed"
+    );
+    assert_eq!(at.display_list, unbounded.display_list);
+
+    let short = under_allowance(chain(12, "0 g", "/N Do /N Do"), Some(entries - 1));
+    assert_eq!(
+        short.past_form_entry_allowance(),
+        Some(pdf_model::FormEntryRefusal {
+            allowance: entries - 1,
+            entries,
+        })
+    );
+}
+
+/// A form ADR 4075 decides once is not read at its placements, so its placements are not charged:
+/// the forty-level chain ending inside a path enters one stream a form, under any allowance.
+#[test]
+fn a_chain_decided_once_is_not_charged_per_placement() {
+    let interpretation = under_allowance(chain(40, "0 0 m 200 200 l", "/N Do /N Do"), Some(100));
+    assert_eq!(interpretation.past_form_entry_allowance(), None);
+    assert!(
+        interpretation.form_entries <= 40,
+        "read once a form: {} entries",
+        interpretation.form_entries
+    );
+}

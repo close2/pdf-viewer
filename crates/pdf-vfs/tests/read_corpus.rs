@@ -329,6 +329,7 @@ fn budget() -> Budget {
     Budget {
         limits: Limits::DEFAULT,
         max_pixels: 1 << 24,
+        ..Budget::default()
     }
 }
 

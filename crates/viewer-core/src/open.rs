@@ -1550,6 +1550,86 @@ pub struct Prepared {
 #[cfg(test)]
 mod tests {
     use super::magnification::content_box;
+
+    /// One page placing form 5, and forms 5 onwards `levels` of them, each but the last placing
+    /// the next twice and the last setting a colour — the fan-out ADR 4075 does not decide once.
+    fn fan_out(levels: usize) -> Vec<u8> {
+        use std::fmt::Write as _;
+
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] \
+             /Resources << /XObject << /F 5 0 R >> >> /Contents 4 0 R >>"
+                .to_owned(),
+            "<< /Length 5 >>\nstream\n/F Do\nendstream".to_owned(),
+        ];
+        for level in 0..levels {
+            let (resources, content) = if level.saturating_add(1) == levels {
+                ("<< >>".to_owned(), "0 g")
+            } else {
+                (
+                    format!("<< /XObject << /N {} 0 R >> >>", level.saturating_add(6)),
+                    "/N Do /N Do",
+                )
+            };
+            objects.push(format!(
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources {resources} \
+                 /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            ));
+        }
+        let mut file = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(file.len());
+            file.extend_from_slice(
+                format!("{} 0 obj\n{object}\nendobj\n", index.saturating_add(1)).as_bytes(),
+            );
+        }
+        let xref = file.len();
+        let mut table = format!(
+            "xref\n0 {}\n0000000000 65535 f \n",
+            objects.len().saturating_add(1)
+        );
+        for offset in offsets {
+            writeln!(table, "{offset:010} 00000 n ").expect("a String takes every write");
+        }
+        file.extend_from_slice(table.as_bytes());
+        file.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len().saturating_add(1)
+            )
+            .as_bytes(),
+        );
+        file
+    }
+
+    /// The window states no allowance of nested content streams, so ADR 1809 holds on its read:
+    /// a fan-out twelve deep is read at each of its 2^12 - 1 placements and nothing is refused.
+    /// The headless hosts' allowance (ADR 6709) never reaches this path.
+    #[test]
+    fn the_windows_read_of_a_fan_out_is_charged_no_allowance() {
+        let document = std::sync::Arc::new(
+            pdf_syntax::Document::open(fan_out(12)).expect("the fixture opens"),
+        );
+        let page = pdf_model::Pages::new(&document)
+            .get(0)
+            .expect("the fixture has a page");
+        let view = pdf_model::view::ViewState::of(&document);
+        assert_eq!(view.form_entry_allowance(), None);
+        let read = super::first_read(
+            &document,
+            page,
+            &view,
+            &pdf_model::FontCache::new(),
+            &pdf_model::reference::Supply::NONE,
+        );
+        assert_eq!(read.interpretation.past_form_entry_allowance(), None);
+        assert!(read.reports.is_empty(), "{:?}", read.reports);
+        assert_eq!(read.interpretation.form_entries, (1 << 12) - 1);
+    }
     use super::raster_extent;
     use pdf_render::{DisplayList, Point, Rect, Size, TargetSpec};
 

@@ -598,6 +598,10 @@ struct Tally {
     /// — so the shape is refused where the path is built and this is the gate over real
     /// documents that says so. ADR 0563.
     open_subpaths: Vec<(String, usize)>,
+    /// Pages one whose nested content streams number more than a headless host allows by
+    /// default, `pdf_model::content::HEADLESS_FORM_ENTRIES`: a page here is one `quorra-transform`
+    /// and `pdf-vfs` would refuse, so the default is wrong for the corpus (ADR 6709).
+    past_the_headless_allowance: Vec<(String, u64)>,
     unopenable: Vec<String>,
     locked: Vec<String>,
     unreadable_encryption: Vec<String>,
@@ -751,6 +755,12 @@ fn whose_defect(report: &Unsupported) -> Option<(Whose, &'static str)> {
         | Unsupported::SpotColourantsWithoutAPlane { .. } => {
             (Whose::NeitherOne, "a bound this program set")
         }
+        // The host's allowance, which the gate states none of (ADR 6709): a page refused by it
+        // is refused by the host's choice of a number, and the file broke no clause to reach it.
+        Unsupported::FormEntryAllowance(_) => (
+            Whose::NeitherOne,
+            "a host's allowance of nested content streams, passed (ADR 6709)",
+        ),
         // §9.6.4's Errata Collection 3 paragraph makes a Type 3 glyph that "refers to itself
         // directly or indirectly" implementation-dependent, and Table C.1 leaves nested
         // `XObject`s to the processor: a chain that re-enters itself has no end the standard
@@ -1688,6 +1698,14 @@ fn examine(path: &Path, tally: &Mutex<Tally>) {
         record(tally, |t| t.open_subpaths.push((named, headless)));
     }
 
+    if interpretation.form_entries > pdf_model::content::HEADLESS_FORM_ENTRIES {
+        let entries = interpretation.form_entries;
+        let named = name.clone();
+        record(tally, |t| {
+            t.past_the_headless_allowance.push((named, entries));
+        });
+    }
+
     // A page whose extent cannot be targeted — empty, or larger than the budget — is a
     // reported outcome rather than a defect, so it is not counted.
     if let Ok(target) = TargetSpec::for_page(&interpretation.display_list, 1.0, PIXEL_BUDGET) {
@@ -1848,6 +1866,17 @@ fn the_corpus_opens_interprets_and_rasterises() {
         "ISO 32000-2 §8.5.2.1: a path handed to a backend must begin with a move, or the \
          library it reaches chooses where the first point is: {:?}",
         tally.open_subpaths
+    );
+    within_the_headless_allowance(&tally);
+}
+
+/// Fails the gate where a headless host's default allowance of nested content streams would
+/// refuse a page one this gate draws whole (ADR 6709).
+fn within_the_headless_allowance(tally: &Tally) {
+    assert!(
+        tally.past_the_headless_allowance.is_empty(),
+        "pdf_model::content::HEADLESS_FORM_ENTRIES would refuse these pages one: {:?}",
+        tally.past_the_headless_allowance
     );
 }
 

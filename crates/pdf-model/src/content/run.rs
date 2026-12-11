@@ -52,6 +52,31 @@ use super::report::{KeywordNote, Unsupported};
 use super::{GraphicsState, Interpreter, MAX_FORM_DEPTH, MAX_OPERANDS};
 
 impl Interpreter<'_> {
+    /// Charges one nested stream's entry against the host's allowance, and says whether it may run.
+    ///
+    /// Where no allowance is stated — the interactive viewer, ADR 1809 — every entry is admitted
+    /// and the count is a figure. Where one is, the first entry past it is reported by name and it
+    /// and every later one refused, so a page that fans out ends within the allowance's work plus
+    /// the bytes of the streams already open (ADR 6709).
+    fn admit_form_entry(&mut self) -> bool {
+        self.form_entries = self.form_entries.saturating_add(1);
+        let Some(allowance) = self.view.form_entry_allowance() else {
+            return true;
+        };
+        if self.form_entries <= allowance {
+            return true;
+        }
+        if self.form_entries == allowance.saturating_add(1) {
+            self.note(Unsupported::FormEntryAllowance(
+                super::report::FormEntryRefusal {
+                    allowance,
+                    entries: self.form_entries,
+                },
+            ));
+        }
+        false
+    }
+
     /// Executes a content stream with the given initial state.
     ///
     /// The operator dispatch is deliberately one flat `match` rather than several
@@ -67,6 +92,11 @@ impl Interpreter<'_> {
         resources: &Dictionary,
         initial: &GraphicsState,
     ) {
+        // The host's allowance is asked here for the reason the depth is below: every kind of
+        // nested stream enters through this one door.
+        if !self.admit_form_entry() {
+            return;
+        }
         // The one place the bound is asked, so that no kind of nested stream can be run without
         // it — see [`MAX_FORM_DEPTH`] for the kind that was.
         if self.nesting >= MAX_FORM_DEPTH {

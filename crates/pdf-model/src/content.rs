@@ -77,8 +77,8 @@ pub use ledger::Ledger;
 pub use list_budget::{ListBound, MAX_LIST_BYTES};
 pub use report::{
     AfterDrawing, AnnotationMarks, ArtifactSource, ArtifactSpan, ContentStream, DamagedStream,
-    Interpretation, MarkedSpan, ObjectItem, ObjectSpan, Placed, Shortfall, StreamSyntaxFault,
-    UnnamedCodes, Unsupported, named_sequences,
+    FormEntryRefusal, Interpretation, MarkedSpan, ObjectItem, ObjectSpan, Placed, Shortfall,
+    StreamSyntaxFault, UnnamedCodes, Unsupported, named_sequences,
 };
 pub use resident::{RESIDENT_BYTES, RESIDENT_HEADROOM, ResidentLines};
 pub use survey::Survey;
@@ -183,6 +183,15 @@ const MAX_OPERANDS: usize = 1 << 16;
 /// three seven-object files, each a `fatal runtime error: stack overflow`, all three held by
 /// `tests/hostile_budgets.rs`. One counter in one place bounds every route (ADR 0793).
 pub(crate) const MAX_FORM_DEPTH: usize = 64;
+
+/// The nested content streams a host with no person to stop a run allows one page by default —
+/// `pdf_transform::Budget`'s, and through it `pdf-vfs`'s — before the page is refused by
+/// [`Unsupported::FormEntryAllowance`].
+///
+/// Not a bound this crate asks of anyone: the interactive viewer states no allowance and ADR 1809
+/// holds there. The figure is the corpora's largest honest count on any page, measured by
+/// `examples/form_entry_census`, with the headroom ADR 6709 states.
+pub const HEADLESS_FORM_ENTRIES: u64 = 1_000_000;
 
 /// Deepest nesting of soft-mask groups.
 ///
@@ -1713,6 +1722,7 @@ impl<'a> Interpreter<'a> {
             codes_without_a_vertical_form: 0,
             codes_without_a_character: UnnamedCodes::default(),
             operations: 0,
+            form_entries: 0,
             reach_scanned: 0,
             list_budget: list_budget::ListBudget::default(),
             resident: resident::Resident::default(),
@@ -1912,6 +1922,7 @@ impl<'a> Interpreter<'a> {
             codes_without_a_vertical_form,
             codes_without_a_character,
             operations,
+            form_entries,
             reach_scanned,
             list_budget,
             resident,
@@ -1980,6 +1991,7 @@ impl<'a> Interpreter<'a> {
             codes_without_a_vertical_form: *codes_without_a_vertical_form,
             codes_without_a_character: *codes_without_a_character,
             operations: *operations,
+            form_entries: *form_entries,
             reach_scanned: *reach_scanned,
             list_budget: *list_budget,
             resident: resident.clone(),
@@ -2048,6 +2060,7 @@ impl<'a> Interpreter<'a> {
             codes_without_a_vertical_form,
             codes_without_a_character,
             operations,
+            form_entries,
             reach_scanned,
             list_budget,
             resident,
@@ -2102,6 +2115,7 @@ impl<'a> Interpreter<'a> {
         self.codes_without_a_vertical_form = codes_without_a_vertical_form;
         self.codes_without_a_character = codes_without_a_character;
         self.operations = operations;
+        self.form_entries = form_entries;
         self.reach_scanned = reach_scanned;
         self.list_budget = list_budget;
         self.resident = resident;
@@ -2192,6 +2206,8 @@ struct Checkpoint {
     codes_without_a_character: UnnamedCodes,
     /// See [`Interpreter::operations`].
     operations: usize,
+    /// See [`Interpreter::form_entries`].
+    form_entries: u64,
     /// See [`Interpreter::reach_scanned`].
     reach_scanned: usize,
     /// See [`Interpreter::list_budget`].
@@ -2850,6 +2866,7 @@ fn finished(document: &Document, mut interpreter: Interpreter<'_>) -> Interpreta
             lines
         },
         operators: interpreter.operations,
+        form_entries: interpreter.form_entries,
         glyphs: interpreter.glyphs,
         codes_without_a_glyph: interpreter.codes_without_a_glyph,
         codes_reaching_a_blank_glyph: interpreter.codes_reaching_a_blank_glyph,
@@ -3173,6 +3190,15 @@ struct Interpreter<'a> {
     /// operator budget cut at four million and then admitted at forty (ADR 1808), states
     /// 28 992 250 and is drawn whole by no figure at all.
     operations: usize,
+    /// How many nested content streams [`Interpreter::run`] has entered, of every kind, each
+    /// placement once.
+    ///
+    /// The one count that can refuse a page, and only where the host stated an allowance
+    /// ([`crate::view::ViewState::form_entry_allowance`]): what it bounds is the work a fan-out
+    /// of streams that keep nothing costs, which [`Self::operations`]' reasons leave to a person,
+    /// and a host with no person has asked to bound (ADR 6709). Where no allowance is stated it is
+    /// a figure, [`Interpretation::form_entries`].
+    form_entries: u64,
     /// Edge tests spent proving which sites of a tiling its fill can reach; see
     /// [`Interpreter::MAX_REACH_SCAN`], which is the page-wide bound on this.
     reach_scanned: usize,

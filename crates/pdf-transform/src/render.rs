@@ -388,6 +388,9 @@ pub enum PageRefusal {
     /// The rasteriser would not draw it.
     #[error("{0}")]
     Raster(render_cpu::CpuRasterError),
+    /// The page entered more nested content streams than the budget's allowance (ADR 6709).
+    #[error("{0}")]
+    FormEntries(pdf_model::FormEntryRefusal),
 }
 
 /// How much of the raster the page does not reach, on each axis, in pixels.
@@ -433,7 +436,7 @@ pub struct Rendered {
 /// # Errors
 ///
 /// A [`PageRefusal`] naming why: no such page, a target the budget refuses, a raster the
-/// backend refuses.
+/// backend refuses, a page past the budget's allowance of nested content streams.
 pub fn render_page(
     document: &Document,
     page: &Page,
@@ -444,7 +447,13 @@ pub fn render_page(
     budget: &Budget,
 ) -> Result<Rendered, PageRefusal> {
     let page = page_to_draw(page, drawing.page_box, drawing.annotations);
-    let interpretation = pdf_model::content::interpret_with_fonts(document, &page, view, fonts);
+    let view = budget.view_for(view);
+    let interpretation = pdf_model::content::interpret_with_fonts(document, &page, &view, fonts);
+    // What was drawn stops at the refused placement, so the page is refused rather than written
+    // short of it.
+    if let Some(refusal) = interpretation.past_form_entry_allowance() {
+        return Err(PageRefusal::FormEntries(refusal));
+    }
     let list = interpretation.display_list;
     let scale = drawing.size.scale(list.page_size);
     let target =
@@ -615,7 +624,8 @@ pub(crate) fn run(
         document,
         pages: &pages,
         labels: &labels,
-        view: exporting(document),
+        // The budget's allowance stated once for the job, so `render_page` borrows it per page.
+        view: budget.view_for(&exporting(document)).into_owned(),
         fonts: FontCache::new(),
         budget,
         sinks,

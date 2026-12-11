@@ -103,7 +103,7 @@ pub mod xmp;
 /// outside this crate.
 pub use annotation::page_annots;
 pub use content::{
-    FONT_BUDGET, FontCache, FontCacheReport, Interpretation, MAX_LIST_BYTES, RESIDENT_BYTES,
-    RESIDENT_HEADROOM, ResidentLines, Unsupported, interpret,
+    FONT_BUDGET, FontCache, FontCacheReport, FormEntryRefusal, Interpretation, MAX_LIST_BYTES,
+    RESIDENT_BYTES, RESIDENT_HEADROOM, ResidentLines, Unsupported, interpret,
 };
 pub use page::{MediaBoxSubstitution, Page, Pages};

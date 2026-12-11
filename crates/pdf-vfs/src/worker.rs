@@ -31,9 +31,11 @@
 
 use std::collections::BTreeMap;
 
+use pdf_model::Pages;
+use pdf_model::content::interpret_with;
 use pdf_model::outline::{Item, Outline};
 use pdf_model::page_label::PageLabels;
-use pdf_model::{Pages, interpret};
+use pdf_model::view::ViewState;
 use pdf_syntax::{Document, FileBytes};
 use pdf_transform::attachments::{Action, AttachmentEntry, AttachmentsPlan, Payload};
 use pdf_transform::images::ImagesPlan;
@@ -549,6 +551,33 @@ impl InProcess {
         Ok(self.source.document(self.budget.limits)?)
     }
 
+    /// The text of page `page`, counted from 1, as `pdf_model::interpret` reads it back — under
+    /// the budget's allowance of nested content streams, as a render is held to: a mount has no
+    /// person to stop a page that fans out (ADR 6709).
+    fn page_text(&self, page: usize) -> Result<Answer, WorkerError> {
+        let document = self.document()?;
+        let pages = Pages::new(&document);
+        let index = page
+            .checked_sub(1)
+            .filter(|index| *index < pages.len())
+            .ok_or_else(|| {
+                WorkerError::NotPresent(format!("page {page}: the document has {}", pages.len()))
+            })?;
+        let found = pages
+            .get(index)
+            .ok_or_else(|| WorkerError::NotPresent(format!("page {page} could not be read")))?;
+        let mut state = ViewState::of(&document);
+        state.set_form_entry_allowance(self.budget.form_entries);
+        let interpretation = interpret_with(&document, &found, &state);
+        if let Some(refusal) = interpretation.past_form_entry_allowance() {
+            return Err(WorkerError::Declined {
+                subject: format!("page {page}'s text"),
+                detail: refusal.to_string(),
+            });
+        }
+        Ok(Answer::Bytes(interpretation.text.into_bytes()))
+    }
+
     /// Runs one plan and hands back every output it wrote, by name.
     fn run(
         &self,
@@ -732,25 +761,7 @@ impl InProcess {
                 }
                 Ok(Answer::Files(files))
             }
-            Query::PageText { page } => {
-                let document = self.document()?;
-                let pages = Pages::new(&document);
-                let index = page
-                    .checked_sub(1)
-                    .filter(|index| *index < pages.len())
-                    .ok_or_else(|| {
-                        WorkerError::NotPresent(format!(
-                            "page {page}: the document has {}",
-                            pages.len()
-                        ))
-                    })?;
-                let found = pages.get(index).ok_or_else(|| {
-                    WorkerError::NotPresent(format!("page {page} could not be read"))
-                })?;
-                Ok(Answer::Bytes(
-                    interpret(&document, &found).text.into_bytes(),
-                ))
-            }
+            Query::PageText { page } => self.page_text(*page),
             Query::AttachmentInventory => {
                 let (report, _) = self.run(
                     &Plan::Attachments(AttachmentsPlan {

@@ -396,6 +396,7 @@ fn budget() -> Budget {
         // `split_corpus.rs`'s ceiling and its reason: a corpus-wide pass holds several rasters at
         // once across rayon, and a page past it is refused on both sides.
         max_pixels: 1 << 24,
+        ..Budget::default()
     }
 }
 

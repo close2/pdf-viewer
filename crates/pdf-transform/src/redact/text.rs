@@ -484,7 +484,8 @@ impl Walk<'_> {
             return Ok(placed);
         };
         let stroke = (self.graphics.width, self.graphics.miter_limit);
-        let Some([llx, lly, urx, ury]) = marks.glyph_box(self.document, self.page, stroke, byte)?
+        let Some([llx, lly, urx, ury]) =
+            marks.glyph_box(self.document, self.page, (stroke, self.form_entries), byte)?
         else {
             return Ok(placed);
         };

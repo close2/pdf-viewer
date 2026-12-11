@@ -192,6 +192,9 @@ pub(crate) fn describe(item: &Unsupported) -> String {
             lines.colour_tables,
             lines.state_stacks
         ),
+        // The interactive viewer states no allowance (ADR 1809), so this is a sentence for a
+        // host that drew through this crate and stated one (ADR 6709).
+        Unsupported::FormEntryAllowance(refusal) => refusal.to_string(),
         Unsupported::NestingCycle { stream } => format!(
             "{stream} draws itself again from inside itself, so the page stopped it at this \
              program's MAX_FORM_DEPTH bound and part of what it asked for is not on it"

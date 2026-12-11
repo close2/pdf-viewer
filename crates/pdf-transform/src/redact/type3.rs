@@ -25,7 +25,7 @@
 use std::sync::Arc;
 
 use pdf_model::Page;
-use pdf_model::content::{base_transform, interpret};
+use pdf_model::content::base_transform;
 use pdf_render::geom::{Point, Rect};
 use pdf_render::{Command, Transform};
 use pdf_syntax::Document;
@@ -41,7 +41,7 @@ pub(super) fn measured_marks(
     page: &Page,
     font: &pdf_model::type3::Type3Font,
     glyph: &Stream,
-    (width, miter_limit): (f64, f64),
+    ((width, miter_limit), form_entries): ((f64, f64), Option<u64>),
 ) -> Result<Option<[f64; 4]>, String> {
     let refused = |why: &str| {
         format!(
@@ -77,7 +77,7 @@ pub(super) fn measured_marks(
     );
     probe.resources = Arc::new(resources);
 
-    let interpretation = interpret(document, &probe);
+    let interpretation = super::interpret_allowed(document, &probe, form_entries);
     if let Some(first) = interpretation.unsupported.first() {
         return Err(refused(&format!(
             "running it left part of it undrawn ({first:?})"

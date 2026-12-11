@@ -28,6 +28,11 @@ use pdf_transform::{Budget, MemorySinks, Plan, Policy, Source, apply};
 /// One redaction, its partial output asked for so that a refused page still writes: the report
 /// and the bytes written.
 fn redact(bytes: &[u8]) -> (pdf_transform::Report, Vec<u8>) {
+    redact_under(bytes, &Budget::default())
+}
+
+/// [`redact`] under `budget`.
+fn redact_under(bytes: &[u8], budget: &Budget) -> (pdf_transform::Report, Vec<u8>) {
     let sinks = MemorySinks::new();
     let report = apply(
         &Plan::Redact(RedactPlan {
@@ -39,7 +44,7 @@ fn redact(bytes: &[u8]) -> (pdf_transform::Report, Vec<u8>) {
         &[Source::new(bytes.to_vec())],
         &sinks,
         &Policy::default(),
-        &Budget::default(),
+        budget,
     )
     .expect("the redaction applies");
     let out = sinks
@@ -294,4 +299,113 @@ fn a_deep_shared_chain_carries_no_original_into_the_redacted_page() {
             );
         }
     }
+}
+
+/// Forty forms each drawing the next twice, the last setting a colour, under the region: 2^40 - 1
+/// placements, and ADR 4075 does not admit `0 g`, so the interpreter the walk reads the page
+/// through would enter every one of them and keep nothing (ADR 6109). Forms F1 to F40 are objects
+/// 6 to 45.
+fn forty_forms_that_set_a_colour() -> Vec<u8> {
+    const LEVELS: usize = 40;
+    let forms: Vec<Vec<u8>> = (0..LEVELS)
+        .map(|level| {
+            if level + 1 == LEVELS {
+                form("<< >>", "0 g")
+            } else {
+                form(
+                    &format!("<< /XObject << /N {} 0 R >> >>", 7 + level),
+                    "/N Do /N Do",
+                )
+            }
+        })
+        .collect();
+    page_with("<< /XObject << /F 6 0 R >> >>", "/F Do", &forms, false)
+}
+
+/// A budget whose allowance of nested content streams is `allowance`, the rest the default.
+fn allowing(allowance: u64) -> Budget {
+    Budget {
+        form_entries: Some(allowance),
+        ..Budget::default()
+    }
+}
+
+/// The owner's A2239: a redaction has no person to stop it, so a page past the budget's allowance
+/// of nested content streams is refused by name — the allowance and the entry past it in the
+/// report — instead of running for the 34 days forty levels cost (ADR 6709).
+#[test]
+fn forty_forms_that_set_a_colour_are_refused_past_the_redactions_allowance() {
+    let bytes = forty_forms_that_set_a_colour();
+    let outcome = hostile_shapes::in_a_child(bounds(64 << 20), move || {
+        let (report, _) = redact_under(&bytes, &allowing(1_000));
+        let refusal = pdf_model::FormEntryRefusal {
+            allowance: 1_000,
+            entries: 1_001,
+        }
+        .to_string();
+        assert!(
+            report
+                .refused
+                .iter()
+                .any(|declined| declined.page == Some(1) && declined.detail.contains(&refusal)),
+            "the page is refused by the allowance's name: {:?}",
+            report.refused
+        );
+    });
+    println!(
+        "allowance, redaction: peak {:?} bytes, {:?}",
+        outcome.peak, outcome.processor
+    );
+    outcome.assert_within_bounds();
+}
+
+/// The same file rendered: `render` has no person to stop it either, and the page is declined by
+/// the allowance's name rather than drawn short of the refused placement (ADR 6709).
+#[test]
+fn forty_forms_that_set_a_colour_are_refused_past_the_renders_allowance() {
+    use pdf_transform::render::{ImageFormat, RenderPlan, Sizing};
+
+    let bytes = forty_forms_that_set_a_colour();
+    let outcome = hostile_shapes::in_a_child(bounds(64 << 20), move || {
+        let sinks = MemorySinks::new();
+        let report = apply(
+            &Plan::Render(RenderPlan {
+                source: 0,
+                pages: "1".parse().expect("one page"),
+                size: Sizing::Dpi(72.0),
+                format: ImageFormat::Png,
+                page_box: None,
+                annotations: true,
+                names: "page-%d.png".parse().expect("a pattern"),
+                strips: Some(1),
+            }),
+            &[Source::new(bytes)],
+            &sinks,
+            &Policy::default(),
+            &allowing(1_000),
+        )
+        .expect("the render applies");
+        let refusal = pdf_model::FormEntryRefusal {
+            allowance: 1_000,
+            entries: 1_001,
+        }
+        .to_string();
+        assert!(
+            report
+                .refused
+                .iter()
+                .any(|declined| declined.page == Some(1) && declined.detail == refusal),
+            "the page is declined by the allowance's name: {:?}",
+            report.refused
+        );
+        assert!(
+            sinks.into_outputs().is_empty(),
+            "no raster of a refused page is written"
+        );
+    });
+    println!(
+        "allowance, render: peak {:?} bytes, {:?}",
+        outcome.peak, outcome.processor
+    );
+    outcome.assert_within_bounds();
 }

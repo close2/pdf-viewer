@@ -46,7 +46,7 @@ pub(super) fn written(
     bytes: &[u8],
     protect: Option<&Protect>,
     checks: &[Check],
-    image_samples: u64,
+    ceilings: super::Ceilings,
 ) -> Result<(), String> {
     if checks.is_empty() {
         return Ok(());
@@ -75,7 +75,7 @@ pub(super) fn written(
             &document,
             &page,
             &check.boxes,
-            (&counts, image_samples),
+            (&counts, ceilings),
             (removed, true),
         )
         .map_err(|why| format!("page {shown} could not be walked again: {why}"))?;

@@ -197,6 +197,7 @@ fn budget() -> Budget {
         // ceiling is well under the seam's default; a page past it is refused on both sides
         // and lands in `undrawn` rather than in a difference.
         max_pixels: 1 << 24,
+        ..Budget::default()
     }
 }
 

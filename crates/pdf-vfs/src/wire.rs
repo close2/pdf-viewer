@@ -824,6 +824,16 @@ pub(crate) fn encode_open(
     writer.count(budget.limits.max_string_len);
     writer.count(budget.limits.max_stream_len);
     writer.u64(budget.max_pixels);
+    // A presence byte rather than a reserved value: every `u64` is an allowance a host may state,
+    // zero included (ADR 6709).
+    match budget.form_entries {
+        Some(allowance) => {
+            writer.u8(1).u64(allowance);
+        }
+        None => {
+            writer.u8(0);
+        }
+    }
     writer.optional(password);
     match document {
         Document::Bytes(bytes) => {
@@ -897,6 +907,16 @@ pub(crate) fn decode_open(bytes: &[u8]) -> Result<Opening, WireError> {
             max_stream_len: reader.count("a stream ceiling")?,
         },
         max_pixels: reader.u64("a pixel ceiling")?,
+        form_entries: match reader.u8("whether an allowance of nested content streams follows")? {
+            0 => None,
+            1 => Some(reader.u64("an allowance of nested content streams")?),
+            value => {
+                return Err(WireError::Unrecognised {
+                    what: "whether an allowance of nested content streams follows",
+                    value,
+                });
+            }
+        },
     };
     let password = reader.optional("a password")?;
     let document = match reader.u8("how the document crosses")? {
@@ -1178,6 +1198,27 @@ mod tests {
             matches!(error, super::WireError::Trailing { .. }),
             "{error}"
         );
+    }
+
+    /// The budget's allowance of nested content streams crosses as the host stated it — none, zero
+    /// and the largest alike — so a confined worker refuses exactly where the in-process one does
+    /// (ADR 6709).
+    #[test]
+    fn an_allowance_of_nested_content_streams_crosses_as_stated() {
+        for form_entries in [None, Some(0), Some(1_000), Some(u64::MAX)] {
+            let budget = pdf_transform::Budget {
+                form_entries,
+                ..pdf_transform::Budget::default()
+            };
+            let open = encode_open(
+                pdf_transform::Policy::default(),
+                &budget,
+                None,
+                super::Document::OnDisk { length: 9 },
+            );
+            let opening = decode_open(&open).expect("the frame this build wrote");
+            assert_eq!(opening.budget, budget, "{form_entries:?}");
+        }
     }
 
     /// **No truncation and no flipped byte is ever a panic.** The confined side is the untrusted

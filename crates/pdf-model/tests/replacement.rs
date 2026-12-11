@@ -205,6 +205,7 @@ fn agree(replaced: &Interpretation, whole: &Interpretation, index: usize, at: Op
         list_bytes,
         resident,
         operators,
+        form_entries,
         glyphs,
         codes_without_a_glyph,
         codes_reaching_a_blank_glyph,
@@ -246,6 +247,10 @@ fn agree(replaced: &Interpretation, whole: &Interpretation, index: usize, at: Op
     assert_eq!(list_bytes, &whole.list_bytes, "the list's bytes, {where_}");
     assert_eq!(resident, &whole.resident, "the resident account, {where_}");
     assert_eq!(operators, &whole.operators, "the operators run, {where_}");
+    assert_eq!(
+        form_entries, &whole.form_entries,
+        "the nested streams entered, {where_}"
+    );
     assert_eq!(
         codes_without_a_glyph, &whole.codes_without_a_glyph,
         "codes with no glyph, {where_}"

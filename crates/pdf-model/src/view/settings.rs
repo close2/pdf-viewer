@@ -303,6 +303,33 @@ impl ViewState {
         true
     }
 
+    /// Bounds how many nested content streams one page may enter — each form, glyph description,
+    /// tiling cell, soft-mask group and appearance stream, once per placement that reads it — for
+    /// a host with no person to stop a run.
+    ///
+    /// ADR 1809 leaves a page whose author wants it slow to the person who can stop it. A fan-out
+    /// of forms that keep nothing (ADR 6109) is exponential in its depth and flat in memory, so no
+    /// memory bound ends it, and a redaction, a render to files or a mounted file system has no
+    /// person watching. Such a host states an allowance here, and a page past it is refused by
+    /// [`crate::content::Unsupported::FormEntryAllowance`] (the owner's `doc/questions/A2239`, ADR
+    /// 6709). It is the host's setting, never a document's: no entry of any file reaches it.
+    ///
+    /// `None`, no allowance, until a host says otherwise. Returns whether the answer moved.
+    pub fn set_form_entry_allowance(&mut self, allowance: Option<u64>) -> bool {
+        if self.form_entry_allowance == allowance {
+            return false;
+        }
+        self.form_entry_allowance = allowance;
+        true
+    }
+
+    /// The host's allowance of nested content streams per page; see
+    /// [`Self::set_form_entry_allowance`].
+    #[must_use]
+    pub fn form_entry_allowance(&self) -> Option<u64> {
+        self.form_entry_allowance
+    }
+
     /// Whether §14.9's structure-element statements are left unread; see
     /// [`Self::set_structure_deferred`].
     #[must_use]

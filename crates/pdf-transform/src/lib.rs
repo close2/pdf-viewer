@@ -532,16 +532,44 @@ pub struct Budget {
     /// an unbounded scale multiplication is a memory-exhaustion vector; a page past this is
     /// refused by name rather than attempted.
     pub max_pixels: u64,
+    /// How many nested content streams one page may enter — each form, glyph description, tiling
+    /// cell, soft-mask group and appearance stream, once per placement — before it is refused by
+    /// name; `None` for no allowance.
+    ///
+    /// A verb runs with no person watching a progress bar, and k forms each placing the next
+    /// twice are 2^k placements in a few kilobytes that keep nothing, so no memory bound ends
+    /// them (ADR 6109). The owner's `doc/questions/A2239` lets a host with no person to stop it
+    /// state this allowance; the interactive viewer states none (ADR 1809). ADR 6709.
+    pub form_entries: Option<u64>,
 }
 
 impl Default for Budget {
-    /// [`Limits::DEFAULT`], and 2^28 pixels a page — a gibibyte of RGBA, enough for A4 at
-    /// 1200 dpi (≈ 1.4 × 10^8 pixels) and a stated choice a caller overrides.
+    /// [`Limits::DEFAULT`]; 2^28 pixels a page — a gibibyte of RGBA, enough for A4 at 1200 dpi
+    /// (≈ 1.4 × 10^8 pixels); and [`pdf_model::content::HEADLESS_FORM_ENTRIES`] nested streams a
+    /// page — each a stated choice a caller overrides.
     fn default() -> Self {
         Self {
             limits: Limits::DEFAULT,
             max_pixels: 1 << 28,
+            form_entries: Some(pdf_model::content::HEADLESS_FORM_ENTRIES),
         }
+    }
+}
+
+impl Budget {
+    /// `view` with this budget's allowance of nested content streams stated on it, borrowed where
+    /// it already states it.
+    #[must_use]
+    pub fn view_for<'a>(
+        &self,
+        view: &'a pdf_model::view::ViewState,
+    ) -> std::borrow::Cow<'a, pdf_model::view::ViewState> {
+        if view.form_entry_allowance() == self.form_entries {
+            return std::borrow::Cow::Borrowed(view);
+        }
+        let mut stated = view.clone();
+        stated.set_form_entry_allowance(self.form_entries);
+        std::borrow::Cow::Owned(stated)
     }
 }
 
@@ -1924,7 +1952,14 @@ fn run_plan(
         Plan::Merge(plan) => merge::run(plan, &wanted, &opened, sinks, protect, &mut report)?,
         Plan::Pages(plan) => pages::run(plan, 0, &opened, sinks, protect, &mut report)?,
         Plan::Optimize(plan) => optimize::run(plan, 0, &opened, sinks, protect, &mut report)?,
-        Plan::Redact(plan) => redact::run(plan, 0, &opened, sinks, protect, &mut report)?,
+        Plan::Redact(plan) => redact::run(
+            (plan, budget.form_entries),
+            0,
+            &opened,
+            sinks,
+            protect,
+            &mut report,
+        )?,
         Plan::Update(plan) => update::run(plan, &wanted, &opened, sinks, &mut report)?,
     }
     Ok(report)

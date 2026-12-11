@@ -317,6 +317,12 @@ pub struct ViewState {
     /// read, so drawing it at all is a guess, and the guess is the reader's to ask for (A35,
     /// A738). ADR 2612.
     null_font_substitute: bool,
+    /// How many nested content streams one page may enter, where a host with no person to stop a
+    /// run has said; see [`Self::set_form_entry_allowance`].
+    ///
+    /// A property of the host rather than of the document, as `paper` is, and `None` until a host
+    /// says otherwise — the interactive viewer never does, so ADR 1809 holds there (ADR 6709).
+    form_entry_allowance: Option<u64>,
     /// The players the host has, which §13.2.2's viability is judged for (ADR 3350).
     players: crate::media::Players,
     /// What the host's windows can do for a clip shown here (ADR 3585).
@@ -1233,6 +1239,7 @@ impl ViewState {
             separation_simulation: false,
             guidelines: false,
             null_font_substitute: false,
+            form_entry_allowance: None,
             players: crate::media::Players::HandOff,
             screens: crate::media::Screens {
                 windows: false,

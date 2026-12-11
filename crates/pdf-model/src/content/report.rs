@@ -9,6 +9,35 @@
 use pdf_render::DisplayList;
 use pdf_syntax::ObjectId;
 
+/// A page refused because it entered more nested content streams than a host allowed it.
+///
+/// k forms each placing the next twice are 2^k placements, and where the forms leave nothing that
+/// ADR 4075 admits deciding once, every placement is read — in a few kilobytes of file, time
+/// exponential in k, and memory flat (ADR 6109). ADR 1809 leaves such a page to the person watching
+/// its progress; a host with no person to stop it — a redaction, a render to files, a mounted file
+/// system — states an allowance through [`crate::view::ViewState::set_form_entry_allowance`], and a
+/// page past it is refused under this name rather than run for as long as its author chose (the
+/// owner's `doc/questions/A2239`, ADR 6709). No document can set one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FormEntryRefusal {
+    /// The entries the host allowed one page.
+    pub allowance: u64,
+    /// The entries the page had asked for when it was refused: the one past the allowance.
+    pub entries: u64,
+}
+
+impl std::fmt::Display for FormEntryRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "the page entered {} nested content streams, past this host's allowance of {} per page \
+             (forms, glyph descriptions, tiling cells, soft masks and appearances, each placement \
+             counted), so it is refused",
+            self.entries, self.allowance
+        )
+    }
+}
+
 /// Something the interpreter met but could not draw.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Unsupported {
@@ -109,6 +138,9 @@ pub enum Unsupported {
         /// Which bound.
         limit: &'static str,
     },
+    /// The page entered more nested content streams than the host's allowance, and every stream
+    /// it asked for after that was refused; see [`FormEntryRefusal`].
+    FormEntryAllowance(FormEntryRefusal),
     /// The nesting bound was reached by a chain of content streams that re-enters one it is
     /// already running, so no value of the bound would have finished it.
     ///
@@ -880,6 +912,14 @@ pub struct Interpretation {
     /// — and what a census of what pages cost counts; a function of the document like every other
     /// field.
     pub operators: usize,
+    /// How many nested content streams the run entered: each form, glyph description, tiling
+    /// cell, soft-mask group and appearance stream, once per placement that read it.
+    ///
+    /// A form ADR 4075 decides once is not read at its placements, so it is not counted at them.
+    /// **A figure unless a host stated an allowance** (ADR 6709): the interactive viewer states
+    /// none, and ADR 1809 holds there; a host that did refuses the page past it, by
+    /// [`Unsupported::FormEntryAllowance`].
+    pub form_entries: u64,
     /// Codes this page showed that reached no glyph at all, over every font it used.
     ///
     /// The complement of [`Self::glyphs`] for a `Font::Program`: a code whose font resolved it
@@ -1553,6 +1593,19 @@ pub struct MarkedSpan {
 }
 
 impl Interpretation {
+    /// The host's allowance of nested content streams, where this page went past it.
+    ///
+    /// `None` for every page interpreted under a state with no allowance, which is every page the
+    /// interactive viewer draws. A host that stated one refuses the page on `Some`, because what
+    /// was drawn stops at the refused placement (ADR 6709).
+    #[must_use]
+    pub fn past_form_entry_allowance(&self) -> Option<FormEntryRefusal> {
+        self.unsupported.iter().find_map(|report| match report {
+            Unsupported::FormEntryAllowance(refusal) => Some(*refusal),
+            _ => None,
+        })
+    }
+
     /// ISO 32000-2 §7.10.5.3's errors a type 4 function of this page met **after** the
     /// interpretation returned, as the reports [`Self::unsupported`] would have carried.
     ///
