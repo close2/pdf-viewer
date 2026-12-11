@@ -1813,7 +1813,7 @@ fn upload(
     let spec = raster_scene::ImageSpec {
         width,
         height,
-        data: Arc::from(pixels),
+        data: Arc::new(pixels.to_vec()),
     };
     let began = std::time::Instant::now();
     let uploaded = device.upload_image(&spec);

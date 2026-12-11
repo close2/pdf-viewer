@@ -811,7 +811,15 @@ pub struct Image {
     /// Height in samples.
     pub height: u32,
     /// Row-major RGBA8 samples, top row first, with no row padding.
-    pub data: Arc<[u8]>,
+    ///
+    /// **A `Vec` behind the `Arc` rather than an `Arc<[u8]>`**, so that the buffer a decoder wrote
+    /// its raster into is the one the display list keeps. An `Arc<[u8]>` keeps its counts in
+    /// front of its bytes and so cannot take a `Vec`'s allocation over: building one from a `Vec`
+    /// copies the raster, and the decode holds it twice at that moment (ADR 6349, ADR 6413). The
+    /// `Arc` is what every holder of the samples keys on — the resident account, the device
+    /// caches, a print job's marks, the confined protocol's tables — and `Arc::get_mut` is how a
+    /// decode still holding the only handle writes into them where they lie.
+    pub data: Arc<Vec<u8>>,
     /// Whether the samples may be smoothed when the image is drawn larger than its grid.
     ///
     /// ISO 32000-2 §8.9.5.3, the image dictionary's `/Interpolate`, whose default is false.

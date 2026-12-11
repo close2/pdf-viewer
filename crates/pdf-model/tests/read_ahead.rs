@@ -115,7 +115,7 @@ fn page(document: &Document, index: usize, fonts: &FontCache) -> DisplayList {
 }
 
 /// The samples of the list's one decoded image.
-fn samples(list: &DisplayList) -> Arc<[u8]> {
+fn samples(list: &DisplayList) -> Arc<Vec<u8>> {
     list.commands()
         .iter()
         .find_map(|command| match command {
@@ -130,7 +130,7 @@ fn samples(list: &DisplayList) -> Arc<[u8]> {
 
 /// A memo whose budget holds exactly `rasters` of the fixture's images, measured off the memo
 /// rather than assumed, with page 1's image already in it.
-fn holding(document: &Document, rasters: usize) -> (FontCache, Arc<[u8]>) {
+fn holding(document: &Document, rasters: usize) -> (FontCache, Arc<Vec<u8>>) {
     let fonts = FontCache::new();
     let first = samples(&page(document, 0, &fonts));
     let one = fonts.memo_report().expect("page 1 made the memo").bytes;

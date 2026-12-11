@@ -1078,7 +1078,7 @@ mod tests {
         let inconsistent = ImageSpec {
             width: 4,
             height: 4,
-            data: Arc::from(vec![0_u8; 4].as_slice()),
+            data: Arc::new(vec![0_u8; 4]),
         };
         assert!(matches!(
             store.upload_image(&inconsistent),
@@ -1089,7 +1089,7 @@ mod tests {
         let good = ImageSpec {
             width: 2,
             height: 2,
-            data: Arc::from(vec![0_u8; 16].as_slice()),
+            data: Arc::new(vec![0_u8; 16]),
         };
         store.upload_image(&good).expect("consistent image");
         assert_eq!(store.in_use_bytes(), 16);

@@ -37,7 +37,7 @@ fn ramp(width: u32, height: u32, channels: u32) -> Vec<u8> {
 }
 
 /// A JPEG of `channels` components from `pdf-sandbox`'s encoder, and its decode by the same crate.
-fn codestream(width: u32, height: u32, channels: u32) -> (Arc<[u8]>, Arc<[u8]>) {
+fn codestream(width: u32, height: u32, channels: u32) -> (Arc<[u8]>, Arc<Vec<u8>>) {
     let jpeg = pdf_sandbox::encode_dct(
         &ramp(width, height, channels),
         pdf_sandbox::DctParameters {
@@ -66,7 +66,7 @@ fn codestream(width: u32, height: u32, channels: u32) -> (Arc<[u8]>, Arc<[u8]>) 
 
 /// A page of 200 × 100 points holding one smoothed image over 120 × 80 points, at 150 dpi: more
 /// pixels than samples, so the writer places the samples themselves.
-fn page_with(samples: &Arc<[u8]>, (width, height): (u32, u32)) -> DisplayList {
+fn page_with(samples: &Arc<Vec<u8>>, (width, height): (u32, u32)) -> DisplayList {
     let mut list = DisplayList::new(Size::new(200.0, 100.0));
     list.set_content_clip(Rect::from_corners(
         Point::new(0.0, 0.0),
@@ -159,7 +159,7 @@ fn a_qualifying_codestream_passes_through_only_when_asked_and_reads_back_within_
 #[test]
 fn an_image_that_does_not_qualify_is_png_and_says_why() {
     let (jpeg, samples) = codestream(64, 48, 3);
-    let reason = |samples: &Arc<[u8]>, marked: bool| -> Vec<(usize, ImageAsPng, usize)> {
+    let reason = |samples: &Arc<Vec<u8>>, marked: bool| -> Vec<(usize, ImageAsPng, usize)> {
         let list = page_with(samples, (64, 48));
         let marks = [ImageMark {
             samples: Arc::clone(samples),

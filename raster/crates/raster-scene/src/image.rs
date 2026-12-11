@@ -21,7 +21,9 @@ use std::sync::Arc;
 /// first, no padding (section 3 of the brief) — the caller's own `Image` layout.
 ///
 /// The samples sit behind an `Arc` because the caller already holds them behind one;
-/// an upload borrows the same allocation rather than copying it.
+/// an upload borrows the same allocation rather than copying it. A `Vec` inside it, as
+/// the caller's own `Image` holds them, so that a decoder's buffer becomes the samples
+/// without a copy: an `Arc<[u8]>` cannot take a `Vec`'s allocation over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageSpec {
     /// Width in samples. Nonzero for a consistent spec.
@@ -29,7 +31,7 @@ pub struct ImageSpec {
     /// Height in samples. Nonzero for a consistent spec.
     pub height: u32,
     /// `width × height × 4` bytes of straight-alpha RGBA8.
-    pub data: Arc<[u8]>,
+    pub data: Arc<Vec<u8>>,
 }
 
 impl ImageSpec {
@@ -68,11 +70,11 @@ mod tests {
         let good = ImageSpec {
             width: 2,
             height: 3,
-            data: Arc::from(vec![0_u8; 24].as_slice()),
+            data: Arc::new(vec![0_u8; 24]),
         };
         assert!(good.is_consistent());
         let short = ImageSpec {
-            data: Arc::from(vec![0_u8; 23].as_slice()),
+            data: Arc::new(vec![0_u8; 23]),
             ..good.clone()
         };
         assert!(!short.is_consistent());

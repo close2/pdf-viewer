@@ -303,15 +303,13 @@ impl Parts {
             return self;
         };
         let complete = |mut image: Image| {
-            let mut data = image.data.to_vec();
-            data.resize(
+            std::sync::Arc::make_mut(&mut image.data).resize(
                 (image.width as usize)
                     .saturating_mul(stated as usize)
                     .saturating_mul(4),
                 0,
             );
             image.height = stated;
-            image.data = std::sync::Arc::from(data);
             image
         };
         let picture = match self.picture {

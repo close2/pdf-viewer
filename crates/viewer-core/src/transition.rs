@@ -356,7 +356,7 @@ pub fn drawable(raster: &Raster) -> Option<Image> {
     Some(Image {
         width: raster.width,
         height: raster.height,
-        data: raster.data.as_slice().into(),
+        data: std::sync::Arc::new(raster.data.clone()),
         // §8.9.5.3's `/Interpolate` is about a low-resolution image blown up; this one is the
         // viewport's own pixels drawn at the viewport's own size, so there is nothing to smooth.
         interpolate: false,

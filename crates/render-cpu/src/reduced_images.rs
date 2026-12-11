@@ -29,7 +29,7 @@
 //! answer the factor half *before* the reduction is paid for.
 //!
 //! An address is only an identity while the allocation lives, so an entry **pins** the
-//! `Arc<[u8]>` it was keyed on. A pinned address cannot be recycled under a live entry, which is
+//! `Arc` it was keyed on. A pinned address cannot be recycled under a live entry, which is
 //! the whole of the ABA argument; `render-raster`'s `cache` module states the same one for the
 //! same reason.
 //!
@@ -75,7 +75,7 @@ struct Entry {
         reason = "held for its lifetime rather than its value: an address is an identity only \
                   while its allocation lives, and this clone is what keeps the key's honest"
     )]
-    pin: Arc<[u8]>,
+    pin: Arc<Vec<u8>>,
     /// Cheap to clone: an `Image` is three scalars and an `Arc` over the samples.
     image: Image,
 }
@@ -157,7 +157,7 @@ impl ReducedImages {
     /// A race costs the losing caller its own copy of identical bytes and nothing else — the
     /// reduction is a pure function of the key — so the map holds one buffer per key rather than
     /// per caller. The warm pass below is what keeps the race from being the ordinary case.
-    fn store(&self, key: Key, pin: Arc<[u8]>, produced: Image) -> Image {
+    fn store(&self, key: Key, pin: Arc<Vec<u8>>, produced: Image) -> Image {
         let Ok(mut held) = self.held.lock() else {
             return produced;
         };
@@ -253,7 +253,7 @@ impl Held {
 }
 
 /// An allocation's address as an integer, which is all a key needs of it.
-fn address(data: &Arc<[u8]>) -> usize {
+fn address(data: &Arc<Vec<u8>>) -> usize {
     data.as_ptr() as usize
 }
 

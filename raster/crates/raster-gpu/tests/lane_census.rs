@@ -183,7 +183,7 @@ fn an_image_placement_is_the_image_lane() {
         .upload_image(&ImageSpec {
             width: 1,
             height: 1,
-            data: Arc::from([255_u8, 0, 0, 255].as_slice()),
+            data: Arc::new(vec![255_u8, 0, 0, 255]),
         })
         .expect("consistent image");
     let mut builder = SceneBuilder::new();
@@ -323,7 +323,7 @@ fn the_four_lanes_partition_a_mixed_page_s_marks() {
         .upload_image(&ImageSpec {
             width: 1,
             height: 1,
-            data: Arc::from([0_u8, 255, 0, 255].as_slice()),
+            data: Arc::new(vec![0_u8, 255, 0, 255]),
         })
         .expect("consistent image");
 

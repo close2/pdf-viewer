@@ -126,7 +126,7 @@ fn white_image(device: &mut Device) -> ImageId {
         .upload_image(&ImageSpec {
             width: 2,
             height: 2,
-            data: Arc::from(vec![255_u8; 16].into_boxed_slice()),
+            data: Arc::new(vec![255_u8; 16]),
         })
         .unwrap()
 }

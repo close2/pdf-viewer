@@ -196,7 +196,7 @@ fn jpeg_seed() -> Vec<u8> {
     .expect("the decoder reads what the encoder wrote") else {
         unreachable!("a JPEG request is answered with a frame");
     };
-    let samples: Arc<[u8]> = decoded.samples.into();
+    let samples = Arc::new(decoded.samples);
     let mut list = DisplayList::new(Size::new(100.0, 50.0));
     list.push(Command::Image {
         image: ImageSource::Decoded(Image {

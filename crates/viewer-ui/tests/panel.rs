@@ -1152,12 +1152,9 @@ fn the_pages_tab_draws_a_thumbnail_and_a_click_goes_to_its_page() {
     let image = pdf_render::Image {
         width: 2,
         height: 2,
-        data: std::sync::Arc::from(
-            [
-                0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 255,
-            ]
-            .as_slice(),
-        ),
+        data: std::sync::Arc::new(vec![
+            0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 255,
+        ]),
         interpolate: false,
         // §12.3.4's thumbnail, whose alpha is the rectangle it covers (ADR 1022).
         sample_alpha: pdf_render::SampleAlpha::Shape,

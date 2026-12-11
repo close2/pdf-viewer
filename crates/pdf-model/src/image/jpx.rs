@@ -750,7 +750,7 @@ fn jpx_samples_to_rgba(
     colour_key: Option<&[(u32, u32)]>,
     into: &Conversion,
     matte: Option<&Prematte>,
-) -> Arc<[u8]> {
+) -> Arc<Vec<u8>> {
     let JpxOpacity {
         use_opacity,
         premultiplied,

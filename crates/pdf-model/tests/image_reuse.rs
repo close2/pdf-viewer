@@ -199,7 +199,7 @@ fn resources_naming(space: &str) -> Dictionary {
 }
 
 /// The samples of a decode, whatever route it took.
-fn samples(parts: &Parts) -> Arc<[u8]> {
+fn samples(parts: &Parts) -> Arc<Vec<u8>> {
     match &parts.picture {
         Picture::Complete(image) => Arc::clone(&image.data),
         Picture::Masked { base, .. } => Arc::clone(&base.data),
@@ -213,7 +213,7 @@ fn decoded(
     resources: &Dictionary,
     fill: Color,
     into: &Conversion,
-) -> Arc<[u8]> {
+) -> Arc<Vec<u8>> {
     let mut masks = MaskCache::default();
     let parts = decode_parts(document, stream, resources, fill, into, &mut masks)
         .expect("the fixture decodes");
@@ -228,7 +228,7 @@ fn cached(
     resources: &Dictionary,
     fill: Color,
     into: &Conversion,
-) -> Arc<[u8]> {
+) -> Arc<Vec<u8>> {
     named(
         cache,
         document,
@@ -247,7 +247,7 @@ fn named(
     resources: &Dictionary,
     fill: Color,
     into: &Conversion,
-) -> Arc<[u8]> {
+) -> Arc<Vec<u8>> {
     let mut masks = MaskCache::default();
     let parts = cache
         .parts(document, image, resources, fill, into, &mut masks)
@@ -786,7 +786,7 @@ fn every_cell_of_a_hatching_shares_one_decode() {
         .expect("the fixture has a page");
     let interpretation = pdf_model::interpret(&document, &page);
 
-    let mut rasters: Vec<Arc<[u8]>> = Vec::new();
+    let mut rasters: Vec<Arc<Vec<u8>>> = Vec::new();
     for command in interpretation.display_list.commands() {
         if let pdf_render::Command::Image { image, .. } = command {
             match image {

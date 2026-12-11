@@ -60,7 +60,7 @@ use crate::QuorraRasterError;
 /// draw the page at the wrong resolution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct ImageKey {
-    /// The source `Arc<[u8]>`'s address, kept unique by the entry's pin.
+    /// The source samples' address, kept unique by the entry's pin.
     samples: usize,
     /// The source's grid, width then height, in samples.
     grid: (u32, u32),
@@ -137,7 +137,7 @@ pub(crate) struct ResourceCaches {
     outlines: HashMap<usize, Entry<Arc<Path>, raster_scene::OutlineId>>,
     /// Stroke outlines this crate expanded rather than uploaded as they stood ([`StrokeKey`]).
     strokes: HashMap<StrokeKey, Entry<Arc<Path>, raster_scene::OutlineId>>,
-    images: HashMap<ImageKey, Entry<Arc<[u8]>, raster_scene::ImageId>>,
+    images: HashMap<ImageKey, Entry<Arc<Vec<u8>>, raster_scene::ImageId>>,
     ramps: HashMap<usize, Entry<Arc<ShadingKind>, raster_scene::RampId>>,
     /// §7.10.5 programs the device has admitted and compiled a shader for.
     ///
@@ -315,7 +315,7 @@ impl ResourceCaches {
     /// `(1, 1)` asks for the samples themselves.
     pub(crate) fn image(
         &mut self,
-        data: &Arc<[u8]>,
+        data: &Arc<Vec<u8>>,
         grid: (u32, u32),
         factors: (u32, u32),
     ) -> Option<raster_scene::ImageId> {
@@ -332,7 +332,7 @@ impl ResourceCaches {
     /// which does not care which bytes went to the device.
     pub(crate) fn store_image(
         &mut self,
-        data: &Arc<[u8]>,
+        data: &Arc<Vec<u8>>,
         grid: (u32, u32),
         factors: (u32, u32),
         id: raster_scene::ImageId,
@@ -564,7 +564,7 @@ fn key(pointer: *const u8) -> usize {
 }
 
 /// The samples' address, their grid, and the reduction between them and what was uploaded.
-fn image_key(data: &Arc<[u8]>, grid: (u32, u32), factors: (u32, u32)) -> ImageKey {
+fn image_key(data: &Arc<Vec<u8>>, grid: (u32, u32), factors: (u32, u32)) -> ImageKey {
     ImageKey {
         samples: key(data.as_ptr()),
         grid,
@@ -698,7 +698,7 @@ mod entries {
     #[test]
     fn a_reduced_upload_is_keyed_by_the_factors_that_produced_it() {
         let mut caches = ResourceCaches::new();
-        let samples: Arc<[u8]> = Arc::from(vec![0_u8; 64]);
+        let samples: Arc<Vec<u8>> = Arc::new(vec![0_u8; 64]);
         caches.begin_frame();
         caches.store_image(&samples, (4, 4), (2, 2), ImageId(7));
         caches.store_image(&samples, (4, 4), (3, 3), ImageId(9));
@@ -725,7 +725,7 @@ mod entries {
     #[test]
     fn one_sample_buffer_on_two_grids_is_two_entries() {
         let mut caches = ResourceCaches::new();
-        let samples: Arc<[u8]> = Arc::from(vec![0_u8; 24]);
+        let samples: Arc<Vec<u8>> = Arc::new(vec![0_u8; 24]);
         caches.begin_frame();
         caches.store_image(&samples, (2, 3), (1, 1), ImageId(3));
         assert_eq!(caches.image(&samples, (3, 2), (1, 1)), None, "another grid");
@@ -742,8 +742,8 @@ mod entries {
     #[test]
     fn an_entry_nothing_else_holds_is_the_one_that_goes() {
         let mut caches = ResourceCaches::new();
-        let held: Arc<[u8]> = Arc::from(vec![1_u8; 64]);
-        let dropped: Arc<[u8]> = Arc::from(vec![2_u8; 64]);
+        let held: Arc<Vec<u8>> = Arc::new(vec![1_u8; 64]);
+        let dropped: Arc<Vec<u8>> = Arc::new(vec![2_u8; 64]);
         caches.begin_frame();
         caches.store_image(&held, (4, 4), (2, 2), ImageId(1));
         caches.store_image(&dropped, (4, 4), (2, 2), ImageId(2));

@@ -24,7 +24,7 @@ use render_raster::QuorraRasterizer;
 /// One sample's edge on the page, large enough that every sample has interior pixels.
 const CELL: f32 = 10.0;
 
-fn image(width: u32, height: u32, data: &Arc<[u8]>) -> Image {
+fn image(width: u32, height: u32, data: &Arc<Vec<u8>>) -> Image {
     Image {
         width,
         height,
@@ -60,7 +60,7 @@ fn one_sample_buffer_on_two_grids_is_two_uploads() {
     let bytes: Vec<u8> = (0u8..6)
         .flat_map(|sample| [sample * 40, 255 - sample * 40, sample.wrapping_mul(97), 255])
         .collect();
-    let data: Arc<[u8]> = Arc::from(bytes);
+    let data = Arc::new(bytes);
     let mut list = DisplayList::new(Size {
         width: 70.0,
         height: 30.0,

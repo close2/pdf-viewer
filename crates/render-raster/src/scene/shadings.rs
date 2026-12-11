@@ -358,7 +358,7 @@ impl Encoder<'_> {
         let grid_spec = raster_scene::ImageSpec {
             width: grid.width,
             height: grid.height,
-            data: Arc::from(data.as_slice()),
+            data: Arc::new(data),
         };
         let image = self.handing_over(|device| device.upload_image(&grid_spec))?;
         self.transient.push(image.into());

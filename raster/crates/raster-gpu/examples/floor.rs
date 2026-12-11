@@ -76,12 +76,13 @@ fn figure_resources(
     raster_scene::OutlineId,
 ) {
     use raster_scene::{ImageSpec, MeshSpec, Segment, Stop};
-    let texels: Vec<u8> = (0..64u32 * 64 * 4).map(|i| (i % 255) as u8).collect();
+    let texels: std::sync::Arc<Vec<u8>> =
+        std::sync::Arc::new((0..64u32 * 64 * 4).map(|i| (i % 255) as u8).collect());
     let image = device
         .upload_image(&ImageSpec {
             width: 64,
             height: 64,
-            data: std::sync::Arc::from(texels.as_slice()),
+            data: std::sync::Arc::clone(&texels),
         })
         .unwrap();
     let ramp = device
@@ -103,7 +104,7 @@ fn figure_resources(
             image: ImageSpec {
                 width: 64,
                 height: 64,
-                data: std::sync::Arc::from(texels.as_slice()),
+                data: texels,
             },
         })
         .unwrap();

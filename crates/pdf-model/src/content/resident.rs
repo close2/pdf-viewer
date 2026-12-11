@@ -104,7 +104,7 @@ impl ResidentLines {
 pub(super) struct Resident {
     /// Each raster charged, by the address of its samples, holding the samples so that the address
     /// names this raster for as long as it is a key here — a freed one could be handed to the next.
-    rasters: BTreeMap<usize, Arc<[u8]>>,
+    rasters: BTreeMap<usize, Arc<Vec<u8>>>,
     /// Their bytes.
     raster_bytes: usize,
     /// Each font charged, by the address of its loaded form, with what it was charged; held for

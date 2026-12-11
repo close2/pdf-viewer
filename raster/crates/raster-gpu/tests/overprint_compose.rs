@@ -296,7 +296,7 @@ fn a_one_element_group_carries_the_mode() {
         .upload_image(&ImageSpec {
             width: 1,
             height: 1,
-            data: Arc::from(texel.as_slice()),
+            data: Arc::new(texel.to_vec()),
         })
         .unwrap();
     let kept = [false, true, false];

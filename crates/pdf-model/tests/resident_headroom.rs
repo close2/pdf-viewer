@@ -55,6 +55,48 @@ fn image_file(stencil: bool) -> Document {
         .expect("the fixture opens")
 }
 
+/// A `SIDE` × `SIDE` `DeviceGray` image as object 1, its data a `DCTDecode` frame flat at
+/// mid-grey (§7.4.8), and nothing else but the catalogue.
+fn jpeg_file() -> Document {
+    let image = hostile_shapes::stream(
+        &format!(
+            "/Type /XObject /Subtype /Image /Width {SIDE} /Height {SIDE} /ColorSpace /DeviceGray \
+             /BitsPerComponent 8 /Filter /DCTDecode"
+        ),
+        &flat_grey_frame(),
+    );
+    let catalog = b"<< /Type /Catalog /Pages 3 0 R >>".to_vec();
+    let pages = b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec();
+    Document::open(hostile_shapes::file(&[image, catalog, pages], 2, ""))
+        .expect("the fixture opens")
+}
+
+/// A baseline ISO/IEC 10918-1 frame of one component, `SIDE` × `SIDE`, every sample 128.
+///
+/// A quantisation table of ones, the standard luminance DC code lengths — whose category 0, a DC
+/// difference of nothing, is the two-bit code `00` — and an AC table whose end of block is `00`
+/// too. Every block states a difference of 0 from the one before and ends at once, so the DC
+/// coefficient stays the 0 the level shift makes 128, and the scan is four zero bits a block.
+fn flat_grey_frame() -> Vec<u8> {
+    let side = u16::try_from(SIDE).expect("the side fits a frame header");
+    let mut frame = vec![0xFF, 0xD8, 0xFF, 0xDB, 0x00, 0x43, 0x00];
+    frame.extend_from_slice(&[1; 64]);
+    frame.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x0B, 0x08]);
+    frame.extend_from_slice(&side.to_be_bytes());
+    frame.extend_from_slice(&side.to_be_bytes());
+    frame.extend_from_slice(&[0x01, 0x01, 0x11, 0x00]);
+    frame.extend_from_slice(&[0xFF, 0xC4, 0x00, 0x1F, 0x00]);
+    frame.extend_from_slice(&[0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0]);
+    frame.extend_from_slice(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    frame.extend_from_slice(&[0xFF, 0xC4, 0x00, 0x15, 0x10]);
+    frame.extend_from_slice(&[0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    frame.extend_from_slice(&[0x00, 0x01]);
+    frame.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00]);
+    frame.extend(std::iter::repeat_n(0, SIDE * SIDE / 64 / 2));
+    frame.extend_from_slice(&[0xFF, 0xD9]);
+    frame
+}
+
 /// Decodes object 1 in a child counted from an opened document, under `bound` bytes.
 fn decoded_under(document: Document, bound: usize) -> hostile_shapes::Outcome {
     let bounds = hostile_shapes::Bounds::new(Duration::from_secs(60), bound).counted_by(
@@ -100,6 +142,20 @@ fn a_decode_holds_its_raster_once() {
     let outcome = decoded_under(image_file(false), stated);
     println!(
         "{SIDE} x {SIDE} RGB: peak {:?} of {stated} bytes stated",
+        outcome.peak
+    );
+    outcome.assert_within_bounds();
+}
+
+/// A `DCTDecode` frame is held once: the buffer the sandbox's answer was read into becomes the
+/// image's samples as it is (ADR 6413). Copied into an `Arc<[u8]>`, which cannot take a `Vec`'s
+/// allocation over, the frame was held twice, and the copy passes the bound by sixteen mebibytes.
+#[test]
+fn a_dct_frame_is_held_once() {
+    let stated = SIDE * SIDE * 4 + STRUCTURES;
+    let outcome = decoded_under(jpeg_file(), stated);
+    println!(
+        "{SIDE} x {SIDE} DCTDecode grey: peak {:?} of {stated} bytes stated",
         outcome.peak
     );
     outcome.assert_within_bounds();

@@ -35,7 +35,7 @@
 //!
 //! ADR 0607 measured what a flattening encoder costs: over 958 first pages of `doc/pdf.js` the
 //! same corpus goes from **0.37 to 0.91** of its raster when each occurrence of a shared
-//! `Arc<Path>`, `Arc<[u8]>` or `Arc<Shading>` is written out again — 30× worse at the extreme,
+//! `Arc<Path>`, `Arc<Vec<u8>>` or `Arc<Shading>` is written out again — 30× worse at the extreme,
 //! for the reason [`pdf_render::Command`]'s own documentation gives: "3005 fill commands on a
 //! dense specification page carried 101 320 path segments between them". An encoder that did not
 //! preserve the sharing would buy nothing at all, so the four tables below are the format's
@@ -943,7 +943,7 @@ fn identifier(what: &'static str, index: usize) -> Result<u32, Uncodable> {
 #[derive(Default)]
 struct Tables {
     paths: Interned<Path>,
-    samples: Interned<[u8]>,
+    samples: Interned<Vec<u8>>,
     kinds: Interned<ShadingKind>,
     shadings: Interned<Shading>,
 }
@@ -1018,7 +1018,7 @@ impl<T: ?Sized> Interned<T> {
 #[derive(Debug, Default)]
 pub(crate) struct Shared {
     paths: Pool<Path>,
-    samples: Pool<[u8]>,
+    samples: Pool<Vec<u8>>,
     kinds: Pool<ShadingKind>,
 }
 
@@ -1042,7 +1042,7 @@ impl Shared {
 #[derive(Default)]
 struct Read {
     paths: Vec<Found<Path>>,
-    samples: Vec<Found<[u8]>>,
+    samples: Vec<Found<Vec<u8>>>,
     kinds: Vec<Found<ShadingKind>>,
 }
 
@@ -1189,18 +1189,18 @@ fn read_or_find<T>(
 /// Reads one image's samples and hands back the ones [`Shared`] holds where they are equal.
 fn read_or_find_samples(
     reader: &mut Reader<'_>,
-    pool: &Pool<[u8]>,
-    found: &mut Vec<Found<[u8]>>,
-) -> Result<Arc<[u8]>, ProtocolError> {
+    pool: &Pool<Vec<u8>>,
+    found: &mut Vec<Found<Vec<u8>>>,
+) -> Result<Arc<Vec<u8>>, ProtocolError> {
     // The one allocation on this boundary whose size the other side chose, and therefore the one
-    // that is a `try_reserve` — `Reader::owned_bytes`'s own rule. The `Arc` copies it a second
-    // time, which is what stable Rust can do without `unsafe`.
+    // that is a `try_reserve` — `Reader::owned_bytes`'s own rule. The `Arc` takes the vector over
+    // as it is (ADR 6413).
     let samples = reader.owned_bytes("an image's samples")?;
     let print = fingerprint(&samples);
     if let Some(held) = pool.find(print, |_, object| *object == *samples) {
         return Ok(held);
     }
-    let samples = Arc::<[u8]>::from(samples);
+    let samples = Arc::new(samples);
     found.push(Found {
         fingerprint: print,
         held: Held {
@@ -2154,7 +2154,7 @@ fn read_list(
 type ReadTables = (
     DisplayList,
     Vec<Arc<Path>>,
-    Vec<Arc<[u8]>>,
+    Vec<Arc<Vec<u8>>>,
     Vec<Arc<[Command]>>,
 );
 
@@ -2409,7 +2409,7 @@ fn read_clips(reader: &mut Reader<'_>, list: &mut DisplayList) -> Result<(), Pro
 fn read_commands(
     reader: &mut Reader<'_>,
     paths: &[Arc<Path>],
-    samples: &[Arc<[u8]>],
+    samples: &[Arc<Vec<u8>>],
     shadings: &[Arc<Shading>],
     clips: usize,
     masks: usize,
@@ -2439,7 +2439,7 @@ fn read_commands(
 fn read_command(
     reader: &mut Reader<'_>,
     paths: &[Arc<Path>],
-    samples: &[Arc<[u8]>],
+    samples: &[Arc<Vec<u8>>],
     shadings: &[Arc<Shading>],
     clips: usize,
     masks: usize,
@@ -2555,7 +2555,7 @@ fn read_shared<T: ?Sized>(
 
 fn read_image(
     reader: &mut Reader<'_>,
-    samples: &[Arc<[u8]>],
+    samples: &[Arc<Vec<u8>>],
 ) -> Result<ImageSource, ProtocolError> {
     match reader.u8("an image's source")? {
         1 => {
@@ -2843,7 +2843,7 @@ fn read_stroke(reader: &mut Reader<'_>) -> Result<Stroke, ProtocolError> {
 fn read_soft_mask(
     reader: &mut Reader<'_>,
     paths: &[Arc<Path>],
-    samples: &[Arc<[u8]>],
+    samples: &[Arc<Vec<u8>>],
     shadings: &[Arc<Shading>],
     clips: usize,
     masks: usize,
@@ -2997,7 +2997,7 @@ fn read_blending_space(reader: &mut Reader<'_>) -> Result<BlendingSpace, Protoco
 fn read_group_blending(
     reader: &mut Reader<'_>,
     paths: &[Arc<Path>],
-    samples: &[Arc<[u8]>],
+    samples: &[Arc<Vec<u8>>],
     shadings: &[Arc<Shading>],
     clips: usize,
     masks: usize,

@@ -80,10 +80,9 @@ pub(super) fn samples_of_frame(
         grid,
         ..
     } = frame;
-    // The one raster this crate still copies: a frame's samples arrive in the buffer the sandbox's
-    // answer was read into, which an `Arc` cannot adopt, so the decode holds the frame twice while
-    // it is copied. Copied here, before the conversion, every step below writes in place (ADR 6349).
-    let mut rgba: Arc<[u8]> = Arc::from(samples);
+    // A frame's samples arrive in the `Vec` `pdf_sandbox` decoded them into, and that buffer
+    // becomes the image's samples as it is: every step below writes in place (ADR 6413).
+    let mut rgba = Arc::new(samples);
     // §8.9.6.4's ranges cover "colour components before decoding", which for this
     // filter are the bytes just answered with; the conversion below replaces them, so
     // the test is taken here and its answer applied afterwards. It cannot be applied
@@ -118,7 +117,7 @@ pub(super) fn samples_of_frame(
             at,
             painting.is_mask,
             components,
-            Arc::make_mut(&mut rgba),
+            Arc::make_mut(&mut rgba).as_mut_slice(),
             painting.into,
         )?;
     }

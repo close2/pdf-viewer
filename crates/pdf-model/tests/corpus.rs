@@ -939,10 +939,18 @@ fn a_font_refusal(detail: &str) -> Option<(Whose, &'static str)> {
             Whose::TheFile,
             "an /Encoding CMap stream that could not be decoded (§9.7.5.3)",
         ),
-        // ADR 6366's `ProgramNotDecoded`: no program was read, as with `Malformed`, so one row.
-        _ if has("could not be parsed") || has("not decoded") || has("Type 3 glyph for code") => (
+        _ if has("could not be parsed") || has("Type 3 glyph for code") => (
             Whose::TheFile,
             "an embedded font program that would not parse",
+        ),
+        // ADR 6366: a program stream Table 120 names whose data was never handed over, said with
+        // the `StreamRefusal` that stopped it, so whose defect it is follows the refusal and not
+        // the font. Data that is not what its filter's grammar admits is the file's, as a program
+        // read and rejected is in the row above; a bound of this reader's or a chain it cannot run
+        // is another refusal's words, and arrives unplaced until a row reads it.
+        _ if has("stream was not decoded: its data is not what") => (
+            Whose::TheFile,
+            "an embedded font program whose data its filter's grammar does not admit (§7.4)",
         ),
         // ADR 1411: the same report where the program or the descriptor states the reason — a
         // composite glyph that includes itself, which Table 124's TrueType Reference Manual gives
@@ -1890,15 +1898,54 @@ fn the_classification_declines_a_report_it_has_no_row_for() {
 fn a_widget_set_in_the_substitute_of_an_unusable_program_is_the_files() {
     let report = Unsupported::Annotation {
         object: None,
-        detail: "Widget: a font program its value is set in is unusable (font /Verdana could not \
-                 be parsed: /FontFile2 did not decode), so what is set in it is laid out in the \
-                 substitute face its font dictionary describes (§9.5)"
+        detail: "Widget: a font program its value is set in is unusable (font /Verdana: its \
+                 /FontFile2 stream was not decoded: its data is not what A85's grammar admits, \
+                 and nothing of it decoded), so what is set in it is laid out in the substitute \
+                 face its font dictionary describes (§9.5)"
             .to_owned(),
     };
     assert_eq!(
         whose_defect(&report).map(|(whose, _)| whose),
         Some(Whose::TheFile),
         "the program is the file's bytes, and the substitute is drawn and said"
+    );
+}
+
+/// The same document's page text, drawn from the substitute of a program no filter decoded, is
+/// placed as the file's (ADR 6366).
+///
+/// `PDFBOX-3148-2-fuzzed.pdf`'s `/Verdana` names a `/FontFile2` whose `/A85` data is not what
+/// §7.4.3 admits, so `pdf-font` refuses it with the [`pdf_syntax::StreamRefusal`] that stopped it
+/// and the page says what stood in. The sentence is built from `pdf-font`'s own error and the
+/// suffix `content/font.rs` writes, so the marker and the words cannot drift apart unseen; and a
+/// bound reached, which is not damage, is the control that must stay unplaced.
+#[test]
+fn a_font_program_its_filter_decoded_none_of_is_the_files() {
+    let refused = |why| {
+        let error = pdf_font::FontError::ProgramNotDecoded {
+            name: "Verdana".to_owned(),
+            key: "FontFile2",
+            refusal: pdf_syntax::StreamRefusal::Filter {
+                name: "A85".to_owned(),
+                why,
+            },
+        };
+        Unsupported::Font {
+            detail: format!("{error}; drawn from a substitute face instead"),
+        }
+    };
+    assert_eq!(
+        whose_defect(&refused(pdf_syntax::FilterRefusal::Corrupt)).map(|(whose, _)| whose),
+        Some(Whose::TheFile),
+        "data its filter's grammar does not admit is the file's bytes"
+    );
+    assert_eq!(
+        whose_defect(&refused(pdf_syntax::FilterRefusal::TooLarge {
+            limit: 1 << 30
+        })),
+        None,
+        "a decode this reader's bound declined says nothing about damage, so the row must not \
+         read it"
     );
 }
 

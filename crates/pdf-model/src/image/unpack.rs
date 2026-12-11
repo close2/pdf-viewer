@@ -211,16 +211,14 @@ pub(super) fn carried_rows(data: usize, width: u32, height: u32, pixel_bits: usi
 
 /// A raster of `bytes` zeros, made where the display list will keep it.
 ///
-/// `Arc<[u8]>` keeps its counts in front of the samples, so it cannot adopt a `Vec`'s allocation:
-/// samples written into a `Vec` and handed to [`pdf_render::Image`] were copied, and the decode held
-/// its raster twice at that moment, past the one raster `RESIDENT_HEADROOM` keeps room for. So a
-/// route that builds a raster builds it in its `Arc` from the start, writes through
-/// `Arc::make_mut` — which copies nothing, since nothing else holds the allocation yet — and hands
-/// over the `Arc` itself (ADR 6349). The zeros are §7.3.8.2's unpainted samples, which every
-/// route below leaves where the data does not reach. Collecting a `repeat_n` allocates once at
-/// the exact length, because the iterator states its length exactly.
-pub(super) fn shared_raster(bytes: usize) -> Arc<[u8]> {
-    std::iter::repeat_n(0, bytes).collect()
+/// The one reservation of a raster the decoders make, in the `Arc` that [`pdf_render::Image`]
+/// keeps, so that a decode holds its raster once: a route writes through `Arc::make_mut`, which
+/// copies nothing while nothing else holds the allocation, and hands over the `Arc` itself (ADRs
+/// 6349, 6413). The zeros are §7.3.8.2's unpainted samples, which every route below leaves where
+/// the data does not reach. Collecting a `repeat_n` allocates once at the exact length, because
+/// the iterator states its length exactly, so no capacity past the raster is held uncharged.
+pub(super) fn shared_raster(bytes: usize) -> Arc<Vec<u8>> {
+    Arc::new(std::iter::repeat_n(0, bytes).collect())
 }
 
 /// Unpacks raw samples into RGBA8.
@@ -229,7 +227,7 @@ pub(super) fn unpack(
     width: u32,
     height: u32,
     samples: &Samples,
-) -> Result<Arc<[u8]>, ImageError> {
+) -> Result<Arc<Vec<u8>>, ImageError> {
     let &Samples {
         bits,
         space,
@@ -536,7 +534,7 @@ pub(super) fn unpack_matted_eight_bit_device(
     (row_bytes, stride): (usize, usize),
     tables: &[MatteTable],
     alpha: &[u8],
-) -> Arc<[u8]> {
+) -> Arc<Vec<u8>> {
     let pixel_row = width.saturating_mul(4);
     let mut raster = shared_raster(pixel_row.saturating_mul(height));
     let out = Arc::make_mut(&mut raster);
@@ -611,7 +609,7 @@ fn unpack_eight_bit_device(
     height: usize,
     row_bytes: usize,
     (tables, identity): (&[&[u8; 256]], bool),
-) -> Arc<[u8]> {
+) -> Arc<Vec<u8>> {
     let components = tables.len().max(1);
     let pixel_row = width.saturating_mul(4);
     let mut raster = shared_raster(pixel_row.saturating_mul(height));
@@ -793,7 +791,7 @@ fn unpack_packed(
     (width, height): (usize, usize),
     row_bytes: usize,
     table: &PackedPixels,
-) -> Arc<[u8]> {
+) -> Arc<Vec<u8>> {
     let pixel_row = width.saturating_mul(4);
     let mut raster = shared_raster(pixel_row.saturating_mul(height));
     let out = Arc::make_mut(&mut raster);

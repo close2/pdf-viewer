@@ -127,7 +127,7 @@ impl SoftMaskAtDeviceScale {
         Image {
             width: cells.width,
             height: cells.height,
-            data: Arc::from(data.as_slice()),
+            data: Arc::new(data),
             // Table 143 lists `/Interpolate` as "Optional" and the entry is about magnifying
             // an image's own samples; what a backend does with the *combined* raster is
             // decided by the base image's entry, which is where §8.9.5.3's hint was stated.

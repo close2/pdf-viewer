@@ -812,7 +812,7 @@ mod tests {
         let samples = pdf_render::Image {
             width: 2,
             height: 1,
-            data: Arc::from([0, 0, 0, 0, 0, 255, 0, 255].as_slice()),
+            data: Arc::new(vec![0, 0, 0, 0, 0, 255, 0, 255]),
             interpolate: false,
             // §11.6.4.3's mask opacity: what `image::decode_parts` states for an image with an
             // `/SMask` of its own.

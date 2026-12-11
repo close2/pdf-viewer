@@ -125,7 +125,7 @@ pub(super) fn decode_ccitt(
     source: &ImageStream,
     (width, height): (u32, u32),
     painting: Painting,
-) -> Result<(Arc<[u8]>, Option<String>), ImageError> {
+) -> Result<(Arc<Vec<u8>>, Option<String>), ImageError> {
     let Dictionaries {
         document,
         dict,
@@ -157,7 +157,11 @@ pub(super) fn decode_ccitt(
         },
     )?;
     if shortfall.is_some() {
-        leave_unpainted(Arc::make_mut(&mut rgba), bilevel.delivered, width);
+        leave_unpainted(
+            Arc::make_mut(&mut rgba).as_mut_slice(),
+            bilevel.delivered,
+            width,
+        );
     }
     Ok((rgba, shortfall))
 }

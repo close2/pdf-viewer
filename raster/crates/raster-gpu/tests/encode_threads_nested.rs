@@ -270,12 +270,9 @@ fn nested_page(device: &mut Device, reversed: bool) -> Scene {
         .upload_image(&ImageSpec {
             width: 2,
             height: 2,
-            data: std::sync::Arc::from(
-                [
-                    255_u8, 240, 0, 255, 0, 200, 255, 255, 255, 0, 160, 255, 40, 255, 90, 255,
-                ]
-                .as_slice(),
-            ),
+            data: std::sync::Arc::new(vec![
+                255_u8, 240, 0, 255, 0, 200, 255, 255, 255, 0, 160, 255, 40, 255, 90, 255,
+            ]),
         })
         .unwrap();
     let mut builder = SceneBuilder::new();

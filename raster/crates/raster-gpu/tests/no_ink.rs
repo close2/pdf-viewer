@@ -168,7 +168,7 @@ fn white_image() -> ImageSpec {
     ImageSpec {
         width: 2,
         height: 2,
-        data: Arc::from(vec![255_u8; 16].into_boxed_slice()),
+        data: Arc::new(vec![255_u8; 16]),
     }
 }
 

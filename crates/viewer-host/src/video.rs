@@ -1022,7 +1022,7 @@ impl VideoPlayer {
                 image: ImageSource::Decoded(Image {
                     width: part.width,
                     height: part.height,
-                    data: Arc::from(part.data.as_slice()),
+                    data: Arc::new(part.data),
                     interpolate: true,
                     sample_alpha: SampleAlpha::Shape,
                 }),
@@ -1051,7 +1051,7 @@ impl VideoPlayer {
                 image: ImageSource::Decoded(Image {
                     width: bar.width,
                     height: bar.height,
-                    data: Arc::from(bar.data.as_slice()),
+                    data: Arc::new(bar.data),
                     interpolate: false,
                     sample_alpha: SampleAlpha::Shape,
                 }),

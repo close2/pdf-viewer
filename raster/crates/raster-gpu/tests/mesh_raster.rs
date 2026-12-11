@@ -97,7 +97,7 @@ fn spec_from(width: u32, height: u32, texels: &[[u8; 4]]) -> MeshSpec {
         image: ImageSpec {
             width,
             height,
-            data: Arc::from(data.as_slice()),
+            data: Arc::new(data),
         },
     }
 }

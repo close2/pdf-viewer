@@ -358,7 +358,7 @@ mod tests {
             .expect("it decodes");
         assert_eq!(thumbnail.image.width, 2);
         assert_eq!(
-            thumbnail.image.data.as_ref(),
+            thumbnail.image.data.as_slice(),
             [255, 0, 0, 255, 0, 255, 0, 255],
             "opaque red and green, with the /SMask ignored"
         );
@@ -374,7 +374,7 @@ mod tests {
             .expect("a /Thumb")
             .expect("it decodes");
         assert_eq!(
-            thumbnail.image.data.as_ref(),
+            thumbnail.image.data.as_slice(),
             [0, 255, 255, 255, 255, 0, 255, 255],
             "/Decode is one of the five and inverts each component"
         );
@@ -464,7 +464,7 @@ mod tests {
             .expect("it decodes");
         assert_eq!(thumbnail.image.width, 2);
         assert_eq!(
-            thumbnail.image.data.as_ref(),
+            thumbnail.image.data.as_slice(),
             [255, 0, 0, 255, 0, 255, 0, 255],
             "opaque red and green: §12.3.4's subtraction reaches Table 43's carrier too"
         );

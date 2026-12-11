@@ -230,7 +230,7 @@ fn a_page_of(x: f32, grey: u8) -> pdf_render::DisplayList {
 /// The outline and the samples of `list`'s two marks, as [`a_page_of`] placed them.
 fn outline_and_samples(
     list: &pdf_render::DisplayList,
-) -> (std::sync::Arc<pdf_render::Path>, std::sync::Arc<[u8]>) {
+) -> (std::sync::Arc<pdf_render::Path>, std::sync::Arc<Vec<u8>>) {
     let [
         pdf_render::Command::Fill { path, .. },
         pdf_render::Command::Image {

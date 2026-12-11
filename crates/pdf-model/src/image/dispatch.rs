@@ -466,7 +466,7 @@ fn soft_masked(
 /// One decode route's answer: samples, the grid they are on, and whether opacity came along.
 pub(super) struct SamplesOnGrid {
     /// Straight-alpha RGBA8, row by row on [`Self::grid`].
-    pub(super) rgba: Arc<[u8]>,
+    pub(super) rgba: Arc<Vec<u8>>,
     /// The grid the samples are actually on, which is the dictionary's except where a
     /// self-describing codestream states another, or where samples behind no codec stop short
     /// of the dictionary's rows (`carried_rows`); see [`samples_of`].
@@ -649,7 +649,7 @@ fn samples_of(
 pub(super) fn matte_through_unpack(
     at: Dictionaries,
     painting: &Painting,
-    frame: (&mut Arc<[u8]>, usize),
+    frame: (&mut Arc<Vec<u8>>, usize),
     grid: (u32, u32),
     stated: (u32, u32),
 ) -> Result<Result<bool, String>, ImageError> {
@@ -692,7 +692,7 @@ pub(super) fn matte_through_unpack(
             .matte
             .map_or((&[][..], false), |matte| (matte.alpha, matte.opacity));
         if invert_matte_in_place(
-            Arc::make_mut(rgba),
+            Arc::make_mut(rgba).as_mut_slice(),
             (width, height),
             &tables,
             (alpha, opacity),

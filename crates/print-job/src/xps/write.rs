@@ -893,14 +893,14 @@ struct SamplesKey {
     /// A fixed-key digest of width, height and samples to the samples written with it.
     by_content: HashMap<u64, Vec<SamplesPart>>,
     /// Each `Arc` found by content under another address, held for its address.
-    held: Vec<Arc<[u8]>>,
+    held: Vec<Arc<Vec<u8>>>,
 }
 
 /// One list's samples written as a PNG part.
 struct SamplesPart {
     width: u32,
     height: u32,
-    samples: Arc<[u8]>,
+    samples: Arc<Vec<u8>>,
     part: usize,
 }
 

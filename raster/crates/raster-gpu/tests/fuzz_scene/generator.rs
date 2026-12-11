@@ -145,7 +145,7 @@ fn image_spec(rng: &mut Rng) -> ImageSpec {
     let filled = |width: u32, height: u32, len: usize| ImageSpec {
         width,
         height,
-        data: Arc::from(vec![byte; len].as_slice()),
+        data: Arc::new(vec![byte; len]),
     };
     match choice {
         0 => filled(0, height, 0),

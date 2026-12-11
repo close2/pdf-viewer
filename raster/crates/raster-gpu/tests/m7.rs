@@ -40,7 +40,7 @@ fn rgba(width: u32, height: u32, texels: &[[u8; 4]]) -> ImageSpec {
     ImageSpec {
         width,
         height,
-        data: Arc::from(data.as_slice()),
+        data: Arc::new(data),
     }
 }
 

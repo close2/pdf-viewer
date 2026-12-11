@@ -89,7 +89,7 @@ fn checkerboard() -> ImageSpec {
     ImageSpec {
         width: SAMPLES,
         height: SAMPLES,
-        data: Arc::from(data.as_slice()),
+        data: Arc::new(data),
     }
 }
 

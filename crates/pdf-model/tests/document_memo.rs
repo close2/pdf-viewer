@@ -124,7 +124,7 @@ fn page(document: &Document, index: usize, fonts: &FontCache) -> DisplayList {
 }
 
 /// The samples of the list's one decoded image.
-fn samples(list: &DisplayList) -> Arc<[u8]> {
+fn samples(list: &DisplayList) -> Arc<Vec<u8>> {
     list.commands()
         .iter()
         .find_map(|command| match command {

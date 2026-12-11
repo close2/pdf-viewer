@@ -130,7 +130,7 @@ fn average_block(image: &Image, x0: u32, y0: u32, x1: u32, y1: u32) -> [u8; 4] {
 /// The shape `Image::area_averaged` had before ADR 0228: one walk, `Bands::at` asked once per
 /// output cell. Kept here rather than left in the library's history because a ratio
 /// nobody can re-derive is a ratio that rots.
-fn serial(image: &Image, factor: u32) -> Arc<[u8]> {
+fn serial(image: &Image, factor: u32) -> Arc<Vec<u8>> {
     let width = image.width.div_ceil(factor);
     let height = image.height.div_ceil(factor);
     let columns = Bands::new(image.width, width);
@@ -148,7 +148,7 @@ fn serial(image: &Image, factor: u32) -> Arc<[u8]> {
 
 /// The same walk with the column bands hoisted and nothing else changed — the half of the
 /// improvement that costs no thread, timed separately so the division is not credited with it.
-fn serial_hoisted(image: &Image, factor: u32) -> Arc<[u8]> {
+fn serial_hoisted(image: &Image, factor: u32) -> Arc<Vec<u8>> {
     let width = image.width.div_ceil(factor);
     let height = image.height.div_ceil(factor);
     let columns = Bands::new(image.width, width);
@@ -167,7 +167,7 @@ fn serial_hoisted(image: &Image, factor: u32) -> Arc<[u8]> {
 /// The hoisted walk with its rows divided across rayon's pool **whatever** the image's size,
 /// so that the crossover `pdf_render`'s parallel floor is set at can be read off rather than
 /// asserted. The library takes this path only above the floor.
-fn divided(image: &Image, factor: u32) -> Arc<[u8]> {
+fn divided(image: &Image, factor: u32) -> Arc<Vec<u8>> {
     use rayon::prelude::*;
     let width = image.width.div_ceil(factor);
     let height = image.height.div_ceil(factor);
@@ -187,7 +187,7 @@ fn divided(image: &Image, factor: u32) -> Arc<[u8]> {
     data.into()
 }
 
-fn time(label: &str, runs: u32, mut produce: impl FnMut() -> Arc<[u8]>) -> Arc<[u8]> {
+fn time(label: &str, runs: u32, mut produce: impl FnMut() -> Arc<Vec<u8>>) -> Arc<Vec<u8>> {
     let first = produce();
     let mut best = f64::INFINITY;
     let mut total = 0.0;

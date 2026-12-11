@@ -304,7 +304,7 @@ fn picture_command(part: &pdf_render::Raster, quad: [f32; 8]) -> DrawCommand {
         image: ImageSource::Decoded(pdf_render::Image {
             width: part.width,
             height: part.height,
-            data: Arc::from(part.data.as_slice()),
+            data: Arc::new(part.data.clone()),
             // A picture is drawn at the rectangle's size, larger or smaller than its own;
             // smoothing it is this window's choice, as the device's sampler makes it.
             interpolate: true,
@@ -338,7 +338,7 @@ impl App {
             image: ImageSource::Decoded(pdf_render::Image {
                 width: bar.width,
                 height: bar.height,
-                data: Arc::from(bar.data.as_slice()),
+                data: Arc::new(bar.data),
                 // Drawn at its own size, pixel for pixel.
                 interpolate: false,
                 sample_alpha: SampleAlpha::Shape,

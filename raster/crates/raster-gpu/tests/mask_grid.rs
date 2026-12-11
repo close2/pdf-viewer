@@ -109,14 +109,7 @@ fn image_of(w: u32, h: u32, samples: &[[u8; 4]]) -> ImageSpec {
     ImageSpec {
         width: w,
         height: h,
-        data: Arc::from(
-            samples
-                .iter()
-                .flatten()
-                .copied()
-                .collect::<Vec<u8>>()
-                .into_boxed_slice(),
-        ),
+        data: Arc::new(samples.iter().flatten().copied().collect::<Vec<u8>>()),
     }
 }
 
@@ -150,7 +143,7 @@ fn an_uploaded_image_is_one_raster_on_one_grid() {
         !ImageSpec {
             width: 2,
             height: 1,
-            data: Arc::from(vec![0_u8; 4].into_boxed_slice()),
+            data: Arc::new(vec![0_u8; 4]),
         }
         .is_consistent(),
         "a buffer that is not exactly one grid is refused rather than reinterpreted"

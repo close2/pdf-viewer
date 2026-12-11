@@ -152,7 +152,7 @@ pub enum TiledPart {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageMark {
     /// The samples the image command shares: the same `Arc`, so a reader matches it by pointer.
-    pub samples: Arc<[u8]>,
+    pub samples: Arc<Vec<u8>>,
     /// The `DCTDecode` filter's input: the codestream after any filter before it in the chain.
     pub codestream: Arc<[u8]>,
 }

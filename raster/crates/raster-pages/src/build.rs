@@ -57,7 +57,7 @@ pub fn image_spec(shape: &Archetype) -> Option<ImageSpec> {
         ImageSpec {
             width: side,
             height: side,
-            data: Arc::from(pixels.into_boxed_slice()),
+            data: Arc::new(pixels),
         }
     })
 }
