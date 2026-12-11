@@ -801,9 +801,12 @@ fn forgetting_an_edit_restores_the_documents_own_value_without_logging_one() {
 /// instant, that instant reaches the file as §7.9.4's string, and it lands on the *annotation*
 /// rather than on whichever ancestor §12.7.4.1 keeps the value on.
 ///
-/// The expected string is the clause's own grammar, `D:YYYYMMDDHHmmSSOHH'mm'`, with `Z00'00'` for
-/// the UT zone the fields below state — §7.9.4: "the value of either the hour or the minute after
-/// Z shall be 0".
+/// The expected string is the clause's own grammar, `D:YYYYMMDDHHmmSSOHH'mm`, with `Z00'00` for the
+/// UT zone the fields below state: §7.9.4 makes the offset's hours and minutes each "the absolute
+/// value of the offset from UT", which is zero for UT, and its NOTE 3 says "The letter Z can
+/// optionally be followed by hour and minute offsets, which are zero in this case." No apostrophe
+/// follows the minutes; NOTE 2 gives that terminating one to "PDF versions up to and including
+/// 1.7" (ADR 6333).
 #[test]
 fn a_host_that_says_what_time_it_is_gets_the_modification_date_written() {
     let Some(bytes) = corpus("form_two_pages.pdf") else {
@@ -844,7 +847,7 @@ fn a_host_that_says_what_time_it_is_gets_the_modification_date_written() {
             entry(&saved, *widget, "M")
                 .as_string()
                 .map(pdf_syntax::text_string),
-            Some("D:19981223195207Z00'00'".to_owned()),
+            Some("D:19981223195207Z00'00".to_owned()),
             "Table 166's /M is the annotation's, on object {}",
             widget.number
         );
@@ -916,7 +919,7 @@ fn a_value_that_cannot_be_laid_out_sets_the_flag_and_names_its_field() {
 ///
 /// The other site the date is written at, and it is the one ADR 0196 left for a host: an
 /// annotation this program creates is one this program knows the modification time of, once a host
-/// has said what time it is. The string is §7.9.4's grammar, `D:YYYYMMDDHHmmSSOHH'mm'`.
+/// has said what time it is. The string is §7.9.4's grammar, `D:YYYYMMDDHHmmSSOHH'mm`.
 #[test]
 fn an_annotation_a_person_added_carries_the_date_a_host_stated() {
     let Some(bytes) = corpus("160F-2019.pdf") else {
@@ -955,7 +958,7 @@ fn an_annotation_a_person_added_carries_the_date_a_host_stated() {
         entry(&saved, added, "M")
             .as_string()
             .map(pdf_syntax::text_string),
-        Some("D:20260921081500-01'30'".to_owned()),
+        Some("D:20260921081500-01'30".to_owned()),
         "§7.9.4 writes the zone the host stated, in hours and minutes"
     );
 }

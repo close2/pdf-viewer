@@ -7,6 +7,7 @@
     reason = "generated 100-unit fixture, bounded pixel indices and byte conversion; a malformed fixture must stop the instrument"
 )]
 
+use super::pattern_tint_context::DEFAULT_PAIR;
 use pdf_render::{Rasterizer, TargetSpec};
 use pdf_syntax::Document;
 use std::fmt::Write as _;
@@ -209,7 +210,7 @@ fn repeated_stencil_uses_the_current_pair() {
          /GB gs q 40 0 0 100 50 0 cm BI /W 1 /H 1 /IM true /BPC 1 /F /AHx ID 00> EI Q \
          /GS gs 0 0 0 0 k 90 0 10 100 re f",
     ));
-    assert_eq!(pixel(&drawn, 20, 50), [51, 102, 154, 255]);
+    assert_eq!(pixel(&drawn, 20, 50), DEFAULT_PAIR);
     assert_eq!(pixel(&drawn, 70, 50), [52, 62, 79, 255]);
 }
 

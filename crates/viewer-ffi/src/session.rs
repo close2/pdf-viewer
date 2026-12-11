@@ -1093,8 +1093,8 @@ mod tests {
         };
         let now = super::clock_date((2026, 10, 20), (9, 30, 0), Some(120));
         let dated = saved(now);
-        // The writer spells every string in hexadecimal: `D:20261020093000+02'00'`.
-        let stamp = "/M <443A32303236313032303039333030302B303227303027>";
+        // The writer spells every string in hexadecimal: `D:20261020093000+02'00`.
+        let stamp = "/M <443A32303236313032303039333030302B3032273030>";
         assert!(dated.contains(stamp), "no {stamp} in the update");
         assert!(!saved(None).contains("/M <"));
     }

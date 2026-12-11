@@ -10,6 +10,58 @@
 use pdf_render::{Rasterizer, TargetSpec};
 use pdf_syntax::Document;
 use std::fmt::Write as _;
+
+/// What `0.2 0.4 0.6` comes back as from a `DeviceCMYK` page group with no black-generation pair
+/// stated.
+///
+/// §11.7.2 converts the colour into the group's space and §11.4.7 converts the group's result to
+/// the device's. With no pair stated both are this tree's press route — in through the right
+/// inverse of the press's ink cube, out through the cube (`ColourSpace::to_cmyk`, ADR 0263) — so
+/// the round trip is the identity, `(51, 102, 153)` of 255. The group is composited in two
+/// premultiplied eight-bit rasters, each ink held as its additive complement, a price
+/// `pdf_render::blending::resolve` states as one level of 255; this colour's four inks come back
+/// from their bytes with blue at 153.53, so the pixel's blue is 154.
+/// [`the_default_pair_is_the_identity_through_eight_bit_inks`] derives both (ADR 6335).
+pub(crate) const DEFAULT_PAIR: [u8; 4] = [51, 102, 154, 255];
+
+/// A channel in `0.0..=1.0` as the nearest of 255 levels.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a value clamped to 0..=1 and scaled by 255 is a level in 0..=255"
+)]
+fn level(value: f32) -> u8 {
+    (value.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// [`DEFAULT_PAIR`], derived from the public conversions rather than read off a render: the
+/// separation's own image is the colour, within the half level the search stops at, and the pixel
+/// is that separation's image once each ink is held in eight bits.
+#[test]
+fn the_default_pair_is_the_identity_through_eight_bit_inks() {
+    let press = pdf_colour::colour::assumed_press();
+    let cube = press.blending_space();
+    let colour = [0.2_f32, 0.4, 0.6];
+    let inks = pdf_colour::colour::ColourSpace::Rgb.to_cmyk(
+        &colour,
+        pdf_colour::icc::Rendering::default(),
+        &press,
+    );
+    let image = cube.convert(inks[0], inks[1], inks[2], inks[3]);
+    assert_eq!(
+        image.map(level),
+        colour.map(level),
+        "the identity: {image:?}"
+    );
+    let held = inks.map(|ink| 1.0 - f32::from(level(1.0 - ink)) / 255.0);
+    let [red, green, blue] = cube.convert(held[0], held[1], held[2], held[3]).map(level);
+    assert_eq!(
+        [red, green, blue, 255],
+        DEFAULT_PAIR,
+        "from the inks {held:?}"
+    );
+}
+
 /// Interprets the generated one-page witness.
 fn interpret(bytes: Vec<u8>) -> pdf_model::Interpretation {
     let document = Document::open(bytes).expect("the fixture is a valid PDF");
@@ -222,9 +274,9 @@ fn selected_tint_observes_later_pair_and_restores_after_q() {
         "/Pat cs .2 .4 .6 /P scn 0 0 20 100 re f q /GB gs 20 0 20 100 re f Q 40 0 20 100 re f",
         "/Fm Do /GS gs 0 0 0 0 k 70 0 30 100 re f",
     ));
-    assert_eq!(pixel(&result, 10, 50), [51, 102, 154, 255]);
+    assert_eq!(pixel(&result, 10, 50), DEFAULT_PAIR);
     assert_eq!(pixel(&result, 30, 50), [52, 62, 79, 255]);
-    assert_eq!(pixel(&result, 50, 50), [51, 102, 154, 255]);
+    assert_eq!(pixel(&result, 50, 50), DEFAULT_PAIR);
 }
 
 #[test]
@@ -405,5 +457,5 @@ fn a_pattern_tint_cannot_leave_its_conversion_in_an_ordinary_solid() {
             "consumer at x{x}"
         );
     }
-    assert_eq!(pixel(&mixed, 30, 50), [51, 102, 154, 255]);
+    assert_eq!(pixel(&mixed, 30, 50), DEFAULT_PAIR);
 }

@@ -444,3 +444,56 @@ fn an_answer_past_the_limit_is_refused_rather_than_read() {
     );
     served.join().expect("the endpoint");
 }
+
+/// RFC 8011 section 5.1.3 limits a `name` "so that its encoded form MUST NOT exceed 255 (MAX)
+/// octets", and `ipp` refuses a longer one when the operation is built — which failed the whole
+/// job, reported as the printer's refusal. A job's title is cut instead, at the last character
+/// that fits: `a` and a hundred three-octet `€` are 301 octets, and the eighty-fifth `€` would end
+/// at octet 256, so 253 are sent. A title of exactly 255 octets is sent whole (review 2307 finding
+/// S09, ADR 6334).
+#[test]
+fn a_title_longer_than_a_name_is_cut_at_a_character_and_sent() {
+    let (address, served) = endpoint(2, |request| response(request, 0x0000, &[]));
+    let printer = Printer::at(&address).expect("an ipp address");
+    let long = format!("a{}", "€".repeat(100));
+    let fits = "t".repeat(255);
+    for title in [&long, &fits] {
+        printer
+            .submit(grant(), &pdf_in_colour(), b"%PDF-2.0".to_vec(), title)
+            .expect("a job whose title is too long for a name is still sent");
+    }
+    let names: Vec<Vec<u8>> = served
+        .join()
+        .expect("the endpoint")
+        .into_iter()
+        .filter_map(|job| {
+            job.attributes
+                .into_iter()
+                .find_map(|(name, value)| (name == "job-name").then_some(value))
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            format!("a{}", "€".repeat(84)).into_bytes(),
+            fits.into_bytes()
+        ]
+    );
+}
+
+/// A printer's address goes into every request as `printer-uri`, a `uri`, which `ipp` holds to
+/// 1023 octets and refuses past when a request is built. Cutting an address would name another
+/// printer, so one past that is refused by name when the printer is named, before any request
+/// exists (ADR 6334).
+#[test]
+fn an_address_ipp_cannot_carry_is_refused_by_name() {
+    let base = "ipp://localhost:631/printers/";
+    let longest = format!("{base}{}", "p".repeat(1023 - base.len()));
+    assert!(Printer::at(&longest).is_ok());
+    let refused =
+        Printer::at(&format!("{longest}p")).expect_err("one octet past the bound ipp holds");
+    assert!(
+        refused.to_string().contains("printer-uri") && refused.to_string().contains("1024"),
+        "{refused}"
+    );
+}

@@ -208,20 +208,23 @@ fn the_edge_pixel_takes_the_clause_value() {
 
 /// With no transfer in force the edge is the plain composite, unchanged: the control.
 ///
-/// A scene whose colour is `OBJECT` and which states no transfer is what every one of the 973
-/// corpus documents without a `/TR` is, and its edge pixel must be `blend(object, backdrop)` with
-/// nothing applied to it. Unchanged by the channel, which is what
-/// [`pdf_render::DisplayList::transfers`] being `None` buys those pages.
+/// Its value follows from the scene and two clauses. The fill's right edge is device x = 12.5, so
+/// column 12 is half inside it, and §11.3.3's basic compositing formula, with the object's shape
+/// one half over the opaque white page, gives `0.5 × 0.25 + 0.5 × 1.0 = 0.625`, 159.4 of 255.
+/// §10.5 applies a transfer function "after performing any needed conversions between colour
+/// spaces", and with none stated there is nothing to apply, so 0.625 is the pixel. A page that
+/// states no `/TR` is this scene, and [`pdf_render::DisplayList::transfers`] being `None` is what
+/// keeps its edge so.
 #[test]
 fn without_a_transfer_the_edge_is_unchanged() {
     let raw = render(&scene(false));
     let raw_edge = channel(&raw, EDGE.0, EDGE.1);
 
-    let coverage = (1.0 - raw_edge) / (1.0 - OBJECT);
-    let plain = coverage * OBJECT + (1.0 - coverage) * 1.0;
+    // §11.3.3 at a shape of one half: half the object's grey, half the white page.
+    let composite = 0.5 * OBJECT + 0.5 * 1.0;
     assert!(
-        (raw_edge - plain).abs() <= TOLERANCE,
-        "the control edge should be the plain composite {plain}, was {plain}"
+        (raw_edge - composite).abs() <= TOLERANCE,
+        "the control edge should be §11.3.3's half-covered composite {composite}, was {raw_edge}"
     );
     assert!(
         render(&scene(false)).data == raw.data,

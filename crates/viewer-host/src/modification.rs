@@ -9,8 +9,10 @@
 //! **The zone is UT and that is a choice, recorded as one.** §7.9.4's grammar offers a local time
 //! with an offset, and the standard library offers no local offset at all — so a host here can
 //! either state UT, which it knows, or guess an offset, which would be a wrong claim in a file
-//! rather than a missing one. `Z00'00'` is what §7.9.4's own grammar writes for UT, and a reader
-//! comparing two dates gets the right answer from it (`pdf_syntax::Date::instant`). ADR 1160.
+//! rather than a missing one. `Z00'00` is what §7.9.4's grammar writes for UT — its NOTE 3: "The
+//! letter Z can optionally be followed by hour and minute offsets, which are zero in this case" —
+//! and a reader comparing two dates gets the right answer from it (`pdf_syntax::Date::instant`).
+//! ADRs 1160 and 6333.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

@@ -138,7 +138,7 @@ fn a_date_given_is_written_in_the_clauses_form_and_read_back() {
     let [file] = &attachments(&document)[..] else {
         panic!("one file");
     };
-    assert_eq!(file.modified.as_deref(), Some("D:20260901123456+02'00'"));
+    assert_eq!(file.modified.as_deref(), Some("D:20260901123456+02'00"));
     assert_eq!(file.created, file.modified);
     let date = file.modified_date().expect("§7.9.4 parses it");
     assert_eq!((date.year, date.month, date.day), (2026, 9, 1));

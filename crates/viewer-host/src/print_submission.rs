@@ -32,6 +32,7 @@ use std::io::Read as _;
 
 use ipp::prelude::{IppOperationBuilder, IppPayload, Uri};
 use ipp::request::IppRequestResponse;
+use ipp::value::{IPP_NAME_LENGTH, IPP_STRING_MAX_LENGTH};
 
 /// How long one IPP exchange may take before the job is said to have failed.
 ///
@@ -102,6 +103,20 @@ pub enum SubmissionError {
          takes {0:?}"
     )]
     NoPdf(Vec<String>),
+    /// A value a request would carry is longer than IPP lets it be, and cutting it would change
+    /// what it names, so it is refused here, by name, before any request is built (ADR 6334).
+    #[error(
+        "{attribute} is {octets} octets, longer than the {most} IPP lets it be, so nothing was \
+         sent"
+    )]
+    TooLong {
+        /// The attribute the value would have been, as RFC 8011 names it.
+        attribute: &'static str,
+        /// The value's length.
+        octets: usize,
+        /// The most that attribute's syntax admits.
+        most: usize,
+    },
 }
 
 /// What a printer says it takes.
@@ -154,14 +169,26 @@ impl Printer {
     /// # Errors
     ///
     /// [`SubmissionError::Address`] for anything else, `ipps://` included (the module comment says
-    /// why).
+    /// why), and [`SubmissionError::TooLong`] for an address no request could carry: every request
+    /// states it as `printer-uri`, which `ipp` holds to the 1023 octets of a `uri` and refuses past
+    /// when the request is built — as the printer's refusal, naming nothing (ADR 6334).
     pub fn at(address: &str) -> Result<Self, SubmissionError> {
         let refused = || SubmissionError::Address(address.to_owned());
         let uri: Uri = address.parse().map_err(|_| refused())?;
         match uri.scheme_str() {
-            Some("ipp" | "http") if uri.host().is_some() => Ok(Self { uri }),
-            _ => Err(refused()),
+            Some("ipp" | "http") if uri.host().is_some() => {}
+            _ => return Err(refused()),
         }
+        // `ipp` writes the address in its own canonical form, so that is the length bounded.
+        let octets = ipp::util::canonicalize_uri(&uri).to_string().len();
+        if octets > IPP_STRING_MAX_LENGTH {
+            return Err(SubmissionError::TooLong {
+                attribute: "printer-uri",
+                octets,
+                most: IPP_STRING_MAX_LENGTH,
+            });
+        }
+        Ok(Self { uri })
     }
 
     /// RFC 8011 section 4.2.5's Get-Printer-Attributes, for the two attributes [`Accepts`] reads.
@@ -204,7 +231,8 @@ impl Printer {
     /// `document-format-supported`.
     ///
     /// The spool is RFC 0009 section 2.8's container, a PDF whatever its colourants, so a printer
-    /// that takes no PDF is not sent it in RGB instead: it is sent nothing (ADR 4095).
+    /// that takes no PDF is not sent it in RGB instead: it is sent nothing (ADR 4095). `title` is
+    /// the job's `job-name`, cut where it is longer than a name (`job_name`, ADR 6334).
     ///
     /// Returns the job's `job-id` where the printer states one.
     ///
@@ -225,7 +253,7 @@ impl Printer {
         }
         let payload = IppPayload::new(std::io::Cursor::new(spool));
         let operation = IppOperationBuilder::print_job(self.uri.clone(), payload)
-            .job_title(title)
+            .job_title(job_name(title))
             .document_format(PDF)
             .build()
             .map_err(|error| SubmissionError::Exchange(error.to_string()))?;
@@ -303,6 +331,20 @@ impl Printer {
             .parse()
             .map_err(|error| SubmissionError::Exchange(error.to_string()))
     }
+}
+
+/// `title` as a job's `job-name`: whole where it fits RFC 8011 section 5.1.3's `name`, which is
+/// limited "so that its encoded form MUST NOT exceed 255 (MAX) octets", and otherwise cut after
+/// the last character that fits.
+///
+/// Cut rather than refused, because the title labels the job in the printer's queue and the
+/// document is what is printed. `ipp` refuses a longer name when the operation is built, which
+/// failed the whole job over its label and reported that as the printer's refusal (review 2307
+/// finding S09, ADR 6334).
+fn job_name(title: &str) -> &str {
+    let end = title.floor_char_boundary(IPP_NAME_LENGTH);
+    // `floor_char_boundary` answers a boundary, so the slice is always there.
+    title.get(..end).unwrap_or_default()
 }
 
 /// The HTTP address an IPP URI is reached at: RFC 3510 section 4 maps `ipp://host/path` to

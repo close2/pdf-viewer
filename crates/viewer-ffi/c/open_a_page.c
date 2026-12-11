@@ -767,8 +767,8 @@ static int exercise_the_eight_commands(quorra_viewer *viewer)
         }
         uint8_t *file = malloc(needed);
         if (file != NULL && quorra_event_bytes(saved, index, file, needed, &needed) == QUORRA_OK) {
-            /* The writer spells strings in hexadecimal: D:20261020093000+02'00'. */
-            dated = contains(file, needed, "/M <443A32303236313032303039333030302B303227303027>");
+            /* The writer spells strings in hexadecimal: D:20261020093000+02'00. */
+            dated = contains(file, needed, "/M <443A32303236313032303039333030302B3032273030>");
         }
         free(file);
     }

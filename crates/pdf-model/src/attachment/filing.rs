@@ -590,10 +590,17 @@ pub fn point_holder_at_tree(
     }
 }
 
-/// §7.9.4's date string, `D:YYYYMMDDHHmmSSOHH'mm'`, every field written.
+/// ISO 32000-2 §7.9.4's date string, `D:YYYYMMDDHHmmSSOHH'mm`, every field written.
 ///
-/// The zone is written only where the date states one, and `Z` is written with the two zero
-/// fields the clause's grammar places after it.
+/// The string ends with the offset's minutes. §7.9.4's NOTE 2 says that "PDF versions up to and
+/// including 1.7 defined a date string to include a terminating apostrophe", and what it asks of a
+/// processor is to accept that older form, which [`pdf_syntax::Date::parse`] does; this edition's
+/// grammar has no such apostrophe, so a writer of it writes none (ADR 6333).
+///
+/// The zone is written only where the date states one. UT is `Z` with both offset fields at zero:
+/// the clause makes each of them "the absolute value of the offset from UT", and NOTE 3 says so of
+/// `Z` itself — "The letter Z can optionally be followed by hour and minute offsets, which are zero
+/// in this case."
 #[must_use]
 pub fn pdf_date(date: Date) -> String {
     let mut text = format!(
@@ -602,11 +609,11 @@ pub fn pdf_date(date: Date) -> String {
     );
     match date.offset {
         None => {}
-        Some(0) => text.push_str("Z00'00'"),
+        Some(0) => text.push_str("Z00'00"),
         Some(minutes) => {
             let sign = if minutes < 0 { '-' } else { '+' };
             let absolute = minutes.unsigned_abs();
-            let _ = write!(text, "{sign}{:02}'{:02}'", absolute / 60, absolute % 60);
+            let _ = write!(text, "{sign}{:02}'{:02}", absolute / 60, absolute % 60);
         }
     }
     text
