@@ -2847,6 +2847,18 @@ fn answer_of(answer: Answer, authorised: Authorisations, prepared: &Prepared) ->
         Answer::Mechanical(Rewrite::ExtensionSchemaSpellings) if discards_a_container(prepared) => {
             answer_of(CONTAINER_DISCARDED, authorised, prepared)
         }
+        // ISO 19005-2 section 6.6.2.1, ISO 19005-4 section 6.7.2.1: where the one fault of every
+        // packet the rows failed at is a NUL as its header's `begin` value, each is carried with
+        // U+FEFF there rather than replaced, which loses nothing, so no loss is asked (ADR 6429).
+        Answer::Loses(Loss::MetadataPacket, Rewrite::FreshMetadataPacket)
+            if prepared.begins_respelled() =>
+        {
+            answer_of(
+                Answer::Mechanical(Rewrite::PacketHeaderBeginRespelled),
+                authorised,
+                prepared,
+            )
+        }
         // A rewrite is an answer only where the document can take it, and the reason it cannot
         // is the reason the requirement is refused with — never this converter's own paraphrase
         // of it. `Prepared::obstacle` is where that question is asked, once.

@@ -1075,22 +1075,28 @@ impl Prepared {
         // **The replacement comes before every editor**, because a stream it replaces has no
         // producer bytes left for one to write into: ISO 19005-2 section 6.6.2.1's packet is
         // composed afresh where this tree cannot read the one the file holds, and the three
-        // editors below skip those streams rather than editing bytes nothing will write.
+        // editors below skip those streams rather than editing bytes nothing will write. A packet
+        // whose one fault is a NUL as its header's `begin` value is passed over instead, and the
+        // framing below carries it respelled (ADR 6429).
         let fresh = asked(wanted(Rewrite::FreshMetadataPacket), || {
             prepare_fresh_packets(document, catalog.as_ref(), &failed)
         });
         // ISO 19005-2 section 6.6.2.1's header attributes are cut before the two writers that
         // rewrite the RDF this header wraps, on the bytes the file holds rather than theirs, and
         // the character data ISO 16684-1 section 7.2 admits nowhere goes in the same pass, as does
-        // ISO 19005-4 section 6.7.2.1's restatement in UTF-8: all three leave every property as it
+        // ISO 19005-4 section 6.7.2.1's restatement in UTF-8, and the header's `begin` respelled
+        // where the replacement passed a packet over for it: all four leave every property as it
         // was, so the writers after them read the same RDF.
         let framing = Framing {
             headers: wanted(Rewrite::PacketHeaderAttributes),
             strays: wanted(Rewrite::StrayCharacterDataRemoved),
             encodings: wanted(Rewrite::PacketRestatedInUtf8),
         };
+        let begins = fresh
+            .as_ref()
+            .is_ok_and(|fresh| !fresh.respelled.is_empty());
         let headers = asked(
-            framing.headers || framing.strays || framing.encodings,
+            framing.headers || framing.strays || framing.encodings || begins,
             || prepare_headers(document, input, fresh.as_ref().ok(), framing),
         );
         // Section 6.6.2.3.1's removals precede the restate — the catalog's packet is one they edit.
@@ -2149,6 +2155,14 @@ impl Prepared {
         }
     }
 
+    /// Whether the packet rows are answered by respelling a NUL `begin` value in every packet they
+    /// failed at, with nothing replaced, so that the rows lose nothing (ADR 6429).
+    pub(super) fn begins_respelled(&self) -> bool {
+        self.fresh
+            .as_ref()
+            .is_ok_and(|fresh| fresh.packets.is_empty() && !fresh.respelled.is_empty())
+    }
+
     /// Why `requirement`'s own reading of ISO 19005 section 6.2.4.2 cannot take the profile
     /// alternate route, where it is one the route was asked for and cannot answer.
     ///
@@ -2294,7 +2308,10 @@ impl Prepared {
             }
             Rewrite::PacketHeaderAttributes
             | Rewrite::StrayCharacterDataRemoved
-            | Rewrite::PacketRestatedInUtf8 => self.owed.packet_headers.as_ref().err().copied(),
+            | Rewrite::PacketRestatedInUtf8
+            | Rewrite::PacketHeaderBeginRespelled => {
+                self.owed.packet_headers.as_ref().err().copied()
+            }
             Rewrite::SymbolicTrueTypeEncodingRemoved => {
                 self.owed.symbolic_encodings.as_ref().err().copied()
             }
@@ -3124,6 +3141,9 @@ pub(super) struct Fresh {
     pub(super) packets: BTreeMap<ObjectId, Vec<u8>>,
     /// What each stream's own packet broke, for the report, in object order.
     pub(super) replaced: Vec<ReplacedPacket>,
+    /// The streams whose packet's one fault is a NUL as its header's `begin` value, carried with
+    /// U+FEFF there instead of being replaced: every stream the rows failed at, or none (ADR 6429).
+    pub(super) respelled: BTreeSet<ObjectId>,
 }
 
 impl Fresh {

@@ -222,7 +222,8 @@ impl Rewriter<'_> {
         // that writes the catalog's stream returns before any of them is reached.
         let framing_cut = (self.wants(Rewrite::PacketHeaderAttributes)
             || self.wants(Rewrite::StrayCharacterDataRemoved)
-            || self.wants(Rewrite::PacketRestatedInUtf8))
+            || self.wants(Rewrite::PacketRestatedInUtf8)
+            || self.wants(Rewrite::PacketHeaderBeginRespelled))
             && self
                 .packet_headers
                 .is_some_and(|headers| headers.packet(id).is_some());
@@ -427,9 +428,10 @@ impl Rewriter<'_> {
     /// entries are `rewrite_xobject`'s. So the replacement's dictionary is given the same edits
     /// the stream's would have been given had its bytes crossed untouched (ADR 2860). Anything
     /// other than a stream is returned as it stands.
-    /// Counts the framing edits one metadata stream carries — the two cuts and the restatement in
-    /// UTF-8 — wherever the branch that writes it is: their bytes are what every later packet
-    /// writer starts from, so whichever of them writes the stream writes these edits too.
+    /// Counts the framing edits one metadata stream carries — the two cuts, the restatement in
+    /// UTF-8 and the header's `begin` respelled — wherever the branch that writes it is: their
+    /// bytes are what every later packet writer starts from, so whichever of them writes the
+    /// stream writes these edits too.
     fn count_framing(&self, id: ObjectId, applied: &mut BTreeMap<Rewrite, usize>) {
         let Some(headers) = self.packet_headers else {
             return;
@@ -442,6 +444,10 @@ impl Rewriter<'_> {
         }
         if self.wants(Rewrite::PacketRestatedInUtf8) && headers.restated.contains(&id) {
             count(applied, Rewrite::PacketRestatedInUtf8);
+        }
+        if self.wants(Rewrite::PacketHeaderBeginRespelled) && headers.begins_respelled.contains(&id)
+        {
+            count(applied, Rewrite::PacketHeaderBeginRespelled);
         }
     }
 

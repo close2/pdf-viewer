@@ -82,6 +82,9 @@ pub(super) const REMEDIES: &[Remedy] = &[
     // `doc/questions/A48` closes the other route, which would be deciding what a malformed
     // packet meant. `remedy = "preserve"` with `original = "page"` keeps the producer's own
     // bytes on an appended page (`doc/adr/1245`); authorising the loss alone does not.
+    // Where the one fault of every packet the rows failed at is a NUL as its header's `begin`
+    // value, the packet is carried with U+FEFF there instead, `packet-header-begin-respelled`,
+    // which loses nothing (`super::answer_of`, ADR 6429).
     //
     // The data-model row is part 2's alone, which is the requirement's own `Applies` rather than
     // anything here: part 4 asks a packet to be well-formed and part 2 asks it to conform.

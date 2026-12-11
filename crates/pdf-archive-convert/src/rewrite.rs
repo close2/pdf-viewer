@@ -830,6 +830,17 @@ pub enum Rewrite {
     /// writes it where no editor touches the packet, prepared with the two cuts above
     /// (`doc/adr/6373`).
     PacketRestatedInUtf8,
+    /// A packet whose header has a NUL as its `begin` value carries U+FEFF there.
+    ///
+    /// ISO 19005-2 section 6.6.2.1 and ISO 19005-4 section 6.7.2.1 hold a packet to well-formed
+    /// XML, which admits no NUL (XML 1.0 section 2.2). The header is a processing instruction, which
+    /// XML 1.0 section 2.6 passes to the application, and ISO 16684-1 section 7.2 lets one stand
+    /// wherever RDF/XML allows, so no property, value or character of the data model is in it, and
+    /// U+FEFF is the value ISO 32000-2 §14.3.2's EXAMPLE writes. The packet is carried rather than
+    /// replaced by [`Self::FreshMetadataPacket`], which would lose everything its producer recorded;
+    /// `super::prepare::metadata::producers_packet` is the respelling, and this is the rewrite that
+    /// writes it where no editor touches the packet (ADR 6429).
+    PacketHeaderBeginRespelled,
     /// The catalog's `/NeedsRendering` is removed.
     ///
     /// ISO 19005-2 section 6.4.2 and ISO 19005-4 section 6.4.2 forbid the key. §7.7.2's Table 29
@@ -1868,6 +1879,11 @@ impl Rewrite {
                  §14.3.2 asks for, and an XML declaration naming its encoding names UTF-8 with it; \
                  every character, and so every property and value, stays as written"
             }
+            Self::PacketHeaderBeginRespelled => {
+                "an XMP packet whose header had a NUL as its begin value, which XML admits \
+                 nowhere, carries U+FEFF there instead of being replaced; the header holds no \
+                 property, so every property and value stays as written"
+            }
             Self::NeedAppearancesCleared => {
                 "the interactive form dictionary's NeedAppearances goes, so no reader is asked to \
                  rebuild the form's appearances; every visible widget the file provided none for \
@@ -2272,6 +2288,7 @@ impl Rewrite {
             Self::PacketHeaderAttributes => "packet-header-attributes",
             Self::StrayCharacterDataRemoved => "stray-character-data-removed",
             Self::PacketRestatedInUtf8 => "packet-restated-in-utf-8",
+            Self::PacketHeaderBeginRespelled => "packet-header-begin-respelled",
             Self::NeedsRendering => "needs-rendering",
             Self::NeedAppearancesCleared => "need-appearances-cleared",
             Self::WidgetAppearance => "widget-appearance",

@@ -213,9 +213,58 @@ const REVISION_YEAR: &str = "2020";
 /// stays true of them (ADR 6407). Bytes no such mark leads, that do not decode as their mark says,
 /// or whose XML declaration names another encoding than their mark does, are returned as they are,
 /// and an editor's own refusal is what meets them.
+///
+/// A header whose `begin` value is one NUL is then given U+FEFF there ([`begin_respelled`]), which
+/// changes nothing of the data model either; a packet that is malformed for that one reason is
+/// carried rather than replaced, and [`prepare_fresh_packets`] is where that is decided (ADR 6429).
 pub(crate) fn producers_packet(document: &Document, stream: &Stream) -> Option<Vec<u8>> {
     let bytes = document.decoded_stream_data(stream)?;
-    Some(restated_in_utf8(&bytes).unwrap_or_else(|| bytes.to_vec()))
+    let restated = restated_in_utf8(&bytes).unwrap_or_else(|| bytes.to_vec());
+    Some(begin_respelled(&restated).unwrap_or(restated))
+}
+
+/// `packet` with U+FEFF in UTF-8 as its `<?xpacket` header's `begin` value, where that value is
+/// one NUL; `None` where the header states any other value or there is no header.
+///
+/// XML 1.0 admits no NUL anywhere in a document (its section 2.2), so such a packet is not
+/// well-formed. The header is a processing instruction, which XML 1.0 section 2.6 passes to the
+/// application rather than making it part of the document's character data, and ISO 16684-1
+/// section 7.2 lets one stand wherever RDF/XML allows: no property, value or character of the
+/// data model is in it, so the respelling changes none. U+FEFF is the value ISO 32000-2
+/// §14.3.2's EXAMPLE writes, and it says what the bytes are: these are UTF-8, because the
+/// restatement before this one leaves no packet in another encoding, and a NUL names none.
+fn begin_respelled(packet: &[u8]) -> Option<Vec<u8>> {
+    let window = packet.get(..HEADER_SCAN.min(packet.len()))?;
+    let start = find(window, b"<?xpacket")?;
+    let end = start.checked_add(find(window.get(start..)?, b"?>")?)?;
+    let header = packet.get(start..end)?;
+    // The attribute's range ends at its closing quotation mark, and the value runs from the first
+    // mark after the equals sign to the next of the same kind, so a value that is one NUL is the
+    // last three bytes of the range: a mark, the NUL and the same mark.
+    let (_, after) = attribute_span(header, b"begin")?;
+    let value = after.checked_sub(3)?;
+    let &[opening, 0, closing] = header.get(value..after)? else {
+        return None;
+    };
+    if opening != closing {
+        return None;
+    }
+    let nul = start.checked_add(value)?.checked_add(1)?;
+    let mut respelled = packet.get(..nul)?.to_vec();
+    respelled.extend_from_slice("\u{feff}".as_bytes());
+    respelled.extend_from_slice(packet.get(nul.checked_add(1)?..)?);
+    Some(respelled)
+}
+
+/// Whether a packet's bytes break none of the three packet rules once [`producers_packet`] has
+/// respelled its header's `begin` value, which is the condition the respelling answers them on.
+///
+/// Judged by `pdf_archive::packet_faults`, the rows' own judgement, so that a packet carried
+/// respelled is one those rows pass; one the respelling would leave malformed or breaking the data
+/// model is not passed over for it.
+fn answered_by_respelling(bytes: &[u8]) -> bool {
+    let restated = restated_in_utf8(bytes).unwrap_or_else(|| bytes.to_vec());
+    begin_respelled(&restated).is_some_and(|packet| pdf_archive::packet_faults(&packet).is_empty())
 }
 
 /// [`producers_packet`]'s restatement: a packet in UTF-16 or UTF-32, by its mark, as UTF-8 bytes,
@@ -1632,6 +1681,11 @@ fn why_a_packet_was_replaced(fault: pdf_archive::PacketFault) -> &'static str {
 /// schema from [`prepare_metadata`], which is the one place in this verb that writes it, and an
 /// object's own packet gains nothing because nothing in the file says what the unreadable one
 /// meant.
+///
+/// **A packet whose one fault is a NUL as its header's `begin` value is not replaced** where every
+/// packet these rows failed at is one: [`producers_packet`] gives it U+FEFF there, which loses
+/// nothing, and [`prepare_headers`] carries it (ADR 6429). Where any other packet has to be
+/// replaced, the replacement answers every one of them as before, so that the row has one answer.
 pub(super) fn prepare_fresh_packets(
     document: &Document,
     catalog: Option<&Dictionary>,
@@ -1641,6 +1695,7 @@ pub(super) fn prepare_fresh_packets(
         .and_then(|catalog| catalog.get("Metadata"))
         .and_then(Object::as_reference);
     let mut fresh = Fresh::default();
+    let mut failing = Vec::new();
     for at in pdf_archive::metadata_streams(document) {
         let Object::Stream(stream) = document.get(at) else {
             return Err(Because::NotBuiltYet(NOT_A_PACKET));
@@ -1648,8 +1703,9 @@ pub(super) fn prepare_fresh_packets(
         // A stream whose data will not decode has no packet to judge, and that is itself the
         // well-formedness row's finding — so it is replaced on the same terms as one whose XML
         // is broken, rather than being passed over for want of bytes.
-        let faults = match document.decoded_stream_data(&stream) {
-            Some(bytes) => pdf_archive::packet_faults(&bytes),
+        let bytes = document.decoded_stream_data(&stream);
+        let faults = match &bytes {
+            Some(bytes) => pdf_archive::packet_faults(bytes),
             None => vec![pdf_archive::PacketFault::WillNotDecode],
         };
         let mut because: Vec<&'static str> = Vec::new();
@@ -1661,11 +1717,21 @@ pub(super) fn prepare_fresh_packets(
         if because.is_empty() {
             continue;
         }
+        if bytes.is_some_and(|bytes| answered_by_respelling(&bytes)) {
+            fresh.respelled.insert(at);
+        }
+        failing.push((at, because.join("; ")));
+    }
+    if !fresh.respelled.is_empty() && fresh.respelled.len() == failing.len() {
+        return Ok(fresh);
+    }
+    fresh.respelled.clear();
+    for (at, because) in failing {
         fresh.packets.insert(at, xmp::empty_packet());
         fresh.replaced.push(ReplacedPacket {
             at,
             catalogs: catalog_packet == Some(at),
-            because: because.join("; "),
+            because,
             removed: None,
             omitted: Vec::new(),
         });
@@ -3267,6 +3333,9 @@ pub(crate) struct Headers {
     /// to UTF-8, which is [`super::super::rewrite::Rewrite::PacketRestatedInUtf8`]
     /// (`doc/adr/6373`).
     pub(crate) restated: BTreeSet<ObjectId>,
+    /// The streams whose packet's header had a NUL as its `begin` value and carries U+FEFF there,
+    /// which is [`super::super::rewrite::Rewrite::PacketHeaderBeginRespelled`] (ADR 6429).
+    pub(crate) begins_respelled: BTreeSet<ObjectId>,
 }
 
 impl Headers {
@@ -3291,7 +3360,9 @@ pub(super) struct Framing {
 ///
 /// **Nothing is judged here.** Which streams state one is `pdf_archive`'s finding; what this
 /// decides is only whether the cut can be made, and a header still holding an attribute
-/// afterwards refuses the document rather than leaving it half-edited.
+/// afterwards refuses the document rather than leaving it half-edited. The same pass carries a
+/// packet [`prepare_fresh_packets`] passed over with its header's `begin` value respelled
+/// ([`respell_begins`]), which no row asks for by name.
 pub(super) fn prepare_headers(
     document: &Document,
     input: &pdf_archive::Report,
@@ -3308,8 +3379,53 @@ pub(super) fn prepare_headers(
     if framing.encodings {
         restate_encodings(document, input, fresh, &mut headers)?;
     }
+    // Asked by no row of its own: the replacement decided it when it passed a packet over.
+    if fresh.is_some_and(|fresh| !fresh.respelled.is_empty()) {
+        respell_begins(document, fresh, &mut headers)?;
+    }
     Ok(headers)
 }
+
+/// The `begin` half of [`prepare_headers`]: every packet [`prepare_fresh_packets`] passed over
+/// because respelling its header's `begin` value answers it is written as [`producers_packet`]
+/// respells it, with U+FEFF there (ADR 6429).
+///
+/// A packet one of the edits above already took is respelled already, because each starts from
+/// [`producers_packet`], so it is recorded rather than edited again. Read back rather than
+/// trusted, `prepare_properties`' rule: a packet that still breaks one of the three packet rules
+/// refuses the document rather than being written as though the respelling had answered it.
+fn respell_begins(
+    document: &Document,
+    fresh: Option<&Fresh>,
+    headers: &mut Headers,
+) -> Result<(), Because> {
+    for &at in fresh.map(|fresh| &fresh.respelled).into_iter().flatten() {
+        let packet = match headers.packets.entry(at) {
+            Entry::Occupied(edited) => edited.into_mut(),
+            Entry::Vacant(vacant) => {
+                let Object::Stream(stream) = document.get(at) else {
+                    return Err(Because::NotBuiltYet(BEGIN_NOT_RESPELLED));
+                };
+                vacant.insert(
+                    producers_packet(document, &stream)
+                        .ok_or(Because::NotBuiltYet(BEGIN_NOT_RESPELLED))?,
+                )
+            }
+        };
+        if !pdf_archive::packet_faults(packet).is_empty() {
+            return Err(Because::NotBuiltYet(BEGIN_NOT_RESPELLED));
+        }
+        headers.begins_respelled.insert(at);
+    }
+    Ok(())
+}
+
+/// Why a packet whose header's `begin` value is a NUL is not carried respelled.
+const BEGIN_NOT_RESPELLED: &str = "an XMP packet in this file has a NUL as its header's begin \
+     value, which XML 1.0 section 2.2 admits nowhere, and this conversion cannot carry it with \
+     U+FEFF there: the stream is no longer a stream it can read, or the packet read back after \
+     the edits made to it still breaks the XMP grammar or data model. The respelling would have \
+     changed no property, value or character (ADR 6429)";
 
 /// The encoding half of [`prepare_headers`]: every packet part 4's encoding row failed at is
 /// written as [`producers_packet`] restates it, in UTF-8.

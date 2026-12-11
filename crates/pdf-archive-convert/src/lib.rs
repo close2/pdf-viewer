@@ -1764,11 +1764,24 @@ const UNLISTED_STOPPED: Decision =
 /// annotation and state it, which `no-data-loss` does to a refused one, would lose a link this
 /// rewrite keeps whole. The same row at a part 4 target, where every annotation given Print states
 /// no appearance dictionary and ISO 32000-2 Table 167 ignores the flag (`doc/questions/A2235`,
-/// ADR 6198), for the same reason.
+/// ADR 6198), for the same reason. And ISO 19005-2 section 6.6.2.1 and ISO 19005-4 section
+/// 6.7.2.1's packet rows, where every packet they failed at is carried with its header's NUL
+/// `begin` value respelled (ADR 6429): a `preserve` would replace a packet the respelling keeps
+/// whole.
 fn decided_by_the_file(id: &str, prepared: &Prepared) -> Option<Decision> {
-    (id == in_place::FLAGS_ENTRY_PRESENT
-        && (decision::print_marks_nothing(prepared) || decision::print_ignored(prepared)))
-    .then_some(Decision::Mechanical(Rewrite::AnnotationFlags))
+    if id == in_place::FLAGS_ENTRY_PRESENT
+        && (decision::print_marks_nothing(prepared) || decision::print_ignored(prepared))
+    {
+        return Some(Decision::Mechanical(Rewrite::AnnotationFlags));
+    }
+    (prepare::PACKET_REQUIREMENTS.contains(&id) && prepared.begins_respelled()).then(|| {
+        prepared
+            .obstacle(Rewrite::PacketHeaderBeginRespelled)
+            .map_or(
+                Decision::Mechanical(Rewrite::PacketHeaderBeginRespelled),
+                Decision::Refused,
+            )
+    })
 }
 
 /// The sentence the flags row's decision carries where every annotation the rewrite gives Print

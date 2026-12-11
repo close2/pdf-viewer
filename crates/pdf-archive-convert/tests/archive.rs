@@ -19896,6 +19896,8 @@ fn the_report_names_the_writings_its_licence_did_not_judge() {
 }
 #[path = "archive/packet_encodings.rs"]
 mod packet_encodings;
+#[path = "archive/packet_header_begin.rs"]
+mod packet_header_begin;
 #[path = "archive/refusal_sentences.rs"]
 mod refusal_sentences;
 #[path = "archive/relocated_by_default.rs"]
