@@ -119,6 +119,12 @@ impl Interpreter<'_> {
             if let crate::page::ContentIssue::TooLarge { limit, .. } = issue {
                 reached = Some(limit);
             }
+            // A pump met this damage and logged nothing: logged at the file, as a whole decode of
+            // the stream logs it (ADR 6357).
+            if let Some(class) = reader.pumped_class(&issue) {
+                self.document
+                    .record_repair(class, pdf_syntax::Site::WholeFile);
+            }
             self.note_nested(issue, content.detail());
         }
         // **The one hop `doc/todo/41` was left owing** (ADR 0646). A window makes no

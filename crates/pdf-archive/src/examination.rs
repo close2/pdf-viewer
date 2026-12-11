@@ -179,9 +179,11 @@ impl<'a> Examination<'a> {
             // fed it found no damage and no refusal; whichever route that decode took, it read
             // the chain through `stated_chain` as a whole decode does, so a second decode would
             // log nothing it did not. A part read with damage is never handed over and is
-            // decoded here, because a window's pump logs nothing of `pdf_syntax`'s damage
-            // classes. And the walk takes such a part's lexing without its data, where the
-            // survey stepped over no inline image.
+            // decoded here: the window logs the class its own report names, and where a whole
+            // decode's report differs, as for an `ASCII85Decode` group the grammar refuses whose
+            // prefix only a window draws, this decode logs the whole decode's (ADR 6357). And
+            // the walk takes a part's lexing without its data, where the survey stepped over no
+            // inline image.
             let wanted = crate::table::file_structure::syntax_stream_ids(self);
             let mut kept = BTreeMap::new();
             let every = self.objects().iter().chain(&unlisted).filter(|(id, _)| {

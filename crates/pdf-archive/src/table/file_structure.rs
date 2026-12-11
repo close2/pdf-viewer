@@ -3939,13 +3939,11 @@ mod tests {
     }
 
     /// What the whole read's decode of a page's part adds to the reader's log, where the survey's
-    /// window has already read it (ADR 6325).
+    /// window has already read it (ADR 6325, ADR 6357).
     ///
-    /// The window's pump logs none of `pdf_syntax`'s damage classes: its reader leaves a damaged
-    /// part to the decoder, and the pump is not one that logs. So the two logs differ for a damaged
-    /// part, and the whole read must still decode one; the survey hands none over, which is what
-    /// keeps it in the whole read. A part read clean is handed over, and its whole decode logs
-    /// nothing.
+    /// The window's reading of a damaged part logs the class a whole decode of the part logs, at
+    /// the same site, and the whole read still decodes the part, because the survey hands none
+    /// over. A part read clean is handed over, and its whole decode logs nothing.
     #[test]
     fn a_damaged_part_the_survey_read_is_decoded_again_for_the_log_and_a_clean_one_is_not() {
         let damaged_class = pdf_syntax::repair::STREAM_DATA_DAMAGED.name;
@@ -3954,6 +3952,13 @@ mod tests {
                 .repairs()
                 .iter()
                 .any(|repair| repair.class.name == damaged_class)
+        };
+        let log = |document: &Document| {
+            document
+                .repairs()
+                .iter()
+                .map(|repair| (repair.class.name, repair.at))
+                .collect::<Vec<_>>()
         };
         let encoded = flate(&"0 0 5 5 re S\n".repeat(4000));
         let damaged = encoded
@@ -3968,11 +3973,16 @@ mod tests {
             "a part read with damage is not handed over"
         );
         assert!(
-            !logged(&window_alone),
-            "the window's reading logs nothing of the damage"
+            logged(&window_alone),
+            "the window's reading logs the damage"
         );
+        let surveyed = log(&window_alone);
         exam.read_whole();
-        assert!(logged(&window_alone), "the whole read's decode logs it");
+        assert_eq!(
+            log(&window_alone),
+            surveyed,
+            "and the whole read's decode logs it at the same site"
+        );
 
         let whole_alone = flate_page(damaged);
         let part = whole_alone.get(ObjectId::new(4, 0));
@@ -3993,13 +4003,6 @@ mod tests {
             1,
             "a part read clean is handed over"
         );
-        let log = |document: &Document| {
-            document
-                .repairs()
-                .iter()
-                .map(|repair| (repair.class.name, repair.at))
-                .collect::<Vec<_>>()
-        };
         let surveyed = log(&clean);
         exam.read_whole();
         assert_eq!(

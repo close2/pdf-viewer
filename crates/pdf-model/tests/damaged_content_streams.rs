@@ -46,7 +46,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use pdf_model::{Pages, Unsupported, interpret};
-use pdf_syntax::{Damage, Document};
+use pdf_syntax::{Damage, Document, ObjectId, Site};
 
 /// Assembles a one-page document out of the object bodies given, with a correct cross-reference
 /// table.
@@ -583,5 +583,130 @@ fn a_corpus_document_that_really_cuts_a_glyph_description_short_names_it() {
                 && *damage == Damage::Truncated
         ),
         "no report names the glyph description this document cuts short: {reports:?}"
+    );
+}
+
+/// The `syntax/stream-data-` classes a document's log holds, with their sites, once `read` has
+/// read it: the classes ISO 32000-2 §7.4's decoders log, and nothing the prefix's own operators
+/// needed.
+fn stream_data_logged(bytes: Vec<u8>, read: impl FnOnce(&Document)) -> Vec<(&'static str, Site)> {
+    let document = Document::open(bytes).expect("the fixture opens");
+    read(&document);
+    document
+        .repairs()
+        .into_iter()
+        .filter(|repair| repair.class.name.starts_with("syntax/stream-data-"))
+        .map(|repair| (repair.class.name, repair.at))
+        .collect()
+}
+
+/// The page drawn, as a viewer draws it.
+fn drawn(document: &Document) {
+    let page = Pages::new(document).get(0).expect("the fixture has a page");
+    let _ = interpret(document, &page);
+}
+
+/// Object `id`'s stream decoded whole, by the route every reader but a window takes.
+fn decoded_whole(id: u32) -> impl FnOnce(&Document) {
+    move |document: &Document| {
+        let object = document.get(ObjectId::new(id, 0));
+        let stream = object.as_stream().expect("the object is a stream");
+        let _ = document.decoded_stream_data_reported(stream);
+    }
+}
+
+/// A page whose one `/Contents` part is `data` under `FlateDecode`, which a window pumps.
+fn page_over_flate(data: &[u8]) -> Vec<u8> {
+    let mut part = format!(
+        "<< /Filter /FlateDecode /Length {} >>\nstream\n",
+        data.len()
+    )
+    .into_bytes();
+    part.extend_from_slice(data);
+    part.extend_from_slice(b"\nendstream");
+    document_of(&[
+        dict_object("<< /Type /Catalog /Pages 2 0 R >>"),
+        dict_object("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        dict_object(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R \
+             /Resources << >> >>",
+        ),
+        part,
+    ])
+}
+
+/// A page's part read through the window logs what a whole decode of it logs, at the same site
+/// (ADR 3541, ADR 6357): `syntax/stream-data-damaged` for a part cut in half, whose prefix is
+/// drawn, and `syntax/stream-data-undecodable` for one nothing comes out of. The page's report
+/// says the damage either way; this is the document's channel, which the viewer's reader must not
+/// be silent on.
+#[test]
+fn a_part_drawn_through_the_window_logs_its_damage_as_a_whole_decode_does() {
+    let encoded = pdf_syntax::serialize::flate_encode(&b"0 0 5 5 re S\n".repeat(4000), 6)
+        .expect("the encoder takes the text");
+    let cut = encoded
+        .get(..encoded.len() / 2)
+        .expect("half of an encoding is within it");
+
+    let damaged = stream_data_logged(page_over_flate(cut), drawn);
+    assert_eq!(
+        damaged,
+        [("syntax/stream-data-damaged", Site::WholeFile)],
+        "the window's reading of a cut part logs the damage"
+    );
+    assert_eq!(
+        damaged,
+        stream_data_logged(page_over_flate(cut), decoded_whole(4)),
+        "as a whole decode of the part logs it"
+    );
+
+    // RFC 1951's reserved block type in the first byte, under either framing: nothing comes out.
+    let refused = stream_data_logged(page_over_flate(&[0xff; 4]), drawn);
+    assert_eq!(
+        refused,
+        [("syntax/stream-data-undecodable", Site::WholeFile)],
+        "a part nothing comes out of logs the refusal"
+    );
+    assert_eq!(
+        refused,
+        stream_data_logged(page_over_flate(&[0xff; 4]), decoded_whole(4)),
+        "as a whole decode of the part logs it"
+    );
+
+    assert_eq!(
+        stream_data_logged(page_over_flate(&encoded), drawn),
+        [],
+        "a part read whole logs nothing"
+    );
+}
+
+/// The same of one of §7.8.2's other four, read through a window because the memo declines its
+/// decode: the run that meets the damage logs the class a whole decode logs, at the same site.
+#[test]
+fn a_windowed_appearance_streams_damage_is_logged_as_a_whole_decode_logs_it() {
+    let content = windowed_content();
+    let damaged = stream_data_logged(page_with_windowed_appearance(&content, false), drawn);
+    assert_eq!(
+        damaged,
+        [("syntax/stream-data-damaged", Site::WholeFile)],
+        "the run's reading of a cut stream logs the damage"
+    );
+    assert_eq!(
+        damaged,
+        stream_data_logged(
+            page_with_windowed_appearance(&content, false),
+            decoded_whole(6)
+        ),
+        "as a whole decode of the stream logs it"
+    );
+    assert_eq!(
+        stream_data_logged(page_with_windowed_appearance(&content, true), drawn),
+        [],
+        "a stream read whole logs nothing"
+    );
+    assert_eq!(
+        stream_data_logged(page_with_regenerated_appearance(&content, false), drawn),
+        [("syntax/stream-data-damaged", Site::WholeFile)],
+        "and so does a regenerated widget's stored stream, which its splice decodes whole"
     );
 }

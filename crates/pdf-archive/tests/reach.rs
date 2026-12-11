@@ -158,6 +158,35 @@ fn a_name_after_an_inline_images_data_is_still_read() {
     );
 }
 
+/// ISO 32000-2 §8.9.7 lets an inline image's `/CS` name a colour space the resources define, so
+/// the image's dictionary states a name the exemption must read. Where the content survey has
+/// walked the stream it stepped over the image, dictionary and all, and the exemption takes the
+/// survey's names for the rest of the stream and reads only the dictionary (ADR 6358); either way
+/// the colour space is invoked.
+#[test]
+fn a_colour_space_an_inline_images_dictionary_names_is_invoked() {
+    let document = || {
+        page_with(
+            "<< /ColorSpace << /Cs0 5 0 R >> >>",
+            "BI /W 1 /H 1 /BPC 8 /CS /Cs0 ID x\nEI 0 0 200 200 re f",
+            "5 0 obj\n[/Indexed /DeviceGray 0 <00>]\nendobj\n",
+        )
+    };
+    let surveyed = document();
+    let exam = Examination::new(&surveyed, Target::Four(Flavour::Plain));
+    let _ = exam.survey();
+    assert!(
+        exam.exempt().is_empty(),
+        "read after the survey, the image's dictionary still states /Cs0"
+    );
+    let unsurveyed = document();
+    let exam = Examination::new(&unsurveyed, Target::Four(Flavour::Plain));
+    assert!(
+        exam.exempt().is_empty(),
+        "and read with no survey walked, the whole stream states it"
+    );
+}
+
 /// A form stating no `/Resources`, whose one operator invokes `/GS0`.
 fn resourceless_form(number: u32) -> String {
     let content = "/GS0 gs";

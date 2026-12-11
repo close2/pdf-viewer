@@ -1049,8 +1049,10 @@ fn read_names(streams: Streams<'_>, stated: &Object, into: &mut Names) {
 ///
 /// **A stream the content survey lexed whole is not lexed again** (ADR 6221): its reader handed
 /// over every name token these bytes hold, which is this function's answer wherever it stepped over
-/// no inline image. One it did step over is read here, because the survey steps over the image's
-/// dictionary with its data and this reads the dictionary's names.
+/// no inline image. Where it stepped over images, only each image's dictionary is read here
+/// ([`image_dictionary_names`], ADR 6358), because the survey steps over the dictionary with the
+/// data; and where one of its images ends elsewhere than this reading ends it, or the survey never
+/// lexed the stream, the whole stream is lexed.
 fn read_stream_names(
     streams: Streams<'_>,
     id: Option<ObjectId>,
@@ -1060,7 +1062,8 @@ fn read_stream_names(
     let Object::Stream(stream) = object else {
         return;
     };
-    if let Some(lexing) = id.and_then(|id| streams.lexed?.get(&id))
+    let surveyed = id.and_then(|id| streams.lexed?.get(&id));
+    if let Some(lexing) = surveyed
         && lexing.stepped_over.is_empty()
     {
         into.extend(lexing.names.iter().cloned());
@@ -1070,6 +1073,13 @@ fn read_stream_names(
     let Some(data) = document.decoded_stream_data(stream) else {
         return;
     };
+    if let Some(lexing) = surveyed
+        && let Some(images) = image_dictionary_names(document, &data, &lexing.stepped_over)
+    {
+        into.extend(lexing.names.iter().cloned());
+        into.extend(images);
+        return;
+    }
     let mut lexer = Lexer::new(&data);
     let mut image_at = None;
     while let Some(token) = lexer.next_token() {
@@ -1093,6 +1103,43 @@ fn read_stream_names(
             _ => {}
         }
     }
+}
+
+/// The names the dictionaries of a stream's inline images state, where the content survey stepped
+/// over each image where [`read_stream_names`] would (ADR 6358); `None` where one ends elsewhere.
+///
+/// The survey's lexing holds every name outside the images and none inside, each image being
+/// stepped over from where its `BI` ended to where the survey resumed. Each stretch is read here as
+/// [`read_stream_names`] reads it from that place: its names up to `ID`, a later `BI` moving where
+/// the image begins, then the same scan under the same empty resources for where the data ends.
+/// Where every scan resumes where the survey did, the two readings meet the same tokens everywhere
+/// else, so the survey's names and these are that function's whole answer.
+fn image_dictionary_names(
+    document: &Document,
+    data: &[u8],
+    stepped_over: &[(usize, usize)],
+) -> Option<Names> {
+    let mut names = Names::new();
+    for &(from, to) in stepped_over {
+        let mut lexer = Lexer::at(data, from);
+        let mut image_at = from;
+        loop {
+            match lexer.next_token()? {
+                Token::Name(name) => {
+                    names.insert(name);
+                }
+                Token::Keyword(b"BI") => image_at = lexer.position(),
+                Token::Keyword(b"ID") => break,
+                _ => {}
+            }
+        }
+        let scanned =
+            pdf_model::inline_image::scan(document, data, image_at, &Dictionary::new(), true);
+        if scanned.resume != to {
+            return None;
+        }
+    }
+    Some(names)
 }
 
 /// The document whose content streams' names are read, and what the content survey already found

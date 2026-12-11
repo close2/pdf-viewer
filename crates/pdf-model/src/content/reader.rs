@@ -432,18 +432,20 @@ impl<const KEEPS_LEXING: bool> Drop for ContentReader<'_, KEEPS_LEXING> {
             document.record_repair(class, site);
         }
         if let Held::Window(window) = &self.held {
-            log_issues(document, site, &window.issues);
+            log_issues(document, site, &window.issues, &window.parts);
         }
     }
 }
 
-/// Logs the class of each issue a page's `/Contents` raised: a part that is not a stream, and a
-/// bound this reader reached (ADR 3541).
+/// Logs the class of each issue a page's `/Contents` raised: a part that is not a stream, a bound
+/// this reader reached, and a part whose data the window's pump found damaged or refused (ADR
+/// 3541).
 ///
-/// not a repair here: a part whose data decoded only in part or not at all is logged by the
-/// decoder, under `pdf_syntax`'s own classes, where it tells the file's damage from a bound of its
-/// own (ADR 3505); this reader's `Undecodable` holds both, and the page's report says either.
-fn log_issues(document: &Document, site: Site, issues: &[ContentIssue]) {
+/// The last is logged under `pdf_syntax`'s own class and at the file, which is what a whole decode
+/// of the part logs and where (ADR 6357). A part decoded whole is not logged here, because its
+/// decoder logged it and told the file's damage from a bound of its own (ADR 3505), which this
+/// reader's `Undecodable` cannot: it holds both.
+fn log_issues(document: &Document, site: Site, issues: &[ContentIssue], parts: &[Part]) {
     for issue in issues {
         let (class, at) = match issue {
             ContentIssue::Unreachable { .. } | ContentIssue::NotAStream { .. } => (
@@ -456,10 +458,42 @@ fn log_issues(document: &Document, site: Site, issues: &[ContentIssue]) {
             ContentIssue::TokenTooLong { .. } | ContentIssue::TooLarge { .. } => {
                 (&crate::repair::CONTENT_PAST_A_BOUND, site)
             }
-            ContentIssue::Damaged { .. } | ContentIssue::Undecodable { .. } => continue,
+            ContentIssue::Damaged { .. } | ContentIssue::Undecodable { .. } => {
+                match pumped_class(parts, issue) {
+                    Some(class) => (class, Site::WholeFile),
+                    None => continue,
+                }
+            }
         };
         document.record_repair(class, at);
     }
+}
+
+/// The class of `pdf_syntax`'s own that `issue` owes the document's log, where it is the damage a
+/// pump met in one of `parts` (ADR 6357).
+///
+/// A whole decode logs `syntax/stream-data-damaged` at the file where its filters stop short and
+/// `syntax/stream-data-undecodable` where they refuse the data (`Document::chain_over`). A pump
+/// holds no document and logs neither, so the reader holding it logs the class of the issue it
+/// raised, which is the page's report: damage where a prefix came out, a refusal where nothing
+/// did. That is the whole decode's class wherever the two routes report a part alike; where they
+/// do not, each logs what it reported, as for an `ASCII85Decode` group the grammar refuses, whose
+/// prefix a window draws and a whole decode refuses (ADR 0587).
+fn pumped_class(parts: &[Part], issue: &ContentIssue) -> Option<&'static RepairClass> {
+    let (index, class) = match issue {
+        ContentIssue::Damaged { index, .. } => (*index, &pdf_syntax::repair::STREAM_DATA_DAMAGED),
+        ContentIssue::Undecodable { index, .. } => {
+            (*index, &pdf_syntax::repair::STREAM_DATA_UNDECODABLE)
+        }
+        ContentIssue::TooLarge { .. }
+        | ContentIssue::TokenTooLong { .. }
+        | ContentIssue::NotAStream { .. }
+        | ContentIssue::Unreachable { .. } => return None,
+    };
+    parts
+        .iter()
+        .any(|part| part.index == index && matches!(part.source, PartSource::Pumped(_)))
+        .then_some(class)
 }
 
 /// How a [`ContentReader`] hands over a run of regular characters that opens with a number and
@@ -741,6 +775,19 @@ impl<const KEEPS_LEXING: bool> ContentReader<'_, KEEPS_LEXING> {
         &self.repairs
     }
 
+    /// The class of `pdf_syntax`'s own that `issue`, taken from this reader, owes the document's
+    /// log, where a pump met it rather than a decoder that logs (ADR 6357).
+    ///
+    /// For the caller of a reader that logs nothing itself, one of §7.8.2's other four from
+    /// [`NestedContent::reader`], which records the class at [`Site::WholeFile`], where a whole
+    /// decode records it.
+    pub(crate) fn pumped_class(&self, issue: &ContentIssue) -> Option<&'static RepairClass> {
+        match &self.held {
+            Held::Window(window) => pumped_class(&window.parts, issue),
+            Held::Whole { .. } => None,
+        }
+    }
+
     /// Everything this reader has to say about the stream, taken away.
     ///
     /// Called before interpretation for what building the reader found, and again after it
@@ -759,7 +806,11 @@ impl<const KEEPS_LEXING: bool> ContentReader<'_, KEEPS_LEXING> {
             record.spoilt = true;
         }
         if let Some((document, site)) = self.log {
-            log_issues(document, site, &issues);
+            let parts = match &self.held {
+                Held::Window(window) => window.parts.as_slice(),
+                Held::Whole { .. } => &[],
+            };
+            log_issues(document, site, &issues, parts);
         }
         issues
     }
