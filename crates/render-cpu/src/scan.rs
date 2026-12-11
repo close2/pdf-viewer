@@ -487,6 +487,12 @@ impl Scratch {
     pub(crate) fn take_declined(&mut self) -> Vec<crate::area::UnionDecline> {
         self.cells.get_mut().take_declined()
     }
+
+    /// The band's fills keep the marks they walk in `kept`, and read back what it holds: a
+    /// four-component page's two halves share one (ADR 6421).
+    pub(crate) fn keeping(&mut self, kept: Option<std::sync::Arc<crate::area::Kept>>) {
+        self.cells.get_mut().keeping(kept);
+    }
 }
 
 /// [`tiny_skia::PixmapMut::fill_path`], with the range applied to `paint.anti_alias` and

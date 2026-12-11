@@ -96,6 +96,7 @@
 //!   precision this integral is built on (ADR 2058).
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use tiny_skia::{FillRule, Path, PathSegment, Point, Transform};
 
@@ -211,6 +212,40 @@ impl Region {
                 ..self
             })
     }
+
+    /// How many of the region's columns lie on the surface: the width of every row
+    /// [`Region::surface_rows`] names.
+    fn shown(self) -> usize {
+        self.width.saturating_sub(self.hidden()) as usize
+    }
+
+    /// The part of each of the region's rows that lies on a surface `stride` pixels wide, top to
+    /// bottom, as a range of the surface's pixels: what [`read_off`] writes a row into, and so
+    /// what [`clear`] clears and [`Kept`] keeps. `None` for a row no index reaches.
+    fn surface_rows(self, stride: u32) -> impl Iterator<Item = Option<std::ops::Range<usize>>> {
+        let stride = stride as usize;
+        let (left, top) = self.on_surface();
+        let shown = self.shown();
+        (0..self.height as usize).map(move |row| {
+            let start = top
+                .checked_add(row)
+                .and_then(|line| line.checked_mul(stride))
+                .and_then(|line| line.checked_add(left))?;
+            Some(start..start.saturating_add(shown))
+        })
+    }
+
+    /// The region as six numbers, every one [`read_off`] and the accumulator read it by.
+    fn key(self) -> [u32; 6] {
+        [
+            self.left,
+            self.top,
+            self.width,
+            self.height,
+            self.corner.0,
+            self.corner.1,
+        ]
+    }
 }
 
 /// The pixels `path` drawn under `at` can reach on a `width` by `height` surface whose first pixel
@@ -325,6 +360,46 @@ pub(crate) fn fill(
             at,
             region,
         );
+    // A mark that will be walked, on a page whose other half walks the same mark, is measured once
+    // and read back the second time (ADR 6421).
+    if suspect && let Some(kept) = buffers.kept.clone() {
+        let input = KeptInput {
+            path,
+            at,
+            region,
+            rule: fill_rule,
+            outline: overlapping,
+        };
+        return kept.fill(&input, (target, width), |target| {
+            fill_runs(
+                buffers,
+                target,
+                (width, region),
+                (path, suspect),
+                fill_rule,
+                at,
+            )
+        });
+    }
+    fill_runs(
+        buffers,
+        target,
+        (width, region),
+        (path, suspect),
+        fill_rule,
+        at,
+    )
+}
+
+/// [`fill`]'s measurement of a mark whose suspicion is settled, a run of rows at a time.
+fn fill_runs(
+    buffers: &mut Buffers,
+    target: &mut [u8],
+    (width, region): (u32, Region),
+    (path, suspect): (&Path, bool),
+    fill_rule: FillRule,
+    at: Transform,
+) -> bool {
     for run in region.runs() {
         if !fill_run(
             buffers,
@@ -674,18 +749,8 @@ pub(crate) fn whole_span_fits(rows: f32, width: u32) -> bool {
 
 /// Zeroes the pixels of `region` in `target`, a `width`-pixel-wide mask.
 fn clear(target: &mut [u8], (width, region): (u32, Region)) {
-    let stride = width as usize;
-    let (left, top) = region.on_surface();
-    let shown = region.width.saturating_sub(region.hidden()) as usize;
-    for row in 0..region.height as usize {
-        let Some(start) = top
-            .checked_add(row)
-            .and_then(|line| line.checked_mul(stride))
-            .and_then(|line| line.checked_add(left))
-        else {
-            continue;
-        };
-        if let Some(scanline) = target.get_mut(start..start.saturating_add(shown)) {
+    for range in region.surface_rows(width).flatten() {
+        if let Some(scanline) = target.get_mut(range) {
             scanline.fill(0);
         }
     }
@@ -749,6 +814,9 @@ pub(crate) struct Buffers {
     declined: Vec<UnionDecline>,
     /// What [`suspected_beyond`] found of the marks it was last asked about (ADR 6309).
     suspicions: Suspicions,
+    /// The walked marks of a four-component page, kept by one half for the other (ADR 6421);
+    /// `None` on every other page.
+    kept: Option<Arc<Kept>>,
 }
 
 impl Buffers {
@@ -775,6 +843,271 @@ impl Buffers {
     /// The declines kept since the last time this was asked.
     pub(crate) fn take_declined(&mut self) -> Vec<UnionDecline> {
         std::mem::take(&mut self.declined)
+    }
+
+    /// Measures the marks it walks into `kept`, and reads back what `kept` holds, from now on.
+    pub(crate) fn keeping(&mut self, kept: Option<Arc<Kept>>) {
+        self.kept = kept;
+    }
+}
+
+/// What one half of a four-component page measured of the marks it walked, kept for the other
+/// half, which asks for the same marks again (ADR 6421).
+///
+/// ISO 32000-2 §11.4.7 composites such a page in the four components of its blending space and a
+/// raster holds three, so the page is drawn twice: its chromatic list, and then
+/// [`pdf_render::DisplayList::black`], which `DisplayList::set_blending` states is the same page
+/// with identical geometry. Every mark is measured twice, and a mark this module walks
+/// ([`Accumulator::measure_overlapping_rows`]) — a stroke's outline above all — pays for the walk
+/// twice: on `GHOSTSCRIPT-692627-0.pdf` 46 413 of the page's 89 618 walks repeated one made
+/// before, and walking was 12.1 s of a 30 s draw.
+///
+/// # Exact, and not a saving with a departure in it
+///
+/// A measurement is found by its whole input — the path, the transform, the region, the rule and
+/// whether the caller stated an outline, compared bit for bit — and [`fill`] is a function of that
+/// input alone: the accumulator is cleared per mark, the walk's buffers per row, and
+/// [`Suspicions`] answers exactly (ADR 6309). So the levels an entry holds are the levels
+/// measuring the mark again would write, and they are written as [`read_off`] writes them, by
+/// `max` with what the surface holds.
+///
+/// # Why only that page
+///
+/// A page drawn once asks for a mark once, and keeping its walked marks would copy each one for a
+/// read that never comes (trap 73). The second half of a four-component page is the one draw
+/// known before it starts to ask again for every mark, so the rasteriser hands this to the two
+/// halves of such a page and to nothing else.
+///
+/// Bounded by [`KEPT_BUDGET`]: past it a mark is measured as before, which costs time and nothing
+/// else.
+#[derive(Debug, Default)]
+pub(crate) struct Kept {
+    /// The measurements, by a digest of their input.
+    marks: Mutex<KeptMarks>,
+    /// How many measurements were read back rather than made, for a test that one half read what
+    /// the other kept.
+    #[cfg(test)]
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+/// [`Kept`]'s measurements, and the bytes they hold.
+#[derive(Debug, Default)]
+struct KeptMarks {
+    /// By the digest of their input; a digest narrows the search and [`KeptMark::is`] decides it.
+    by_digest: HashMap<u64, Vec<Arc<KeptMark>>>,
+    /// What they hold, as [`KeptMark::held`] counts it.
+    bytes: usize,
+}
+
+/// The most [`Kept`] holds, in bytes. A bound on memory and not a condition: a mark past it is
+/// measured by both halves, as every mark was before. Most of what a walked mark holds is its
+/// path, since a walked mark is mostly a long outline over a small region.
+const KEPT_BUDGET: usize = 64 << 20;
+
+/// What [`Kept`] finds a measurement by: everything [`fill`] reads besides the buffers it clears
+/// per mark.
+struct KeptInput<'a> {
+    /// The mark's path.
+    path: &'a Path,
+    /// The transform it is drawn under.
+    at: Transform,
+    /// Its region.
+    region: Region,
+    /// The rule it is filled under.
+    rule: FillRule,
+    /// Whether its caller stated it as an outline, which is suspect whatever its rows show.
+    outline: bool,
+}
+
+impl KeptInput<'_> {
+    /// A digest of the input's bits: the same bits give the same digest.
+    fn digest(&self) -> u64 {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut digest = std::hash::DefaultHasher::new();
+        for point in self.path.points() {
+            point.x.to_bits().hash(&mut digest);
+            point.y.to_bits().hash(&mut digest);
+        }
+        transform_bits(self.at).hash(&mut digest);
+        self.region.key().hash(&mut digest);
+        (self.rule == FillRule::Winding, self.outline).hash(&mut digest);
+        digest.finish()
+    }
+}
+
+/// A transform's six numbers, as bits.
+fn transform_bits(at: Transform) -> [u32; 6] {
+    [at.sx, at.kx, at.ky, at.sy, at.tx, at.ty].map(f32::to_bits)
+}
+
+/// One measurement [`Kept`] holds: its whole input, and the levels it wrote.
+#[derive(Debug)]
+struct KeptMark {
+    /// The mark's path.
+    path: Path,
+    /// The transform's bits.
+    at: [u32; 6],
+    /// The region's numbers.
+    region: [u32; 6],
+    /// The rule.
+    rule: FillRule,
+    /// Whether it was stated as an outline.
+    outline: bool,
+    /// What the measurement wrote over the region, row by row, each row [`Region::shown`] wide;
+    /// zero where it wrote nothing.
+    levels: Vec<u8>,
+}
+
+impl KeptMark {
+    /// Whether this is the measurement of `input`: the same bits in every number of it.
+    fn is(&self, input: &KeptInput<'_>) -> bool {
+        self.region == input.region.key()
+            && self.rule == input.rule
+            && self.outline == input.outline
+            && self.at == transform_bits(input.at)
+            && self.path.verbs() == input.path.verbs()
+            && self.path.points().len() == input.path.points().len()
+            && self
+                .path
+                .points()
+                .iter()
+                .zip(input.path.points())
+                .all(|(kept, asked)| {
+                    kept.x.to_bits() == asked.x.to_bits() && kept.y.to_bits() == asked.y.to_bits()
+                })
+    }
+
+    /// The bytes an entry for `path` with `levels` levels holds.
+    fn held(path: &Path, levels: usize) -> usize {
+        size_of::<Self>()
+            .saturating_add(path.points().len().saturating_mul(size_of::<Point>()))
+            .saturating_add(path.verbs().len())
+            .saturating_add(levels)
+    }
+}
+
+impl Kept {
+    /// [`fill`] of `input` by `measure`: read back where this page measured the same input before,
+    /// and otherwise measured, and kept where [`KEPT_BUDGET`] admits it.
+    fn fill(
+        &self,
+        input: &KeptInput<'_>,
+        (target, stride): (&mut [u8], u32),
+        measure: impl FnOnce(&mut [u8]) -> bool,
+    ) -> bool {
+        let digest = input.digest();
+        let width = input.region.shown().max(1);
+        if let Some(kept) = self.found(input, digest) {
+            for (range, levels) in input
+                .region
+                .surface_rows(stride)
+                .zip(kept.levels.chunks(width))
+            {
+                if let Some(row) = range.and_then(|range| target.get_mut(range)) {
+                    for (byte, &level) in row.iter_mut().zip(levels) {
+                        *byte = (*byte).max(level);
+                    }
+                }
+            }
+            #[cfg(test)]
+            self.reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return true;
+        }
+        let rows = input.region.height as usize;
+        let held = KeptMark::held(input.path, width.saturating_mul(rows));
+        if !self.admits(held) {
+            return measure(target);
+        }
+        // The region as the caller left it, and then cleared, so that what the measurement writes
+        // there is its levels alone.
+        let mut before = Vec::with_capacity(width.saturating_mul(rows));
+        for range in input.region.surface_rows(stride) {
+            match range.and_then(|range| target.get_mut(range)) {
+                Some(row) => {
+                    before.extend_from_slice(row);
+                    row.fill(0);
+                }
+                None => before.resize(before.len().saturating_add(width), 0),
+            }
+        }
+        let measured = measure(target);
+        // And what it held put back under the levels by `max`, which is how [`read_off`] writes
+        // them: a measurement that declined leaves the region clear, so the region is then what
+        // it was.
+        let mut levels = Vec::with_capacity(before.len());
+        for (range, before) in input.region.surface_rows(stride).zip(before.chunks(width)) {
+            match range.and_then(|range| target.get_mut(range)) {
+                Some(row) => {
+                    levels.extend_from_slice(row);
+                    for (byte, &was) in row.iter_mut().zip(before) {
+                        *byte = (*byte).max(was);
+                    }
+                }
+                None => levels.resize(levels.len().saturating_add(width), 0),
+            }
+        }
+        if measured {
+            self.keep(
+                digest,
+                held,
+                KeptMark {
+                    path: input.path.clone(),
+                    at: transform_bits(input.at),
+                    region: input.region.key(),
+                    rule: input.rule,
+                    outline: input.outline,
+                    levels,
+                },
+            );
+        }
+        measured
+    }
+
+    /// The measurement of `input`, where one is kept. A lock that a panic left poisoned keeps
+    /// nothing, and every mark is then measured.
+    fn found(&self, input: &KeptInput<'_>, digest: u64) -> Option<Arc<KeptMark>> {
+        let marks = self.marks.lock().ok()?;
+        marks
+            .by_digest
+            .get(&digest)?
+            .iter()
+            .find(|kept| kept.is(input))
+            .map(Arc::clone)
+    }
+
+    /// Whether `held` more bytes stay inside the budget.
+    fn admits(&self, held: usize) -> bool {
+        self.marks
+            .lock()
+            .is_ok_and(|marks| marks.bytes.saturating_add(held) <= KEPT_BUDGET)
+    }
+
+    /// Keeps `mark`, found by `digest`, where the budget still admits its `held` bytes: another
+    /// strip may have spent it since [`Kept::admits`] was asked.
+    fn keep(&self, digest: u64, held: usize, mark: KeptMark) {
+        let Ok(mut marks) = self.marks.lock() else {
+            return;
+        };
+        let Some(bytes) = marks
+            .bytes
+            .checked_add(held)
+            .filter(|bytes| *bytes <= KEPT_BUDGET)
+        else {
+            return;
+        };
+        marks.bytes = bytes;
+        marks
+            .by_digest
+            .entry(digest)
+            .or_default()
+            .push(Arc::new(mark));
+    }
+
+    /// How many measurements were read back rather than made.
+    #[cfg(test)]
+    pub(crate) fn reads(&self) -> usize {
+        self.reads.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -2943,6 +3276,73 @@ mod tests {
         builder.line_to(ltrb.0, ltrb.3);
         builder.close();
         builder.finish().expect("a rectangle")
+    }
+
+    /// A walked mark one half of a four-component page kept is read back by the other half as
+    /// exactly what measuring it writes — by `max` with what the surface held, and with the walk
+    /// not made again (ADR 6421).
+    #[test]
+    fn a_kept_walk_reads_back_what_measuring_the_mark_writes() {
+        // Two squares wound the same way and overlapping, stated as an outline: every row is
+        // walked, and the overlap is where the walk and the winding integral part.
+        let mut builder = tiny_skia::PathBuilder::new();
+        for (left, top, right, bottom) in [(1.25, 1.5, 6.75, 7.25), (3.5, 2.75, 9.25, 8.5)] {
+            builder.move_to(left, top);
+            builder.line_to(right, top);
+            builder.line_to(right, bottom);
+            builder.line_to(left, bottom);
+            builder.close();
+        }
+        let path = builder.finish().expect("two squares");
+        let at = tiny_skia::Transform::identity();
+        let (width, height) = (12_u32, 11_u32);
+        let place = region(&path, at, (width, height), (0, 0)).expect("on the surface");
+        // A level in every pixel before the mark, so that the write by `max` is what is held.
+        let before: Vec<u8> = (0..width * height)
+            .map(|index| u8::try_from(index * 37 % 101).expect("below 101"))
+            .collect();
+        let measured = |buffers: &mut super::Buffers| {
+            let mut target = before.clone();
+            assert!(fill(
+                buffers,
+                &mut target,
+                (width, place),
+                (&path, true),
+                tiny_skia::FillRule::Winding,
+                at,
+            ));
+            target
+        };
+        let alone = measured(&mut super::Buffers::default());
+        assert_ne!(alone, before, "the mark is drawn");
+        let kept = std::sync::Arc::new(super::Kept::default());
+        let (mut first, mut second) = (super::Buffers::default(), super::Buffers::default());
+        first.keeping(Some(std::sync::Arc::clone(&kept)));
+        second.keeping(Some(std::sync::Arc::clone(&kept)));
+        assert_eq!(measured(&mut first), alone, "the half that keeps the walk");
+        assert_eq!(kept.reads(), 0);
+        assert_eq!(measured(&mut second), alone, "the half that reads it back");
+        assert_eq!(
+            kept.reads(),
+            1,
+            "the second half read the first half's walk"
+        );
+        // A mark the same but for one bit of its transform is another mark, and is measured.
+        let nudged = tiny_skia::Transform::from_translate(f32::from_bits(1), 0.0);
+        let mut target = before.clone();
+        assert!(fill(
+            &mut second,
+            &mut target,
+            (width, place),
+            (&path, true),
+            tiny_skia::FillRule::Winding,
+            nudged,
+        ));
+        assert_eq!(
+            kept.reads(),
+            1,
+            "a transform one bit apart is not the kept mark"
+        );
     }
 
     /// §10.7.4's closed form for an axis-aligned rectangle is the product of two overlaps, and

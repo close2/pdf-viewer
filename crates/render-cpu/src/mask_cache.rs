@@ -414,6 +414,13 @@ impl MaskCache {
         self
     }
 
+    /// The same cache, its fills keeping the marks they walk in `kept` and reading back what it
+    /// holds — the two halves of a four-component page, which measure one geometry (ADR 6421).
+    pub(crate) fn with_kept(mut self, kept: Option<Arc<area::Kept>>) -> Self {
+        self.scratch.keeping(kept);
+        self
+    }
+
     /// The same cache, restricting each soft mask to the rows its consumers can read.
     pub(crate) fn with_reach(mut self, reach: Arc<HashMap<SoftMaskId, MaskReach>>) -> Self {
         self.reach = reach;

@@ -76,7 +76,7 @@ impl CpuRasterizer {
                     height: target.height,
                 },
             )?;
-            self.encode_in_strips(&mut raster, plane, surface)?;
+            self.encode_in_strips(&mut raster, plane, surface, None)?;
             spots.push(raster);
         }
         Ok(spots)
@@ -104,7 +104,7 @@ impl CpuRasterizer {
                 height: target.height,
             },
         )?;
-        self.encode_in_strips(&mut coverage, shapes, surface)?;
+        self.encode_in_strips(&mut coverage, shapes, surface, None)?;
         Ok(coverage.take())
     }
 
@@ -136,6 +136,10 @@ impl CpuRasterizer {
     /// whose marks are the page's on the page's geometry, so the page's own draw,
     /// [`Self::encode_in_strips_watched`], has kept every one of them already (ADR 2280).
     ///
+    /// And for the same reason a plane can read back the marks the page's draw walked: `kept`,
+    /// handed to both, holds them for §11.4.7's fourth component (ADR 6421), and is `None` for
+    /// every other plane.
+    ///
     /// # Errors
     ///
     /// As [`CpuRasterizer::encode`]. A strip that fails takes the render with it: half a page
@@ -145,8 +149,9 @@ impl CpuRasterizer {
         pixmap: &mut tiny_skia::Pixmap,
         list: &DisplayList,
         whole: Surface,
+        kept: Option<&Arc<area::Kept>>,
     ) -> Result<(), CpuRasterError> {
-        self.encode_in_strips_watched(pixmap, Selection::whole(list), whole, None)
+        self.encode_in_strips_watched(pixmap, Selection::whole(list), whole, None, kept)
             .map(drop)
     }
 
@@ -163,6 +168,7 @@ impl CpuRasterizer {
         drawn: Selection<'_>,
         whole: Surface,
         showing: Option<&glimpse::Showing>,
+        kept: Option<&Arc<area::Kept>>,
     ) -> Result<Vec<UnionDecline>, CpuRasterError> {
         let list = drawn.list();
         let (page, target) = (whole.page, whole.shown.target(whole.page));
@@ -185,7 +191,8 @@ impl CpuRasterizer {
             let surface = whole;
             let mut masks = MaskCache::new(surface, self.anti_alias, MASK_BUDGET)
                 .with_reach(reach)
-                .with_composited(Arc::clone(&self.composited));
+                .with_composited(Arc::clone(&self.composited))
+                .with_kept(kept.cloned());
             self.encode_page(
                 &mut pixmap.as_mut(),
                 (drawn, &bounds, 0),
@@ -242,7 +249,8 @@ impl CpuRasterizer {
                     )?;
                     let mut masks = MaskCache::new(surface, self.anti_alias, budget)
                         .with_reach(Arc::clone(&reach))
-                        .with_composited(Arc::clone(&self.composited));
+                        .with_composited(Arc::clone(&self.composited))
+                        .with_kept(kept.cloned());
                     self.encode_page(
                         &mut piece,
                         (drawn, &bounds, 0),

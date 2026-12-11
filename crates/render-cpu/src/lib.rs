@@ -627,7 +627,11 @@ impl CpuRasterizer {
             .showing
             .as_ref()
             .filter(|_| glimpse::Showing::admits(list));
-        let mut declined = self.encode_in_strips_watched(&mut pixmap, drawn, whole, showing)?;
+        // A four-component page is drawn twice over one geometry (`DisplayList::set_blending`), so
+        // what its first half walks is kept for its second (ADR 6421).
+        let kept = list.black().map(|_| Arc::new(area::Kept::default()));
+        let mut declined =
+            self.encode_in_strips_watched(&mut pixmap, drawn, whole, showing, kept.as_ref())?;
         // One mark crosses one strip's rows at most where it is a folding stroke's (ADR 2253),
         // but a soft mask's group is drawn once for each surface that reads it.
         declined.sort_unstable();
@@ -658,7 +662,7 @@ impl CpuRasterizer {
         let pair = match (list.blending(), list.black(), onto_press) {
             (Some(space), Some(black), _) => {
                 let mut ink = empty_plane()?;
-                self.encode_in_strips(&mut ink, black, whole)?;
+                self.encode_in_strips(&mut ink, black, whole, kept.as_ref())?;
                 Some((space, ink))
             }
             (_, _, Some(conversion)) => {
@@ -669,6 +673,7 @@ impl CpuRasterizer {
             }
             _ => None,
         };
+        drop(kept);
         if let Some((space, ink)) = pair {
             self.resolve_four_components(list, &mut pixmap, space, ink, whole)?;
         }
