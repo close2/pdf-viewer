@@ -62,6 +62,11 @@ enum Ruling {
     /// like one somebody has, and the point of this table is to tell them apart.
     SpecAgainstTheCorpus,
     /// The clause decides, and it decides against this crate. Work owed, not a ruling.
+    #[expect(
+        dead_code,
+        reason = "no ruling is owed work today; the variant stays because the three rulings are \
+                  the set whether or not the table uses each"
+    )]
     SpecAgainstUs,
     /// The clause genuinely does not decide, so veraPDF's reading is adopted as a **choice**.
     ///
@@ -229,24 +234,6 @@ static ADJUDICATED: &[(&str, &str, Ruling, &str)] = &[
          judges a stated value and the converter cuts by the same judgement \
          (malformed_amendment_identifiers), so the row and the converter's answer change \
          together, in lane 4 (ADR 6389).",
-    ),
-    (
-        "PDF_A-4e",
-        "veraPDF test suite 6-2-4-3-t02-fail-a.pdf",
-        Ruling::SpecAgainstUs,
-        "a 3D stream whose ColorSpace is DeviceRGB, in a file with no output intent, expected to \
-         fail ISO 19005-4 section 6.2.4.3. **The corpus is right.** Section 6.2.4.3 permits \
-         DeviceRGB only where a device-independent DefaultRGB is set when it is used, the \
-         blending space then current is a device-independent RGB-based one, or the PDF/A output \
-         intent then current has an RGB destination profile. ISO 32000-2's Table 311 makes the \
-         key \"The RGB colour space in which the 3D artwork's colour values are encoded\", and \
-         erratum #18, ISO approved, adds: \"If the name is DeviceRGB and the page where the \
-         annotation referencing the 3D stream is used has a DefaultRGB color space, then the \
-         DefaultRGB color space shall be used (see 8.6.5.6 Default colour spaces).\" So the key \
-         is a use of DeviceRGB, remapped by the page's default as section 6.2.4.3's first \
-         condition names, and the subclause binds it; Annex B.2.3 says what a processor that \
-         colour-manages 3D artwork does and exempts no file. The row that reaches a 3D stream's \
-         ColorSpace is owed with the converter's answer to it, in lane 4 (ADR 6389).",
     ),
     // ISO 19005-2 section 6.6.2.3.1, read against the September 2005 XMP edition part 2 names
     // (`doc/adr/1991`, `doc/adr/2020`).

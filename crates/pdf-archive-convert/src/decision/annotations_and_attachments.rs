@@ -94,6 +94,16 @@ pub(super) const REMEDIES: &[Remedy] = &[
         requirement: "signatures/signatures-use-signature-fields",
         answer: Answer::Loses(Loss::SignatureAssertion, Rewrite::SignatureValueRemoved),
     },
+    // ISO 19005-4 section 6.5.3 with ISO 32000-2 §12.8.5.2: a document timestamp whose token is
+    // not RFC 3161's, whose range is short of its file, whose imprint is the digest of other
+    // bytes, or which no signature field holds. A timestamp is remade only by an authority over
+    // the bytes it covers, which no rewrite keeps, so the answer is the rows' above:
+    // `crate::signatures` takes every signature field's value out of the output, a
+    // `DocTimeStamp` among them, and the assertion it made is the loss (ADR 6485).
+    Remedy {
+        requirement: "signatures/timestamped-file-follows-the-base-standard",
+        answer: Answer::Loses(Loss::SignatureAssertion, Rewrite::SignatureValueRemoved),
+    },
     // ISO 19005-2 section 6.5.1 and ISO 19005-4 section 6.6.1: six rows naming action *types*,
     // answered by taking the action out of the tree it sits in and promoting §12.6.2's `/Next`
     // into its place. One loss for all nine rows below, because it is one thing a person is

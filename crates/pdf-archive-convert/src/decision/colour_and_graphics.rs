@@ -294,7 +294,9 @@ pub(super) const REMEDIES: &[Remedy] = &[
     // intent, so one intent answers all of them at once; which of them it actually answers turns
     // on the destination profile's own colour family, which is what `Answer::Stated` carries.
     // `DeviceRGB`'s rows admit a device independent `/DefaultRGB` as well, which is the licence
-    // left where the profile in hand is of another family (`doc/adr/2114`).
+    // left where the profile in hand is of another family (`doc/adr/2114`). Part 4's row reaches a
+    // 3D stream's `DeviceRGB` too, and both licences answer it: the intent is the page's, and ISO
+    // 32000-2's erratum #18 has the page's `/DefaultRGB` stand in for the name (ADR 6486).
     Remedy {
         requirement: "graphics/device-rgb-needs-a-default-or-an-rgb-output-intent",
         answer: Answer::RgbUnderPartTwoOrFour(Some(DeviceFamily::Rgb)),

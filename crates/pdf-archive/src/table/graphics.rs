@@ -3535,6 +3535,9 @@ fn device_colour_under_part_two(
 /// The filter is what makes the three subclauses that share this rule three rows: section 6.2.4.3
 /// selects by family, section 6.2.4.4 selects the alternate spaces and section 6.2.4.5 the
 /// underlying ones, and the licence they are judged against is one sentence written once.
+///
+/// A use only ISO 32000-2 defines is passed over: part 2's base standard is ISO 32000-1:2008,
+/// where the site selects no colour space ([`DeviceColour::only_in_iso_32000_2`]).
 fn unlicensed_under_part_two(
     exam: &Examination<'_>,
     findings: &mut Findings,
@@ -3545,6 +3548,7 @@ fn unlicensed_under_part_two(
     for colour in exam.survey().device_colours() {
         let family = colour.family;
         if !wanted(colour)
+            || colour.only_in_iso_32000_2
             || licensed_by_default_under_part_two(colour.default, family)
             || intent.licenses(family)
         {
@@ -3566,6 +3570,12 @@ fn unlicensed_under_part_two(
 }
 
 /// ISO 19005-4 section 6.2.4.3, first sentence.
+///
+/// It reaches a 3D stream's `ColorSpace` as well as the content's own uses. ISO 32000-2 Table 311
+/// makes the entry the space the artwork's colour values are in, and erratum #18 has the page's
+/// `DefaultRGB` used for a `DeviceRGB` named there, which is the first licence this sentence names;
+/// Annex B.2.3 says what a processor that colour manages 3D artwork does and exempts no file (ADR
+/// 6486).
 fn device_rgb_under_part_four(exam: &Examination<'_>, findings: &mut Findings) {
     device_colour_under_part_four(exam, findings, DeviceFamily::Rgb);
 }
@@ -3696,7 +3706,8 @@ fn underlying_spaces_under_part_four(exam: &Examination<'_>, findings: &mut Find
 /// output intent's profile. So a page is device-dependent here exactly where it sets a device
 /// colour that neither §8.6.5.6's default nor section 6.2.4.3's blending-space licence makes
 /// independent — the output intent itself is excluded from the test, because it is what the clause
-/// is asking the page to supply.
+/// is asking the page to supply. A 3D stream's `DeviceRGB` is such a colour on the page its
+/// annotation is on, for the reason [`device_rgb_under_part_four`] gives.
 fn a_device_dependent_page_carries_an_output_intent(
     exam: &Examination<'_>,
     findings: &mut Findings,
@@ -6301,6 +6312,61 @@ mod tests {
         ];
         let borrowed: Vec<&str> = bodies.iter().map(String::as_str).collect();
         document_of(&borrowed)
+    }
+
+    /// A one-page document whose page states `resources` and carries one 3D annotation, whose
+    /// `3DD` is `artwork`; object 5 is a 3D stream naming `DeviceRGB` as its `ColorSpace`, and object
+    /// 6 a 3D reference dictionary naming that stream.
+    fn three_d_page(resources: &str, artwork: &str) -> Document {
+        let page = format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources {resources} \
+             /Annots [4 0 R] >>"
+        );
+        let annotation =
+            format!("<< /Type /Annot /Subtype /3D /Rect [0 0 10 10] /3DD {artwork} >>");
+        document_of(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            &page,
+            &annotation,
+            "<< /Type /3D /Subtype /U3D /ColorSpace /DeviceRGB /Length 1 >> stream\nx\nendstream",
+            "<< /Type /3DRef /3DD 5 0 R >>",
+        ])
+    }
+
+    /// ISO 19005-4 section 6.2.4.3 with ISO 32000-2 Table 311 and its erratum #18: a 3D stream's
+    /// `DeviceRGB` is a use the page's `DefaultRGB` remaps, so part 4 judges it, reached directly or
+    /// through a 3D reference dictionary, and a page with no licence for it is device-dependent
+    /// under section 6.2.3. ISO 32000-1:2008's Table 300 defines no such entry, so part 2 does not.
+    #[test]
+    fn a_three_d_streams_device_rgb_is_a_use_part_four_judges() {
+        for artwork in ["5 0 R", "6 0 R"] {
+            let unlicensed = three_d_page("<< >>", artwork);
+            assert!(unlicensed.catalog().is_ok());
+            assert_eq!(
+                found(&unlicensed, super::device_rgb_under_part_four),
+                1,
+                "{artwork}"
+            );
+            assert_eq!(
+                found(
+                    &unlicensed,
+                    super::a_device_dependent_page_carries_an_output_intent
+                ),
+                1,
+                "{artwork}"
+            );
+            assert_eq!(
+                found(&unlicensed, super::device_rgb_under_part_two),
+                0,
+                "{artwork}"
+            );
+        }
+        let defaulted = three_d_page(
+            "<< /ColorSpace << /DefaultRGB [/CalRGB << /WhitePoint [1 1 1] >>] >> >>",
+            "5 0 R",
+        );
+        assert_eq!(found(&defaulted, super::device_rgb_under_part_four), 0);
     }
 
     /// ISO 19005-2 section 6.2.4.3's first sentence, and ISO 19005-4's, disagree by one licence —

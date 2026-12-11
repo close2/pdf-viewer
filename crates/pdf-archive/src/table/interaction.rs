@@ -60,6 +60,8 @@ use std::collections::BTreeSet;
 
 use pdf_model::Pages;
 use pdf_model::outline::{Item, Outline};
+use pdf_signature::signature::{Coverage, Excluded, Integrity, Signature, SignedEnd};
+use pdf_signature::timestamp::TokenRefusal;
 use pdf_syntax::{Dictionary, Document, Object, ObjectId};
 
 use crate::Examination;
@@ -324,14 +326,7 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
                timestamp clause.",
         clauses: Clauses::only_four("6.5.3"),
         applies: Applies::Always,
-        check: Check::Unchecked(
-            "unimplemented. The subclause's second sentence is conditional on an aspiration — \
-             what a file needs *in order to* be deterministically valid over the long term — so \
-             only the first binds a file outright, and it delegates wholly to ISO 32000-2 \
-             §12.8.5. `pdf_signature::signature` reads a document timestamp's CMS object already; \
-             what is missing is a predicate over §12.8.5's own requirements, which is the same \
-             owed reading as the PAdES row above and is better done once for both",
-        ),
+        check: Check::Implemented(timestamped_file_follows_the_base_standard),
     },
     Requirement {
         id: "signatures/digest-covers-the-whole-file",
@@ -1960,6 +1955,212 @@ fn signatures_use_signature_fields(exam: &Examination<'_>, findings: &mut Findin
     }
 }
 
+/// ISO 19005-4 section 6.5.3: a file carrying a document timestamp follows ISO 32000-2 §12.8.5.
+///
+/// # What binds a file
+///
+/// The subclause's first sentence sends a timestamped file to the base standard's document
+/// timestamp clause whole. Its last sentence is conditional on an aspiration, what a file needs in
+/// order to be deterministically valid over the long term, and binds nothing a file states, as
+/// `crate::coverage` records. So the rules are §12.8.5's own, and §12.8.5.2 states the four a file
+/// can break, each a check here (ADR 6485):
+///
+/// > The timestamp token shall be an Internet RFC 3161 TimeStampToken, as updated by Internet RFC
+/// > 5816 , obtained from a trusted timestamp authority.
+///
+/// `/Contents` is read as RFC 3161 section 2.4.2's token, a CMS `SignedData` encapsulating a
+/// DER-encoded `TSTInfo`, by [`pdf_signature::timestamp::token_of`], and a value that is not one is
+/// a finding naming what it is instead. Two of that reader's refusals are its own bounds and not
+/// the token's departures, a message imprint digest this program does not compute and a serial
+/// number longer than the 160 bits RFC 3161 asks a reader to accommodate, and neither is judged.
+///
+/// > The ByteRange key shall cover the entire PDF file, including the signature dictionary but
+/// > excluding the Contents value.
+///
+/// Read with [`pdf_signature::signature`]'s readers and the reading they hold (ADR 3230): pairs
+/// from byte zero that ascend within the file ([`Signature::coverage`]), one gap and that gap the
+/// `/Contents` string ([`Signature::excluded`]), and an end at the end of the file or of the
+/// revision that added the timestamp ([`Signature::signed_end`]). §12.8.5.3 appends a later
+/// timestamp, and the material it rests on, after an earlier one, so the earlier one's range ends
+/// at its own revision. The string is accepted with or without its delimiters, as
+/// [`digest_covers_the_whole_file`] accepts it: §12.8.5.2 excludes the value, and the rule that the
+/// string fit the gap precisely is §12.8.3.3.1's, the PKCS#7 sub-filters' clause.
+///
+/// §12.8.5.2 goes on:
+///
+/// > The hash value computed over that byte range shall be sent to a timestamping authority and
+/// > the TimeStampToken which is received shall be placed in the Contents key.
+///
+/// The trace that sentence leaves in a file is the token's `messageImprint`, which Table 255's
+/// `Contents` entry states as a rule of the file: "The value of the messageImprint field within
+/// the `TimeStampToken` shall be a hash of the bytes of the document indicated by the
+/// `ByteRange`".
+/// [`Signature::integrity`] compares the two, and holds the `TSTInfo` to its signer's
+/// `message-digest` attribute where the signer states attributes, so a token altered after it was
+/// signed is this finding too.
+///
+/// > The existence of one or more document timestamps shall be determined by examining signature
+/// > fields (see 12.7.5.5, "Signature fields").
+///
+/// So a `DocTimeStamp` dictionary no signature field holds is a timestamp no processor finds, and
+/// §12.8.1 states the rule of the file: "The timestamp signature dictionary of a document
+/// timestamp signature shall be the value of a signature field and shall contain a `ByteRange`
+/// entry". *Held* is [`signatures_use_signature_fields`]'s: the `/V` of a node of the field tree
+/// whose `/FT`, stated or inherited, is `Sig`, compared by object number (ADR 6437).
+///
+/// # The population
+///
+/// Table 255 requires `Type` of a document timestamp's dictionary, so `DocTimeStamp` is how one
+/// is known: the value of a signature field stating it, and every object a cross-reference section
+/// names stating it ([`Examination::objects`]).
+///
+/// # Not judged
+///
+/// - **The authority's trust, and the token's signature.** Whom to trust is a host's input (ADR
+///   1039), and a signature that verifies under the certificate the token carries says only that
+///   whoever held that key signed it, which is no statement about a *trusted* timestamp authority.
+///   §12.8.5.2's NOTE has a timestamp validated by the procedures used for other signatures, which
+///   is a processor's work.
+/// - **RFC 3161's rules past the token's grammar**, and RFC 5816's update of them: neither text is
+///   held in this tree, and this row reads what [`pdf_signature::timestamp`] reads.
+/// - **§12.8.5.3's validation material.** Which certificates, CRLs or OCSP responses were *used*
+///   to show an earlier authority's path unrevoked is the verifier's process, and the path turns on
+///   the anchors above. Its last sentence, on the `DocMDP` restrictions, binds a processor.
+/// - **A range the file on disk would not give back**, which `pdf_syntax::FileBytes::read_failure`
+///   names: a digest over fewer bytes would read as a changed document.
+fn timestamped_file_follows_the_base_standard(exam: &Examination<'_>, findings: &mut Findings) {
+    let document = exam.document;
+    let mut held: BTreeSet<ObjectId> = BTreeSet::new();
+    let mut judged: BTreeSet<ObjectId> = BTreeSet::new();
+    for_each_field(document, |place, field| {
+        if inherited(document, field, "FT").as_deref() != Some("Sig") {
+            return;
+        }
+        let id = field.get("V").and_then(Object::as_reference);
+        if let Some(id) = id {
+            held.insert(id);
+        }
+        let value = document.get_key(field, "V");
+        let Some(dict) = value.as_dict() else {
+            return;
+        };
+        if name_at(document, dict, "Type").as_deref() != Some("DocTimeStamp")
+            || id.is_some_and(|id| !judged.insert(id))
+        {
+            return;
+        }
+        for (key, departure) in document_timestamp_departures(document, dict) {
+            findings.record(place.clone().named(key), departure);
+        }
+    });
+    for (id, object) in exam.objects() {
+        if held.contains(id) {
+            continue;
+        }
+        let Some(dictionary) = object.as_dict() else {
+            continue;
+        };
+        if name_at(document, dictionary, "Type").as_deref() == Some("DocTimeStamp") {
+            findings.record(
+                Where::object(*id),
+                "a document timestamp dictionary is the value of no signature field, so examining \
+                 the signature fields does not find it",
+            );
+        }
+    }
+}
+
+/// What a document timestamp a signature field holds departs from in §12.8.5.2, each with the key
+/// it is about, for [`timestamped_file_follows_the_base_standard`].
+fn document_timestamp_departures(
+    document: &Document,
+    dict: &Dictionary,
+) -> Vec<(&'static str, String)> {
+    let file = document.bytes();
+    let Some(timestamp) = pdf_signature::signature::read(document, dict) else {
+        return vec![(
+            "Contents",
+            "the document timestamp states neither a ByteRange nor a Contents, so it holds no \
+             timestamp token over any range"
+                .to_owned(),
+        )];
+    };
+    let mut departures: Vec<(&'static str, String)> = range_departures(&timestamp, file)
+        .into_iter()
+        .map(|departure| ("ByteRange", departure))
+        .collect();
+    let token = timestamp
+        .signed_data()
+        .map_err(|error| error.to_string())
+        .and_then(|cms| match pdf_signature::timestamp::token_of(&cms) {
+            Ok(_) => Ok(true),
+            Err(TokenRefusal::ImprintDigestUnknown | TokenRefusal::SerialNumberTooLong) => {
+                Ok(false)
+            }
+            Err(refusal) => Err(refusal.to_string()),
+        });
+    match token {
+        Err(what) => departures.push((
+            "Contents",
+            format!("the document timestamp's Contents is not an RFC 3161 TimeStampToken: {what}"),
+        )),
+        Ok(true) if matches!(timestamp.integrity(file), Integrity::Changed { .. }) => {
+            departures.push((
+                "Contents",
+                "the timestamp token's message imprint is not the digest of the bytes its \
+                 ByteRange names, so the token in Contents was not made over this range"
+                    .to_owned(),
+            ));
+        }
+        Ok(_) => {}
+    }
+    departures
+}
+
+/// What a document timestamp's `/ByteRange` departs from in §12.8.5.2's sentence, read with
+/// [`pdf_signature::signature`]'s three readers of a range.
+fn range_departures(timestamp: &Signature, file: &pdf_syntax::FileBytes) -> Vec<String> {
+    let length = u64::try_from(file.len()).unwrap_or(u64::MAX);
+    let tail = match timestamp.coverage(length) {
+        Coverage::Malformed => {
+            return vec![
+                "the document timestamp's ByteRange is not pairs that start at the first byte of \
+                 the file and ascend within it"
+                    .to_owned(),
+            ];
+        }
+        Coverage::WholeFile => 0,
+        Coverage::Unsigned { tail } => tail,
+    };
+    let mut departures = Vec::new();
+    match timestamp.excluded(file) {
+        Excluded::NotTheSignatureValue { at, length } => departures.push(format!(
+            "the {length} bytes the document timestamp's ByteRange leaves out at offset {at} are \
+             not its Contents value"
+        )),
+        Excluded::MoreThanOneRegion { regions } => departures.push(format!(
+            "the document timestamp's ByteRange leaves out {regions} regions of the file, where \
+             only its Contents value is to be left out"
+        )),
+        Excluded::Nothing => departures.push(
+            "the document timestamp's ByteRange leaves nothing out, so its Contents value is \
+             inside the range"
+                .to_owned(),
+        ),
+        Excluded::TheSignatureValue
+        | Excluded::TheDigitsOfTheSignatureValue
+        | Excluded::RangeNotInThisFile
+        | Excluded::RangeNotReadable => {}
+    }
+    if tail > 0 && timestamp.signed_end(file) == SignedEnd::Elsewhere {
+        departures.push(format!(
+            "the document timestamp's ByteRange stops {tail} bytes before the end of the file at \
+             a point that is not the end-of-file marker of a revision"
+        ));
+    }
+    departures
+}
+
 /// ISO 19005-2 Annex B.1, first sentence: a signature's digest takes in every byte of the file,
 /// the signature dictionary included, and leaves out nothing but the signature itself — and
 /// `/ByteRange` is where the file says so.
@@ -2794,6 +2995,7 @@ mod tests {
         signature_is_a_single_signer_cms_object, signatures_use_signature_fields,
         single_signer_departure, three_dimensional_stream_format,
     };
+    use super::{range_departures, timestamped_file_follows_the_base_standard};
 
     /// Review 2497's D05: a document `/JavaScript` name tree holding one pair more than a walk
     /// collects. The walk's cut was dropped with the bare form, so the verdict read a tree cut
@@ -3525,27 +3727,7 @@ mod tests {
     #[test]
     fn an_update_appended_after_the_signature_is_not_the_signatures_fault() {
         let (mut bytes, _) = signed_file();
-        let previous = bytes
-            .windows(9)
-            .rposition(|window| window == b"startxref")
-            .expect("startxref");
-        let previous: usize = std::str::from_utf8(&bytes[previous + 10..])
-            .expect("ascii")
-            .lines()
-            .next()
-            .expect("the offset line")
-            .trim()
-            .parse()
-            .expect("an offset");
-        // §7.5.6: the update's own cross-reference section, a trailer restating the previous
-        // one's entries plus /Prev, and its own marker.
-        let object_at = bytes.len();
-        let update = format!(
-            "5 0 obj\n<< /Later true >>\nendobj\nxref\n0 1\n0000000000 65535 f \n5 1\n{object_at:010} \
-             00000 n \ntrailer\n<< /Size 6 /Root 1 0 R /Prev {previous} >>\nstartxref\n{}\n%%EOF\n",
-            object_at + "5 0 obj\n<< /Later true >>\nendobj\n".len()
-        );
-        bytes.extend_from_slice(update.as_bytes());
+        append_an_update(&mut bytes);
         let document = Document::open(bytes).expect("a valid updated file");
         assert!(
             document
@@ -4040,5 +4222,254 @@ mod tests {
             faults(&signed_with(&[]), signature_is_a_single_signer_cms_object),
             1
         );
+    }
+
+    /// Appends one incremental update to a fixture of four objects, the way §7.5.6 writes one: an
+    /// object, the update's own cross-reference section, a trailer restating the previous one's
+    /// entries plus `/Prev`, and its own marker.
+    fn append_an_update(bytes: &mut Vec<u8>) {
+        let previous = bytes
+            .windows(9)
+            .rposition(|window| window == b"startxref")
+            .expect("startxref");
+        let previous: usize = std::str::from_utf8(&bytes[previous.saturating_add(10)..])
+            .expect("ascii")
+            .lines()
+            .next()
+            .expect("the offset line")
+            .trim()
+            .parse()
+            .expect("an offset");
+        let object_at = bytes.len();
+        let update = format!(
+            "5 0 obj\n<< /Later true >>\nendobj\nxref\n0 1\n0000000000 65535 f \n5 1\n{object_at:010} \
+             00000 n \ntrailer\n<< /Size 6 /Root 1 0 R /Prev {previous} >>\nstartxref\n{}\n%%EOF\n",
+            object_at.saturating_add("5 0 obj\n<< /Later true >>\nendobj\n".len())
+        );
+        bytes.extend_from_slice(update.as_bytes());
+    }
+
+    /// What one predicate found, as the sentences a report prints.
+    fn findings_of(
+        document: &Document,
+        predicate: fn(&Examination<'_>, &mut Findings),
+    ) -> Vec<String> {
+        let mut findings = Findings::default();
+        let exam = Examination::new(document, Target::Four(Flavour::Plain));
+        predicate(&exam, &mut findings);
+        findings
+            .kept()
+            .iter()
+            .map(|finding| finding.what.clone())
+            .collect()
+    }
+
+    /// The SHA-256 digest of `bytes`, by the function the reader under test computes with.
+    fn sha256(bytes: &[u8]) -> Vec<u8> {
+        pdf_signature::cms::Digest::Sha256.compute(&[bytes])
+    }
+
+    /// RFC 3161 section 2.4.2's `TimeStampToken` stating `imprint` as its SHA-256 message imprint,
+    /// built from that grammar and RFC 5652's rather than taken from an authority.
+    ///
+    /// A `ContentInfo` wrapping a `SignedData` whose encapsulated content is a DER `TSTInfo`, with
+    /// one signer stating no attributes, so that nothing binds the `TSTInfo` but the imprint the row
+    /// compares. The signature value is eight zero octets and no signature: the row judges what
+    /// §12.8.5.2 says a file holds, and the authority's signature is not among it.
+    fn token(imprint: &[u8]) -> Vec<u8> {
+        /// RFC 5652 section 5.1's `id-signedData`, 1.2.840.113549.1.7.2.
+        const SIGNED_DATA: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x02];
+        /// RFC 5758's `ecdsa-with-SHA256`, 1.2.840.10045.4.3.2.
+        const ECDSA_WITH_SHA256: &[u8] = &[0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x02];
+        let sha256 = tlv(
+            0x30,
+            &[
+                tlv(0x06, pdf_signature::cms::Digest::Sha256.oid()),
+                tlv(0x05, &[]),
+            ]
+            .concat(),
+        );
+        // version v1, policy 1.2.3.4, messageImprint, serialNumber, genTime.
+        let tst_info = tlv(
+            0x30,
+            &[
+                tlv(0x02, &[1]),
+                tlv(0x06, &[0x2A, 0x03, 0x04]),
+                tlv(0x30, &[sha256.clone(), tlv(0x04, imprint)].concat()),
+                tlv(0x02, &[1]),
+                tlv(0x18, b"20261211120000Z"),
+            ]
+            .concat(),
+        );
+        let encapsulated = tlv(
+            0x30,
+            &[
+                tlv(0x06, pdf_signature::cms::ID_CT_TST_INFO),
+                tlv(0xA0, &tlv(0x04, &tst_info)),
+            ]
+            .concat(),
+        );
+        // version, issuerAndSerialNumber, digestAlgorithm, signatureAlgorithm, signature.
+        let signer = tlv(
+            0x30,
+            &[
+                tlv(0x02, &[1]),
+                tlv(0x30, &[tlv(0x30, &[]), tlv(0x02, &[1])].concat()),
+                sha256.clone(),
+                tlv(0x30, &tlv(0x06, ECDSA_WITH_SHA256)),
+                tlv(0x04, &[0; 8]),
+            ]
+            .concat(),
+        );
+        let signed_data = tlv(
+            0x30,
+            &[
+                tlv(0x02, &[3]),
+                tlv(0x31, &sha256),
+                encapsulated,
+                tlv(0x31, &signer),
+            ]
+            .concat(),
+        );
+        tlv(
+            0x30,
+            &[tlv(0x06, SIGNED_DATA), tlv(0xA0, &signed_data)].concat(),
+        )
+    }
+
+    /// Hexadecimal characters reserved for a timestamp fixture's `/Contents`: room for [`token`],
+    /// and for [`ONE_SIGNER`], which one test writes there in a token's place.
+    const TOKEN_ROOM: usize = 2048;
+
+    /// A file timestamped as ISO 32000-2 §12.8.5.2 says one is, less the authority: a form whose
+    /// one signature field holds a `DocTimeStamp` dictionary, its `/ByteRange` everything but the
+    /// `/Contents` string, delimiters included, and that string what `contents` makes of the bytes
+    /// the range names.
+    fn timestamped_file(contents: impl Fn(&[u8]) -> Vec<u8>) -> Vec<u8> {
+        let stamp = format!(
+            "<< /Type /DocTimeStamp /Filter /Adobe.PPKLite /SubFilter /ETSI.RFC3161 \
+             /ByteRange [0000000000 0000000000 0000000000 0000000000 0000000000 0000000000] \
+             /Contents <{}> >>",
+            "0".repeat(TOKEN_ROOM)
+        );
+        let mut bytes = file(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [3 0 R] /SigFlags 3 >> >>",
+            "<< /Type /Pages /Count 0 /Kids [] >>",
+            "<< /FT /Sig /T (Timestamp1) /V 4 0 R /Subtype /Widget >>",
+            &stamp,
+        ]);
+        let open = bytes
+            .windows(11)
+            .position(|window| window == b"/Contents <")
+            .expect("the /Contents string")
+            .saturating_add(10);
+        let after = open.saturating_add(TOKEN_ROOM).saturating_add(2);
+        let range_at = range_of(&bytes);
+        let tail = bytes.len().saturating_sub(after);
+        write_range(&mut bytes, range_at, &[(0, open), (after, tail)]);
+        let value = contents(&[&bytes[..open], &bytes[after..]].concat());
+        let digits = value.iter().fold(String::new(), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        });
+        assert!(
+            digits.len() <= TOKEN_ROOM,
+            "the value fits the room left for it"
+        );
+        let first = open.saturating_add(1);
+        bytes[first..first.saturating_add(digits.len())].copy_from_slice(digits.as_bytes());
+        bytes
+    }
+
+    /// The offset of a fixture's `/ByteRange` array.
+    fn range_of(bytes: &[u8]) -> usize {
+        bytes
+            .windows(11)
+            .position(|window| window == b"/ByteRange ")
+            .expect("the /ByteRange entry")
+            .saturating_add(11)
+    }
+
+    /// ISO 32000-2 §12.8.5.2: a document timestamp whose range is the whole file but its token,
+    /// and whose token's imprint is the digest of that range, follows the clause. So does one with
+    /// a revision appended after its own, which is how §12.8.5.3's next timestamp arrives.
+    #[test]
+    fn a_document_timestamp_over_its_whole_revision_follows_the_base_standard() {
+        let mut bytes = timestamped_file(|signed| token(&sha256(signed)));
+        let document = Document::open(bytes.clone()).expect("a valid file");
+        assert_eq!(
+            findings_of(&document, timestamped_file_follows_the_base_standard),
+            Vec::<String>::new()
+        );
+        append_an_update(&mut bytes);
+        let updated = Document::open(bytes).expect("a valid updated file");
+        assert_eq!(
+            faults(&updated, timestamped_file_follows_the_base_standard),
+            0
+        );
+    }
+
+    /// ISO 32000-2 §12.8.5.2 with Table 255's `Contents` entry: a token whose imprint is the digest
+    /// of other bytes was not made over this range, and a signed-data object over other content is
+    /// no time-stamp token at all.
+    #[test]
+    fn a_token_not_made_over_the_range_departs_from_the_clause() {
+        let other = timestamped_file(|signed| token(&sha256(&[signed, b"!"].concat())));
+        let found = findings_of(
+            &Document::open(other).expect("a valid file"),
+            timestamped_file_follows_the_base_standard,
+        );
+        assert!(
+            matches!(found.as_slice(), [one] if one.contains("message imprint")),
+            "{found:?}"
+        );
+        let not_a_token = timestamped_file(|_| one_signer());
+        let found = findings_of(
+            &Document::open(not_a_token).expect("a valid file"),
+            timestamped_file_follows_the_base_standard,
+        );
+        assert!(
+            matches!(found.as_slice(), [one] if one.contains("not an RFC 3161 TimeStampToken")),
+            "{found:?}"
+        );
+    }
+
+    /// ISO 32000-2 §12.8.5.2: a range that stops short of the file at a point that ends no
+    /// revision does not cover the entire file.
+    #[test]
+    fn a_range_short_of_its_revision_departs_from_the_clause() {
+        let mut bytes = timestamped_file(|signed| token(&sha256(signed)));
+        let at = range_of(&bytes);
+        let pairs = pairs_of(&bytes, at);
+        let [first, (resume, tail)] = pairs.as_slice() else {
+            panic!("the fixture states two pairs");
+        };
+        write_range(&mut bytes, at, &[*first, (*resume, tail.saturating_sub(3))]);
+        let document = Document::open(bytes).expect("a valid file");
+        let value = document.resolve(&pdf_syntax::Object::Reference(ObjectId::new(4, 0)));
+        let stamp = pdf_signature::signature::read(&document, value.as_dict().expect("the stamp"))
+            .expect("a signature dictionary");
+        let departures = range_departures(&stamp, document.bytes());
+        assert!(
+            matches!(departures.as_slice(), [one] if one.contains("stops 3 bytes before")),
+            "{departures:?}"
+        );
+    }
+
+    /// ISO 32000-2 §12.8.5.2 and §12.8.1: a document timestamp dictionary no signature field holds
+    /// is one examining the signature fields does not find.
+    #[test]
+    fn a_document_timestamp_no_field_holds_departs_from_the_clause() {
+        let orphan = document(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [3 0 R] >> >>",
+            "<< /Type /Pages /Count 0 /Kids [] >>",
+            "<< /FT /Sig /T (Signature1) >>",
+            "<< /Type /DocTimeStamp /Filter /Adobe.PPKLite /SubFilter /ETSI.RFC3161 >>",
+        ]);
+        assert_eq!(
+            faults(&orphan, timestamped_file_follows_the_base_standard),
+            1
+        );
+        assert_eq!(faults(&orphan, signatures_use_signature_fields), 0);
     }
 }

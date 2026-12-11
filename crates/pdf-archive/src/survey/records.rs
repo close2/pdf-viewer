@@ -104,6 +104,7 @@ impl Walk<'_> {
             via,
             default,
             blending,
+            only_in_iso_32000_2: false,
         });
     }
 

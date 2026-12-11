@@ -195,6 +195,13 @@ pub static SHIFTS: &[Shift] = &[
                   rows that cite it bind PDF/A-4 alone",
     },
     Shift {
+        clause: "12.8.3.3.1",
+        earlier: Earlier::NumberedAndRetitled("12.8.3.3.1"),
+        subject: "the general rules of a CMS signature, at the same number under the title \
+                  *PKCS#7 Signatures as used in ISO 32000, General*; both editions have the \
+                  hexadecimal string of a byte range signature fit its gap precisely",
+    },
+    Shift {
         clause: "12.8.3.3.2",
         earlier: Earlier::NumberedAndRetitled("12.8.3.3.2"),
         subject: "the revocation information of a CMS signature, at the same number under the \
@@ -212,7 +219,13 @@ pub static SHIFTS: &[Shift] = &[
         clause: "12.8.5.2",
         earlier: Earlier::Absent,
         subject: "the initial document timestamp dictionary, which is PDF 2.0's; ISO 32000-1 has \
-                  no 12.8.5.2, and the one citation names the PDF/A-4 row that would read it",
+                  no 12.8.5.2, and the PDF/A-4 row that reads it is the one that cites it",
+    },
+    Shift {
+        clause: "12.8.5.3",
+        earlier: Earlier::Absent,
+        subject: "subsequent document timestamp dictionaries, which are PDF 2.0's; ISO 32000-1 \
+                  has no 12.8.5.3, and the PDF/A-4 row that cites it is 12.8.5.2's",
     },
     Shift {
         clause: "14.7.5.1.1",

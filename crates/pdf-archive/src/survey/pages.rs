@@ -10,9 +10,12 @@ use pdf_syntax::Object;
 use pdf_syntax::ObjectId;
 
 use super::{
-    Blending, DefaultSpace, GroupSpace, MAX_OBSERVATIONS, Observation, OpenedStream, Origin,
-    SpaceKind, State, Walk, below_one, blends, classify, icc_profile,
+    Blending, DefaultSpace, DeviceColour, DeviceFamily, GroupSpace, MAX_OBSERVATIONS, Observation,
+    OpenedStream, Origin, Route, SpaceKind, State, Walk, below_one, blends, classify, icc_profile,
 };
+
+/// What a finding says selected `DeviceRGB` where a 3D stream's `ColorSpace` entry did.
+const THREE_D_ARTWORK: &str = "a 3D stream's ColorSpace entry";
 
 impl Walk<'_> {
     /// One page: its group, its content, and its annotations' appearances.
@@ -58,7 +61,7 @@ impl Walk<'_> {
         if let Some(ledger) = &mut self.ledger {
             ledger.leave();
         }
-        self.annotations(page, index, &blending);
+        self.annotations(page, index, &blending, own);
     }
 
     /// Notes that a content stream has been opened, and answers with what [`Walk::run`] needs.
@@ -161,7 +164,7 @@ impl Walk<'_> {
     /// each of the three entries is drawn under some condition, so all of them are content the
     /// document renders. §12.5.2's own `BM` entry is part of the graphics state the appearance
     /// is drawn in, so Annex Q's blend-mode test applies to it as it does to a `gs`.
-    fn annotations(&mut self, page: &Page, index: usize, blending: &Blending) {
+    fn annotations(&mut self, page: &Page, index: usize, blending: &Blending, own: bool) {
         let Object::Array(annotations) = pdf_model::page_annots(self.document, &page.dict) else {
             return;
         };
@@ -177,6 +180,7 @@ impl Walk<'_> {
             if self.annotation_is_transparent(&annotation) {
                 self.survey.transparent.insert(index);
             }
+            self.three_d_artwork(&annotation, page, index, blending, own);
             let appearances = self.document.get_key(&annotation, "AP");
             let Some(appearances) = appearances.as_dict() else {
                 continue;
@@ -185,6 +189,80 @@ impl Walk<'_> {
                 self.appearance(entry, index, &state);
             }
         }
+    }
+
+    /// A 3D annotation's artwork, where its 3D stream names `DeviceRGB` as the space its colour
+    /// values are in: a device colour used on the page the annotation is on.
+    ///
+    /// ISO 32000-2 Table 311 makes the stream's `ColorSpace` entry "The RGB colour space in which
+    /// the 3D artwork's colour values are encoded", and erratum #18, which ISO approved, adds to the
+    /// entry that where the name is `DeviceRGB` and the page on which the annotation referencing the
+    /// stream is used has a `DefaultRGB`, that default space is used, by §8.6.5.6. So the name is a
+    /// use of `DeviceRGB` on that page, remapped as the page's own content is, and the default is
+    /// read from the page's resources (ADR 6486). The blending space is the page group's, the one
+    /// the annotations' appearance streams are walked under.
+    ///
+    /// The stream is the annotation's `3DD` or, through a 3D reference dictionary, that
+    /// dictionary's own `3DD` (Tables 309 and 314). A `CalRGB` or `ICCBased` space the entry names
+    /// instead is not recorded, because this record is of device spaces; an entry that states no
+    /// space leaves the choice to a processor, and names none.
+    fn three_d_artwork(
+        &mut self,
+        annotation: &Dictionary,
+        page: &Page,
+        index: usize,
+        blending: &Blending,
+        own: bool,
+    ) {
+        let document = self.document;
+        let is =
+            |object: &Object, name: &[u8]| object.as_name().is_some_and(|n| n.as_bytes() == name);
+        if !is(&document.get_key(annotation, "Subtype"), b"3D") {
+            return;
+        }
+        let Some(mut artwork) = annotation.get("3DD").cloned() else {
+            return;
+        };
+        // One step through a reference dictionary and no more: Table 314's `3DD` is a stream.
+        if let Object::Dictionary(reference) = document.resolve(&artwork) {
+            let Some(stream) = reference.get("3DD").cloned() else {
+                return;
+            };
+            artwork = stream;
+        }
+        let Some(id) = artwork.as_reference() else {
+            return;
+        };
+        let Object::Stream(stream) = document.resolve(&artwork) else {
+            return;
+        };
+        if !is(&document.get_key(&stream.dict, "ColorSpace"), b"DeviceRGB") {
+            return;
+        }
+        let default =
+            DefaultSpace::read(self.default_space(&page.resources, DeviceFamily::Rgb), own);
+        if !self.first_time(Observation::Colour(
+            index,
+            DeviceFamily::Rgb,
+            Route::Direct,
+            THREE_D_ARTWORK,
+            default,
+            blending.kind,
+        )) {
+            return;
+        }
+        let mut place = Where::object(id).named("ColorSpace");
+        place.page = Some(index);
+        self.survey.colours.push(DeviceColour {
+            family: DeviceFamily::Rgb,
+            page: index,
+            place,
+            what: THREE_D_ARTWORK,
+            via: Route::Direct,
+            default,
+            blending: blending.kind,
+            only_in_iso_32000_2: true,
+        });
     }
 
     /// Whether an annotation's own dictionary puts transparency in the graphics state.

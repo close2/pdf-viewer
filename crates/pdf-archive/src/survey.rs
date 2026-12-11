@@ -20,7 +20,9 @@
 //! patterns selected through `scn`/`SCN`; the glyph procedures of a Type 3 font a show operator
 //! ran with; the appearance streams under a page annotation's `/AP`; and the transparency group of
 //! a soft mask a `gs` sets, which §11.6.5.1 makes a form `XObject` and whose colours ISO 19005-2
-//! and ISO 19005-4 section 6.2.4.3 exempt nowhere (ADR 2263).
+//! and ISO 19005-4 section 6.2.4.3 exempt nowhere (ADR 2263). And one entry that is not content: a
+//! page 3D annotation's stream naming `DeviceRGB` as its `ColorSpace`, which ISO 32000-2's erratum
+//! #18 has the page's `DefaultRGB` stand in for (ADR 6486).
 //!
 //! Not walked: the image an `SMask` entry names, and the content of a shading's function. A colour
 //! reached only through one of those is not reported, which is this crate's standing direction of
@@ -413,7 +415,8 @@ impl DefaultSpace {
     }
 }
 
-/// One place a content stream selected a device colour space, with what licensed it there.
+/// One place a content stream, or a 3D stream's `ColorSpace` entry, selected a device colour space,
+/// with what licensed it there.
 ///
 /// The licences are recorded rather than judged, because the two owned parts license the same
 /// use differently: ISO 19005-2 section 6.2.4.3 admits a default space or the output intent, and
@@ -434,6 +437,13 @@ pub struct DeviceColour {
     pub default: DefaultSpace,
     /// ISO 32000-2 §11.3.4's current transparency blending colour space, where there is one.
     pub blending: Option<SpaceKind>,
+    /// Whether only ISO 32000-2 makes this site a use of a colour space.
+    ///
+    /// True of a 3D stream's `ColorSpace` entry alone. ISO 32000-2 Table 311 defines that entry
+    /// ("PDF 2.0"), and ISO 32000-1:2008's Table 300 lists no such key for a 3D stream, so in a
+    /// PDF/A-2 file, whose base standard that edition is, the name there selects nothing. A row of
+    /// ISO 19005-2 therefore passes over such a use and a row of ISO 19005-4 judges it.
+    pub only_in_iso_32000_2: bool,
 }
 
 /// One transparency group's `CS` entry, which ISO 19005 makes subject to the colour subclauses.

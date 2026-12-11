@@ -92,7 +92,7 @@ programs share.
 | `6-10-t01-pass-b`, `7.10-t01-fail-a` | 6 | 6.9-1 (PDOCConfig) | the key is present; no clause asks for a non-empty name | veraPDF's (ADR 5859 item 2) |
 | `preEnc_20141025_105451`, `isartor-6-1-11-t02-fail-a` | 4 | part 4 6.9-1 (EmbeddedFile) | part 4 states no MIME rule; Table 44 asks `/Subtype` of an associated file only | veraPDF's (ADR 5859 item 3) |
 | `6-2-3-3-t03-fail-b` | 2 | part 4 6.2.4.3-3 (Type 3 `k`) | §7.8.3 has the font inherit the page's `/DefaultCMYK` | veraPDF's (ADR 5859 item 4) |
-| `6-2-4-3-t02-fail-a` | 1 | part 4 6.2.4.3-2 (3D stream) | the stream's `/ColorSpace` was read as Annex B.2.3's alone, where erratum #18 remaps its `DeviceRGB` by the page's `DefaultRGB` as section 6.2.4.3 names | ours: the row and the converter's answer are owed (ADR 6389) |
+| `6-2-4-3-t02-fail-a` | 1 | part 4 6.2.4.3-2 (3D stream) | the stream's `/ColorSpace` was read as Annex B.2.3's alone, where erratum #18 remaps its `DeviceRGB` by the page's `DefaultRGB` as section 6.2.4.3 names | ours, fixed: part 4's `DeviceRGB` row reaches the stream through the page its annotation is on, and the converter's RGB intent or page `DefaultRGB` answers it (ADR 6486) |
 | `7.1-t05-fail-c`, `7.18.8-t01-fail-a` | 5 | 6.6.2.3.2-1 (extra field) | no clause closes Table 3's field set | the standard is silent; this tree does not close it (ADR 5859) |
 | `6-2-4-4-t02-pass-a` | 2 | part 4 6.2.4.2-3 (`/Process`) | section 6.2.4.4 extends 6.2.4.2 to the alternate space by name, not to the process space | the standard is silent (ADR 5859) |
 
