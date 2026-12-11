@@ -16,7 +16,8 @@ use crate::composite::{CidToGlyph, composite_cmap};
 use crate::glyph_class::Decision;
 use crate::glyph_names::GlyphNames;
 use crate::metrics::{
-    NO_STRETCH, SuppliedWidths, Vertical, composite_widths, missing_width, narrow, vertical_extent,
+    NO_STRETCH, SuppliedWidths, Vertical, composite_widths, extent_required, missing_width, narrow,
+    vertical_extent,
 };
 use crate::name_keyed::NameKeyed;
 use crate::program::{Program, parsed_type1, simple_units_per_em};
@@ -281,7 +282,7 @@ impl StatedMetrics {
                 mapping: CodeMapping::MetricsOnly { cmap: None },
                 widths: Runs::from_map(&widths),
                 default_width: missing_width(document, descriptor),
-                extent: vertical_extent(document, descriptor),
+                extent: vertical_extent(document, descriptor, extent_required(document, dict)),
                 // §9.2.4: a second set of metrics "is available only for composite fonts".
                 vertical: None,
                 supplied_widths,
@@ -318,7 +319,13 @@ impl StatedMetrics {
                 .as_ref()
                 .and_then(|descendant| document.get_key(descendant, "DW").as_number())
                 .map_or(DEFAULT_CID_WIDTH, narrow),
-            extent: vertical_extent(document, descriptor),
+            extent: vertical_extent(
+                document,
+                descriptor,
+                descendant
+                    .as_ref()
+                    .is_some_and(|descendant| extent_required(document, descendant)),
+            ),
             vertical: match (&descendant, vertical) {
                 (Some(descendant), true) => Some(Vertical::read(document, descendant)),
                 _ => None,

@@ -1067,34 +1067,69 @@ pub fn measured_extent(ascent: f32, descent: f32) -> Option<(f32, f32)> {
 ///
 /// A stated pair read as the em box is logged as `DESCRIPTOR_EXTENT_IMPLAUSIBLE`, which a
 /// validator maps to no requirement: the band is this reader's, and the extent places no mark
-/// (ADR 6445).
-pub(crate) fn vertical_extent(document: &Document, descriptor: Option<&Dictionary>) -> (f32, f32) {
+/// (ADR 6445). The file's own departures from Table 120 are logged as well, and a validator maps
+/// both to the base standard (ADR 6493): `DESCRIPTOR_EXTENT_UNSTATED` where `required` and either
+/// entry is absent or no number, and `DESCENT_POSITIVE` where `/Descent` is above zero.
+///
+/// `required` is [`extent_required`] of the font whose descriptor this is.
+pub(crate) fn vertical_extent(
+    document: &Document,
+    descriptor: Option<&Dictionary>,
+    required: bool,
+) -> (f32, f32) {
     /// §9.2.2's nominal line: 1 above the baseline and 0 below.
     const EM_BOX: (f32, f32) = (1.0, 0.0);
     let Some(descriptor) = descriptor else {
         return EM_BOX;
     };
-    let entry = |key: &str| {
-        document
-            .get_key(descriptor, key)
-            .as_number()
-            .map(narrow)
-            .filter(|value| value.is_finite())
-    };
-    match (entry("Ascent"), entry("Descent")) {
-        (Some(ascent), Some(descent)) => measured_extent(ascent, descent).unwrap_or_else(|| {
-            crate::repair::noted(
-                document,
-                &crate::repair::DESCRIPTOR_EXTENT_IMPLAUSIBLE,
-                crate::repair::site(descriptor, "Ascent"),
-            );
-            EM_BOX
-        }),
-        // An entry absent or of another type is read as the em box without a class. Table 120
-        // requires both except of a Type 3 font, so outside one the absence is the file's; ADR
-        // 6445 says why it is not logged here.
-        _ => EM_BOX,
+    let stated = |key: &str| document.get_key(descriptor, key).as_number();
+    let (ascent, descent) = (stated("Ascent"), stated("Descent"));
+    // Issue #190 has the value be a number less than or equal to zero, and `measured_extent`
+    // reads one above zero with that sign put back: the depth stated, in the file's departure.
+    if descent.is_some_and(|descent| descent > 0.0) {
+        crate::repair::noted(
+            document,
+            &crate::repair::DESCENT_POSITIVE,
+            crate::repair::site(descriptor, "Descent"),
+        );
     }
+    match (ascent, descent) {
+        // A number past `f32`'s range is no line a face could measure, and the band says so.
+        (Some(ascent), Some(descent)) => measured_extent(narrow(ascent), narrow(descent))
+            .unwrap_or_else(|| {
+                crate::repair::noted(
+                    document,
+                    &crate::repair::DESCRIPTOR_EXTENT_IMPLAUSIBLE,
+                    crate::repair::site(descriptor, "Ascent"),
+                );
+                EM_BOX
+            }),
+        (ascent, _) => {
+            if required {
+                let key = if ascent.is_none() {
+                    "Ascent"
+                } else {
+                    "Descent"
+                };
+                crate::repair::noted(
+                    document,
+                    &crate::repair::DESCRIPTOR_EXTENT_UNSTATED,
+                    crate::repair::site(descriptor, key),
+                );
+            }
+            EM_BOX
+        }
+    }
+}
+
+/// Whether ISO 32000-2 §9.8.1's Table 120 requires `/Ascent` and `/Descent` of the descriptor of
+/// `font`, a simple font's dictionary or a `CIDFont`'s: of every font but a Type 3 one, the
+/// exception both entries' rows state.
+pub(crate) fn extent_required(document: &Document, font: &Dictionary) -> bool {
+    document
+        .get_key(font, "Subtype")
+        .as_name()
+        .is_none_or(|subtype| subtype.as_bytes() != b"Type3")
 }
 
 /// ISO 32000-2 §9.7.4.3's vertical metrics: `/DW2` and `/W2`, in glyph space.
@@ -1970,7 +2005,7 @@ mod measured_extent_tests {
         let extent = |descriptor: &str| {
             let (document, dict) = crate::fixture::font_dictionary(descriptor);
             let descriptor = document.get_key(&dict, "FontDescriptor");
-            let extent = super::vertical_extent(&document, descriptor.as_dict());
+            let extent = super::vertical_extent(&document, descriptor.as_dict(), true);
             let said: Vec<_> = document
                 .repairs()
                 .iter()
@@ -1994,6 +2029,67 @@ mod measured_extent_tests {
             ((0.718, -0.207), vec![])
         );
         assert_eq!(extent(""), ((1.0, 0.0), vec![]), "no descriptor");
+    }
+
+    /// ISO 32000-2 §9.8.1's Table 120 requires `/Ascent` and `/Descent`, both numbers, of every
+    /// font but a Type 3 one, and Issue #190 has `/Descent` be less than or equal to zero: each
+    /// departure is the file's and is logged, beside the reading it was given (ADR 6493).
+    #[test]
+    fn an_unstated_extent_and_a_descent_above_zero_are_logged() {
+        let logged = |entries: &str, required: bool| {
+            let (document, dict) = crate::fixture::font_dictionary(entries);
+            let descriptor = document.get_key(&dict, "FontDescriptor");
+            let extent = super::vertical_extent(&document, descriptor.as_dict(), required);
+            let said: Vec<_> = document
+                .repairs()
+                .iter()
+                .map(|repair| repair.class.name)
+                .collect();
+            (extent, said)
+        };
+        let unstated = "font/descriptor-extent-unstated";
+        assert_eq!(
+            logged("/FontDescriptor << /Descent -207 >>", true),
+            ((1.0, 0.0), vec![unstated]),
+            "no /Ascent"
+        );
+        assert_eq!(
+            logged("/FontDescriptor << /Ascent 718 /Descent /Deep >>", true),
+            ((1.0, 0.0), vec![unstated]),
+            "a /Descent that is no number"
+        );
+        assert_eq!(
+            logged("/FontDescriptor << /Flags 32 >>", false),
+            ((1.0, 0.0), vec![]),
+            "a Type 3 font's descriptor owes neither"
+        );
+        // Arial's metrics with the sign dropped: read as the depth, and the departure logged.
+        assert_eq!(
+            logged("/FontDescriptor << /Ascent 905 /Descent 211 >>", true),
+            ((0.905, -0.211), vec!["font/descent-positive"])
+        );
+        assert_eq!(
+            logged("/FontDescriptor << /Descent 211 >>", true),
+            ((1.0, 0.0), vec!["font/descent-positive", unstated]),
+            "both departures, each logged"
+        );
+        assert_eq!(
+            logged("/FontDescriptor << /Ascent 718 /Descent 0 >>", true),
+            ((0.718, 0.0), vec![]),
+            "zero is Issue #190's floor"
+        );
+    }
+
+    /// Table 120's two rows except a Type 3 font and no other.
+    #[test]
+    fn every_font_but_type_3_owes_the_extent() {
+        let (document, mut font) = crate::fixture::font_dictionary("");
+        assert!(super::extent_required(&document, &font), "Type1");
+        font.insert(
+            pdf_syntax::Name::new(&b"Subtype"[..]),
+            pdf_syntax::Object::Name(pdf_syntax::Name::new(&b"Type3"[..])),
+        );
+        assert!(!super::extent_required(&document, &font), "Type3");
     }
 }
 

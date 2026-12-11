@@ -12,8 +12,8 @@ use crate::cff::CodeToGlyph;
 use crate::composite::{cid_to_glyph, collection_gap, collection_table, composite_cmap};
 use crate::glyph_class::Decision;
 use crate::metrics::{
-    NO_STRETCH, SimpleMetrics, Vertical, composite_widths, missing_width, narrow, simple_advances,
-    vertical_extent,
+    NO_STRETCH, SimpleMetrics, Vertical, composite_widths, extent_required, missing_width, narrow,
+    simple_advances, vertical_extent,
 };
 use crate::name_keyed::simple_code_table;
 use crate::program::{Embedded, Program, embedded_program};
@@ -164,7 +164,7 @@ impl LoadedFont {
             mapping,
             widths: Runs::from_map(&widths),
             default_width,
-            extent: vertical_extent(document, descriptor),
+            extent: vertical_extent(document, descriptor, extent_required(document, dict)),
             // §9.2.4: a second set of metrics "is available only for composite fonts".
             vertical: None,
             units_per_em,
@@ -413,7 +413,7 @@ impl LoadedFont {
             notdef_advanced: CodeSet::default(),
             widths: composite_widths(document, &descendant),
             default_width,
-            extent: vertical_extent(document, descriptor),
+            extent: vertical_extent(document, descriptor, extent_required(document, &descendant)),
             vertical: vertical.then(|| Vertical::read(document, &descendant)),
             units_per_em,
             // A composite font's substitute is addressed by *character* through `/ToUnicode`

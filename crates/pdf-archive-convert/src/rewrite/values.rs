@@ -866,6 +866,26 @@ impl Rewriter<'_> {
         }
     }
 
+    /// A font descriptor's `/Ascent` and `/Descent` written as the font states them, where the
+    /// file departs from ISO 32000-2 Table 120 (`super::super::base_standard::descriptor_extents`,
+    /// ADR 6494).
+    ///
+    /// Part of section 5.1's whole-file rewrite, which loses nothing, and counted as it is; the
+    /// output's own check holds the write to having reached every descriptor the log named.
+    pub(super) fn restate_descriptor_extent(&self, id: ObjectId, out: &mut Dictionary) -> bool {
+        let Some(entries) = self
+            .damaged_data
+            .filter(|_| self.wants(Rewrite::WholeFileRewritten))
+            .and_then(|answered| answered.descriptors.get(&id))
+        else {
+            return false;
+        };
+        for (key, value) in entries.iter() {
+            out.insert(key.clone(), value.clone());
+        }
+        true
+    }
+
     /// A font descriptor's incomplete `/CharSet` or `/CIDSet`, removed.
     pub(super) fn remove_descriptor_sets(
         &self,

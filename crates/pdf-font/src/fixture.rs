@@ -87,7 +87,9 @@ pub(crate) fn font_with_program(subtype: &str, program: &[u8]) -> (Document, Dic
 /// not UTF-8. This builds the whole file as bytes, so a test can state a working `glyf` and
 /// watch it draw. The descriptor sets Table 121's Symbolic flag (bit 3 of the descriptor's `/Flags`),
 /// which is what lets a fixture's own `(1, 0)` `cmap` subtable answer for its codes without
-/// this machine's encodings in the room.
+/// this machine's encodings in the room. It states Table 120's `/Ascent` and `/Descent` as the em
+/// box, which every font but a Type 3 one owes and which reads as no repair (ADR 6493), so a test
+/// of the log hears only what it tests.
 pub(crate) fn symbolic_font_with_binary_program(
     subtype: &str,
     program: &[u8],
@@ -99,7 +101,7 @@ pub(crate) fn symbolic_font_with_binary_program(
     body.extend_from_slice(
         format!(
             "1 0 obj\n<< /Type /Font /Subtype /{subtype} \
-             /FontDescriptor << /Flags 4 /FontFile2 2 0 R >> >>\nendobj\n"
+             /FontDescriptor << /Flags 4 /Ascent 1000 /Descent 0 /FontFile2 2 0 R >> >>\nendobj\n"
         )
         .as_bytes(),
     );

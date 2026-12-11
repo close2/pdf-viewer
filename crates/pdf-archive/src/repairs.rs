@@ -348,6 +348,12 @@ pub static MAPPING: &[Mapped] = &[
         "a band this reader judges a stated extent by, which a measured face may fall outside, \
          and the extent it replaces places no mark",
     ),
+    // A descriptor stating no `/Ascent` or `/Descent` of a font Table 120 requires both of, or a
+    // `/Descent` above the zero Issue #190 makes its ceiling: the file's departures from the base
+    // standard, which no measured face reaches, and no row of this part states a rule for either
+    // (ADR 6493).
+    base("font/descriptor-extent-unstated"),
+    base("font/descent-positive"),
     no_row("font/to-unicode-past-a-bound", A_BOUND_OF_THIS_READER),
     // A /UseCMap chain that names a map already in it describes no map §9.10.3 can build.
     base("font/to-unicode-use-cmap-cycle"),

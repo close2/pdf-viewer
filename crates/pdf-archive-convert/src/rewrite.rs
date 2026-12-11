@@ -4419,6 +4419,7 @@ impl Rewriter<'_> {
         changed |= self.restate_page_tree_node(id, out, applied);
         changed |= self.state_page_type(id, out, applied);
         changed |= self.remove_descriptor_sets(id, out, applied);
+        changed |= self.restate_descriptor_extent(id, out);
         changed |= self.remove_page_boundaries(id, out, applied);
         changed |= self.write_boxes_as_drawn(id, out, applied);
         changed |= self.remove_actual_text(id, out, applied);

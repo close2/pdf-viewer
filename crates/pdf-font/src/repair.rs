@@ -157,6 +157,17 @@ classes! {
     DESCRIPTOR_EXTENT_IMPLAUSIBLE = "font/descriptor-extent-implausible", "ISO 32000-2 §9.8.1",
         "a font descriptor's /Ascent and /Descent stating no line a face could measure were read \
          as the em box, 1 above the baseline and 0 below";
+    /// A font descriptor of a font other than Type 3 that states no `/Ascent` or no `/Descent`,
+    /// or either as no number: Table 120 requires both of every font but a Type 3 one, and types
+    /// both as numbers.
+    DESCRIPTOR_EXTENT_UNSTATED = "font/descriptor-extent-unstated", "ISO 32000-2 §9.8.1",
+        "a font descriptor of a font other than Type 3 stating no /Ascent or no /Descent, or \
+         either as no number, was read as the em box, 1 above the baseline and 0 below";
+    /// A font descriptor's `/Descent` above zero, where Table 120, as Issue #190 corrects it, has
+    /// the value be a number less than or equal to zero.
+    DESCENT_POSITIVE = "font/descent-positive", "ISO 32000-2 §9.8.1",
+        "a font descriptor's /Descent above zero was read as the depth of the same size below \
+         the baseline, the sign Table 120 states put back";
     /// A `CIDFont`'s `/DW2` that is not the array of two numbers Table 115 states.
     DW2_MALFORMED = "font/dw2-malformed", "ISO 32000-2 §9.7.4.1",
         "a /DW2 that is not an array of two numbers was read as its first two elements where both \

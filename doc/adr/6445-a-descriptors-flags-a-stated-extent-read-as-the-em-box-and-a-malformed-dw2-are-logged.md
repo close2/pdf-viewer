@@ -1,6 +1,7 @@
 # 6445 — A descriptor's `/Flags`, a stated extent read as the em box, and a malformed `/DW2` are logged
 
-Session 2780. Status: **accepted**. Context: CLAUDE.md principle 1; ADR 3477 (one channel), ADR 3574
+Session 2780. Status: **accepted**. Amended by ADR 6493, which classes the two departures left
+unclassed below and finds their fixture count different. Context: CLAUDE.md principle 1; ADR 3477 (one channel), ADR 3574
 (the census), ADR 6399 (`metrics.rs`'s four sites held as repairs); trap 5. Code:
 `crates/pdf-font/src/metrics.rs` (`descriptor_flags`, `vertical_extent`, `Vertical::read`),
 `crates/pdf-font/src/repair.rs`, `crates/pdf-archive/src/repairs.rs`,

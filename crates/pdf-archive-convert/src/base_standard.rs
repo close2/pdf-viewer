@@ -56,6 +56,8 @@ use pdf_syntax::{Damage, Document, Pumped, RepairClass, Site, StreamSource, repa
 use super::decision::{Because, Loss, Losses};
 use super::rewrite::{Cut, reencoded_through_flate, written_through_flate};
 
+mod descriptor_extents;
+
 /// One stream written as the bytes this reader decoded, as the report names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DamagedDataRestated {
@@ -102,6 +104,10 @@ pub(super) struct Answered {
     /// draws the same without it, or a number in exponential form respelled, so that the row
     /// costs `content-as-drawn` (`doc/adr/3558`, `doc/adr/3677`).
     pub(super) operators_written_out: bool,
+    /// Each font descriptor whose extent departs from ISO 32000-2 Table 120, with the entries the
+    /// whole-file rewrite writes into it as the font states them, which loses nothing
+    /// ([`descriptor_extents`], ADR 6494).
+    pub(super) descriptors: descriptor_extents::Restated,
 }
 
 impl Answered {
@@ -168,6 +174,7 @@ pub(super) fn answer(
     let mut unpaired = false;
     let mut undecodable = false;
     let mut content = Vec::new();
+    let mut extents = false;
     for logged in document.repairs() {
         if !pdf_archive::repairs::breaches_row(logged.class.name, BASE_STANDARD) {
             continue;
@@ -176,6 +183,7 @@ pub(super) fn answer(
             content.push((logged.class, holder));
             continue;
         }
+        extents |= EXTENT_DEPARTURES.contains(&logged.class.name);
         damaged |= logged.class.name == repair::STREAM_DATA_DAMAGED.name;
         unpaired |= logged.class.name == repair::DECODE_PARMS_MISMATCHED.name;
         undecodable |= logged.class.name == repair::STREAM_DATA_UNDECODABLE.name;
@@ -186,8 +194,19 @@ pub(super) fn answer(
         Answered::default()
     };
     answered.content = content;
+    if extents {
+        answered.descriptors = descriptor_extents::restated(document);
+    }
     Ok(answered)
 }
+
+/// The classes `pdf_font` logs where a font descriptor's extent departs from ISO 32000-2 Table
+/// 120, which the whole-file rewrite answers by writing the extent as the font states it, where
+/// it does ([`descriptor_extents`], ADR 6494).
+const EXTENT_DEPARTURES: [&str; 2] = [
+    pdf_font::repair::DESCRIPTOR_EXTENT_UNSTATED.name,
+    pdf_font::repair::DESCENT_POSITIVE.name,
+];
 
 /// The answer once the conversion's content rewrites are known: a repair inside a content stream
 /// is answered where the bytes it was made in do not cross — the page is photographed, or every
