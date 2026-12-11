@@ -4,6 +4,20 @@
 //! `window.cpp`, so the window is built for real and `window_checks` reports what it found there.
 
 use super::{committed, opened, written};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+/// Held while a test builds a real window. Each bridge call constructs its own `QApplication`,
+/// and Qt admits one per process: two of this module's tests on the harness's parallel threads
+/// construct two at once and deadlock; one after the other they finish in half a second.
+static ONE_APPLICATION_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// The window lock, taken whole even after a test that held it failed: the lock guards no data,
+/// only the order, so a poisoned guard is as good as a clean one.
+fn one_application_at_a_time() -> MutexGuard<'static, ()> {
+    ONE_APPLICATION_AT_A_TIME
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
 
 /// 2392-Q01, Q02, Q05, Q11 and Q12, each a sentence when it fails: a field destroyed while its
 /// chooser is open is not written to; a sentence quoting a document is shown as the characters it
@@ -16,6 +30,7 @@ fn the_window_holds_no_dead_field_and_reads_no_document_as_markup() {
         .canonicalize()
         .expect("the committed document exists");
     let host = opened(&document);
+    let _window = one_application_at_a_time();
     let failed = crate::bridge::ffi::window_checks(
         Box::new(host),
         document
@@ -50,7 +65,10 @@ fn hide_menubar_takes_the_command_menus_and_leaves_the_levels() {
         !host.chrome().menu_bar,
         "the document's flag reaches the window"
     );
-    let shown = crate::bridge::ffi::menu_bar_shown(Box::new(host));
+    let shown = {
+        let _window = one_application_at_a_time();
+        crate::bridge::ffi::menu_bar_shown(Box::new(host))
+    };
     let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
     let commands = viewer_host::menu::Heading::ALL.len();
     assert!(
