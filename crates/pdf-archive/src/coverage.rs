@@ -5381,13 +5381,17 @@ static READINGS: &[Reading] = &[
             Sentence {
                 says: "the document catalog states a Metadata key whose value is a metadata \
                        stream as ISO 32000-2 §14.3.2 defines one",
-                carried: Carried::By(&["metadata/catalog-metadata-stream"]),
+                carried: Carried::By(&[
+                    "metadata/catalog-metadata-stream",
+                    "metadata/xmp-packets-encoded-as-utf-8",
+                ]),
             },
             Sentence {
                 says: "all content of every XMP packet in any metadata stream is well-formed \
                        as ISO 16684-1 defines well-formedness",
                 carried: Carried::By(&[
                     "metadata/metadata-streams-state-their-type",
+                    "metadata/xmp-packets-encoded-as-utf-8",
                     "metadata/xmp-packets-well-formed",
                     "metadata/xmp-packets-state-one-rdf-element",
                     "metadata/xmp-character-data-only-in-simple-values",

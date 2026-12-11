@@ -644,8 +644,8 @@ own edition instead (the section above).
   standard embeds the packet. No ISO 19005 part states one; ISO 32000-2 §14.3.2 does, as the
   working group's Issue #296 corrects it, and under ADR 3581 that corrected text is the standard
   part 4 embeds a packet in. So the corpus witness `6-7-2-1-t01-fail-e`, whose expectation is that
-  a packet not encoded as UTF-8 fails part 4, is right; `crates/pdf-archive/tests/corpus.rs`
-  carries the ruling, and ADR 6326 the row it owes.
+  a packet not encoded as UTF-8 fails part 4, is right, and `metadata/xmp-packets-encoded-as-utf-8`
+  is the row that agrees with it (ADRs 6326 and 6373).
 - **A comparison of `xml:lang` values is case-insensitive** (section 6.4, by way of IETF RFC
   3066), so a packet writing `X-Default` has the title `pdf_model::xmp` finds.
 - The three permitted encodings are section 7.1's, which `pdf_model::xmp` cites.

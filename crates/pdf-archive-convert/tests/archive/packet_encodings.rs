@@ -133,6 +133,88 @@ fn a_packet_in_utf_16_or_utf_32_is_restated_in_utf_8_and_its_claim_edited() {
     }
 }
 
+/// A part 4 fixture whose catalog names the part 4 claim [`identification`] writes, serialised as
+/// `serialisation`: a file that is PDF/A-4 in everything but its packet's encoding.
+fn a_part_four_claim_serialised_as(serialisation: Serialisation) -> Vec<u8> {
+    a_part_four_file_whose_packet_is(
+        &serialisation.of(&identification(Target::Four(Flavour::Plain))),
+    )
+}
+
+/// The part 4 fixture with `packet` as the bytes of the stream its catalog names, object 6.
+fn a_part_four_file_whose_packet_is(packet: &[u8]) -> Vec<u8> {
+    Conforming {
+        metadata: Packet::Unnamed,
+        catalog: "/Metadata 6 0 R".to_owned(),
+        binary_objects: vec![stream(
+            &format!("/Type /Metadata /Subtype /XML /Length {}", packet.len()),
+            packet,
+        )],
+        ..Conforming::default()
+    }
+    .build()
+}
+
+#[test]
+fn a_part_four_packet_in_utf_16_or_utf_32_is_restated_in_utf_8_though_nothing_else_edits_it() {
+    // ISO 19005-4 section 6.7.2.1 holds every metadata stream to ISO 32000-2 §14.3.2, which Issue
+    // #296 corrects to ask for UTF-8 (ADR 3581). The packet already claims part 4, so no row
+    // edits it for its properties, and the restatement is the whole of what is written.
+    let target = Target::Four(Flavour::Plain);
+    let row = "metadata/xmp-packets-encoded-as-utf-8";
+    for serialisation in Serialisation::ALL {
+        let source = a_part_four_claim_serialised_as(serialisation);
+        let failed: Vec<&str> = holds(&source, target)
+            .failures()
+            .map(|failed| failed.id)
+            .collect();
+        assert_eq!(
+            failed,
+            [row],
+            "{serialisation:?}: the encoding is the one fault"
+        );
+
+        let (report, output) = to_part_four(&source);
+        assert_eq!(
+            decision(&report, row),
+            Decision::Mechanical(Rewrite::PacketRestatedInUtf8),
+            "{serialisation:?}"
+        );
+        let output = output.expect("the document converts");
+        let held = holds(&output, target);
+        assert_eq!(
+            held.verdict(),
+            Verdict::Conforms,
+            "{serialisation:?}: {}",
+            held.render()
+        );
+        let packet = document_packet(&output);
+        assert_eq!(
+            std::str::from_utf8(&packet),
+            Ok(identification(target).as_str()),
+            "{serialisation:?}: the same text in UTF-8, every character of it and nothing else"
+        );
+    }
+}
+
+#[test]
+fn a_packet_whose_xml_declaration_names_utf_16_is_refused_rather_than_restated() {
+    // XML 1.0 section 4.3.3 makes a document in another encoding than its declaration names a
+    // fatal error, so the same text in UTF-8 would carry a declaration false of it (ADR 6373).
+    let row = "metadata/xmp-packets-encoded-as-utf-8";
+    let text = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-16\"?>{}",
+        identification(Target::Four(Flavour::Plain))
+    );
+    let source = a_part_four_file_whose_packet_is(&Serialisation::BigEndianUtf16.of(&text));
+    let (report, output) = to_part_four(&source);
+    assert!(output.is_none(), "nothing answered the site");
+    let Decision::Refused(Because::NotBuiltYet(sentence)) = decision(&report, row) else {
+        panic!("{:?}", decision(&report, row));
+    };
+    assert!(sentence.contains("XML declaration"), "{sentence}");
+}
+
 #[test]
 fn a_cmap_stating_two_write_modes_is_refused_naming_the_operators_answer() {
     let row = "fonts/embedded-cmap-states-its-own-write-mode";

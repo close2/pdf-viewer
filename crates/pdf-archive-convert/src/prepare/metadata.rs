@@ -22,6 +22,7 @@ use pdf_model::xmp::{self, Name as XmpName, Schema};
 use pdf_syntax::Document;
 use pdf_syntax::object::{Dictionary, Name, Object, ObjectId, Stream};
 use pdf_transform::json::Value;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -208,15 +209,17 @@ const REVISION_YEAR: &str = "2020";
 /// reader reads it, so the text edited here is the text the validator judged. The mark is the
 /// stream's signature rather than a character of the packet, and UTF-8 needs none, so it is not
 /// carried; the header's `begin` attribute keeps its U+FEFF, which then signals UTF-8. Bytes no
-/// such mark leads, or that do not decode as their mark says, are returned as they are, and an
-/// editor's own refusal is what meets them.
+/// such mark leads, that do not decode as their mark says, or whose XML declaration names the
+/// encoding they were in, are returned as they are, and an editor's own refusal is what meets
+/// them.
 pub(crate) fn producers_packet(document: &Document, stream: &Stream) -> Option<Vec<u8>> {
     let bytes = document.decoded_stream_data(stream)?;
     Some(restated_in_utf8(&bytes).unwrap_or_else(|| bytes.to_vec()))
 }
 
 /// [`producers_packet`]'s restatement: a packet in UTF-16 or UTF-32, by its mark, as UTF-8 bytes,
-/// or `None` where no such mark leads or the code units do not decode.
+/// or `None` where no such mark leads, the code units do not decode, or the text opens with an XML
+/// declaration naming another encoding than UTF-8.
 fn restated_in_utf8(bytes: &[u8]) -> Option<Vec<u8>> {
     // UTF-32's little-endian mark begins with UTF-16's, so the four-byte marks are asked first.
     let text = match bytes {
@@ -226,7 +229,41 @@ fn restated_in_utf8(bytes: &[u8]) -> Option<Vec<u8>> {
         [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes)?,
         _ => return None,
     };
+    if declares_another_encoding(&text) {
+        return None;
+    }
     Some(text.into_bytes())
+}
+
+/// Whether `text` opens with an XML declaration whose encoding declaration names another encoding
+/// than UTF-8.
+///
+/// XML 1.0 puts the declaration first in a document and makes it a fatal error for a document to be
+/// in another encoding than the one its declaration names (its section 4.3.3), so a declaration
+/// naming UTF-16 is false of the same text in UTF-8, and the restatement would write a packet XML
+/// does not read. Encoding names compare without regard to case, as that section says they do.
+/// `<?xml-stylesheet` and the like are processing instructions rather than the declaration, which
+/// is why white space has to follow the target.
+fn declares_another_encoding(text: &str) -> bool {
+    let Some((declaration, _)) = text
+        .strip_prefix("<?xml")
+        .filter(|rest| rest.starts_with(|c: char| c.is_ascii_whitespace()))
+        .and_then(|rest| rest.split_once("?>"))
+    else {
+        return false;
+    };
+    let Some((_, after)) = declaration.split_once("encoding") else {
+        return false;
+    };
+    let Some(value) = after.trim_start().strip_prefix('=').map(str::trim_start) else {
+        return false;
+    };
+    let mut chars = value.chars();
+    let Some(quote) = chars.next().filter(|c| matches!(c, '"' | '\'')) else {
+        return false;
+    };
+    let name = chars.as_str().split(quote).next().unwrap_or_default();
+    !name.eq_ignore_ascii_case("UTF-8")
 }
 
 /// UTF-16 code units in one byte order, surrogate pairs joined.
@@ -475,8 +512,9 @@ pub(super) fn prepare_properties(
             // A date whose difference from UTC alone is written in basic format beside an
             // extended date and time is the same instant with a colon between the difference's
             // hours and minutes (ADR 4717); an integer written `8.0`, or a truth value written
-            // `false`, names one of its type's values in another spelling (ADR 6077); a date in
-            // §7.9.4's grammar names the instant that clause defines, written in ISO 8601 (ADR 6341).
+            // `false`, names one of its type's values in another spelling, as a simple value or as
+            // an array's item (ADRs 6077 and 6374); a date in §7.9.4's grammar names the instant
+            // that clause defines, written in ISO 8601 (ADR 6341).
             let zone = pdf_archive::iso_8601::zone_in_the_expressions_format;
             if let Some(candidate) = simple_value_restated(&bytes, &property.name, zone, catalog)? {
                 bytes = candidate;
@@ -490,6 +528,14 @@ pub(super) fn prepare_properties(
                 bytes = candidate;
                 pdf_dates.push(property);
             } else if let Some(candidate) = simple_value_restated(
+                &bytes,
+                &property.name,
+                same_value::in_its_types_spelling,
+                catalog,
+            )? {
+                bytes = candidate;
+                spellings.push(property);
+            } else if let Some(candidate) = array_items_restated(
                 &bytes,
                 &property.name,
                 same_value::in_its_types_spelling,
@@ -540,6 +586,21 @@ fn simple_value_restated(
     catalog_packet: Option<&[u8]>,
 ) -> Result<Option<Vec<u8>>, Because> {
     let candidate = xmp::restate_simple_value(packet, name, restate)
+        .map_err(|_| Because::NotBuiltYet(PACKET_NOT_CUTTABLE))?;
+    Ok(answers(&candidate, packet, name, catalog_packet).then_some(candidate))
+}
+
+/// `packet` with every simple item of the array `name` holds restated by `restate`, where that
+/// puts the property inside its schema; nothing where it does not. [`simple_value_restated`]'s
+/// rule one level down: an array's items are values of the item type its schema gives them
+/// (ADR 6374).
+fn array_items_restated(
+    packet: &[u8],
+    name: &XmpName,
+    restate: fn(&str) -> Option<String>,
+    catalog_packet: Option<&[u8]>,
+) -> Result<Option<Vec<u8>>, Because> {
+    let candidate = xmp::restate_array_items(packet, name, restate)
         .map_err(|_| Because::NotBuiltYet(PACKET_NOT_CUTTABLE))?;
     Ok(answers(&candidate, packet, name, catalog_packet).then_some(candidate))
 }
@@ -3187,6 +3248,10 @@ pub(crate) struct Headers {
     /// The streams whose packet lost character data ISO 16684-1 section 7.2 admits nowhere, which
     /// is [`super::super::rewrite::Rewrite::StrayCharacterDataRemoved`] (`doc/adr/3913`).
     pub(crate) strays_cut: BTreeSet<ObjectId>,
+    /// The streams whose packet is restated in UTF-8 from UTF-16 or UTF-32 because part 4 holds it
+    /// to UTF-8, which is [`super::super::rewrite::Rewrite::PacketRestatedInUtf8`]
+    /// (`doc/adr/6373`).
+    pub(crate) restated: BTreeSet<ObjectId>,
 }
 
 impl Headers {
@@ -3196,13 +3261,15 @@ impl Headers {
     }
 }
 
-/// Which of the two framing cuts [`prepare_headers`] is asked to make.
+/// Which of the framing edits [`prepare_headers`] is asked to make: two cuts and a restatement.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Framing {
     /// ISO 19005-2 section 6.6.2.1's deprecated header attributes.
     pub(super) headers: bool,
     /// The character data ISO 16684-1 section 7.2 admits outside no simple value.
     pub(super) strays: bool,
+    /// ISO 19005-4 section 6.7.2.1's encoding: a packet in UTF-16 or UTF-32 restated in UTF-8.
+    pub(super) encodings: bool,
 }
 
 /// Cuts the deprecated attributes out of every packet header the validator reported one in.
@@ -3223,8 +3290,65 @@ pub(super) fn prepare_headers(
     if framing.strays {
         cut_stray_character_data(document, input, fresh, &mut headers)?;
     }
+    if framing.encodings {
+        restate_encodings(document, input, fresh, &mut headers)?;
+    }
     Ok(headers)
 }
+
+/// The encoding half of [`prepare_headers`]: every packet part 4's encoding row failed at is
+/// written as [`producers_packet`] restates it, in UTF-8.
+///
+/// A packet one of the two cuts edited is in UTF-8 already, because each cut starts from
+/// [`producers_packet`], so it is recorded rather than edited again. Read back rather than
+/// trusted, `prepare_properties`' rule: bytes that are still not UTF-8 refuse the document rather
+/// than being written as though they had been restated.
+fn restate_encodings(
+    document: &Document,
+    input: &pdf_archive::Report,
+    fresh: Option<&Fresh>,
+    headers: &mut Headers,
+) -> Result<(), Because> {
+    let (at, elsewhere) = sites::objects_named(input, &[ENCODING_REQUIREMENT])?;
+    if elsewhere {
+        return Err(Because::NotBuiltYet(PACKET_NOT_RESTATED));
+    }
+    for at in at {
+        // A replaced packet is composed in UTF-8 and holds none of the producer's bytes.
+        if fresh.is_some_and(|fresh| fresh.packet(at).is_some()) {
+            continue;
+        }
+        let packet = match headers.packets.entry(at) {
+            Entry::Occupied(edited) => edited.into_mut(),
+            Entry::Vacant(vacant) => {
+                let Object::Stream(stream) = document.get(at) else {
+                    return Err(Because::NotBuiltYet(PACKET_NOT_RESTATED));
+                };
+                vacant.insert(
+                    producers_packet(document, &stream)
+                        .ok_or(Because::NotBuiltYet(PACKET_NOT_RESTATED))?,
+                )
+            }
+        };
+        if std::str::from_utf8(packet).is_err() {
+            return Err(Because::NotBuiltYet(PACKET_NOT_RESTATED));
+        }
+        headers.restated.insert(at);
+    }
+    Ok(())
+}
+
+/// ISO 19005-4 section 6.7.2.1's row the restatement answers.
+const ENCODING_REQUIREMENT: &str = "metadata/xmp-packets-encoded-as-utf-8";
+
+/// Why a packet part 4 holds to UTF-8 is not restated.
+const PACKET_NOT_RESTATED: &str = "an XMP packet in this file is not UTF-8, which ISO 32000-2 \
+     §14.3.2 as the working group's Issue #296 corrects it asks of all XMP metadata in a PDF/A-4 \
+     file, and this conversion cannot restate it: no byte-order mark names its encoding, its \
+     bytes do not decode as the mark says, its XML declaration names the encoding it is in and \
+     would be false of the same text in UTF-8, or the finding names no metadata stream. A packet \
+     this tree cannot read fails metadata/xmp-packets-well-formed as well, whose fresh packet, \
+     with remedy = \"preserve\" keeping the original, answers both";
 
 /// The header half of [`prepare_headers`].
 fn cut_headers(

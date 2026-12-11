@@ -12,6 +12,9 @@
 //!   word does, because the type has two values whose names differ in more than case: ADR 4813's
 //!   argument for a closed choice, here applied to the type that has the fewest.
 //!
+//! An item of an array whose schema gives its items one of the two types is offered the same
+//! restatement, because each item is a value of that type (ADR 6374).
+//!
 //! Each is restated only where the property's schema gives it that type, which the caller checks by
 //! reading the packet back: the restatement is offered to every simple value of a misused property
 //! and kept only where the property is inside its schema afterwards.

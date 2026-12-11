@@ -818,6 +818,18 @@ pub enum Rewrite {
     /// is the cut, and it is prepared with the header cut, before the writers that rewrite the
     /// RDF, so that every later edit carries it (`doc/adr/3913`).
     StrayCharacterDataRemoved,
+    /// An XMP packet in UTF-16 or UTF-32 is restated in UTF-8.
+    ///
+    /// ISO 19005-4 section 6.7.2.1 holds every metadata stream to ISO 32000-2 §14.3.2, and the
+    /// working group's Issue #296 corrects that clause to ask for all XMP metadata in PDF to be
+    /// encoded as UTF-8 (ADR 3581). ISO 16684-1 section 7.1 names UTF-8, UTF-16 and UTF-32 as the
+    /// encodings a packet is serialised in, so the three spell one text: the restatement changes
+    /// no property, value or character, and the encoding it writes is the standard's rather than
+    /// this converter's choice. `super::prepare::metadata::producers_packet` is the restatement,
+    /// and every packet editor already starts from it (`doc/adr/6302`); this is the rewrite that
+    /// writes it where no editor touches the packet, prepared with the two cuts above
+    /// (`doc/adr/6373`).
+    PacketRestatedInUtf8,
     /// The catalog's `/NeedsRendering` is removed.
     ///
     /// ISO 19005-2 section 6.4.2 and ISO 19005-4 section 6.4.2 forbid the key. §7.7.2's Table 29
@@ -1851,6 +1863,11 @@ impl Rewrite {
                 "an XMP packet loses the character data it held outside every simple value, which \
                  expressed no property; every property and every other byte stay as written"
             }
+            Self::PacketRestatedInUtf8 => {
+                "an XMP packet in UTF-16 or UTF-32 is restated in UTF-8, the encoding ISO 32000-2 \
+                 §14.3.2 asks for; every character, and so every property and value, stays as \
+                 written"
+            }
             Self::NeedAppearancesCleared => {
                 "the interactive form dictionary's NeedAppearances goes, so no reader is asked to \
                  rebuild the form's appearances; every visible widget the file provided none for \
@@ -2254,6 +2271,7 @@ impl Rewrite {
             Self::BaseFontNamed => "base-font-named",
             Self::PacketHeaderAttributes => "packet-header-attributes",
             Self::StrayCharacterDataRemoved => "stray-character-data-removed",
+            Self::PacketRestatedInUtf8 => "packet-restated-in-utf-8",
             Self::NeedsRendering => "needs-rendering",
             Self::NeedAppearancesCleared => "need-appearances-cleared",
             Self::WidgetAppearance => "widget-appearance",

@@ -1081,15 +1081,18 @@ impl Prepared {
         });
         // ISO 19005-2 section 6.6.2.1's header attributes are cut before the two writers that
         // rewrite the RDF this header wraps, on the bytes the file holds rather than theirs, and
-        // the character data ISO 16684-1 section 7.2 admits nowhere goes in the same pass: both
-        // cuts leave every property as it was, so the writers after them read the same RDF.
+        // the character data ISO 16684-1 section 7.2 admits nowhere goes in the same pass, as does
+        // ISO 19005-4 section 6.7.2.1's restatement in UTF-8: all three leave every property as it
+        // was, so the writers after them read the same RDF.
         let framing = Framing {
             headers: wanted(Rewrite::PacketHeaderAttributes),
             strays: wanted(Rewrite::StrayCharacterDataRemoved),
+            encodings: wanted(Rewrite::PacketRestatedInUtf8),
         };
-        let headers = asked(framing.headers || framing.strays, || {
-            prepare_headers(document, input, fresh.as_ref().ok(), framing)
-        });
+        let headers = asked(
+            framing.headers || framing.strays || framing.encodings,
+            || prepare_headers(document, input, fresh.as_ref().ok(), framing),
+        );
         // Section 6.6.2.3.1's removals precede the restate — the catalog's packet is one they edit.
         let properties = asked(wanted(Rewrite::PropertyOutsideItsSchema), || {
             prepare_properties(document, input, headers.as_ref().ok(), fresh.as_ref().ok())
@@ -2289,9 +2292,9 @@ impl Prepared {
             Rewrite::DuplicateProfileWrittenDeviceCmyk => {
                 self.owed.duplicate_profiles.as_ref().err().copied()
             }
-            Rewrite::PacketHeaderAttributes | Rewrite::StrayCharacterDataRemoved => {
-                self.owed.packet_headers.as_ref().err().copied()
-            }
+            Rewrite::PacketHeaderAttributes
+            | Rewrite::StrayCharacterDataRemoved
+            | Rewrite::PacketRestatedInUtf8 => self.owed.packet_headers.as_ref().err().copied(),
             Rewrite::SymbolicTrueTypeEncodingRemoved => {
                 self.owed.symbolic_encodings.as_ref().err().copied()
             }

@@ -261,24 +261,6 @@ static ADJUDICATED: &[(&str, Ruling, &str)] = &[
          rule and its `corr` twin. `-pass-a` states `1:2007`, which is the form section 6.6.4 \
          describes; the value here was never the subject of the test.",
     ),
-    // ISO 19005-4 section 6.7.2.1, the witness that asks which standard states the encoding of an
-    // XMP packet: ISO 32000-2 §14.3.2, as its agreed erratum corrects it, which is the standard
-    // (ADR 3581). The row that holds a file to it is owed, with the converter's answer to it.
-    (
-        "veraPDF test suite 6-7-2-1-t01-fail-e.pdf",
-        Ruling::SpecAgainstUs,
-        "a metadata stream whose packet is UTF-16 with a byte-order mark, expected to fail \
-         ISO 19005-4 section 6.7.2.1 because it is not UTF-8. **The corpus is right.** ISO \
-         16684-1 section 7.1 names UTF-8, UTF-16 and UTF-32 and leaves the choice to whichever \
-         standard embeds the packet; part 4 holds every metadata stream to what ISO 32000-2 \
-         §14.3.2 makes one; and §14.3.2, as Issue #296 of the working group's errata corrects \
-         it, says all XMP metadata in PDF shall be encoded as UTF-8 (held in \
-         `doc/errata/site/docs/32000-2-2020/clause14.md`, recorded by ADR 1004). Under ADR \
-         3581 that corrected sentence is the standard. Parts 2 and 3 embed the packet in ISO \
-         32000-1:2008, whose 14.3.2 states no encoding, so the requirement is part 4's alone. \
-         The row is owed, and it lands with the converter's answer to it, because the \
-         converter's census fails on a row it has no answer for (ADR 6326).",
-    ),
     (
         "veraPDF test suite 6-2-4-3-t02-fail-a.pdf",
         Ruling::SpecAgainstTheCorpus,

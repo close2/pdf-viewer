@@ -252,7 +252,7 @@ Not a property a file can fail, so never a refusal (a processor's requirement, u
 
 Not a property a file can fail, so never a refusal (a processor's requirement, unchecked, or outside validation): `document-information-dictionary-ignored` (Processor), `identification-amendment-and-corrigendum` (Unchecked), `provenance-recorded-action-fields` (OutsideValidation), `schema-associated-file` (Unchecked), `xmp-packets-describe-one-resource` (Unchecked), `xmp-packets-meet-the-xmp-serialisation` (Unchecked).
 
-Answered without loss under every profile, no remedy owed: `catalog-metadata-stream`, `extension-schemas-embedded`, `identification-conformance-level`, `identification-declares-flavour-e`, `identification-declares-flavour-f`, `identification-declares-level-a`, `identification-part-number`, `identification-part-number-four`, `identification-revision-year`, `identification-schema-prefix`, `identification-states-no-flavour`, `xmp-packet-header-attributes`.
+Answered without loss under every profile, no remedy owed: `catalog-metadata-stream`, `extension-schemas-embedded`, `identification-conformance-level`, `identification-declares-flavour-e`, `identification-declares-flavour-f`, `identification-declares-level-a`, `identification-part-number`, `identification-part-number-four`, `identification-revision-year`, `identification-schema-prefix`, `identification-states-no-flavour`, `xmp-packet-header-attributes`, `xmp-packets-encoded-as-utf-8`.
 
 ### logical-structure
 

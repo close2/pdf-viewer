@@ -69,9 +69,9 @@
 //! whichever standard embeds the packet. Neither ISO 19005 part states one. ISO 32000-2 §14.3.2
 //! does, as the working group's Issue #296 corrects it — all XMP metadata in PDF encoded as UTF-8
 //! — and under ADR 3581 that is the standard part 4 embeds a packet in, so it is a requirement of
-//! its own rather than this row's: owed at part 4, with the converter's answer to it (ADR 6326),
-//! and the corpus witness built on it (`6-7-2-1-t01-fail-e`) is ruled the corpus's in
-//! `tests/corpus.rs`.
+//! its own rather than this row's: `metadata/xmp-packets-encoded-as-utf-8`, part 4's alone, because
+//! parts 2 and 3 embed the packet in ISO 32000-1:2008, whose 14.3.2 states no encoding (ADRs 6326
+//! and 6373).
 //!
 //! **And the two parts do not ask the same thing of a packet**, which is why the data-model row
 //! is part 2's alone. Part 2 asks for two things — conformance to the XMP specification, and
@@ -231,7 +231,7 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
              to name is not part of it**: section 7.1 puts the choice between UTF-8, UTF-16 and \
              UTF-32 beyond that standard's own scope and leaves it to whichever standard embeds \
              the packet, which for part 4 is ISO 32000-2 §14.3.2 as its Issue #296 corrects it: \
-             a requirement of its own (ADR 6326)",
+             a requirement of its own, `metadata/xmp-packets-encoded-as-utf-8` (ADR 6373)",
         ),
     },
     Requirement {
@@ -241,6 +241,15 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
         clauses: Clauses::both("6.6.2.1", "6.7.2.1"),
         applies: Applies::Always,
         check: Check::Implemented(xmp_packet_header_attributes),
+    },
+    Requirement {
+        id: "metadata/xmp-packets-encoded-as-utf-8",
+        asks: "Every XMP packet in a metadata stream shall be encoded as UTF-8, which ISO 32000-2 \
+               §14.3.2 requires of all XMP metadata in PDF as the working group's Issue #296 \
+               corrects it.",
+        clauses: Clauses::only_four("6.7.2.1"),
+        applies: Applies::Always,
+        check: Check::Implemented(xmp_packets_encoded_as_utf_8),
     },
     Requirement {
         id: "metadata/properties-use-known-schemas",
@@ -979,6 +988,53 @@ fn xmp_packet_header_attributes(exam: &Examination<'_>, findings: &mut Findings)
                 );
             }
         }
+    });
+}
+
+/// ISO 19005-4 section 6.7.2.1, by way of ISO 32000-2 §14.3.2 as the working group's Issue #296
+/// corrects it: all XMP metadata in PDF is encoded as UTF-8 (paraphrased, because the erratum's
+/// sentence is not in `doc/md/`; ADR 1004 holds its words).
+///
+/// **Part 4's alone.** ISO 16684-1 section 7.1 names UTF-8, UTF-16 and UTF-32, and leaves the
+/// choice between them to the standard that embeds the packet. Part 4 holds every metadata stream
+/// to what ISO 32000-2 §14.3.2 makes one, the construction [`metadata_streams_state_their_type`]
+/// reads too, and under ADR 3581 the corrected sentence is that standard. Parts 2 and 3 embed the
+/// packet in ISO 32000-1:2008, whose 14.3.2 states no encoding, and the erratum corrects ISO
+/// 32000-2 alone (ADRs 6326 and 6373).
+///
+/// **The bytes are asked, not the reader's decoding.** UTF-8 never writes a byte `FEh` or `FFh`,
+/// so a UTF-16 or UTF-32 byte-order mark is never UTF-8, and UTF-8's own mark is the UTF-8
+/// spelling of U+FEFF: whether the bytes are UTF-8 is the one question, and it answers every
+/// case. The message names the encoding a mark states, because that is what a reader of the
+/// report can act on. A UTF-16 packet with no mark whose characters are all ASCII is valid UTF-8
+/// with a NUL beside each character, which XML admits nowhere, so it is
+/// [`xmp_packets_well_formed`]'s finding rather than this row's.
+///
+/// A stream that would not decode is [`xmp_packets_well_formed`]'s finding too, as it is every
+/// packet row's beside this one: no bytes were read to be in any encoding.
+fn xmp_packets_encoded_as_utf_8(exam: &Examination<'_>, findings: &mut Findings) {
+    let document = exam.document;
+    for_each_metadata_stream(exam, |id, stream| {
+        let Some(bytes) = document.decoded_stream_data(stream) else {
+            return;
+        };
+        if std::str::from_utf8(&bytes).is_ok() {
+            return;
+        }
+        let stated = match &bytes[..] {
+            [0xFF, 0xFE, 0x00, 0x00, ..] | [0x00, 0x00, 0xFE, 0xFF, ..] => {
+                "is UTF-32 by its byte-order mark"
+            }
+            [0xFF, 0xFE, ..] | [0xFE, 0xFF, ..] => "is UTF-16 by its byte-order mark",
+            _ => "is not UTF-8, and no byte-order mark names another encoding",
+        };
+        findings.record(
+            Where::object(id),
+            format!(
+                "a metadata stream's packet {stated}, and ISO 32000-2 §14.3.2 as the working \
+                 group's Issue #296 corrects it asks for all XMP metadata in PDF in UTF-8"
+            ),
+        );
     });
 }
 
@@ -4370,42 +4426,53 @@ mod tests {
     /// Passing an empty `packet` builds the same document with no `/Metadata` at all, which is the
     /// case every identification row has to answer.
     fn document(packet: &str) -> Document {
-        let (metadata, object) = if packet.is_empty() {
-            (String::new(), String::new())
-        } else {
-            (
-                " /Metadata 4 0 R".to_owned(),
-                format!(
-                    "4 0 obj\n<< /Type /Metadata /Subtype /XML /Length {} >>\n\
-                     stream\n{packet}\nendstream\nendobj\n",
-                    packet.len()
-                ),
-            )
-        };
-        let body = format!(
-            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R{metadata} >>\nendobj\n\
-             2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
-             3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n{object}"
-        );
+        document_of_bytes(packet.as_bytes())
+    }
 
-        let mut out = String::from("%PDF-1.7\n");
+    /// [`document`], with the metadata stream's bytes given as bytes: a packet in an encoding
+    /// other than UTF-8 is not a `&str`.
+    fn document_of_bytes(packet: &[u8]) -> Document {
+        let metadata = if packet.is_empty() {
+            ""
+        } else {
+            " /Metadata 4 0 R"
+        };
+        let mut objects = vec![
+            format!("1 0 obj\n<< /Type /Catalog /Pages 2 0 R{metadata} >>\nendobj\n").into_bytes(),
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_vec(),
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n".to_vec(),
+        ];
+        if !packet.is_empty() {
+            let mut object = format!(
+                "4 0 obj\n<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n",
+                packet.len()
+            )
+            .into_bytes();
+            object.extend_from_slice(packet);
+            object.extend_from_slice(b"\nendstream\nendobj\n");
+            objects.push(object);
+        }
+
+        let mut out = b"%PDF-1.7\n".to_vec();
         let mut offsets = Vec::new();
-        for object in body.split_inclusive("endobj\n") {
+        for object in &objects {
             offsets.push(out.len());
-            out.push_str(object);
+            out.extend_from_slice(object);
         }
         let xref_at = out.len();
         let size = offsets.len().saturating_add(1);
-        let _ = writeln!(out, "xref\n0 {size}");
-        out.push_str("0000000000 65535 f \n");
+        let mut tail = String::new();
+        let _ = writeln!(tail, "xref\n0 {size}");
+        tail.push_str("0000000000 65535 f \n");
         for offset in &offsets {
-            let _ = writeln!(out, "{offset:010} 00000 n ");
+            let _ = writeln!(tail, "{offset:010} 00000 n ");
         }
         let _ = write!(
-            out,
+            tail,
             "trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n"
         );
-        Document::open(out.into_bytes()).expect("the fixture is a valid PDF")
+        out.extend_from_slice(tail.as_bytes());
+        Document::open(out).expect("the fixture is a valid PDF")
     }
 
     /// An XMP packet stating the identification properties given, under `namespace`.
@@ -4796,6 +4863,76 @@ mod tests {
             for target in Target::ALL {
                 assert_eq!(row.binds(target), target == only, "{id} against {target}");
             }
+        }
+    }
+
+    /// ISO 19005-4 section 6.7.2.1 holds every metadata stream to ISO 32000-2 §14.3.2, which the
+    /// working group's Issue #296 corrects to ask for UTF-8 (ADR 3581): a packet behind a UTF-16 or
+    /// UTF-32 mark fails, and so do bytes that are not UTF-8 and state no mark; UTF-8 passes with
+    /// its own mark or without one. Parts 2 and 3 embed the packet in ISO 32000-1:2008, whose
+    /// 14.3.2 states no encoding, so the row binds part 4 and its flavours alone.
+    #[test]
+    fn a_packet_is_held_to_utf_8_at_part_four_alone() {
+        let row = REQUIREMENTS
+            .iter()
+            .find(|requirement| requirement.id == "metadata/xmp-packets-encoded-as-utf-8")
+            .expect("the row is in this module");
+        for target in Target::ALL {
+            assert_eq!(
+                row.binds(target),
+                matches!(target, Target::Four(_)),
+                "{target}"
+            );
+        }
+        let crate::Check::Implemented(check) = row.check else {
+            panic!("the row is checked");
+        };
+        let text = packet(
+            "http://www.aiim.org/pdfa/ns/id/",
+            "<pdfaid:part>4</pdfaid:part>\n<pdfaid:rev>2020</pdfaid:rev>",
+        );
+        let units = |order: fn(u16) -> [u8; 2]| text.encode_utf16().flat_map(order);
+        let quads = |order: fn(u32) -> [u8; 4]| text.chars().map(u32::from).flat_map(order);
+        let marked = |mark: &[u8], rest: &mut dyn Iterator<Item = u8>| -> Vec<u8> {
+            mark.iter().copied().chain(rest).collect()
+        };
+        // The same text with an e acute in it, one byte a character: ISO 8859-1, which UTF-8 does
+        // not read, and no mark naming anything.
+        let latin_1: Vec<u8> = text
+            .replacen("2020<", "2020\u{e9}<", 1)
+            .chars()
+            .map(|c| u8::try_from(u32::from(c)).expect("the text is ISO 8859-1"))
+            .collect();
+        for (bytes, faults, what) in [
+            (text.as_bytes().to_vec(), 0, "UTF-8"),
+            (
+                marked(&[0xEF, 0xBB, 0xBF], &mut text.bytes()),
+                0,
+                "UTF-8 behind its mark",
+            ),
+            (
+                marked(&[0xFF, 0xFE], &mut units(u16::to_le_bytes)),
+                1,
+                "UTF-16LE",
+            ),
+            (
+                marked(&[0xFE, 0xFF], &mut units(u16::to_be_bytes)),
+                1,
+                "UTF-16BE",
+            ),
+            (
+                marked(&[0xFF, 0xFE, 0, 0], &mut quads(u32::to_le_bytes)),
+                1,
+                "UTF-32LE",
+            ),
+            (
+                marked(&[0, 0, 0xFE, 0xFF], &mut quads(u32::to_be_bytes)),
+                1,
+                "UTF-32BE",
+            ),
+            (latin_1, 1, "ISO 8859-1 with no mark"),
+        ] {
+            assert_eq!(found(check, &document_of_bytes(&bytes)), faults, "{what}");
         }
     }
 

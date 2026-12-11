@@ -169,6 +169,16 @@ pub(super) const REMEDIES: &[Remedy] = &[
         requirement: "metadata/xmp-packet-header-attributes",
         answer: Answer::Mechanical(Rewrite::PacketHeaderAttributes),
     },
+    // ISO 19005-4 section 6.7.2.1, by way of ISO 32000-2 §14.3.2 as Issue #296 corrects it: a
+    // packet in UTF-16 or UTF-32 is the same text in UTF-8, since ISO 16684-1 section 7.1 makes
+    // the three spellings of one text, so restating it loses nothing (`doc/adr/6373`). Bytes no
+    // mark names, or that do not decode as their mark says, are not restated:
+    // `super::super::prepare` refuses them by name, and the fresh packet
+    // `metadata/xmp-packets-well-formed` offers is what answers a packet nobody can read.
+    Remedy {
+        requirement: "metadata/xmp-packets-encoded-as-utf-8",
+        answer: Answer::Mechanical(Rewrite::PacketRestatedInUtf8),
+    },
     // ISO 19005-2 section 6.6.2.1, ISO 19005-4 section 6.7.2.1, through ISO 16684-1 section
     // 7.2: character data outside every simple value is no value of the data model, so cutting
     // it leaves every property as it was. Stated rather than mechanical because the text is the

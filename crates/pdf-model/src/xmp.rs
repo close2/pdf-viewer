@@ -1086,11 +1086,53 @@ pub fn restate_simple_value(
             positions: &[],
         },
     )?;
-    let mut values = edit.values;
-    values.sort_unstable();
+    Ok(restated_spans(text, edit.values, restate).into_bytes())
+}
+
+/// `bytes` with every simple item of the array `property` holds replaced by what `restate` returns
+/// for it, wherever it returns something, and every other byte of the packet unchanged.
+///
+/// The property and its array are found as [`remove_items`] finds them: the `rdf:Bag`, `rdf:Seq`
+/// or `rdf:Alt` directly inside the property element is ISO 16684-1 section 7.7's array form, and
+/// each `rdf:li` of it is an item. An item's text is offered on [`restate_simple_value`]'s terms
+/// and for its reasons: a text holding a reference or markup is not offered, and a restatement
+/// holding a character that would need escaping is not written. What a restatement may change is
+/// the caller's to decide; this writer decides only where the items are (ADR 6374).
+///
+/// # Errors
+///
+/// [`WriteError`], every variant of which leaves the packet untouched. A property that is absent,
+/// or that holds no array, comes back unchanged; the caller reads the result back.
+pub fn restate_array_items(
+    bytes: &[u8],
+    property: &Name,
+    restate: impl Fn(&str) -> Option<String>,
+) -> Result<Vec<u8>, WriteError> {
+    if bytes.len() > MAX_BYTES {
+        return Err(WriteError::TooLarge { bytes: bytes.len() });
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| WriteError::NotUtf8)?;
+    let edit = Editor::run(
+        text,
+        Cut::Items {
+            property,
+            positions: &[],
+        },
+    )?;
+    Ok(restated_spans(text, edit.item_values, restate).into_bytes())
+}
+
+/// `text` with the text of each span replaced by what `restate` returns for it, wherever it returns
+/// something: the one way [`restate_simple_value`] and [`restate_array_items`] write a value back.
+fn restated_spans(
+    text: &str,
+    mut spans: Vec<(usize, usize)>,
+    restate: impl Fn(&str) -> Option<String>,
+) -> String {
+    spans.sort_unstable();
     let mut out = String::with_capacity(text.len());
     let mut copied = 0usize;
-    for (from, to) in values {
+    for (from, to) in spans {
         // not a repair: slice bounds of a span this program's tokenizer found in the text, not a
         // value the file states.
         let written = text.get(from..to).unwrap_or_default();
@@ -1110,7 +1152,7 @@ pub fn restate_simple_value(
     }
     // not a repair: the same, from the last position found to the packet's end.
     out.push_str(text.get(copied..).unwrap_or_default());
-    Ok(out.into_bytes())
+    out
 }
 
 /// `bytes` with every simple value of the field `name` replaced by what `restate` returns for it,
@@ -2892,6 +2934,8 @@ enum Landmark {
     ItemsProperty,
     /// The array directly inside it, whose `rdf:li` children are the items.
     ItemsArray,
+    /// One of those `rdf:li` children, whose text is the value of a simple item.
+    ItemsItem,
 }
 
 /// Whether one of the properties named for removal is this namespace and local name.
@@ -2950,6 +2994,9 @@ struct Editor {
     /// value of each attribute stating it on a description: ISO 16684-1 section 7.5's two
     /// spellings of a simple value, which [`restate_simple_value`] may rewrite.
     values: Vec<(usize, usize)>,
+    /// Where each text an item of that property's array holds directly begins and ends: the value
+    /// of a simple item, which [`restate_array_items`] may rewrite.
+    item_values: Vec<(usize, usize)>,
 }
 
 impl Editor {
@@ -2965,6 +3012,7 @@ impl Editor {
             history_elements: 0,
             arrays: Vec::new(),
             values: Vec::new(),
+            item_values: Vec::new(),
         };
         // An element's own prefix may be bound by an attribute of that same element, so nothing
         // is resolved until the element's attributes have all arrived — [`Reader::run`] takes
@@ -3004,12 +3052,14 @@ impl Editor {
                     attribute_values.push((value.start(), value.end()));
                 }
                 xmlparser::Token::Text { text } => {
-                    if editor
-                        .stack
-                        .last()
-                        .is_some_and(|opened| opened.landmark == Landmark::ItemsProperty)
-                    {
-                        editor.values.push((text.start(), text.end()));
+                    match editor.stack.last().map(|opened| opened.landmark) {
+                        Some(Landmark::ItemsProperty) => {
+                            editor.values.push((text.start(), text.end()));
+                        }
+                        Some(Landmark::ItemsItem) => {
+                            editor.item_values.push((text.start(), text.end()));
+                        }
+                        _ => {}
                     }
                 }
                 xmlparser::Token::ElementEnd { end, span } => match end {
@@ -3166,6 +3216,8 @@ impl Editor {
             && matches!(local.as_str(), "Bag" | "Seq" | "Alt")
         {
             Landmark::ItemsArray
+        } else if position.is_some() {
+            Landmark::ItemsItem
         } else {
             Landmark::Ordinary
         };
@@ -4093,8 +4145,8 @@ mod tests {
         DC, EXTENSION, Event, Form, Name, PDF, PropertyDescription, RDF, RESOURCE_EVENT,
         RequiredPrefix, Schema, SchemaDescription, Supplement, Value, WriteError, XMP, XMP_MM, Xmp,
         XmpError, describe, empty_packet, instant, one_item_bag_as_seq, packet, record, remove,
-        remove_items, remove_stray_character_data, respell, restate, restate_simple_value,
-        spelled_date, supplement,
+        remove_items, remove_stray_character_data, respell, restate, restate_array_items,
+        restate_simple_value, spelled_date, supplement,
     };
     use super::{
         EXTENSION_FIELD, EXTENSION_PROPERTY, EXTENSION_SCHEMA, EXTENSION_TYPE, FieldDescription,
@@ -4663,6 +4715,36 @@ mod tests {
             restate_simple_value(packet, &modify, |_| None).expect("editable"),
             packet,
             "a value the closure declines is left as it was"
+        );
+    }
+
+    /// ADR 6374: an item of a property's array is restated where it is written; the property's
+    /// text outside its array, an item of another property's array, an item the closure declines
+    /// and an item written with a reference are left byte for byte.
+    #[test]
+    fn an_array_item_is_restated_and_nothing_else_moves() {
+        let bits = Name {
+            namespace: "http://ns.adobe.com/tiff/1.0/".to_owned(),
+            local: "BitsPerSample".to_owned(),
+        };
+        let packet: &[u8] = br#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:tiff="http://ns.adobe.com/tiff/1.0/">
+<tiff:BitsPerSample> <rdf:Seq> <rdf:li>8</rdf:li> <rdf:li>8.0</rdf:li> <rdf:li>16&#46;0</rdf:li> </rdf:Seq> </tiff:BitsPerSample>
+<tiff:YCbCrSubSampling> <rdf:Seq> <rdf:li>2.0</rdf:li> </rdf:Seq> </tiff:YCbCrSubSampling>
+</rdf:Description>
+</rdf:RDF>"#;
+        let whole = |value: &str| value.strip_suffix(".0").map(str::to_owned);
+        let after = restate_array_items(packet, &bits, whole).expect("a packet this writer edits");
+        let expected = String::from_utf8_lossy(packet).replacen(
+            "<rdf:li>8.0</rdf:li>",
+            "<rdf:li>8</rdf:li>",
+            1,
+        );
+        assert_eq!(String::from_utf8_lossy(&after), expected);
+        assert_eq!(
+            restate_array_items(packet, &bits, |_| None).expect("editable"),
+            packet,
+            "an item the closure declines is left as it was"
         );
     }
 

@@ -2215,6 +2215,62 @@ fn a_date_whose_zone_alone_is_basic_is_restated_and_nothing_is_lost() {
     );
 }
 
+/// ADR 6077's restatement one level down (ADR 6374): `tiff:BitsPerSample` is an ordered array of
+/// `Integer`, so an item written `8.0` names the integer eight exactly as a simple value would, and
+/// is written `8`, the other items and every other byte as they were. `8.5` names no integer and
+/// keeps the removal. veraPDF's `6-6-2-3-1-t14-fail-c` and `6-7-2-t14-fail-c` are this shape.
+#[test]
+fn an_integer_arrays_item_with_a_zero_fraction_is_restated_and_nothing_is_lost() {
+    let packet = |last: &str| {
+        let mut packet = String::new();
+        packet.push_str("<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n");
+        packet.push_str("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n");
+        packet.push_str("<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n");
+        packet.push_str("<rdf:Description rdf:about=\"\" ");
+        packet.push_str("xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" ");
+        packet.push_str("xmlns:tiff=\"http://ns.adobe.com/tiff/1.0/\">\n");
+        packet
+            .push_str("<pdfaid:part>2</pdfaid:part>\n<pdfaid:conformance>B</pdfaid:conformance>\n");
+        packet
+            .push_str("<tiff:BitsPerSample>\n<rdf:Seq>\n<rdf:li>8</rdf:li>\n<rdf:li>8</rdf:li>\n");
+        packet.push_str("<rdf:li>");
+        packet.push_str(last);
+        packet.push_str("</rdf:li>\n</rdf:Seq>\n</tiff:BitsPerSample>\n");
+        packet.push_str("</rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>");
+        Conforming {
+            metadata: Packet::Stated(packet),
+            ..Conforming::part_two()
+        }
+        .build()
+    };
+    let target = Target::Two(Level::B);
+    let row = "metadata/properties-use-known-schemas";
+
+    let (report, output) = convert(&packet("8.0"), target, Authorisations::default());
+    assert_eq!(
+        decision(&report, row),
+        Decision::Mechanical(Rewrite::ValueInItsTypesSpelling)
+    );
+    let output = output.expect("nothing is lost, so it converts unauthorised");
+    assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
+    assert!(conversion(&report).removed.is_empty(), "no property went");
+    let written = String::from_utf8_lossy(&output);
+    assert!(
+        written.contains("<rdf:Seq>\n<rdf:li>8</rdf:li>\n<rdf:li>8</rdf:li>\n<rdf:li>8</rdf:li>\n"),
+        "the item is written as its integer, in its place: {written}"
+    );
+
+    let (report, output) = convert(&packet("8.5"), target, Authorisations::default());
+    assert!(output.is_none(), "8.5 names no integer");
+    assert_eq!(
+        decision(&report, row),
+        Decision::Unauthorised {
+            losses: Losses::one(Loss::MetadataProperty),
+            rewrite: Rewrite::PropertyOutsideItsSchema,
+        }
+    );
+}
+
 /// ISO 19005-2 section 6.6.2.3.1 by restatement rather than removal (ADR 6077): the XMP
 /// Specification spells an `Integer` as a decimal integer and a `Boolean` as `True` or `False`.
 /// `tiff:SamplesPerPixel` written `8.0` names the integer eight, and `xmpRights:Marked` written

@@ -185,7 +185,8 @@ pub(super) fn bearing(rewrite: Rewrite, photographed: bool) -> Option<Unshown> {
         | Rewrite::AmendmentIdentifierRemoved
         | Rewrite::InformationMovedIntoThePacket
         | Rewrite::PacketHeaderAttributes
-        | Rewrite::StrayCharacterDataRemoved => None,
+        | Rewrite::StrayCharacterDataRemoved
+        | Rewrite::PacketRestatedInUtf8 => None,
         // Towards the part: each states what a conforming input already states, so it changes
         // nothing of one. `/MarkInfo` (part 1 section 7.1), the parent tree read from the tree
         // that is the authority (ISO 32000-2 §14.7.5.4), a file specification's `/F` and `/UF`

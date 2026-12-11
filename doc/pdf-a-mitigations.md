@@ -2811,6 +2811,25 @@ ISO 19005-2 6.6.2.1, ISO 19005-4 6.7.2.1 · all six · **built in session 962**
 - **From a configuration** — nothing.
 - **Departure** — **B**, and pointless.
 
+#### `metadata/xmp-packets-encoded-as-utf-8`
+ISO 19005-4 6.7.2.1, by way of ISO 32000-2 §14.3.2 as Issue #296 corrects it · 4, 4e and 4f ·
+**built** (ADR 6373)
+
+- **Mitigation** — **restate the packet in UTF-8, a `Mechanical` rewrite.** ISO 16684-1 section 7.1
+  names UTF-8, UTF-16 and UTF-32 as the encodings a packet is serialised in, so a packet behind a
+  UTF-16 or UTF-32 byte-order mark is written as the same characters in UTF-8: the mark is dropped,
+  and the header's `begin` keeps its U+FEFF, which then signals UTF-8. `producers_packet` is the
+  restatement every packet editor already starts from (ADR 6302); this rewrite writes it where no
+  editor touches the packet. Three shapes are declined rather than guessed at: bytes no mark names,
+  bytes that do not decode as their mark says, and a packet whose XML declaration names the encoding
+  it was in, which XML 1.0 would read as false of the restated bytes.
+- **By target** — part 4 and its two flavours alone: parts 2 and 3 embed the packet in ISO
+  32000-1:2008, whose 14.3.2 states no encoding.
+- **From a configuration** — nothing: no value is lost, so there is nothing to authorise. A packet
+  this tree cannot read fails `metadata/xmp-packets-well-formed` as well, and that row's fresh
+  packet answers both.
+- **Departure** — **B**, and pointless.
+
 #### `metadata/xmp-character-data-only-in-simple-values`
 ISO 19005-2 6.6.2.1, ISO 19005-4 6.7.2.1 · all six · **built** as a statement (ADR 3913)
 
