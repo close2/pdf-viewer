@@ -2101,6 +2101,13 @@ fn embed_pass(
                 .unwrap_or(0);
             descriptor_gains.insert(Name::new(&b"Flags"[..]), made_symbolic::flags(stated));
         }
+        // The copy carries section 5.1's answer for its extent as the file's own object does, the
+        // entry the file left unstated read from the program now in it (ADR 6573).
+        let extent =
+            super::base_standard::descriptor_extents::written_over(document, &descriptor, &program);
+        for (key, value) in extent.iter() {
+            descriptor_gains.insert(key.clone(), value.clone());
+        }
         let own = embed_at_descriptor(
             document,
             &descriptor,

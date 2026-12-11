@@ -26,6 +26,11 @@
 //! of either kind, or which embeds none, or whose program states a descender above its baseline,
 //! is not written here, and the output's own check refuses the conversion naming the class
 //! (ADR 3521).
+//!
+//! **A program this conversion embeds states it too.** Where the conversion embeds a substitute
+//! into a copy of the file's own descriptor, that copy is written with the same two answers, the
+//! second read from the program now in the file ([`written_over`], ADR 6573): the number is still
+//! the designer's, of the program the descriptor describes.
 
 use std::collections::BTreeMap;
 
@@ -76,15 +81,43 @@ pub(super) fn restated(document: &Document) -> Restated {
 /// The entries `descriptor` is written with: its `/Descent` above zero as the depth it states,
 /// and, where `required`, each entry it leaves unstated as its program states it.
 fn entries(document: &Document, descriptor: &Dictionary, required: bool) -> Dictionary {
+    stated(document, descriptor, || {
+        required
+            .then(|| program_extent(document, descriptor))
+            .flatten()
+    })
+}
+
+/// The entries a copy of `descriptor` is written with once `program`, the sfnt program this
+/// conversion embeds into it, replaces whatever program it named: [`entries`]' two answers, each
+/// unstated entry read from `program`'s `hhea` table (ADR 6573).
+///
+/// A copy is only ever made of a font that embeds a program, so never of a Type 3 font's
+/// descriptor, and Table 120 requires both entries of it. A bare CFF program states no pair, and
+/// the copy is then written without one, for the output's own check to refuse by the class's name.
+pub(crate) fn written_over(
+    document: &Document,
+    descriptor: &Dictionary,
+    program: &[u8],
+) -> Dictionary {
+    stated(document, descriptor, || sfnt_extent(program))
+}
+
+/// The entries `descriptor` is written with, where `extent` reads the ascender and descender its
+/// program states.
+fn stated(
+    document: &Document,
+    descriptor: &Dictionary,
+    extent: impl FnOnce() -> Option<(f64, f64)>,
+) -> Dictionary {
     let mut entries = Dictionary::new();
     let ascent = document.get_key(descriptor, "Ascent");
     let descent = document.get_key(descriptor, "Descent");
     if let Some(depth) = depth_put_back(&descent) {
         entries.insert(Name::new(&b"Descent"[..]), depth);
     }
-    if required
-        && (ascent.as_number().is_none() || descent.as_number().is_none())
-        && let Some((ascender, descender)) = program_extent(document, descriptor)
+    if (ascent.as_number().is_none() || descent.as_number().is_none())
+        && let Some((ascender, descender)) = extent()
     {
         if ascent.as_number().is_none() {
             entries.insert(Name::new(&b"Ascent"[..]), Object::Real(ascender));
@@ -114,15 +147,21 @@ fn depth_put_back(descent: &Object) -> Option<Object> {
 /// none. `hhea` is a table every sfnt program carries, since its horizontal metrics are read
 /// through it.
 fn program_extent(document: &Document, descriptor: &Dictionary) -> Option<(f64, f64)> {
-    use skrifa::raw::TableProvider as _;
-
     let data = ["FontFile2", "FontFile3"].into_iter().find_map(|key| {
         let Object::Stream(stream) = document.get_key(descriptor, key) else {
             return None;
         };
         document.decoded_stream_data(&stream)
     })?;
-    let program = skrifa::FontRef::new(&data).ok()?;
+    sfnt_extent(&data)
+}
+
+/// The ascender and descender the `hhea` table of the sfnt program `data` states, in thousandths
+/// of an em, or `None` where `data` is no sfnt program or states a descender above the baseline.
+fn sfnt_extent(data: &[u8]) -> Option<(f64, f64)> {
+    use skrifa::raw::TableProvider as _;
+
+    let program = skrifa::FontRef::new(data).ok()?;
     let units = f64::from(program.head().ok()?.units_per_em());
     let hhea = program.hhea().ok()?;
     let (ascender, descender) = (hhea.ascender().to_i16(), hhea.descender().to_i16());

@@ -1040,53 +1040,9 @@ fn kept_media(
     let Some(forbidden) = forbidden else {
         return Vec::new();
     };
-    let dictionary = |object: &Object| document.resolve(object).as_dict().cloned();
-    let is = |dict: &Dictionary, word: &[u8]| {
-        document
-            .get_key(dict, "S")
-            .as_name()
-            .is_some_and(|name| name.as_bytes() == word)
-    };
     let mut out = Vec::new();
     for removed in &forbidden.removed {
-        let Some(annotation) = document.get(removed.at).as_dict().cloned() else {
-            continue;
-        };
-        let (subtype, specification) = match removed.subtype.as_str() {
-            "Screen" => {
-                let clip = annotation
-                    .get("A")
-                    .and_then(dictionary)
-                    .filter(|action| is(action, b"Rendition"))
-                    .and_then(|action| action.get("R").and_then(dictionary))
-                    .filter(|rendition| is(rendition, b"MR"))
-                    .and_then(|rendition| rendition.get("C").and_then(dictionary));
-                let data = clip.and_then(|clip| {
-                    if is(&clip, b"MCS") {
-                        clip.get("D").and_then(dictionary)
-                    } else {
-                        Some(clip)
-                    }
-                });
-                (
-                    "Screen",
-                    data.filter(|data| is(data, b"MCD"))
-                        .and_then(|data| data.get("D").cloned()),
-                )
-            }
-            "Movie" => (
-                "Movie",
-                annotation
-                    .get("Movie")
-                    .and_then(dictionary)
-                    .and_then(|movie| movie.get("F").cloned()),
-            ),
-            _ => continue,
-        };
-        let Some(specification) = specification else {
-            continue;
-        };
-        let Some(held) = dictionary(&specification).filter(|spec| spec.get("EF").is_some()) else {
+        let Some((subtype, specification, held)) = played_clip(document, removed) else {
             continue;
         };
         let name = ["UF", "F"]
@@ -1108,6 +1064,78 @@ fn kept_media(
         });
     }
     out
+}
+
+/// The clip `removed` plays, where it is a Screen or a Movie annotation and [`kept_media`]'s walk
+/// reaches a specification holding an `/EF`: the subtype, the specification as the annotation
+/// states it, and the specification resolved.
+fn played_clip(
+    document: &Document,
+    removed: &RemovedAnnotation,
+) -> Option<(&'static str, Object, Dictionary)> {
+    let dictionary = |object: &Object| document.resolve(object).as_dict().cloned();
+    let is = |dict: &Dictionary, word: &[u8]| {
+        document
+            .get_key(dict, "S")
+            .as_name()
+            .is_some_and(|name| name.as_bytes() == word)
+    };
+    let annotation = document.get(removed.at).as_dict().cloned()?;
+    let (subtype, specification) = match removed.subtype.as_str() {
+        "Screen" => {
+            let clip = annotation
+                .get("A")
+                .and_then(dictionary)
+                .filter(|action| is(action, b"Rendition"))
+                .and_then(|action| action.get("R").and_then(dictionary))
+                .filter(|rendition| is(rendition, b"MR"))
+                .and_then(|rendition| rendition.get("C").and_then(dictionary));
+            let data = clip.and_then(|clip| {
+                if is(&clip, b"MCS") {
+                    clip.get("D").and_then(dictionary)
+                } else {
+                    Some(clip)
+                }
+            });
+            (
+                "Screen",
+                data.filter(|data| is(data, b"MCD"))
+                    .and_then(|data| data.get("D").cloned()),
+            )
+        }
+        "Movie" => (
+            "Movie",
+            annotation
+                .get("Movie")
+                .and_then(dictionary)
+                .and_then(|movie| movie.get("F").cloned()),
+        ),
+        _ => return None,
+    };
+    let specification = specification?;
+    let held = dictionary(&specification).filter(|spec| spec.get("EF").is_some())?;
+    Some((subtype, specification, held))
+}
+
+/// The Screen and Movie annotations the part 4 subtype row removes that play a clip this document
+/// holds as an embedded file, which [`kept_media`] files where the operator's row asks it to
+/// (ADR 6574).
+///
+/// ISO 19005-4 Annex A.2's row at PDF/A-4f is the one a document fails by holding nothing, and its
+/// refusal says the document holds nothing; a document holding such a clip holds a file, and is
+/// told which row files it.
+pub(super) fn held_clips(
+    document: &Document,
+    forbidden: Option<&ForbiddenAnnotations>,
+) -> Vec<ObjectId> {
+    forbidden.map_or_else(Vec::new, |forbidden| {
+        forbidden
+            .removed
+            .iter()
+            .filter(|removed| played_clip(document, removed).is_some())
+            .map(|removed| removed.at)
+            .collect()
+    })
 }
 
 /// ISO 19005-2 section 6.4.2's row, whose attachment is the XFA resource.

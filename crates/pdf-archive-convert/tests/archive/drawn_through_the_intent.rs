@@ -647,7 +647,9 @@ fn a_page_painting_device_rgb_and_device_cmyk_draws_as_its_source_at_part_two() 
     // §8.6.5.6 says "shall be used". The source drew them through this renderer's assumed inks
     // (ADR 0263), so the default the archive draws them through has to be those inks, which the
     // inks' `ICCBased` profile states to a level (ADR 2700), and not §10.4.2.5's formula, which
-    // puts process magenta at (255, 0, 255) where the inks drew (230, 0, 126).
+    // puts process magenta at (255, 0, 255) where the inks drew (230, 0, 126): the shipped press
+    // evaluated at that corner under Table 51's relative colorimetric intent with black point
+    // compensation (ADR 6517).
     let source = part_two_drawing(
         "1 0 0 rg 0 0 100 200 re f 0 1 0 0 k 100 0 100 100 re f 0 0 0 1 k 100 100 100 100 re f",
     );

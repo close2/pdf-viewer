@@ -52,6 +52,7 @@ use pdf_syntax::object::{Dictionary, Name, Object, ObjectId};
 use pdf_syntax::serialize::{Assembly, Form, Options, serialize};
 use pdf_syntax::{Document, Limits, Version};
 
+use super::super::base_standard::descriptor_extents::written_over;
 use super::super::decision::{Because, Loss, Losses};
 use super::super::prepare::Spare;
 use super::{
@@ -291,7 +292,7 @@ pub(super) fn machine_face_proved(
     (program, written): (&[u8], Option<f32>),
 ) -> Result<(), Because> {
     let written = written_within(program, written)?;
-    let descriptor = held_descriptor(document, used, &Dictionary::new())?;
+    let descriptor = held_descriptor(document, used, &Dictionary::new(), program)?;
     proved(
         document,
         used,
@@ -376,7 +377,7 @@ pub(super) fn pack_face_proved(
     program: &[u8],
     laid_out: &dyn Fn(Code) -> f32,
 ) -> Result<LoadedFont, Because> {
-    let descriptor = held_descriptor(document, used, gains)?;
+    let descriptor = held_descriptor(document, used, gains, program)?;
     let converted = loaded_as_written(document, used, entries, &descriptor, row, program)?;
     same_advances(laid_out, &converted)?;
     for text in used.shown.keys() {
@@ -437,7 +438,7 @@ pub(super) fn pack_face_subset(
     entries.insert(Name::new(&b"BaseFont"[..]), name.clone());
     let mut gains = gains.clone();
     gains.insert(Name::new(&b"FontName"[..]), name);
-    let descriptor = held_descriptor(document, used, &gains)?;
+    let descriptor = held_descriptor(document, used, &gains, &subset.program)?;
     let cut = loaded_as_written(document, used, &entries, &descriptor, row, &subset.program)?;
     same_metrics(whole, &cut)?;
     for code in codes {
@@ -455,13 +456,14 @@ pub(super) fn pack_face_subset(
     Ok(Some(subset))
 }
 
-/// The file's own descriptor of `used` as the rewriter leaves it once a program is embedded into
-/// it: every value resolved, the program keys and the two glyph lists taken out, and `gains`
-/// written in.
+/// The file's own descriptor of `used` as the rewriter leaves it once `program` is embedded into
+/// it: every value resolved, the program keys and the two glyph lists taken out, the extent the
+/// copy is written with ([`written_over`], ADR 6573), and `gains` written in.
 fn held_descriptor(
     document: &Document,
     used: &SelectedFont,
     gains: &Dictionary,
+    program: &[u8],
 ) -> Result<Dictionary, Because> {
     let descriptor = document.get_key(&used.dict, "FontDescriptor");
     let Object::Dictionary(mut descriptor) = resolved(
@@ -476,7 +478,8 @@ fn held_descriptor(
     for key in ["FontFile", "FontFile2", "FontFile3", "CharSet", "CIDSet"] {
         descriptor.remove(key);
     }
-    for (key, value) in gains.iter() {
+    let extent = written_over(document, &descriptor, program);
+    for (key, value) in extent.iter().chain(gains.iter()) {
         descriptor.insert(key.clone(), value.clone());
     }
     Ok(descriptor)
@@ -518,7 +521,7 @@ pub(super) fn restatement_proved(
     (program, written): (&[u8], Option<f32>),
 ) -> Result<(), Because> {
     let written = written_within(program, written)?;
-    let descriptor = held_descriptor(document, used, &restatement.descriptor)?;
+    let descriptor = held_descriptor(document, used, &restatement.descriptor, program)?;
     // A pack face's restatement is held by `pack_face_proved`, never here.
     let face = restatement
         .face
@@ -565,7 +568,7 @@ pub(super) fn drawn_as_nothing(
 ) -> Result<Vec<u8>, Because> {
     let window = LoadedFont::metrics_only(document, &source.dict, &source.name)
         .ok_or(Because::NotBuiltYet(NOT_DRAWN_AS_NOTHING))?;
-    let descriptor = held_descriptor(document, reading, gains)?;
+    let descriptor = held_descriptor(document, reading, gains, program)?;
     let written = loaded_as_written(document, reading, entries, &descriptor, row, program)?;
     let codes: Vec<Code> = source
         .shown

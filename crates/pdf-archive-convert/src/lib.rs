@@ -1699,6 +1699,17 @@ fn kept_where_it_is(plan: &ArchivePlan, id: &'static str, prepared: &Prepared) -
 /// ISO 19005-4 Annex A.2's row: a PDF/A-4f file states an `/EmbeddedFiles` key.
 const FOUR_F_EMBEDDED_FILES: &str = "embedded-files/pdfa-4f-carries-embedded-files";
 
+/// Why ISO 19005-4 Annex A.2's row is refused in a document that holds a clip a removed Screen or
+/// Movie annotation plays and nobody asked for it to be filed (ADR 6574).
+const FOUR_F_CLIP_NOT_FILED: &str = "ISO 19005-4 Annex A.2 makes an EmbeddedFiles key required of \
+     a PDF/A-4f file, and this document files nothing there, though it holds as an embedded file \
+     a clip a Screen or Movie annotation plays, an annotation ISO 19005-4 section 6.3.1 does not \
+     admit and the conversion removes. The clip is the producer's own bytes, and keeping it as a \
+     file is the operator's choice: a remedy = \"preserve\" row at \
+     annotations/subtype-defined-in-iso-32000-2 qualified to target \"4f\", with keep-media = \
+     \"attach\", files it in the tree as the producer wrote it, which meets the requirement; \
+     without one, ask for PDF/A-4";
+
 /// Why a site whose declared tool was run and did not answer keeps its refusal.
 const DERIVATION_DID_NOT_ANSWER: &str = "this configuration answers this requirement by deriving      a new representation with a program it declares, the program was run, and what came back      did not answer it — it failed, it declined, or it produced something other than the media      type the tool promised. doc/rfc/0007 section 4.2 does not trust what comes back, so the      requirement keeps its refusal rather than being answered by a remedy nobody asked for; the      report's derived row says which of the three happened";
 
@@ -3055,6 +3066,13 @@ fn configured_prepared(
             rewrite: Rewrite::PreservedAsAttachment,
             warns: PRESERVED_AS_AN_ATTACHMENT,
         });
+    }
+    // A document holding a clip a removed annotation plays holds an embedded file, and is told
+    // which row files it rather than that it holds none (ADR 6574).
+    if id == FOUR_F_EMBEDDED_FILES && !prepared.held_clips.is_empty() {
+        return Some(Decision::Refused(Because::NotBuiltYet(
+            FOUR_F_CLIP_NOT_FILED,
+        )));
     }
     plan.annotation_flags?;
     if id == in_place::FLAGS_ENTRY_PRESENT {

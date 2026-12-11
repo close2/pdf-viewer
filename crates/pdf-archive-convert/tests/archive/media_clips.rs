@@ -132,3 +132,39 @@ fn keeping_a_clip_is_refused_where_every_embedded_file_must_conform() {
     let discard = KEEP_THE_CLIP.replace("\"preserve\"", "\"discard\"");
     assert!(pdf_archive_convert::Configuration::read(&discard, Target::Four(Flavour::F)).is_err());
 }
+
+/// ISO 19005-4 Annex A.2's row, the one a document fails by holding nothing.
+const FOUR_F_ROW: &str = "embedded-files/pdfa-4f-carries-embedded-files";
+
+/// Asked for PDF/A-4f with nothing configured, a document holding the clip its Screen annotation
+/// plays is refused naming the row that files the clip, not told it holds no embedded file
+/// (ADR 6574); one holding no file at all keeps the refusal that sends it to PDF/A-4.
+#[test]
+fn a_held_clip_is_named_where_four_f_is_refused() {
+    let target = Target::Four(Flavour::F);
+    let (report, output) = convert(&a_screen_and_a_movie(), target, Authorisations::default());
+    assert!(
+        output.is_none(),
+        "nothing filed the clip, so nothing is written"
+    );
+    let Decision::Refused(because @ Because::NotBuiltYet(_)) = decision(&report, FOUR_F_ROW) else {
+        panic!("{}", conversion(&report).render());
+    };
+    assert!(
+        because.sentence().contains("keep-media = \"attach\"")
+            && !because.sentence().contains("holds no embedded file"),
+        "{}",
+        because.sentence()
+    );
+    let nothing_embedded = Conforming::default().build();
+    let (report, _) = convert(&nothing_embedded, target, Authorisations::default());
+    let Decision::Refused(because @ Because::NotThisTarget(_)) = decision(&report, FOUR_F_ROW)
+    else {
+        panic!("{}", conversion(&report).render());
+    };
+    assert!(
+        because.sentence().contains("holds no embedded file"),
+        "{}",
+        because.sentence()
+    );
+}

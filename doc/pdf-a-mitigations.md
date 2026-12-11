@@ -3224,6 +3224,11 @@ ISO 19005-4 Annex A.2 · PDF/A-4f · today `not-this-target`
 
 - **Mitigation** — **none, and it is the only requirement in either part that a document fails by
   holding nothing.** Attaching a file to satisfy it would be adding content no source states.
+  **A document that holds a clip a Screen or Movie annotation plays holds something**: the
+  section 6.3.1 removal takes the annotation, and the operator's `keep-media = "attach"` on a
+  `preserve` row at `annotations/subtype-defined-in-iso-32000-2`, qualified to `4f`, files the clip
+  in the tree as the producer wrote it, which meets this row; the refusal names that row rather
+  than calling the document empty (ADR 6574).
 - **By target** — the answer is plain PDF/A-4, which is what a document with nothing embedded is
   for.
 - **From a configuration** — nothing. A configuration that attached a placeholder to satisfy a

@@ -56,7 +56,7 @@ use pdf_syntax::{Damage, Document, Pumped, RepairClass, Site, StreamSource, repa
 use super::decision::{Because, Loss, Losses};
 use super::rewrite::{Cut, reencoded_through_flate, written_through_flate};
 
-mod descriptor_extents;
+pub(crate) mod descriptor_extents;
 
 /// One stream written as the bytes this reader decoded, as the report names it.
 #[derive(Debug, Clone, PartialEq, Eq)]

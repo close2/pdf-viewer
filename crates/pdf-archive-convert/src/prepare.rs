@@ -567,6 +567,10 @@ pub(super) struct Prepared {
     /// configuration says otherwise, so nothing is read and no object is numbered for a document
     /// that asked for none.
     pub(super) attached: Result<super::attach::Attached, Because>,
+    /// Where ISO 19005-4 Annex A.2's row failed, each Screen or Movie annotation the removal takes
+    /// that plays a clip the document holds as an embedded file, which `keep-media = "attach"`
+    /// files (ADR 6574); empty where the row did not fail.
+    pub(super) held_clips: Vec<ObjectId>,
     /// What §14.3.3's document information dictionary becomes, or why it cannot move.
     ///
     /// Prepared **after the five writers over a packet and before the packet itself**: what the
@@ -1399,6 +1403,13 @@ impl Prepared {
             embedded_files.as_ref().ok(),
             &mut spare,
         );
+        // ISO 19005-4 Annex A.2's row, where it failed: the annotations whose clip the document
+        // holds and the removal would take with them, which the row's refusal names (ADR 6574).
+        let held_clips = if failed.contains(super::FOUR_F_EMBEDDED_FILES) {
+            annotations_and_attachments::held_clips(document, forbidden_annotations.as_ref().ok())
+        } else {
+            Vec::new()
+        };
         // The statement's own entry beside what the pages preserved: it carries no content of
         // the document's, so it is not one of the rows `preserved_history` opens with
         // `PRESERVED_AS_A_PAGE` (`doc/rfc/0014` section 4).
@@ -2122,6 +2133,7 @@ impl Prepared {
             parent_tree,
             attachments,
             attached,
+            held_clips,
             information,
             recorded_provenance,
             derived_pages_need_an_intent,
