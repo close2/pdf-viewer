@@ -2154,6 +2154,16 @@ pub(super) fn the_packet(
 /// else. What is never done is reading a producer's packet to a value and printing it again: this
 /// tree's reader keeps neither an `rdf:about` subject nor a qualifier other than `xml:lang`, so a
 /// packet round-tripped through it would come back quietly poorer.
+///
+/// **A source's `pdfaid:amd` and `pdfaid:corr` go with the claim they stood in** (`doc/adr/6725`).
+/// ISO 19005-2 section 6.6.4 has them name the amendment or corrigendum defining the version of
+/// the part a file conforms to, and ISO 19005-4 section 6.7.3's Table 2 states neither. The schema
+/// is restated only where an identification requirement failed, which is where the output claims
+/// another part or level than the source did. That claim is this conversion's, checked against the
+/// part as `pdf_archive` reads it, so an identifier naming a version nobody checked the output
+/// against is not written into it; the cut of the whole namespace is what drops it. Where the
+/// source already made the target's claim, the schema is not restated, a record is appended to
+/// the producer's packet, and the identifiers stay as written.
 #[expect(
     clippy::too_many_arguments,
     reason = "the packet's writers are each a fact about one conversion the caller cannot bundle \

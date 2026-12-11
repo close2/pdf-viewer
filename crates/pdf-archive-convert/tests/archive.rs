@@ -5493,12 +5493,23 @@ enum Descendant {
 
 /// The fixture above with its descendant written where `descendant` says.
 fn an_embedded_cid_font_stating_no_map(header: &'static str, descendant: Descendant) -> Vec<u8> {
-    let cid_font = "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /LiberationSans \
-                    /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> \
-                    /FontDescriptor 8 0 R /DW 1000 /W [36 [667]] >>";
+    an_embedded_cid_font_stating(header, descendant, "")
+}
+
+/// The fixture above, its descendant stating `entry` beside its other keys.
+fn an_embedded_cid_font_stating(
+    header: &'static str,
+    descendant: Descendant,
+    entry: &str,
+) -> Vec<u8> {
+    let cid_font = format!(
+        "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /LiberationSans \
+         /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> \
+         /FontDescriptor 8 0 R {entry} /DW 1000 /W [36 [667]] >>"
+    );
     let (array, object_seven) = match descendant {
-        Descendant::OwnObject => ("7 0 R".to_owned(), cid_font.to_owned()),
-        Descendant::Direct => (cid_font.to_owned(), "null".to_owned()),
+        Descendant::OwnObject => ("7 0 R".to_owned(), cid_font),
+        Descendant::Direct => (cid_font, "null".to_owned()),
         Descendant::Null => ("null".to_owned(), "null".to_owned()),
     };
     let cmap = "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
@@ -19831,6 +19842,10 @@ fn the_report_names_the_writings_its_licence_did_not_judge() {
         conversion(&report).render()
     );
 }
+#[path = "archive/amendment_claims.rs"]
+mod amendment_claims;
+#[path = "archive/outright_classes.rs"]
+mod outright_classes;
 #[path = "archive/packet_encodings.rs"]
 mod packet_encodings;
 #[path = "archive/packet_header_begin.rs"]
