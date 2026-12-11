@@ -2842,12 +2842,21 @@ const STRUCTURE_TYPES: &[&str] = &[
 ];
 
 /// The form an item of the named type takes, where the type is one the edition or a description
-/// defines; `None` for a name neither does, which is
-/// `metadata/extension-property-value-types-are-defined`'s question rather than this one's.
+/// defines and the definition fixes a form; `None` otherwise.
+///
+/// A name neither defines is `metadata/extension-property-value-types-are-defined`'s question
+/// rather than this one's. A custom type describing no field fixes no form: ISO 19005-2 section
+/// 6.6.2.3.3's Table 5 makes a custom type a structure through its `pdfaType:field` items and
+/// nothing else, and `TechNote 0010`'s A029 lets them be absent, so such a type states nothing a
+/// value could contradict (ADR 6559).
 fn item_form(name: &str, described: &Described) -> Option<ItemForm> {
     if SIMPLE_TYPES.contains(&name) {
         Some(ItemForm::Text)
-    } else if STRUCTURE_TYPES.contains(&name) || described.custom(name).is_some() {
+    } else if STRUCTURE_TYPES.contains(&name)
+        || described
+            .custom(name)
+            .is_some_and(|custom| !custom.fields.is_empty())
+    {
         Some(ItemForm::Structure)
     } else {
         None
@@ -6464,6 +6473,61 @@ mod tests {
         assert_eq!(
             properties_outside_their_description(stated("Bag Machine").as_bytes(), None),
             [] as [crate::table::metadata::MisusedProperty; 0]
+        );
+    }
+
+    /// A custom value type describing no field fixes no form, so a value stated as text breaks
+    /// nothing; one describing a field is a structure, and text breaks it.
+    ///
+    /// ISO 19005-2 section 6.6.2.3.3's Table 5 gives a custom type its structure through
+    /// `pdfaType:field` and nothing else, and `TechNote 0010`'s A029 lets that field be absent,
+    /// read as an empty array. The TWG's `A029-pdfa2-pass-d` is this packet: its `customType`
+    /// states no field and its one property is text.
+    #[test]
+    fn a_custom_type_describing_no_field_fixes_no_form() {
+        let packet = |fields: &str| {
+            schema_packet(
+                "ex",
+                "http://example.test/custom/",
+                &format!(
+                    "<pdfaExtension:schemas><rdf:Bag><rdf:li rdf:parseType=\"Resource\">\
+                     <pdfaSchema:schema>Custom</pdfaSchema:schema>\
+                     <pdfaSchema:namespaceURI>http://example.test/custom/</pdfaSchema:namespaceURI>\
+                     <pdfaSchema:prefix>ex</pdfaSchema:prefix>\
+                     <pdfaSchema:property><rdf:Seq><rdf:li rdf:parseType=\"Resource\">\
+                     <pdfaProperty:name>custom</pdfaProperty:name>\
+                     <pdfaProperty:valueType>customType</pdfaProperty:valueType>\
+                     <pdfaProperty:category>internal</pdfaProperty:category>\
+                     <pdfaProperty:description>a custom property</pdfaProperty:description>\
+                     </rdf:li></rdf:Seq></pdfaSchema:property>\
+                     <pdfaSchema:valueType><rdf:Seq><rdf:li rdf:parseType=\"Resource\">\
+                     <pdfaType:type>customType</pdfaType:type>\
+                     <pdfaType:namespaceURI>http://example.test/custom/type/</pdfaType:namespaceURI>\
+                     <pdfaType:prefix>ct</pdfaType:prefix>\
+                     <pdfaType:description>a custom type</pdfaType:description>{fields}\
+                     </rdf:li></rdf:Seq></pdfaSchema:valueType>\
+                     </rdf:li></rdf:Bag></pdfaExtension:schemas>\
+                     <ex:custom>some text</ex:custom>"
+                ),
+            )
+        };
+        assert_eq!(
+            properties_outside_their_description(packet("").as_bytes(), None),
+            [] as [crate::table::metadata::MisusedProperty; 0]
+        );
+        let field = "<pdfaType:field><rdf:Seq><rdf:li rdf:parseType=\"Resource\">\
+             <pdfaField:name>model</pdfaField:name>\
+             <pdfaField:valueType>Text</pdfaField:valueType>\
+             <pdfaField:description>the model</pdfaField:description>\
+             </rdf:li></rdf:Seq></pdfaType:field>";
+        let misused = properties_outside_their_description(packet(field).as_bytes(), None);
+        let [property] = misused.as_slice() else {
+            panic!("text breaks a structured custom type: {misused:?}");
+        };
+        assert!(
+            property.because.contains("customType") && property.because.contains("a simple value"),
+            "{}",
+            property.because
         );
     }
 }

@@ -110,6 +110,11 @@ pub static SHIFTS: &[Shift] = &[
         subject: "encodings for Type 1 fonts; ISO 32000-1 has no 9.6.5.2",
     },
     Shift {
+        clause: "9.6.5.3",
+        earlier: Earlier::Numbered("9.6.6.3"),
+        subject: "encodings for Type 3 fonts; ISO 32000-1 has no 9.6.5.3",
+    },
+    Shift {
         clause: "9.6.5.4",
         earlier: Earlier::Numbered("9.6.6.4"),
         subject: "encodings for TrueType fonts; ISO 32000-1 has no 9.6.5.4",

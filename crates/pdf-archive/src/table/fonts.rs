@@ -2718,8 +2718,8 @@ fn embedded_programs_define_every_glyph_shown(exam: &Examination<'_>, findings: 
 /// 19005-4 section 6.2.10.4.1).
 ///
 /// ISO 32000-2 §9.6.4 states the two steps a code takes to its description, and a code fails at
-/// either: Table 110 has the encoding's `/Differences` array "specify the complete character
-/// encoding", so a code it names no glyph for has none; and step b) looks the name up in `/CharProcs`, and paints no glyph for a name
+/// either: step a) reads the name from the font's encoding ([`type3_encoding`]), so a code it
+/// names no glyph for has none; and step b) looks the name up in `/CharProcs`, and paints no glyph for a name
 /// that is not a key there. Either way the file renders a glyph
 /// the font does not define, which is what the embedding clause forbids. A key whose value is not
 /// a stream is the second case, because step b) asks for "a stream object containing a glyph
@@ -2792,12 +2792,20 @@ fn font_matrix_scale(document: &Document, font: &Dictionary) -> Option<f64> {
     document.resolve(matrix.as_array()?.first()?).as_number()
 }
 
-/// The codes a Type 3 font's `/Differences` array assigns a glyph name to.
+/// The glyph name each code of a Type 3 font's `/Encoding` selects, in code order.
 ///
-/// ISO 32000-2 §9.6.4 makes `/Encoding` required for a Type 3 font and requires its
-/// `/Differences` array to state the font's whole encoding, so this is the code-to-procedure
-/// table rather than a partial view of one. §9.6.5.1 gives the array its shape: a code, then the
-/// names of the glyphs at that code and the codes after it.
+/// ISO 32000-2 §9.6.4's step a) is the lookup a processor runs:
+///
+/// > a) Look up the character code in the font's Encoding entry, as described in 9.6.5,
+/// > "Character encoding" to obtain a glyph name.
+///
+/// §9.6.5.1 lets the entry be a predefined encoding's name or a dictionary, and Table 112 makes a
+/// dictionary's `/BaseEncoding` the encoding its `/Differences` amend: the array's codes replace
+/// the base's, and the base names every other code. Table 110's sentence that the array "shall
+/// specify the complete character encoding for this font" binds the file, not the lookup, and a
+/// Type 3 font has no default base to fall back on (§9.6.5.3), so a code neither names selects
+/// nothing. `pdf-model`'s `type3.rs` draws a Type 3 glyph by the same lookup, and ADR 6560 is the
+/// reading. A base named outside Table 112's three selects nothing, as it draws nothing there.
 ///
 /// **Public because two crates must read this array the same way.** This validator judges
 /// ISO 19005-2 section 6.2.11.7.2's second exemption by these names, and `pdf-transform`'s
@@ -2806,14 +2814,31 @@ fn font_matrix_scale(document: &Document, font: &Dictionary) -> Option<f64> {
 /// no `LoadedFont` to ask instead — §9.6.4 makes a Type 3 glyph a `/CharProcs` content stream
 /// rather than a font program, so `pdf_font` refuses to load one.
 pub fn type3_encoding(document: &Document, font: &Dictionary) -> Vec<(i64, String)> {
-    let mut out = Vec::new();
+    let mut table = BTreeMap::new();
     let encoding = document.get_key(font, "Encoding");
+    let base = match encoding.as_dict() {
+        Some(dictionary) => document.get_key(dictionary, "BaseEncoding"),
+        None => encoding.clone(),
+    };
+    if let Some(base) = base
+        .as_name()
+        .map(Name::as_bytes)
+        .filter(|name| pdf_font::PERMITTED_ENCODING_NAMES.contains(name))
+        .and_then(pdf_font::encoding::BaseEncoding::by_name)
+    {
+        for code in 0..=u8::MAX {
+            let name = base.glyph_name(code);
+            if !name.is_empty() {
+                table.insert(i64::from(code), name.to_owned());
+            }
+        }
+    }
     let Some(encoding) = encoding.as_dict() else {
-        return out;
+        return table.into_iter().collect();
     };
     let differences = document.get_key(encoding, "Differences");
     let Some(items) = differences.as_array() else {
-        return out;
+        return table.into_iter().collect();
     };
     let mut code = 0_i64;
     for item in items {
@@ -2821,14 +2846,14 @@ pub fn type3_encoding(document: &Document, font: &Dictionary) -> Vec<(i64, Strin
             Object::Integer(next) => code = next,
             Object::Name(name) => {
                 if let Some(name) = named(Some(&name)) {
-                    out.push((code, name));
+                    table.insert(code, name);
                 }
                 code = code.saturating_add(1);
             }
             _ => {}
         }
     }
-    out
+    table.into_iter().collect()
 }
 
 /// The `w_x` operand of a glyph procedure's `d0` or `d1`, with which of the two it was.
@@ -5504,7 +5529,7 @@ mod tests {
             .is_empty(),
             "the control: both codes are named and described"
         );
-        // Code 98 named by no `/Differences` entry: Table 110's array is the complete encoding.
+        // Code 98 named by no `/Differences` entry, and no `/BaseEncoding` names it either.
         let found = findings(
             &type3_page_naming("[1000 1000]", 1000, "/square"),
             embedded_programs_define_every_glyph_shown,
@@ -5519,6 +5544,53 @@ mod tests {
         );
         assert_eq!(found.len(), 1, "code 98 alone: {found:?}");
         assert!(found[0].contains("/circle"), "{found:?}");
+    }
+
+    /// ISO 32000-2 §9.6.4's step a) looks a code up in the font's Encoding entry "as described in
+    /// 9.6.5", and Table 112's `/BaseEncoding` names the encoding a dictionary's `/Differences`
+    /// amend; pdf.js's `issue19532` is this font, an empty array over `/WinAnsiEncoding`. A named
+    /// encoding is §9.6.5.1's other form. Without either, a Type 3 font has no base at all.
+    #[test]
+    fn a_type3_code_its_base_encoding_names_reaches_that_glyph() {
+        use super::embedded_programs_define_every_glyph_shown;
+        let page = |encoding: &str| {
+            let procedure = "1000 0 0 0 750 750 d1\n0 0 750 750 re\nf";
+            let length = procedure.len();
+            let content = "BT /F1 12 Tf (ab) Tj ET";
+            let content_length = content.len();
+            document(&format!(
+                "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+                 2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+                 3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] \
+                 /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n\
+                 4 0 obj\n<< /Length {content_length} >>\nstream\n{content}\nendstream\nendobj\n\
+                 5 0 obj\n<< /Type /Font /Subtype /Type3 /FontBBox [0 0 750 750] \
+                 /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 6 0 R /b 6 0 R >> \
+                 /Encoding {encoding} /FirstChar 97 /LastChar 98 /Widths [1000 1000] >>\nendobj\n\
+                 6 0 obj\n<< /Length {length} >>\nstream\n{procedure}\nendstream\nendobj\n"
+            ))
+        };
+        for encoding in [
+            "<< /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [] >>",
+            "<< /Type /Encoding /BaseEncoding /MacRomanEncoding >>",
+            "/WinAnsiEncoding",
+        ] {
+            let found = findings(&page(encoding), embedded_programs_define_every_glyph_shown);
+            assert!(found.is_empty(), "{encoding}: {found:?}");
+        }
+        // The control: no base, so the empty array names neither code.
+        let found = findings(
+            &page("<< /Type /Encoding /Differences [] >>"),
+            embedded_programs_define_every_glyph_shown,
+        );
+        assert_eq!(found.len(), 2, "{found:?}");
+        // A difference still replaces what the base names at its code.
+        let found = findings(
+            &page("<< /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [98 /c] >>"),
+            embedded_programs_define_every_glyph_shown,
+        );
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("/c,"), "{found:?}");
     }
 
     /// A one-page document showing the CIDs `shown` in an `Identity-H` font over a

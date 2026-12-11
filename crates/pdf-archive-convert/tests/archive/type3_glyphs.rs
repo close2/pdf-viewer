@@ -182,7 +182,7 @@ fn a_code_outside_first_char_to_last_char_is_given_a_procedure_of_width_zero() {
         let (document, font) = the_font(&output);
         assert_eq!(
             pdf_archive::type3_encoding(&document, &font),
-            [(97, "square".to_owned()), (32, "empty".to_owned())],
+            [(32, "empty".to_owned()), (97, "square".to_owned())],
             "{profile} at {target:?}"
         );
         assert_eq!(procedure_of(&output, "empty"), "0 0 d0");
