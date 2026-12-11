@@ -1225,33 +1225,35 @@ const CONTRADICTED_NEGATIVE_LINE_WIDTH: [&str; 1] = ["issue19633.pdf page 1"];
 ///   axis.
 ///
 /// **The first thing the forms buy is a sentence with no renderer in it at all.** Multilinear
-/// interpolation of the sixteen ink corners `CMYK_CORNERS` held then, ADR 0009's swatch, applied
-/// to the closed-form CMYK and compared with our own raster, is **within one level of 255 at all
-/// 125 sample points** (the table below is that swatch's; ADR 6581 leaves it to be taken again
-/// on the shipped press). Ours is that
-/// arithmetic, and whatever the rest of this note says about anybody else, nothing here is a
+/// interpolation of the sixteen ink corners `CMYK_CORNERS` holds, the shipped press evaluated at
+/// them (ADR 6517), applied to the closed-form CMYK and compared with our own raster, is **within
+/// one level of 255 at all 125 sample points**, and exact on the four squares (ADR 6661). Ours is
+/// that arithmetic, and whatever the rest of this note says about anybody else, nothing here is a
 /// question about our shading.
 ///
 /// Sampled against those forms at **125 points over the five shadings** — 25 on the axial band
-/// and 25 on each square — the worst channel difference in levels of 255:
+/// at `x` 300 and a 5 × 5 grid at tenths of each square, every value taken at its pixel's centre
+/// — the worst channel difference in levels of 255, the profiles through this tree's own
+/// evaluator:
 ///
 /// ```text
 ///                                   ours  poppler  mupdf  ghostscript  hayro
-///   Artifex SWOP profile              48       51      8            8      8
-///   CGATS001Compat micro profile      48       51      5            4      4
-///   ours                               —        4     48           48     48
-///   poppler                            4        —     51           51     51
-///   mupdf                             48       51      —            6      4
-///   ghostscript                       48       51      6            —      5
-///   hayro                             48       51      4            5      —
+///   Artifex SWOP profile              47       48      6            6      6
+///   CGATS001Compat micro profile      47       48      5            5      5
+///   ours                               —       12     47           47     47
+///   poppler                           12        —     48           48     48
+///   mupdf                             47       48      —            6      4
+///   ghostscript                       47       48      6            —      5
+///   hayro                             47       48      4            5      —
 /// ```
 ///
-/// **Two camps, and neither of them is a shading.** Ours and `poppler` are within four levels of
-/// each other at every point of every page; `mupdf`, `ghostscript` and `hayro` within six; across
-/// the divide 48 and 51. Both profiles, run through this tree's own evaluator, land inside the
-/// second camp and 48 outside the first. So there is nothing here for §8.7.4.5.2's interpolation,
-/// §7.10.2's `/Order`, §7.10.5's operators or §8.6.6.4's and §8.6.6.5's tint transforms to be
-/// wrong about, and the group's name is right about all five of its members.
+/// **Three presses, and none of them is a shading.** `mupdf`, `ghostscript` and `hayro` are within
+/// six levels of each other at every point of every page, and both profiles land inside that camp.
+/// `poppler` is ADR 0009's swatch interpolated, which is its own table, 48 from that camp; ours
+/// is the shipped press, 47 from it and 12 from `poppler`. So there is nothing here for
+/// §8.7.4.5.2's interpolation, §7.10.2's `/Order`, §7.10.5's operators or §8.6.6.4's and
+/// §8.6.6.5's tint transforms to be wrong about, and the group's name is right about all five of
+/// its members.
 ///
 /// # And `hayro` is a third reading of the same press, sharing neither code nor data
 ///
@@ -1277,7 +1279,7 @@ const CONTRADICTED_NEGATIVE_LINE_WIDTH: [&str; 1] = ["issue19633.pdf page 1"];
 /// > values and other properties, or by other mechanisms.
 ///
 /// Four processors, four assumptions, one licence. `CMYK_CORNERS` is ours and is the same kind
-/// of thing as theirs — which is why the 48 levels are not a defect on either side, and why
+/// of thing as theirs — which is why the 47 levels are not a defect on either side, and why
 /// principle 5 forbids closing them by adopting somebody's press. §10.3.1's NOTE says the same
 /// of the *destination*; the two NOTEs differ by one word, and the ledger's §10.3.1 and §10.3.2
 /// rows say which is which.
@@ -1896,7 +1898,7 @@ const CONTRADICTED_MASK_QUANTISATION: [&str; 0] = [];
 ///
 /// # Which bounds fail, and what each is made of
 ///
-/// The gate's line is `mean 3.89 worst tile 50.01 differing 6.38% ssim 0.9521` against
+/// The gate's line is `mean 4.00 worst tile 49.76 differing 6.40% ssim 0.9527` against
 /// `mean 5.00 worst tile 40.00 differing 5.00% ssim 0.9000`. Those four *are*
 /// `Tolerance::TEXT_HEAVY` to the digit, so the bound is the floor and twice the voting pair's
 /// own spread is under it on every measure — which is what `mupdf` and `ghostscript` sitting
@@ -1904,22 +1906,23 @@ const CONTRADICTED_MASK_QUANTISATION: [&str; 0] = [];
 /// cover. **Two of the four fail: the worst tile and the differing fraction.**
 ///
 /// Three renders of the same page, each taking one mechanism out, compared with
-/// `examples/compare_rasters` at the gate's own 72 dpi, on ADR 0009's swatch corners (ADR 6581
-/// leaves them to be taken again on the shipped press). Both variants are §7.5.6 incremental
-/// updates on the file itself, so nothing but the named entries moves:
+/// `examples/compare_rasters` at the gate's own 72 dpi, on the shipped press's corners (ADR 6517,
+/// ADR 6661). Both variants are §7.5.6 incremental updates on the file itself, so nothing but the
+/// named entries moves; the second restates each `k` as the `rg` the corners give it, derived
+/// rather than read off our raster — `(1 − k)·(255, 255, 255) + k·(28, 27, 26)`, the process black:
 ///
 /// ```text
 ///   ours vs mupdf                                 mean  worst tile  differing     ssim
-///   the document                                3.8696       50.01    6.3456%  0.95234
-///   /VE replaced by /OCGs 8 0 R /P /AnyOn       0.9012        4.59    6.3086%  0.99553
-///   ... and 0 0 0 k restated as the same rg     0.5133        2.75    1.9378%  0.99589
+///   the document                                3.9725       49.76    6.3589%  0.95300
+///   /VE replaced by /OCGs 8 0 R /P /AnyOn       1.1023        5.93    6.3349%  0.99597
+///   ... and 0 0 0 k restated as the same rg     0.4819        3.15    1.9221%  0.99695
 /// ```
 ///
-/// **Take the `/VE` disagreement away completely and the differing fraction moves by 0.037 of
-/// the 1.35 percentage points it is over by.** The page stays contradicted on that bound with
-/// the group's whole subject removed. Split three ways, the 6.3456 points are `/VE` **0.037**,
-/// the `DeviceCMYK` press **4.371** and glyph edges **1.938** — and the worst tile is the
-/// other way round, `/VE` owning 45.42 of its 50.01.
+/// **Take the `/VE` disagreement away completely and the differing fraction moves by 0.024 of
+/// the 1.36 percentage points it is over by against `mupdf`.** The page stays contradicted on
+/// that bound with the group's whole subject removed. Split three ways, the 6.3589 points are
+/// `/VE` **0.024**, the `DeviceCMYK` press **4.413** and glyph edges **1.922** — and the worst
+/// tile is the other way round, `/VE` owning 43.83 of its 49.76.
 ///
 /// # The gap, verified on the running binaries rather than in a source tree
 ///
@@ -1928,7 +1931,7 @@ const CONTRADICTED_MASK_QUANTISATION: [&str; 0] = [];
 ///
 /// - `mupdf`, `ghostscript` and `hayro` render it **byte for byte** as they render the
 ///   document (mean 0.0000, max 0) — they were drawing all five dark either way.
-/// - ours moves 3.4943 of 255 and `poppler`'s 4.6608, maximum 165 apiece.
+/// - ours moves 3.6010 of 255, maximum 170, and `poppler`'s 3.4956, maximum 165.
 /// - The other direction, so that *they ignore optional content* is excluded: a variant
 ///   stating `/OCGs 10 0 R /P /AnyOn` — group C, the one `/OFF` names — is hidden by all of
 ///   them. They read §8.11 and they do not read `/VE`.
@@ -1998,8 +2001,8 @@ const CONTRADICTED_MASK_QUANTISATION: [&str; 0] = [];
 /// which it sits in a different *group*.
 ///
 /// The page stays listed and nothing about our rendering should change: we carry out
-/// §8.11.2.2 where three renderers do not, and the colour is the documented choice ADRs 0009
-/// and 0042 argue. What is no longer claimed is that `/VE` is what the gate measures.
+/// §8.11.2.2 where three renderers do not, and the colour is the shipped press, the owner's
+/// choice ADR 6517 records. What is no longer claimed is that `/VE` is what the gate measures.
 const CONTRADICTED_VISIBILITY_EXPRESSION: [&str; 1] = ["visibility_expressions.pdf page 1"];
 
 /// Contradicted, where a tiling cell inside a Type 3 glyph description starts from the state that
@@ -5563,23 +5566,26 @@ const AMBIGUOUS_IMAGE_REDUCTION: [&str; 19] = [
 /// (ADR 6517); §10.4.2.5's formula
 /// was tried against the whole oracle and is worse, which is what §10.4.2.1 says to expect.
 ///
-/// That is the whole answer, and the pairwise numbers below only corroborate it. Mean
-/// absolute error over `cmykjpeg.pdf` page 1, all six pairs:
+/// That is the whole answer, and the pairwise numbers below only corroborate it. Ours is first
+/// derived rather than read: the shipped corners interpolated at the photograph's 200 × 150
+/// samples, as the DCT decoder returns them under Table 88's identity `/Decode`, average
+/// (132.78, 137.16, 142.23) over the image, and our 72-dpi raster averages (132.75, 137.00, 142.05)
+/// over the same area (ADR 6661). Mean absolute error over `cmykjpeg.pdf` page 1, all six pairs,
+/// as a fraction of full scale over every channel of the page:
 ///
 /// | | |
 /// |---|---|
-/// | ours vs `ghostscript` | **0.00128** |
-/// | ours vs `mupdf` | 0.00160 |
-/// | ours vs `poppler` | 0.00211 |
-/// | `mupdf` vs `ghostscript` | 0.00097 |
-/// | `poppler` vs `mupdf` | 0.00210 |
+/// | ours vs `ghostscript` | **0.00193** |
+/// | ours vs `mupdf` | 0.00218 |
+/// | ours vs `poppler` | 0.00236 |
+/// | `mupdf` vs `ghostscript` | 0.00108 |
+/// | `poppler` vs `mupdf` | 0.00217 |
 /// | `poppler` vs `ghostscript` | 0.00253 |
 ///
 /// The tightest pair is the two that share a profile, which is trap 9's second shape and ADR
-/// 0048's finding; we sit closer to both of them than `poppler` does to either. That is
-/// evidence that assuming standard process inks is the conventional reading of §10.3.2's
-/// licence. It is not evidence that our numbers are right, because the clause states nothing
-/// for them to be right against.
+/// 0048's finding. Ours is nearest `ghostscript`, and nearer it than `poppler` is, and as near
+/// `mupdf` as `poppler` is; four presses give four answers, as above. That is not evidence that
+/// our numbers are right, because the clause states nothing for them to be right against.
 ///
 /// **This page is where the ambiguous ranking earns its keep.** Left to `zune-jpeg`, the
 /// four-component codestream is converted with the standalone-JPEG inversion and the photograph

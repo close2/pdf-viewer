@@ -73,6 +73,7 @@
 pub mod cache;
 pub mod digest;
 pub mod extract;
+pub mod font_set;
 pub mod normalise;
 pub mod png_io;
 pub mod reference;

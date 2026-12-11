@@ -21,10 +21,16 @@
 //! So the key is not a list of variables somebody remembered to include. It is built from
 //! **the command line the harness is about to run**, taken from `Reference::build_command`
 //! itself, with the two paths that vary by page replaced by placeholders — plus the
-//! renderer's version string and the document's SHA-256. Adding `-cropbox` to an invocation
-//! changes the key because the flag is *in* the key; there is no separate list to forget to
-//! update. The one thing this cannot see is a renderer whose output changes without its
-//! version string changing, which is a distribution's problem and is why [`Cache::clear`]
+//! renderer's version string, the document's SHA-256 and the machine's font set. Adding
+//! `-cropbox` to an invocation changes the key because the flag is *in* the key; there is no
+//! separate list to forget to update.
+//!
+//! The font set is in the key because a renderer's output can change while every byte of the
+//! renderer stays put: a page naming a font it does not embed is drawn with whatever this
+//! machine offers, and a font package installed or removed changes that (ISO 32000-2 §9.5
+//! NOTE 5). [`crate::font_set`] digests fontconfig's own answer once per run (ADR 6661). What
+//! the key still cannot see is a renderer whose output changes with neither its version string
+//! nor the font set changing, which is a distribution's problem and is why [`Cache::clear`]
 //! exists.
 //!
 //! # The one outcome that is not a function of its inputs
@@ -90,13 +96,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use pdf_render::Raster;
 
 use crate::digest::Sha256;
-use crate::{HarnessError, Reference, digest, png_io};
+use crate::{HarnessError, Reference, digest, font_set, png_io};
 
 /// Changed whenever a stored entry's *meaning* changes, so old entries cannot be read as new
 /// ones. Part of every key, so a bump invalidates the whole cache without deleting anything.
@@ -130,6 +136,10 @@ pub struct Cache {
     documents: Mutex<HashMap<PathBuf, [u8; 32]>>,
     /// One identity per renderer, because establishing it spawns a process.
     identities: Mutex<HashMap<Reference, String>>,
+    /// The machine's font set, digested once per run because it spawns two programs and reads
+    /// every font file's metadata ([`font_set::of_this_machine`]); `None` inside when it could
+    /// not be established, which stores and answers nothing.
+    font_set: OnceLock<Option<String>>,
     hits: AtomicU64,
     misses: AtomicU64,
     remembered_timeouts: AtomicU64,
@@ -266,6 +276,7 @@ impl Cache {
             root,
             documents: Mutex::new(HashMap::new()),
             identities: Mutex::new(HashMap::new()),
+            font_set: OnceLock::new(),
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
             remembered_timeouts: AtomicU64::new(0),
@@ -439,8 +450,8 @@ impl Cache {
 
     /// The path a render would be stored at, or `None` when nothing can be stored.
     ///
-    /// `None` means the cache is off, the document could not be hashed, or the renderer
-    /// could not be identified — every one of which is a reason to fall through to the
+    /// `None` means the cache is off, the document could not be hashed, or the renderer or
+    /// the font set could not be identified — every one of which is a reason to fall through to the
     /// uncached path rather than to fail, because none of them is what the caller asked
     /// about.
     fn entry_for(
@@ -455,20 +466,22 @@ impl Cache {
         let root = self.root.as_ref()?;
         let document = self.document_digest(pdf)?;
         let identity = self.identity(reference)?;
+        let font_set = self
+            .font_set
+            .get_or_init(font_set::of_this_machine)
+            .as_deref()?;
 
-        let mut key = Sha256::new();
-        key.update_field(FORMAT.as_bytes());
-        key.update_field(reference.name().as_bytes());
-        key.update_field(identity.as_bytes());
-        key.update_field(&document);
-        key.update_field(&page.to_be_bytes());
-        key.update_field(&dpi.to_be_bytes());
-        // The invocation itself, so that a changed flag is a changed key. This is the whole
-        // defence against the stale-render failure described at the top of this file.
-        for word in reference.command_signature_with(pdf, page, dpi, work_dir, password) {
-            key.update_field(word.as_bytes());
-        }
-        let key = key.hex();
+        let key = key_of(&KeyInputs {
+            reference: reference.name(),
+            identity: &identity,
+            font_set,
+            document: &document,
+            page,
+            dpi,
+            // The invocation itself, so that a changed flag is a changed key. This is the whole
+            // defence against the stale-render failure described at the top of this file.
+            invocation: &reference.command_signature_with(pdf, page, dpi, work_dir, password),
+        });
 
         // Two levels, because a flat directory of six thousand entries is slow to list and
         // unpleasant to look at. `get` cannot fail: a hex digest is 64 characters.
@@ -517,6 +530,40 @@ impl Cache {
         }
         Some(identity)
     }
+}
+
+/// Everything an entry's key is a digest of.
+struct KeyInputs<'a> {
+    /// The renderer's name.
+    reference: &'a str,
+    /// What distinguishes its build from another ([`Cache::identity`]).
+    identity: &'a str,
+    /// The machine's font set ([`font_set::of_this_machine`]).
+    font_set: &'a str,
+    /// The document's SHA-256.
+    document: &'a [u8; 32],
+    /// The page, counted from 1.
+    page: u32,
+    /// The resolution asked for.
+    dpi: u32,
+    /// The command line, with the paths that vary by page replaced by placeholders.
+    invocation: &'a [String],
+}
+
+/// The key an entry is stored under, as 64 hexadecimal digits.
+fn key_of(inputs: &KeyInputs<'_>) -> String {
+    let mut key = Sha256::new();
+    key.update_field(FORMAT.as_bytes());
+    key.update_field(inputs.reference.as_bytes());
+    key.update_field(inputs.identity.as_bytes());
+    key.update_field(inputs.font_set.as_bytes());
+    key.update_field(inputs.document);
+    key.update_field(&inputs.page.to_be_bytes());
+    key.update_field(&inputs.dpi.to_be_bytes());
+    for word in inputs.invocation {
+        key.update_field(word.as_bytes());
+    }
+    key.hex()
 }
 
 /// Distinguishes one writer's temporary file from another's.
@@ -708,7 +755,27 @@ fn store(
 
 #[cfg(test)]
 mod tests {
-    use super::Cache;
+    use super::{Cache, KeyInputs, key_of};
+
+    /// ADR 6661: a font package installed between two walks must not let the second read the
+    /// first's rasters, and an unchanged machine must keep reading them.
+    #[test]
+    fn two_font_sets_give_two_keys_and_one_set_gives_one() {
+        let invocation = vec!["pdftoppm".to_owned(), "-r".to_owned(), "72".to_owned()];
+        let key = |font_set: &str| {
+            key_of(&KeyInputs {
+                reference: "poppler",
+                identity: "pdftoppm version 25.03.0",
+                font_set,
+                document: &[7; 32],
+                page: 1,
+                dpi: 72,
+                invocation: &invocation,
+            })
+        };
+        assert_ne!(key("urw only"), key("urw and liberation"));
+        assert_eq!(key("urw only"), key("urw only"));
+    }
 
     /// A disabled cache must be transparent: no entries, no hits, and nothing on disk.
     #[test]
