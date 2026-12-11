@@ -30,6 +30,7 @@ use skrifa::GlyphId;
 use skrifa::raw::ps::cff::CffFontRef;
 use skrifa::raw::ps::cff::charset::CharsetKind;
 use skrifa::raw::ps::string::Sid;
+use skrifa::raw::types::Fixed;
 
 use super::{
     CffError, ESCAPE, Layout, NOTDEF_NOT_RESTATED, OP_CHARSTRINGS, OP_FD_ARRAY, OP_FD_SELECT,
@@ -162,7 +163,7 @@ fn given_with(
         // not a repair: Adobe Technical Note #5176's default for `nominalWidthX` is 0, and
         // `nominal_widths` holds one entry per Font DICT, which the check above found
         // `notdefs_dict` to index.
-        .unwrap_or(0);
+        .unwrap_or(Fixed::ZERO);
     let global = global_subroutines(data);
     let local = index_item(data, stated.fd_array_at, usize::from(notdefs_dict))
         .map_or_default(|dict| local_subroutines(data, dict));
@@ -375,7 +376,7 @@ pub fn highest_cid(data: &[u8]) -> Result<u16, CffError> {
 fn copies_appended(
     glyphs: &mut Glyphs,
     cids: &[CidToGive],
-    notdef: (u8, i64),
+    notdef: (u8, Fixed),
     subroutines: &Subroutines<'_>,
 ) -> Result<Vec<u16>, CffError> {
     let (notdefs_dict, nominal) = notdef;

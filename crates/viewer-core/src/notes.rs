@@ -4280,6 +4280,11 @@ fn times_sentence(times: &[pdf_signature::verdict::applicability::Timing]) -> St
                 TimeKind::Revocation { suspended: false } => {
                     format!("the revocation of the signer's certificate at {at}")
                 }
+                TimeKind::RevocationNotSearched { why } => format!(
+                    "a revocation list about the signer's certificate issued at {at}, not searched \
+                     for it because {}, so whether it revokes the certificate is not known",
+                    why.words()
+                ),
                 TimeKind::ListIssued { next_update } => format!(
                     "a revocation list about the signer's certificate issued at {at}{}",
                     next(next_update)

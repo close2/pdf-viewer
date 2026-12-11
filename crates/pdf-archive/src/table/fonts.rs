@@ -1727,18 +1727,22 @@ fn font_programs_embedded(exam: &Examination<'_>, findings: &mut Findings) {
                             used.name
                         ),
                     );
-                } else if let Some((key, detail)) =
-                    program_unparsed(document, &used.dict, &used.name)
-                {
-                    findings.record(
-                        place,
-                        format!(
-                            "the font {} is rendered and its {key} stream's data decodes whole and is \
-                             not a program in the format it is filed under: this reader's parse of \
-                             that format refuses it ({detail}), so the file holds no program for it",
+                } else if let Some(refused) = program_refused(document, &used.dict, &used.name) {
+                    let sentence = match refused {
+                        ProgramRefused::Unparsed { key, detail } => format!(
+                            "the font {} is rendered and its {key} stream's data decodes whole and \
+                             is not a program in the format it is filed under: this reader's parse \
+                             of that format refuses it ({detail}), so the file holds no program for \
+                             it",
                             used.name
                         ),
-                    );
+                        ProgramRefused::NotDecoded { key, detail } => format!(
+                            "the font {} is rendered and its {key} stream's data was not decoded \
+                             ({detail}), so nothing read shows the file holds its program",
+                            used.name
+                        ),
+                    };
+                    findings.record(place, sentence);
                 }
             }
         }
@@ -1882,6 +1886,10 @@ pub fn program_stopping_short(
 /// `bug866395`'s `/FontFile3` is the witness: ten bytes of a valid Flate stream of nothing (ADR
 /// 3427).
 ///
+/// **And so is a program stream whose data was not decoded at all**
+/// ([`pdf_font::FontError::ProgramNotDecoded`]): no byte of it was read, so nothing shows the
+/// file holds a program under the key, and the reason given is the decode's refusal (ADR 6366).
+///
 /// The converter asks the same question of the same font, so that the font it hands to a
 /// substitute is the font this row fails.
 #[must_use]
@@ -1890,6 +1898,33 @@ pub fn program_unparsed(
     font: &Dictionary,
     name: &str,
 ) -> Option<(&'static str, String)> {
+    match program_refused(document, font, name)? {
+        ProgramRefused::Unparsed { key, detail } | ProgramRefused::NotDecoded { key, detail } => {
+            Some((key, detail))
+        }
+    }
+}
+
+/// Why [`program_unparsed`] answers, kept apart so that the row's sentence for each is true.
+enum ProgramRefused {
+    /// The data decodes whole, or to nothing, and is not a program in its format.
+    Unparsed {
+        /// The descriptor key.
+        key: &'static str,
+        /// The parse's reason.
+        detail: String,
+    },
+    /// The data was not decoded.
+    NotDecoded {
+        /// The descriptor key.
+        key: &'static str,
+        /// The decode's refusal, as `pdf_font` words it.
+        detail: String,
+    },
+}
+
+/// [`program_unparsed`]'s reading, with which of its two answers it is.
+fn program_refused(document: &Document, font: &Dictionary, name: &str) -> Option<ProgramRefused> {
     let holder = if subtype(document, font).as_deref() == Some("Type0") {
         descendant(document, font)?.1
     } else {
@@ -1901,10 +1936,21 @@ pub fn program_unparsed(
             .decoded_stream_data(&stream)
             .is_some_and(|data| data.is_empty())
     {
-        return Some((key, PROGRAM_OF_NO_BYTES.to_owned()));
+        return Some(ProgramRefused::Unparsed {
+            key,
+            detail: PROGRAM_OF_NO_BYTES.to_owned(),
+        });
     }
     match LoadedFont::load(document, font, name) {
-        Err(pdf_font::FontError::Malformed { detail, .. }) => Some((key, detail)),
+        Err(pdf_font::FontError::Malformed { detail, .. }) => {
+            Some(ProgramRefused::Unparsed { key, detail })
+        }
+        Err(error @ pdf_font::FontError::ProgramNotDecoded { .. }) => {
+            Some(ProgramRefused::NotDecoded {
+                key,
+                detail: error.to_string(),
+            })
+        }
         _ => None,
     }
 }

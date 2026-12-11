@@ -2,6 +2,7 @@
 
 use super::{advances, draw, int5, nominal_width, units_per_em};
 use skrifa::outline::OutlinePen;
+use skrifa::raw::types::Fixed;
 
 #[expect(
     clippy::arithmetic_side_effects,
@@ -159,11 +160,14 @@ fn every_shipped_substitute_states_its_widths_as_the_rounding_reader_reads_them(
 }
 
 #[test]
-fn a_real_nominal_width_is_floored_as_the_evaluator_adds_it() {
-    // Technical Note 5176 Table 23: nominalWidthX (operator 21) is a number. 495.5 as a real
-    // (operand 30, nibbles 4 9 5 . 5 end) and 495 as an integer both read 495, the floor the
-    // charstring evaluator adds to a width.
-    assert_eq!(nominal_width(&[30, 0x49, 0x5a, 0x5f, 21]), 495);
-    assert_eq!(nominal_width(&[28, 0x01, 0xef, 21]), 495);
-    assert_eq!(nominal_width(&[]), 0);
+fn a_real_nominal_width_is_read_as_the_number_it_states() {
+    // Technical Note 5176 Table 23: nominalWidthX (operator 21) is a number, and 0 where the
+    // Private DICT states none. 495.5 as a real (operand 30, nibbles 4 9 5 . 5 end) is 495.5,
+    // and 495 as an integer (operand 28, 0x01ef) is 495.
+    assert_eq!(
+        nominal_width(&[30, 0x49, 0x5a, 0x5f, 21]),
+        Fixed::from_f64(495.5)
+    );
+    assert_eq!(nominal_width(&[28, 0x01, 0xef, 21]), Fixed::from_i32(495));
+    assert_eq!(nominal_width(&[]), Fixed::ZERO);
 }

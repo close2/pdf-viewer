@@ -152,7 +152,10 @@ fn a_dotted_name_is_reached_through_the_nearest_ancestor_that_holds_its_first_te
 
 #[test]
 fn a_name_the_form_does_not_hold_is_an_error_not_a_zero() {
-    // Page 1062 lists an unknown accessor among the error exceptions.
+    // XFA 3.3 page 114: an unqualified reference fails when the search reaches the root without
+    // a match; page 416: a script that refers to an object that does not exist raises an
+    // exception, and a FormCalc script stops at it. Page 1061's null-as-zero is about operands
+    // whose value is null, and no page gives an unresolved name one, so 1 is not the answer.
     let (edits, outcomes) = run_all(
         "<subform name=\"form1\"><field name=\"Total\"><calculate>\
          <script>Missing + 1</script></calculate></field></subform>",

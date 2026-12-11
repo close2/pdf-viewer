@@ -5,7 +5,9 @@
 //! the glyph in a CID-keyed program.
 
 use super::font_dict_repair::index;
-use super::{advances, charstring_widths, int5};
+use std::collections::BTreeMap;
+
+use super::{advances, charstring_widths, int5, with_advances};
 
 /// `endchar` alone: a charstring that omits its width (the note's section 3.1, Note 7).
 const OMITTED: &[u8] = &[14];
@@ -219,4 +221,45 @@ fn a_width_a_subroutine_states_is_read() {
         assert_eq!(charstring_widths(&program, &[0, 1]), expected, "{subr:x?}");
         assert_eq!(advances(&program, &[0, 1]), expected, "{subr:x?}");
     }
+}
+
+/// Technical Note #5176's Table 23 makes `nominalWidthX` a number, and a real is one: 495.5
+/// written as DICT operand 30 (nibbles 4 9 5 . 5, then the end nibble) is 495.5, and a charstring
+/// whose width operand is the 16.16 number 4.5 (Technical Note #5177's operand 255) states the
+/// width the two add to under section 3.1 of that note, 500.
+#[test]
+fn a_real_nominal_width_is_added_as_the_dict_states_it() {
+    let private = [30, 0x49, 0x5a, 0x5f, 21];
+    let operand_4_5: &[u8] = &[255, 0x00, 0x04, 0x80, 0x00, 14];
+    let program = name_keyed_with(&[operand_4_5], &private);
+    assert_eq!(
+        charstring_widths(&program, &[0]).expect("the program opens"),
+        [Some(500.0)]
+    );
+}
+
+/// The same table makes `defaultWidthX` a number: a charstring that omits its width under a
+/// `defaultWidthX` of 250.5 (nibbles 2 5 0 . 5) is 250.5 wide.
+#[test]
+fn a_real_default_width_is_read_as_the_dict_states_it() {
+    let private = [30, 0x25, 0x0a, 0x5f, 20];
+    let program = name_keyed_with(&[OMITTED], &private);
+    assert_eq!(
+        charstring_widths(&program, &[0]).expect("the program opens"),
+        [Some(250.5)]
+    );
+}
+
+/// The writer states a width against the number the reader adds it to: under a real
+/// `nominalWidthX` of 495.5 the advance 500 is the operand 4.5, and the restated program reads
+/// back the advance it was asked to state.
+#[test]
+fn a_width_restated_under_a_real_nominal_width_reads_back_as_asked() {
+    let private = [30, 0x49, 0x5a, 0x5f, 21];
+    let program = name_keyed_with(&[OPERAND_100], &private);
+    let restated = with_advances(&program, &BTreeMap::from([(0, 500)])).expect("restated");
+    assert_eq!(
+        charstring_widths(&restated, &[0]).expect("the program opens"),
+        [Some(500.0)]
+    );
 }

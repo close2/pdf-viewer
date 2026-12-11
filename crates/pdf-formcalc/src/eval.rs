@@ -614,6 +614,8 @@ impl<H: Host> Evaluator<'_, H> {
         }
         match nodes.first() {
             Some(node) => Ok(Operand::One(self.host.value(node))),
+            // XFA 3.3 page 114: the reference has failed, and page 416 makes a reference to an
+            // object that does not exist an exception, not a null operand.
             None => exception(format!("accessor {} is unknown", spelled(accessor))),
         }
     }

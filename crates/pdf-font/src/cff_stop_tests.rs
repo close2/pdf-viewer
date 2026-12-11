@@ -10,6 +10,8 @@
 
 use std::collections::BTreeMap;
 
+use skrifa::raw::types::Fixed;
+
 use super::font_dict_repair::cid_keyed;
 use super::operand_tests::name_keyed;
 use super::{
@@ -136,7 +138,7 @@ fn a_width_before_an_empty_stack_pop_is_not_written() {
         charstring_with_advance(
             &[139, 139, 21, 10],
             500,
-            0,
+            Fixed::ZERO,
             (&none, &mut super::ProgramBudget::new())
         ),
         Err(NotRestated::EmptyStack)
@@ -149,7 +151,7 @@ fn a_width_before_an_empty_stack_pop_is_not_written() {
         charstring_with_advance(
             &[139, 139, 21, 139, 10],
             500,
-            0,
+            Fixed::ZERO,
             (&none, &mut super::ProgramBudget::new())
         )
         .is_ok()
@@ -191,7 +193,7 @@ fn a_subroutine_is_spliced_up_to_its_first_return() {
     let restated = charstring_with_advance(
         &[32, 10, 14],
         500,
-        0,
+        Fixed::ZERO,
         (&subrs, &mut super::ProgramBudget::new()),
     )
     .expect("restated");
@@ -242,7 +244,7 @@ fn a_width_behind_a_nested_call_and_a_mask_is_restated() {
     let restated = charstring_with_advance(
         &[32, 10, 139, 139, 21, 14],
         600,
-        0,
+        Fixed::ZERO,
         (&subrs, &mut super::ProgramBudget::new()),
     )
     .expect("restated");
@@ -339,7 +341,12 @@ fn a_width_that_would_be_a_forty_ninth_operand_is_not_written() {
         None
     );
     assert_eq!(
-        charstring_with_advance(&full, 500, 0, (&none(), &mut super::ProgramBudget::new())),
+        charstring_with_advance(
+            &full,
+            500,
+            Fixed::ZERO,
+            (&none(), &mut super::ProgramBudget::new())
+        ),
         Err(NotRestated::FullStack)
     );
     let mut written = vec![28, 1, 244];
@@ -355,7 +362,13 @@ fn a_width_that_would_be_a_forty_ninth_operand_is_not_written() {
     // 46 zeros hstem endchar: the width makes 47 operands, and is written.
     let fits = [&[139; 46][..], &[1, 14]].concat();
     assert!(
-        charstring_with_advance(&fits, 500, 0, (&none(), &mut super::ProgramBudget::new())).is_ok()
+        charstring_with_advance(
+            &fits,
+            500,
+            Fixed::ZERO,
+            (&none(), &mut super::ProgramBudget::new())
+        )
+        .is_ok()
     );
 }
 

@@ -78,12 +78,13 @@ pub(crate) fn embedded_program(
         let Some(stream) = object.as_stream() else {
             continue;
         };
-        let Ok(decoded) = document.decoded_stream_data_reported(stream) else {
-            return Err(FontError::Malformed {
+        let decoded = document
+            .decoded_stream_data_reported(stream)
+            .map_err(|refusal| FontError::ProgramNotDecoded {
                 name: name.to_owned(),
-                detail: format!("/{key} did not decode"),
-            });
-        };
+                key,
+                refusal,
+            })?;
         // A stream that carries no bytes carries no program, so the descriptor has stated
         // none — which is [`no_program`]'s subject and the one case above this loop's own
         // refusals. Asked before [`whole_program`] deliberately: its argument is about what a
@@ -175,13 +176,13 @@ pub(crate) fn embedded_program(
         .get_key_as(descriptor, "FontFile", StreamRole::FontProgram)
         .as_stream()
     {
-        let decoded =
-            document
-                .decoded_stream_data_reported(stream)
-                .map_err(|_| FontError::Malformed {
-                    name: name.to_owned(),
-                    detail: "/FontFile did not decode".to_owned(),
-                })?;
+        let decoded = document
+            .decoded_stream_data_reported(stream)
+            .map_err(|refusal| FontError::ProgramNotDecoded {
+                name: name.to_owned(),
+                key: "FontFile",
+                refusal,
+            })?;
         // The same rule the loop above applies to the other two of Table 120's three keys, and
         // it is stated in one place and applied in three: a stream carrying no bytes carries no
         // program. This is the last key, so the refusal returned here is the one the tail of
@@ -774,6 +775,11 @@ mod font_file_signature {
     /// `entries` is written into the stream dictionary beside its `/Length`, which is where
     /// Table 125's `/Length1` and Table 5's `/Filter` go — the two the damage tests below vary.
     fn descriptor_with(key: &[u8], entries: &str, program: &[u8]) -> Document {
+        Document::open(descriptor_bytes(key, entries, program)).expect("the fixture is a valid PDF")
+    }
+
+    /// [`descriptor_with`]'s file, unopened, for a test that opens it under bounds of its own.
+    fn descriptor_bytes(key: &[u8], entries: &str, program: &[u8]) -> Vec<u8> {
         let mut out = Vec::from(*b"%PDF-1.7\n");
         let mut offsets = Vec::new();
 
@@ -801,7 +807,7 @@ mod font_file_signature {
         out.extend_from_slice(
             format!("trailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n").as_bytes(),
         );
-        Document::open(out).expect("the fixture is a valid PDF")
+        out
     }
 
     fn program_of(bytes: &[u8]) -> Program {
@@ -1039,6 +1045,61 @@ mod font_file_signature {
             out.extend_from_slice(&(b.saturating_mul(65536).saturating_add(a)).to_be_bytes());
         }
         out
+    }
+
+    /// A program stream this reader's bound declines keeps the refusal that says so.
+    ///
+    /// `pdf_syntax::StreamRefusal` keeps a decryption failure, an external file, a chain Table 5
+    /// does not admit, a filter's refusal and a bound's apart, and
+    /// `pdf_syntax::filter::FilterRefusal::TooLarge` says the decode had more to give: a font
+    /// program stopped there was never read, so it is not a program "could not be parsed" names.
+    /// A mebibyte of zeros deflates to about a kibibyte, which the parser holds whole under a
+    /// bound of 64 KiB, and decodes past that bound.
+    #[test]
+    fn a_program_stream_the_bound_declines_keeps_the_refusal() {
+        use std::io::Write;
+        let limits = pdf_syntax::Limits {
+            max_stream_len: 64 * 1024,
+            ..pdf_syntax::Limits::default()
+        };
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder
+            .write_all(&vec![0; 1 << 20])
+            .expect("a Vec takes every byte");
+        let program = encoder.finish().expect("a Vec takes every byte");
+        let bytes = descriptor_bytes(b"FontFile2", "/Filter /FlateDecode", &program);
+        let document =
+            Document::open_with_limits(bytes, limits).expect("the fixture is a valid PDF");
+        let descriptor = document
+            .get(ObjectId {
+                number: 1,
+                generation: 0,
+            })
+            .as_dict()
+            .expect("object 1 is the descriptor")
+            .clone();
+        let Err(error) = embedded_program(&document, &descriptor, "/F1") else {
+            panic!("a program the bound declined is not embedded");
+        };
+        assert!(
+            matches!(
+                &error,
+                FontError::ProgramNotDecoded {
+                    key: "FontFile2",
+                    refusal: pdf_syntax::StreamRefusal::Filter {
+                        why: pdf_syntax::filter::FilterRefusal::TooLarge { limit: 65536 },
+                        ..
+                    },
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        assert!(
+            error.to_string().contains("bound of 65536 bytes"),
+            "the message says the bound declined it: {error}"
+        );
     }
 
     /// A program whose `/Length1` the decode reaches is whole, however the filter ended.

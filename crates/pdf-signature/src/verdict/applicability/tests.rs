@@ -1248,3 +1248,80 @@ fn stamped_report(
         .collect();
     (established, eu_qualified, listed, roles)
 }
+
+/// A list from the signer's certificate's issuer, written with more entries than
+/// [`crate::revocation::MAX_REVOKED_ENTRIES`] and the signer's serial after them, and
+/// `entry_for`'s refusal for it: "a search that stopped early may not report \"not listed\"". RFC
+/// 5280 section 6.3.3 (j) searches the complete list, so the search that stopped did not answer
+/// d) ii) 4), and the times say so rather than read as a list naming nobody.
+#[test]
+fn a_list_too_long_to_search_is_a_revocation_not_searched() {
+    use crate::revocation::MAX_REVOKED_ENTRIES;
+    use crate::x509_built::tlv;
+    let leaf = hex(revocation_fixtures::REVOKED_LEAF);
+    let leaf = x509::parse(&leaf).expect("the leaf parses");
+    let entry = |serial: &[u8]| {
+        tlv(
+            0x30,
+            &[tlv(0x02, serial), tlv(0x17, b"260601000000Z")].concat(),
+        )
+    };
+    // Twenty octets an entry, so that the list stays inside `der::MAX_VALUE`'s two mebibytes and
+    // it is the entry bound, not the reader's, that stops the search.
+    let filler = entry(&[0x7e]);
+    assert_ne!(
+        leaf.serial_number,
+        [0x7e],
+        "the leaf is listed after the bound"
+    );
+    let mut entries = Vec::new();
+    for _ in 0..=MAX_REVOKED_ENTRIES {
+        entries.extend_from_slice(&filler);
+    }
+    entries.extend(entry(leaf.serial_number));
+    // sha256WithRSAEncryption, with its NULL parameters.
+    let algorithm = [
+        0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b, 0x05, 0x00,
+    ];
+    let tbs = [
+        tlv(0x02, &[1]),
+        algorithm.to_vec(),
+        tlv(0x30, leaf.issuer),
+        tlv(0x17, b"260601000000Z"),
+        tlv(0x17, b"360601000000Z"),
+        tlv(0x30, &entries),
+    ]
+    .concat();
+    let crl = tlv(
+        0x30,
+        &[
+            tlv(0x30, &tbs),
+            algorithm.to_vec(),
+            tlv(0x03, &[0, 1, 2, 3]),
+        ]
+        .concat(),
+    );
+    let material = Material::read(&[&crl], &[]);
+    assert!(material.refused.is_empty(), "{:?}", material.refused);
+    let mut times = Vec::new();
+    revocation_times(&leaf, &material, &mut times);
+    assert_eq!(
+        times,
+        [
+            Timing {
+                kind: TimeKind::ListIssued {
+                    next_update: Some(Instant::from_unix_seconds(2_095_891_200)),
+                },
+                at: Instant::from_unix_seconds(1_780_272_000),
+                assurance: Assurance::StatedBy(Evidence::CertificateRevocationList),
+            },
+            Timing {
+                kind: TimeKind::RevocationNotSearched {
+                    why: Unsearched::TooManyEntries,
+                },
+                at: Instant::from_unix_seconds(1_780_272_000),
+                assurance: Assurance::StatedBy(Evidence::CertificateRevocationList),
+            },
+        ]
+    );
+}

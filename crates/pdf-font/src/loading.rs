@@ -25,7 +25,8 @@ use crate::substituted::{script_sample, substitute_encoding_names};
 use crate::vertical::Downward;
 use crate::{cff, encoding, metrics, predefined, substitute, tounicode, type1};
 use pdf_render::{Path, PathCommand, Point};
-use pdf_syntax::{Dictionary, Document, Object, Visit, Walk};
+use pdf_syntax::filter::FilterRefusal;
+use pdf_syntax::{Dictionary, Document, Object, StreamRefusal, Visit, Walk};
 use skrifa::outline::OutlinePen;
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
@@ -427,6 +428,23 @@ pub enum FontError {
         /// What went wrong.
         detail: String,
     },
+    /// A font program stream one of Table 120's keys names was not decoded, and why.
+    ///
+    /// Not [`FontError::Malformed`], whose subject is a program read and rejected: no byte of this
+    /// one was read. [`StreamRefusal`] keeps apart what a reader of this error needs kept apart —
+    /// §7.6's decryption producing no plaintext, §7.3.8.1's external file, a filter chain
+    /// §7.3.8.2's Table 5 does not admit, a filter's own refusal, and a decode this reader's bound
+    /// declined, which says the program had more to give and nothing about damage in it (ADR
+    /// 0306, ADR 6366).
+    #[error("font /{name}: its /{key} stream was not decoded: {}", refusal_words(.refusal))]
+    ProgramNotDecoded {
+        /// The resource name.
+        name: String,
+        /// The descriptor key that names the stream: `FontFile`, `FontFile2` or `FontFile3`.
+        key: &'static str,
+        /// Why the stream's data was not handed over.
+        refusal: StreamRefusal,
+    },
     /// The font **dictionary** states something its own table does not admit.
     ///
     /// Separate from [`FontError::Malformed`], and the separation is what the message buys: that
@@ -488,6 +506,43 @@ pub enum FontError {
         /// Why substitution failed, in the caller's own words.
         reason: String,
     },
+}
+
+/// [`FontError::ProgramNotDecoded`]'s refusal as a clause of its message.
+///
+/// `pdf_syntax` keeps a refusal's causes apart as values and gives them no sentence, because what
+/// a refusal means to a reader depends on what the stream was for; this is what it means for a
+/// font program. The match is exhaustive, so a cause added there is a clause owed here.
+fn refusal_words(refusal: &StreamRefusal) -> String {
+    match refusal {
+        StreamRefusal::DecryptionFailed => {
+            "§7.6's decryption produced no plaintext for it".to_owned()
+        }
+        StreamRefusal::External => {
+            "its data is in an external file (§7.3.8.1), which this reader does not open".to_owned()
+        }
+        StreamRefusal::Chain(_) => "its /Filter or /DecodeParms is in a form §7.3.8.2's Table 5 \
+             does not admit, so no filter was run"
+            .to_owned(),
+        StreamRefusal::Filter { name, why } => match why {
+            FilterRefusal::Unsupported => format!("{name} is not a filter this reader decodes"),
+            FilterRefusal::Corrupt => {
+                format!("its data is not what {name}'s grammar admits, and nothing of it decoded")
+            }
+            FilterRefusal::TooLarge { limit } => format!(
+                "{name} decoded past this reader's bound of {limit} bytes for one stream, which \
+                 says the program is larger than the bound and not that it is damaged"
+            ),
+            FilterRefusal::Parameter { key } => format!(
+                "{name}'s parameter /{key} has a type or a value its table in §7.4 does not admit"
+            ),
+        },
+        StreamRefusal::Cut(cut) => format!(
+            "this document's refused filter chains had already decoded and thrown away {} bytes, \
+             so no filter was run on it",
+            cut.limit
+        ),
+    }
 }
 
 /// One glyph reached by character rather than by character code.
@@ -1285,10 +1340,11 @@ impl LoadedFont {
     /// # Which refusals
     ///
     /// [`FontError::Malformed`] — the variant whose subject is a program the descriptor supplied
-    /// and this crate read and rejected: data that did not decode, or stops short of the extent
-    /// §9.9's Table 125 states, or is not a program in the format it is filed under (ADR 2619,
-    /// ADR 2636). Every other refusal keeps [`Self::metrics_only`]: a Type 3 font has no program
-    /// (§9.6.4), a dictionary fault is the dictionary's, and §9.7.5.2's forbidden combination —
+    /// and this crate read and rejected: data that stops short of the extent §9.9's Table 125
+    /// states, or is not a program in the format it is filed under (ADR 2619, ADR 2636) — and
+    /// [`FontError::ProgramNotDecoded`], a program stream the descriptor supplied whose data did
+    /// not decode (ADR 6366). Every other refusal keeps [`Self::metrics_only`]: a Type 3 font has
+    /// no program (§9.6.4), a dictionary fault is the dictionary's, and §9.7.5.2's forbidden combination —
     /// "\[t]he Identity-H and Identity-V `CMaps` shall not be used with a non-embedded font" — is
     /// [`FontError::NoSubstitute`] on a font that names no program, which this never sees. Nor a
     /// program that parsed and whose encoding reaches none of its glyphs
@@ -1328,11 +1384,10 @@ impl LoadedFont {
         name: &str,
         refusal: &FontError,
     ) -> Option<Self> {
-        let FontError::Malformed { detail, .. } = refusal else {
-            return None;
-        };
-        if detail == NO_CODE_REACHES_A_GLYPH {
-            return None;
+        match refusal {
+            FontError::Malformed { detail, .. } if detail != NO_CODE_REACHES_A_GLYPH => {}
+            FontError::ProgramNotDecoded { .. } => {}
+            _ => return None,
         }
         let dropped = without_program(document, dict)?;
         let substitute = Self::load(document, &dropped, name).ok()?;

@@ -62,8 +62,11 @@
 
 use super::{BestSignatureTime, Proof};
 use crate::cms::{self, Digest, SignedData};
+use crate::der::DerError;
 use crate::policy_rules::signer_attributes;
-use crate::revocation::{CertStatus, Evidence, Material, Revocation, RevocationReason};
+use crate::revocation::{
+    CertStatus, Evidence, Material, MaterialRefusal, Revocation, RevocationReason,
+};
 use crate::saml::{self, Saml, SignatureCheck};
 use crate::signature::{Authenticity, Family, Signature};
 use crate::timestamp::{self, Accuracy, AskedAt, Chain, Time};
@@ -164,6 +167,14 @@ pub enum TimeKind {
         /// Whether the reason stated is RFC 5280 section 5.3.1's `certificateHold`.
         suspended: bool,
     },
+    /// 4), unanswered: a certificate revocation list by the certificate's issuer, issued at the
+    /// timing's instant, whose entries were not searched for the certificate. RFC 5280 section
+    /// 6.3.3 (j) searches the complete list, so whether it states a revocation or a suspension of
+    /// the certificate is not known.
+    RevocationNotSearched {
+        /// Why the list's entries were not searched.
+        why: Unsearched,
+    },
     /// 5): a certificate revocation list's issue time (`thisUpdate`) about the signer's
     /// certificate, with its `nextUpdate`.
     ListIssued {
@@ -177,6 +188,29 @@ pub enum TimeKind {
     },
     /// 6): the best signature time (ETSI EN 319 102-1 clause 5.5.4).
     BestSignatureTime,
+}
+
+/// Why a certificate revocation list's entries were not searched for the signer's certificate:
+/// the refusals [`crate::revocation::CertificateList::entry_for`] answers with, which the
+/// validation path reports as [`crate::revocation::Undetermined::TooLarge`] and
+/// [`crate::revocation::Undetermined::Unreadable`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unsearched {
+    /// More entries than [`crate::revocation::MAX_REVOKED_ENTRIES`], where the search stops.
+    TooManyEntries,
+    /// Entries that do not read as RFC 5280 section 5.1's `revokedCertificates`.
+    EntriesUnreadable,
+}
+
+impl Unsearched {
+    /// The words a report uses for why.
+    #[must_use]
+    pub const fn words(self) -> &'static str {
+        match self {
+            Self::TooManyEntries => "it holds more entries than this program searches",
+            Self::EntriesUnreadable => "its entries do not read",
+        }
+    }
 }
 
 /// REQ-4.5-01 d) iii): a time's evidential relevance and level of assurance.
@@ -921,14 +955,30 @@ fn revocation_times(
             at: list.this_update,
             assurance: Assurance::StatedBy(Evidence::CertificateRevocationList),
         });
-        if let Ok(Some(entry)) = list.entry_for(certificate.issuer, serial) {
-            times.push(Timing {
+        match list.entry_for(certificate.issuer, serial) {
+            Ok(Some(entry)) => times.push(Timing {
                 kind: TimeKind::Revocation {
                     suspended: entry.reason == Some(RevocationReason::CertificateHold),
                 },
                 at: entry.revoked_at,
                 assurance: Assurance::StatedBy(Evidence::CertificateRevocationList),
-            });
+            }),
+            Ok(None) => {}
+            // A search that stopped early has not said "not listed" (`entry_for`'s refusal), so
+            // the list's answer to 4) is reported as not known, as the validation path reports it
+            // `Undetermined`.
+            Err(refusal) => times.push(Timing {
+                kind: TimeKind::RevocationNotSearched {
+                    why: match refusal {
+                        MaterialRefusal::Unreadable(DerError::TooLarge) => {
+                            Unsearched::TooManyEntries
+                        }
+                        _ => Unsearched::EntriesUnreadable,
+                    },
+                },
+                at: list.this_update,
+                assurance: Assurance::StatedBy(Evidence::CertificateRevocationList),
+            }),
         }
     }
     for response in &material.responses {

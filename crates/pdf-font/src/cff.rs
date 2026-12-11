@@ -38,7 +38,7 @@ use skrifa::raw::FontRead;
 use skrifa::raw::ps::cff::CffFontRef;
 use skrifa::raw::ps::cff::charset::CharsetKind;
 use skrifa::raw::ps::cff::dict;
-use skrifa::raw::ps::cs::CommandSink;
+use skrifa::raw::ps::cs::{self, CommandSink};
 use std::sync::{Arc, Mutex};
 
 use crate::embed::reach::CleanSubrs;
@@ -504,7 +504,12 @@ fn evaluated_widths(
         fn close(&mut self) {}
     }
 
+    use skrifa::raw::ps::cff::index::Index;
+
     let font = open(data)?;
+    let cid_keyed = font.is_cid();
+    // One reading of each Private DICT the asked glyphs use, however many glyphs share it.
+    let mut stated: HashMap<u16, Option<StatedWidths>> = HashMap::new();
     Ok(glyphs
         .iter()
         .map(|glyph| {
@@ -513,18 +518,95 @@ fn evaluated_widths(
             // not a repair: a glyph whose Font DICT or charstring does not evaluate has no width
             // here, `None`, which this function's contract hands the caller as unstated.
             let subfont = font.subfont(index, &[]).ok()?;
-            // `read-fonts` answers `None` for a charstring that omits its width under a Private
-            // DICT stating no `defaultWidthX`; Technical Note #5176's Table 23 gives that operator
-            // the default 0, so the program has stated 0 and the width is 0.
-            // not a repair: a charstring that does not evaluate is `None`, as above, and an
-            // omitted width is Table 23's 0, as the comment above says.
-            let width = font
-                .evaluate_charstring(&subfont, id, &[], &mut NoCommands)
-                .ok()?
-                .unwrap_or(Fixed::ZERO);
+            let widths = *stated
+                .entry(index)
+                .or_insert_with(|| StatedWidths::of(data, cid_keyed, index));
+            let widths = widths?;
+            let local = match usize::try_from(subfont.subrs_offset()).ok()? {
+                0 => Index::Empty,
+                at => Index::new(data.get(at..)?, false).ok()?,
+            };
+            let charstring = font.charstrings().get(usize::from(*glyph))?;
+            let context = (data, font.charstrings(), font.global_subrs(), &local);
+            // `read-fonts`' own evaluation adds `nominalWidthX` and answers `defaultWidthX` each
+            // floored to a whole unit, as FreeType reads them; Table 23 makes both a number, and a
+            // real is one. So the charstring is asked only for its width operand, which
+            // `ps::cs::evaluate` hands back as the charstring states it, and the Private DICT's
+            // own numbers are added here (ADR 6367).
+            // not a repair: a charstring that does not evaluate is `None`, as above.
+            let operand = cs::evaluate(&context, None, charstring, &mut NoCommands).ok()?;
+            let width = operand.map_or(widths.default, |operand| {
+                operand.saturating_add(widths.nominal)
+            });
             Some(metric(&font.transform(&subfont, None), width))
         })
         .collect())
+}
+
+/// A Private DICT's `defaultWidthX` and `nominalWidthX`, each the number the DICT writes and 0
+/// where it writes none (Adobe Technical Note #5176, Table 23, which makes both a number).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct StatedWidths {
+    /// `defaultWidthX`: the width of a charstring that states none.
+    default: Fixed,
+    /// `nominalWidthX`: what a charstring's width operand is added to.
+    nominal: Fixed,
+}
+
+impl StatedWidths {
+    /// The widths of the Private DICT subfont `index` is read under: the Top DICT's in a
+    /// name-keyed program, the `index`th Font DICT's in a CID-keyed one (Technical Note #5176,
+    /// sections 18 and 19). The DICTs are found the way `read-fonts` finds them for
+    /// `CffFontRef::subfont`, so that these are the numbers of the DICT its evaluator was given.
+    fn of(data: &[u8], cid_keyed: bool, index: u16) -> Option<Self> {
+        use skrifa::raw::ps::cff::index::Index;
+
+        let cff = Cff::read(data.into()).ok()?;
+        let top = cff.top_dicts().get(0)?;
+        let holder = if cid_keyed {
+            let at =
+                dict::entries(top, None)
+                    .filter_map(Result::ok)
+                    .find_map(|entry| match entry {
+                        dict::Entry::FdArrayOffset(at) => Some(at),
+                        _ => None,
+                    })?;
+            Index::new(data.get(at..)?, false)
+                .ok()?
+                .get(usize::from(index))?
+        } else {
+            top
+        };
+        let private = dict::entries(holder, None)
+            .filter_map(Result::ok)
+            .find_map(|entry| match entry {
+                dict::Entry::PrivateDictRange(range) => Some(range),
+                _ => None,
+            });
+        match private {
+            Some(range) => Some(Self::read(data.get(range)?)),
+            // not a repair: a name-keyed Top DICT that names no Private DICT states neither
+            // entry, so both are Table 23's 0, and `read-fonts` evaluates its charstrings under
+            // the same empty DICT. A Font DICT without one is no subfont at all to `read-fonts`.
+            None => (!cid_keyed).then(Self::default),
+        }
+    }
+
+    /// The two entries of one Private DICT's bytes.
+    fn read(private: &[u8]) -> Self {
+        let mut widths = Self::default();
+        // not a repair: an entry that does not read is passed over exactly as `read-fonts` passes
+        // it over building the subfont the charstring is evaluated under, and an absent entry is
+        // Table 23's 0, as stated.
+        for entry in dict::entries(private, None).filter_map(Result::ok) {
+            match entry {
+                dict::Entry::DefaultWidthX(width) => widths.default = width,
+                dict::Entry::NominalWidthX(width) => widths.nominal = width,
+                _ => {}
+            }
+        }
+        widths
+    }
 }
 
 /// A horizontal metric in font units carried through a program's normalised `FontMatrix`.
@@ -2672,7 +2754,7 @@ fn first_reserved_seac<'a>(
 /// One charstring with its width operand restated as `advance`, in the program's own units.
 ///
 /// The outline is untouched: what changes is the one leading operand Adobe Technical Note #5177
-/// section 3.1 defines, written in the three-byte form so that its length does not depend on its
+/// section 3.1 defines, written by [`width_operand`] in a form whose length does not depend on its
 /// value. [`NotRestated::Placement`] where the charstring states its width through a subroutine
 /// ([`width_span`]) or where the difference from `nominal` will not fit a 16-bit operand, and
 /// [`NotRestated::EmptyStack`] where what the width is written in front of would read it as
@@ -2681,7 +2763,7 @@ fn first_reserved_seac<'a>(
 fn charstring_with_advance(
     charstring: &[u8],
     advance: i64,
-    nominal: i64,
+    nominal: Fixed,
     (subrs, program): (&Subroutines<'_>, &mut ProgramBudget),
 ) -> Result<Vec<u8>, NotRestated> {
     // A walk that stopped for want of operations once the program has none left stopped for the
@@ -2728,7 +2810,7 @@ fn leading_operands(charstring: &[u8]) -> usize {
 fn charstring_restated(
     charstring: &[u8],
     advance: i64,
-    nominal: i64,
+    nominal: Fixed,
     (subrs, program): (&Subroutines<'_>, &mut ProgramBudget),
 ) -> Option<Vec<u8>> {
     // A subroutinized program factors the width into a subroutine, so the call at the head is
@@ -2742,10 +2824,8 @@ fn charstring_restated(
     }
     let charstring = charstring.as_slice();
     let span = width_span(charstring)?;
-    let value = i16::try_from(advance.checked_sub(nominal)?).ok()?;
-    let mut out = Vec::with_capacity(charstring.len().saturating_add(3));
-    out.push(28);
-    out.extend_from_slice(&value.to_be_bytes());
+    let mut out = width_operand(advance, nominal)?;
+    out.reserve(charstring.len());
     match span {
         LeadingWidth::At(span) => {
             out.extend_from_slice(charstring.get(..span.start)?);
@@ -2756,24 +2836,37 @@ fn charstring_restated(
     Some(out)
 }
 
-/// A Private DICT's `nominalWidthX` as the charstring evaluator adds it, which is zero where the
-/// DICT does not state one.
+/// The width operand that states `advance` against `nominal`, in the program's own units.
 ///
-/// Technical Note 5176's Table 23 makes the operand a number, and a producer may write it as a
-/// real (operand 30). `read-fonts` adds the operand floored to a whole unit to every charstring
-/// width it evaluates, so a width restated as `advance - nominal` reads back as `advance` only
-/// when `nominal` is that same floor; an integer-only reading took a real as zero and wrote a
-/// width the read-back then found larger by the whole nominal.
-fn nominal_width(private: &[u8]) -> i64 {
-    // not a repair: Adobe Technical Note #5176, which ISO 32000-2 §9.9 names for a CFF program,
-    // gives a Private DICT's `nominalWidthX` the default 0, so an absent entry is read as stated.
-    dict::entries(private, None)
-        .filter_map(Result::ok)
-        .find_map(|entry| match entry {
-            dict::Entry::NominalWidthX(width) => Some(i64::from(width.floor().to_i32())),
-            _ => None,
-        })
-        .unwrap_or(0)
+/// Adobe Technical Note #5177 section 3.1 makes a charstring's width its operand added to the
+/// Private DICT's `nominalWidthX`, and Technical Note #5176's Table 23 makes that entry a number,
+/// which a producer may write as a real. The operand is the difference, exactly: the three-byte
+/// integer (operator 28) where it is a whole number, and the five-byte 16.16 number (operator
+/// 255) where `nominalWidthX` carries a fraction, so that the width read back is the advance with
+/// nothing rounded (ADR 6367). Either form's length is fixed by the Private DICT and not by the
+/// advance. `None` where the difference does not fit a 16-bit integer part.
+fn width_operand(advance: i64, nominal: Fixed) -> Option<Vec<u8>> {
+    let difference = advance
+        .checked_mul(65536)?
+        .checked_sub(i64::from(nominal.to_bits()))?;
+    if difference.checked_rem(65536)? == 0 {
+        let [high, low] = i16::try_from(difference.checked_div(65536)?)
+            .ok()?
+            .to_be_bytes();
+        return Some(vec![28, high, low]);
+    }
+    let mut operand = vec![255];
+    operand.extend_from_slice(&i32::try_from(difference).ok()?.to_be_bytes());
+    Some(operand)
+}
+
+/// A Private DICT's `nominalWidthX`, the number the DICT writes, which is zero where the DICT
+/// does not state one (Technical Note #5176, Table 23).
+///
+/// [`evaluated_widths`] adds this same number to the operand it reads, so a width restated as
+/// `advance - nominal` reads back as `advance`.
+fn nominal_width(private: &[u8]) -> Fixed {
+    StatedWidths::read(private).nominal
 }
 
 /// The Private DICT a DICT's `Private` entry names, as a slice of the program.
@@ -2900,15 +2993,15 @@ fn privates_shared<'d>(
 /// Private DICT per Font DICT, and `FDSelect` says which glyph uses which (Adobe Technical Note
 /// #5176, sections 15, 18 and 19). Both are read here so that a rebuilt charstring's width
 /// operand is stated against the same number the reader will subtract it from.
-fn nominal_widths(data: &[u8], layout: &Layout, cid_keyed: bool) -> Vec<i64> {
+fn nominal_widths(data: &[u8], layout: &Layout, cid_keyed: bool) -> Vec<Fixed> {
     if !cid_keyed {
         let top = index_item(data, layout.top_index.start, 0).unwrap_or_default();
-        return vec![private_dict(data, top).map_or(0, nominal_width)];
+        return vec![private_dict(data, top).map_or(Fixed::ZERO, nominal_width)];
     }
     index_items(data, layout.fd_array_at.unwrap_or(0))
         .unwrap_or_default()
         .iter()
-        .map(|dict| private_dict(data, dict).map_or(0, nominal_width))
+        .map(|dict| private_dict(data, dict).map_or(Fixed::ZERO, nominal_width))
         .collect()
 }
 
@@ -3018,7 +3111,7 @@ pub fn with_advances(data: &[u8], advances: &BTreeMap<u16, i64>) -> Result<Vec<u
         let against = nominal
             .get(usize::from(subfont_of(*glyph)))
             .copied()
-            .unwrap_or(0);
+            .unwrap_or(Fixed::ZERO);
         *slot = charstring_with_advance(slot, *advance, against, (&subrs_of(*glyph), &mut program))
             .map_err(|why| {
                 why.refusal(
@@ -3097,7 +3190,10 @@ pub fn with_glyphs_emptied(
         } else {
             0
         };
-        let against = nominal.get(usize::from(subfont)).copied().unwrap_or(0);
+        let against = nominal
+            .get(usize::from(subfont))
+            .copied()
+            .unwrap_or(Fixed::ZERO);
         let slot = charstrings
             .get_mut(usize::from(*glyph))
             .ok_or_else(|| not_restated("the program's CharStrings INDEX has no entry for it"))?;
@@ -3295,7 +3391,7 @@ pub fn with_glyphs_given(
     let nominal = nominal_widths(data, &layout, false)
         .first()
         .copied()
-        .unwrap_or(0);
+        .unwrap_or(Fixed::ZERO);
     let no_subroutines = Subroutines {
         global: &[],
         local: &[],

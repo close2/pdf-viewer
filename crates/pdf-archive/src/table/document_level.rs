@@ -853,16 +853,15 @@ impl Drop for Descent {
 /// where the clause would refuse it for its part number alone. That is a rule left unimplemented
 /// rather than implemented wrongly; the row above states the requirement in full.
 ///
-/// A stream this reader cannot decode is passed over in silence rather than reported. A filter
-/// `pdf_syntax` does not decode is a fact about this program, and recording it as a fault would be
-/// failing a document over the reader in front of it.
-///
-/// **A stream the file's own encryption withholds is not that** (ADR 2803): ISO 32000-2 section
-/// 7.6.6 lets a crypt filter's `/AuthEvent /EFOpen` keep an embedded file's data behind a
-/// password the document does not supply, and then no reader of the file alone holds the bytes
-/// the condition is about. Passing it would be the validator vouching for data nobody it could
-/// hand the file to can read, and a conversion that took the pass on trust copied the stream still
-/// encrypted.
+/// **A stream whose data was not decoded is recorded, with the refusal that stopped it** (ADR
+/// 6365). No byte of it was read, so nothing shows the condition holds, and a pass would be the
+/// validator vouching for data it never read — a conversion that took the pass on trust copies
+/// the stream unjudged. ISO 32000-2 section 7.6.6 lets a crypt filter's `/AuthEvent /EFOpen` keep
+/// the data behind a password the document does not supply (ADR 2803), and a corrupt filter's
+/// data, a chain Table 5 does not admit and an external file leave no reader of the file the
+/// bytes either. A refusal that is this reader's — a filter it does not decode, a bound it
+/// declined to pass — is said to be this reader's in the sentence, so that the finding fails the
+/// document over what was not read and says which side the gap is on.
 fn embedded_file_is_itself_pdfa(exam: &Examination<'_>, findings: &mut Findings) {
     let document = exam.document;
     for_each_embedded_file_specification(exam, |place, specification, _| {
@@ -963,13 +962,52 @@ fn judge_stream(document: &Document, stream: &pdf_syntax::Stream) -> Option<Stri
     STREAMS_JUDGED.set(STREAMS_JUDGED.get().saturating_add(1));
     match document.decoded_stream_data_reported(stream) {
         Ok(decoded) => judge_embedded(decoded.data),
-        Err(pdf_syntax::StreamRefusal::DecryptionFailed) => Some(
-            "an embedded file's data does not decrypt without a password the file does not \
-             supply, so nothing in the file shows it conforms to a part of ISO 19005"
-                .to_owned(),
-        ),
-        Err(_) => None,
+        Err(refusal) => Some(undecoded(&refusal)),
     }
+}
+
+/// The sentence [`judge_stream`] records for an embedded file whose data was not decoded.
+///
+/// `pdf_syntax` keeps a refusal's causes apart as values and gives them no sentence; this is what
+/// each means to the row. The match is exhaustive, so a cause added there is a sentence owed here.
+fn undecoded(refusal: &pdf_syntax::StreamRefusal) -> String {
+    use pdf_syntax::StreamRefusal;
+    use pdf_syntax::filter::FilterRefusal;
+    let why = match refusal {
+        StreamRefusal::DecryptionFailed => {
+            return "an embedded file's data does not decrypt without a password the file does \
+                    not supply, so nothing in the file shows it conforms to a part of ISO 19005"
+                .to_owned();
+        }
+        StreamRefusal::External => {
+            "its data is in an external file (ISO 32000-2 section 7.3.8.1), not in this one"
+                .to_owned()
+        }
+        StreamRefusal::Chain(_) => {
+            "its /Filter or /DecodeParms is in a form ISO 32000-2 Table 5 does not admit".to_owned()
+        }
+        StreamRefusal::Filter { name, why } => match why {
+            FilterRefusal::Unsupported => format!("{name} is not a filter this validator decodes"),
+            FilterRefusal::Corrupt => format!("its data is not what {name}'s grammar admits"),
+            FilterRefusal::TooLarge { limit } => {
+                format!(
+                    "{name} decoded past this validator's bound of {limit} bytes for one stream"
+                )
+            }
+            FilterRefusal::Parameter { key } => {
+                format!("{name}'s parameter /{key} has a type or a value its table does not admit")
+            }
+        },
+        StreamRefusal::Cut(cut) => format!(
+            "this document's refused filter chains had already decoded and thrown away {} bytes, \
+             so no filter was run on it",
+            cut.limit
+        ),
+    };
+    format!(
+        "an embedded file's data was not decoded: {why}, so nothing read shows it conforms to a \
+         part of ISO 19005"
+    )
 }
 
 /// One embedded file's bytes, held to whatever part of ISO 19005 they claim.
@@ -1925,6 +1963,33 @@ mod tests {
             0,
             "a PDF document declaring part 1 is the claim this crate cannot judge"
         );
+    }
+
+    /// An embedded file whose data no reader decodes shows no conformance either: a `/Filter`
+    /// that is neither a name nor an array (ISO 32000-2 Table 5), a filter no table names, and a
+    /// Flate stream whose bytes are no deflate data are each recorded, not passed.
+    #[test]
+    fn an_embedded_file_whose_data_was_not_decoded_is_recorded() {
+        let embedding = |entries: &str| {
+            let data = "Test text";
+            let length = data.len();
+            document(
+                " /Names << /EmbeddedFiles << /Names [(data) 4 0 R] >> >>",
+                &format!(
+                    "4 0 obj\n<< /Type /Filespec /F (data) /UF (data) /AFRelationship /Source \
+                     /EF << /F 5 0 R >> >>\nendobj\n\
+                     5 0 obj\n<< /Length {length} {entries} >>\nstream\n{data}\nendstream\n\
+                     endobj\n"
+                ),
+            )
+        };
+        for entries in ["/Filter 5", "/Filter /NoSuchDecode", "/Filter /FlateDecode"] {
+            assert_eq!(
+                found(embedded_file_is_itself_pdfa, &embedding(entries)),
+                1,
+                "{entries}"
+            );
+        }
     }
 
     /// Review 2500's W10, counted: two thousand file specifications naming one embedded stream
