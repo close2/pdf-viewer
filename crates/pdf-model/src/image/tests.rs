@@ -655,7 +655,7 @@ fn a_matte_inverted_with_its_opacity_is_the_inversion_then_the_multiplication() 
             width: image.width,
             height: image.height,
             data: &alpha,
-            stride: 1,
+            held: super::combine::MaskHeld::Plane,
         };
         assert!(super::combine::opacity_multiplied_in_place(
             &mut image, plane
@@ -767,5 +767,130 @@ fn an_unreached_worker_is_its_own_error() {
             ImageError::from(error),
             ImageError::Sandboxed { detail: said }
         );
+    }
+}
+
+/// A raster held one byte a sample in `layout`, and its four-byte twin built by the layout's own
+/// statement, [`pdf_render::Image::rgba_samples`] (ADR 6453). The samples begin with 0 and 255, so
+/// a coverage meets transparent black and its paint whole.
+fn one_byte_and_twin(
+    width: u32,
+    height: u32,
+    layout: pdf_render::SampleLayout,
+) -> (pdf_render::Image, pdf_render::Image) {
+    let held: Vec<u8> = (0..(width as usize).saturating_mul(height as usize))
+        .map(|index| match index {
+            0 => 0,
+            1 => u8::MAX,
+            _ => u8::try_from(index.wrapping_mul(53).wrapping_add(11) & 0xFF).expect("under 256"),
+        })
+        .collect();
+    let one_byte = pdf_render::Image {
+        width,
+        height,
+        data: held.into(),
+        interpolate: false,
+        sample_alpha: pdf_render::SampleAlpha::Shape,
+        layout,
+    };
+    let twin = pdf_render::Image {
+        data: one_byte.rgba_samples().into_owned().into(),
+        layout: pdf_render::SampleLayout::Rgba,
+        ..one_byte.clone()
+    };
+    (one_byte, twin)
+}
+
+/// The two layouts a raster is held one byte a sample in: grey, and a stencil's coverage under a
+/// paint whose alpha is partial, so that the coverage's scaling rounds.
+const ONE_BYTE_LAYOUTS: [pdf_render::SampleLayout; 2] = [
+    pdf_render::SampleLayout::Grey,
+    pdf_render::SampleLayout::Coverage {
+        paint: [200, 30, 90, 180],
+    },
+];
+
+/// **A raster held one byte a sample combines as its four-byte twin does**, as the base under a
+/// plane and as the mask over a four-byte base, on one grid and on finer grids each way; and a
+/// one-byte base is never multiplied in place, having no alpha to write the product into (ADR
+/// 6453). The closure reads every byte it is handed, so a sample read at the wrong stride or
+/// handed in its one byte rather than its four cannot pass.
+#[test]
+fn a_one_byte_raster_combines_as_its_twin() {
+    use super::combine::{MaskSamples, combine_on_the_finer_grid, opacity_multiplied_in_place};
+
+    let rgba = |(width, height): (u32, u32), seed: usize| pdf_render::Image {
+        width,
+        height,
+        data: (0..(width * height * 4) as usize)
+            .map(|index| u8::try_from((index * 29 + seed) % 256).expect("under 256"))
+            .collect::<Vec<u8>>()
+            .into(),
+        interpolate: false,
+        sample_alpha: pdf_render::SampleAlpha::Opacity,
+        layout: pdf_render::SampleLayout::Rgba,
+    };
+    let every_byte = |colour: [u8; 3], sample: &[u8]| {
+        (colour, sample.iter().copied().fold(0_u8, u8::wrapping_add))
+    };
+    for layout in ONE_BYTE_LAYOUTS {
+        for (base, mask) in [((6, 4), (6, 4)), ((6, 4), (9, 7)), ((9, 7), (6, 4))] {
+            let plane = super::soft_mask::MaskPlane::of_decoded(super::Flattened {
+                image: rgba(mask, 7),
+                shortfall: None,
+            });
+            let (mut one_byte, twin) = one_byte_and_twin(base.0, base.1, layout);
+            assert!(
+                !opacity_multiplied_in_place(&mut one_byte, plane.samples()),
+                "{layout:?} {base:?}: a one-byte raster is not multiplied where it lies"
+            );
+            assert_eq!(
+                one_byte.layout, layout,
+                "{layout:?} {base:?}: left as it was"
+            );
+            assert_eq!(
+                combine_on_the_finer_grid(&one_byte, plane.samples(), every_byte),
+                combine_on_the_finer_grid(&twin, plane.samples(), every_byte),
+                "{layout:?}: a {base:?} base under a {mask:?} plane"
+            );
+
+            let (one_byte, twin) = one_byte_and_twin(mask.0, mask.1, layout);
+            let base = rgba(base, 1);
+            assert_eq!(
+                combine_on_the_finer_grid(&base, MaskSamples::of_raster(&one_byte), every_byte),
+                combine_on_the_finer_grid(&base, MaskSamples::of_raster(&twin), every_byte),
+                "{layout:?}: a {mask:?} raster mask"
+            );
+        }
+    }
+}
+
+/// **A short raster held one byte a sample is completed to the pixels its twin is completed
+/// to**: a coverage with coverages of zero, transparent black as an unpainted four-byte sample is,
+/// and a grey raster as four bytes a sample, since its layout states every sample opaque and the
+/// rows the stream never carried are unpainted (§7.3.8.2, ADR 5877, ADR 6453).
+#[test]
+fn a_short_one_byte_raster_is_completed_as_its_twin() {
+    let completed = |image| {
+        let parts = super::Parts {
+            picture: super::Picture::Complete(image),
+            shortfall: None,
+            contradiction: None,
+            stated_height: Some(7),
+        };
+        match parts.completed().picture {
+            super::Picture::Complete(image) | super::Picture::Masked { base: image, .. } => image,
+        }
+    };
+    for layout in ONE_BYTE_LAYOUTS {
+        let (one_byte, twin) = one_byte_and_twin(5, 3, layout);
+        let (one_byte, twin) = (completed(one_byte), completed(twin));
+        assert!(
+            one_byte.is_consistent(),
+            "{layout:?}: {} bytes",
+            one_byte.data.len()
+        );
+        assert_eq!((one_byte.width, one_byte.height), (twin.width, twin.height));
+        assert_eq!(one_byte.rgba_samples(), twin.rgba_samples(), "{layout:?}");
     }
 }

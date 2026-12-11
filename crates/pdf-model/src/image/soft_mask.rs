@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use pdf_render::Image;
+use pdf_render::{Image, SampleLayout};
 use pdf_sandbox::JpegOutput;
 use pdf_syntax::{Dictionary, Document, ImageStream, Object, Site, Stream};
 
@@ -12,7 +12,7 @@ use crate::repair;
 
 use super::ImageError;
 use super::combine::{
-    MaskSamples, alpha_on_grid, combine_on_the_finer_grid, opacity_multiplied_in_place,
+    MaskHeld, MaskSamples, alpha_on_grid, combine_on_the_finer_grid, opacity_multiplied_in_place,
 };
 use super::dct::jpeg_of;
 use super::device_scale::SoftMaskAtDeviceScale;
@@ -388,11 +388,12 @@ pub(super) struct MaskPlane {
 impl MaskPlane {
     /// The plane of a decoded mask raster, whose first channel is the opacity: what
     /// [`mask_plane`] answers for a mask its direct route does not admit.
+    ///
+    /// A raster held one byte a sample is read as the samples its layout states (ADR 6453): a
+    /// grey level is its own first channel, and a coverage's is its paint's red, or zero.
     pub(super) fn of_decoded(Flattened { image, shortfall }: Flattened) -> Self {
-        Self {
-            width: image.width,
-            height: image.height,
-            opacity: image
+        let opacity = match image.layout {
+            SampleLayout::Rgba => image
                 .data
                 .as_chunks::<4>()
                 .0
@@ -401,6 +402,20 @@ impl MaskPlane {
                 // states.
                 .map(|sample| sample.first().copied().unwrap_or(0))
                 .collect(),
+            SampleLayout::Grey => Arc::from(image.data.as_slice()),
+            SampleLayout::Coverage { paint } => image
+                .data
+                .iter()
+                .map(|&covered| {
+                    let [red, ..] = SampleLayout::coverage_sample(paint, covered);
+                    red
+                })
+                .collect(),
+        };
+        Self {
+            width: image.width,
+            height: image.height,
+            opacity,
             shortfall,
         }
     }
@@ -424,7 +439,7 @@ impl MaskPlane {
             width: self.width,
             height: self.height,
             data: &self.opacity,
-            stride: 1,
+            held: MaskHeld::Plane,
         }
     }
 }
@@ -1071,6 +1086,40 @@ mod tests {
             }
             let either = super::mask_plane(&document, stream).expect("the mask decodes");
             assert_eq!(either.opacity, decoded.opacity, "{entries}");
+        }
+    }
+
+    /// A mask raster held one byte a sample is the plane its four-byte twin is: the first channel
+    /// of each sample the layout states (ADR 6453).
+    #[test]
+    fn a_one_byte_raster_is_the_plane_of_its_twin() {
+        let held: Vec<u8> = (0..35_u8).map(|index| index.wrapping_mul(53)).collect();
+        for layout in [
+            pdf_render::SampleLayout::Grey,
+            pdf_render::SampleLayout::Coverage {
+                paint: [90, 160, 30, 200],
+            },
+        ] {
+            let one_byte = pdf_render::Image {
+                width: 7,
+                height: 5,
+                data: std::sync::Arc::new(held.clone()),
+                interpolate: false,
+                sample_alpha: pdf_render::SampleAlpha::Shape,
+                layout,
+            };
+            let twin = pdf_render::Image {
+                data: std::sync::Arc::new(one_byte.rgba_samples().into_owned()),
+                layout: pdf_render::SampleLayout::Rgba,
+                ..one_byte.clone()
+            };
+            let plane = |image| {
+                super::MaskPlane::of_decoded(super::Flattened {
+                    image,
+                    shortfall: None,
+                })
+            };
+            assert_eq!(plane(one_byte).opacity, plane(twin).opacity, "{layout:?}");
         }
     }
 }

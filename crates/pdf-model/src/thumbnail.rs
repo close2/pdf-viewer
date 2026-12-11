@@ -109,6 +109,10 @@ const IGNORED: [&str; 18] = [
 #[derive(Debug, Clone, PartialEq)]
 pub struct Thumbnail {
     /// The miniature, as RGBA8 samples at the size the dictionary declares.
+    ///
+    /// Handed on as the decode made it, [`Image::layout`] and all: nothing here reads a sample,
+    /// and this module's tests read the four bytes each stands for through
+    /// [`Image::rgba_samples`] (ADR 6453).
     pub image: Image,
     /// Whether `/ColorSpace` is one of the three forms §12.3.4 permits.
     ///
@@ -358,7 +362,7 @@ mod tests {
             .expect("it decodes");
         assert_eq!(thumbnail.image.width, 2);
         assert_eq!(
-            thumbnail.image.data.as_slice(),
+            *thumbnail.image.rgba_samples(),
             [255, 0, 0, 255, 0, 255, 0, 255],
             "opaque red and green, with the /SMask ignored"
         );
@@ -374,7 +378,7 @@ mod tests {
             .expect("a /Thumb")
             .expect("it decodes");
         assert_eq!(
-            thumbnail.image.data.as_slice(),
+            *thumbnail.image.rgba_samples(),
             [0, 255, 255, 255, 255, 0, 255, 255],
             "/Decode is one of the five and inverts each component"
         );
@@ -464,7 +468,7 @@ mod tests {
             .expect("it decodes");
         assert_eq!(thumbnail.image.width, 2);
         assert_eq!(
-            thumbnail.image.data.as_slice(),
+            *thumbnail.image.rgba_samples(),
             [255, 0, 0, 255, 0, 255, 0, 255],
             "opaque red and green: §12.3.4's subtraction reaches Table 43's carrier too"
         );

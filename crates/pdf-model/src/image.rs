@@ -44,7 +44,7 @@
 //! §8.9.6's and §11.6.5.2's masks, and `cache` and `ahead` are what a page keeps of its images and
 //! what it decodes before their `Do`. ADR 1912 is the split.
 
-use pdf_render::{Image, SampleAlpha};
+use pdf_render::{Image, SampleAlpha, SampleLayout};
 use pdf_syntax::{Dictionary, Document, Stream};
 
 use crate::colour::Conversion;
@@ -298,15 +298,29 @@ impl Parts {
 
     /// The picture completed to the grid it states, for a caller that maps one raster onto the
     /// whole unit square: the rows the stream never carried put back as unpainted rows.
+    ///
+    /// An unpainted sample is transparent black in four bytes, and a coverage of zero stands for
+    /// those bytes, so a coverage raster is completed in its own layout. A grey one states every
+    /// sample opaque and so cannot hold an unpainted one: it is completed as the four bytes a
+    /// sample it stands for, the copy a layout without alpha costs a picture that needs one (ADR
+    /// 6453).
     pub(crate) fn completed(self) -> Self {
         let Some(stated) = self.stated_height else {
             return self;
         };
-        let complete = |mut image: Image| {
+        let complete = |image: Image| {
+            let mut image = match image.layout {
+                SampleLayout::Grey => Image {
+                    data: std::sync::Arc::new(image.rgba_samples().into_owned()),
+                    layout: SampleLayout::Rgba,
+                    ..image
+                },
+                SampleLayout::Rgba | SampleLayout::Coverage { .. } => image,
+            };
             std::sync::Arc::make_mut(&mut image.data).resize(
                 (image.width as usize)
                     .saturating_mul(stated as usize)
-                    .saturating_mul(4),
+                    .saturating_mul(image.layout.bytes_per_sample()),
                 0,
             );
             image.height = stated;

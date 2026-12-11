@@ -3,13 +3,15 @@
 
 use std::sync::Arc;
 
-use pdf_render::{Image, SampleAlpha};
+use pdf_render::{Image, SampleAlpha, SampleLayout};
 use pdf_syntax::{Dictionary, Document, ImageStream, Object, Stream};
 
 use crate::colour::Conversion;
 
 use super::cache::MaskCache;
-use super::combine::{MaskSamples, combine_on_the_finer_grid, opacity_multiplied_in_place};
+use super::combine::{
+    MaskHeld, MaskSamples, combine_on_the_finer_grid, opacity_multiplied_in_place,
+};
 use super::dispatch::positive_integer;
 use super::jpx::jpx_sample_domain;
 use super::space::colour_space;
@@ -781,19 +783,42 @@ pub(super) fn stencil_plane(
     // The sense is the clause's — the mask indicates which places on the page are painted and
     // which are masked out — so a sample that marks paints and one that does not is left
     // unchanged.
-    let marks: Vec<u8> = stencil
-        .data
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|&[_, _, _, alpha]| if alpha == 0 { 0 } else { u8::MAX })
-        .collect();
     Ok(StencilPlane {
         width: stencil.width,
         height: stencil.height,
-        marks,
+        marks: marks_of(&stencil),
         shortfall,
     })
+}
+
+/// A decoded stencil's marks: 255 where the alpha of the sample its layout states is not zero, 0
+/// where it is (ADR 6453).
+///
+/// Read in the layout the stencil is held in rather than through [`Image::rgba_samples`], whose
+/// copy would be four bytes a sample to answer one.
+fn marks_of(stencil: &Image) -> Vec<u8> {
+    let mark = |alpha: u8| if alpha == 0 { 0 } else { u8::MAX };
+    match stencil.layout {
+        SampleLayout::Rgba => stencil
+            .data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&[_, _, _, alpha]| mark(alpha))
+            .collect(),
+        // A grey sample is opaque, so every one of them marks.
+        SampleLayout::Grey => vec![u8::MAX; stencil.data.len()],
+        // Not every coverage above zero: a faint paint's alpha scaled by a small coverage rounds
+        // to zero, where the four-byte sample does not mark either.
+        SampleLayout::Coverage { paint } => stencil
+            .data
+            .iter()
+            .map(|&covered| {
+                let [_, _, _, alpha] = SampleLayout::coverage_sample(paint, covered);
+                mark(alpha)
+            })
+            .collect(),
+    }
 }
 
 /// Applies §8.9.6.3's explicit mask: where the stencil does not mark, the image is not drawn.
@@ -813,7 +838,7 @@ pub(super) fn apply_explicit_mask(image: Image, stencil: &StencilPlane) -> Image
         width: stencil.width,
         height: stencil.height,
         data: &stencil.marks,
-        stride: 1,
+        held: MaskHeld::Plane,
     };
     let mut image = image;
     if opacity_multiplied_in_place(&mut image, marks) {
@@ -836,7 +861,7 @@ mod tests {
     use crate::colour::Conversion;
 
     use super::super::combine::{MaskSamples, combine_on_the_finer_grid};
-    use super::{apply_explicit_mask, stencil_plane};
+    use super::{apply_explicit_mask, marks_of, stencil_plane};
 
     /// A file whose object 3 is an `/ImageMask` stencil of `width` × `height` samples stated by
     /// `rows`, one bit a sample and each row ending on a byte boundary (§8.9.5.2).
@@ -942,6 +967,39 @@ mod tests {
                 "{width} × {height}: the image's own raster is the answer exactly where the grids \
                  are one"
             );
+        }
+    }
+
+    /// A stencil held one byte a sample marks where its four-byte twin does (ADR 6453): a grey
+    /// sample is opaque, and a coverage marks where the alpha it stands for is not zero — which
+    /// under a faint paint is not every coverage that is not zero.
+    #[test]
+    fn a_one_byte_stencil_marks_where_its_twin_does() {
+        let held: Vec<u8> = (0..40_u8).map(|index| index.wrapping_mul(53)).collect();
+        for layout in [
+            pdf_render::SampleLayout::Grey,
+            pdf_render::SampleLayout::Coverage {
+                paint: [0, 0, 0, 255],
+            },
+            // An alpha of 3 scales to zero under any coverage below 43.
+            pdf_render::SampleLayout::Coverage {
+                paint: [40, 80, 120, 3],
+            },
+        ] {
+            let one_byte = Image {
+                width: 8,
+                height: 5,
+                data: Arc::new(held.clone()),
+                interpolate: false,
+                sample_alpha: SampleAlpha::Shape,
+                layout,
+            };
+            let twin = Image {
+                data: Arc::new(one_byte.rgba_samples().into_owned()),
+                layout: pdf_render::SampleLayout::Rgba,
+                ..one_byte.clone()
+            };
+            assert_eq!(marks_of(&one_byte), marks_of(&twin), "{layout:?}");
         }
     }
 }

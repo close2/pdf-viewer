@@ -167,14 +167,7 @@ pub(crate) fn fill_mesh(
     ) else {
         return;
     };
-    let data = peniko::ImageData {
-        data: peniko::Blob::new(std::sync::Arc::new(raster.image.data.to_vec())),
-        format: peniko::ImageFormat::Rgba8,
-        // Straight alpha, matching `pdf_render::Image`'s documented format.
-        alpha_type: peniko::ImageAlphaType::Alpha,
-        width: raster.image.width,
-        height: raster.image.height,
-    };
+    let data = crate::scene::uploaded(&raster.image);
     // `Low` is nearest-neighbour. The raster is at device resolution and placed at whole
     // pixels, so no sample can be interpolated — and a filter would blur the mesh's edge
     // against the transparent pixels outside it.
@@ -209,14 +202,7 @@ pub(crate) fn fill_with_background(
     ) else {
         return;
     };
-    let data = peniko::ImageData {
-        data: peniko::Blob::new(std::sync::Arc::new(raster.image.data.to_vec())),
-        format: peniko::ImageFormat::Rgba8,
-        // Straight alpha, matching `pdf_render::Image`'s documented format.
-        alpha_type: peniko::ImageAlphaType::Alpha,
-        width: raster.image.width,
-        height: raster.image.height,
-    };
+    let data = crate::scene::uploaded(&raster.image);
     // `Low` is nearest-neighbour, for [`fill_mesh`]'s reason: the raster is at device
     // resolution and placed at whole pixels, so no sample can be interpolated.
     let brush = peniko::ImageBrush::new(data).with_quality(peniko::ImageQuality::Low);
@@ -264,14 +250,7 @@ pub(crate) fn fill_radial(
     let Some(raster) = pdf_render::RadialRaster::build(radial, to_device, within) else {
         return false;
     };
-    let data = peniko::ImageData {
-        data: peniko::Blob::new(std::sync::Arc::new(raster.image.data.to_vec())),
-        format: peniko::ImageFormat::Rgba8,
-        // Straight alpha, matching `pdf_render::Image`'s documented format.
-        alpha_type: peniko::ImageAlphaType::Alpha,
-        width: raster.image.width,
-        height: raster.image.height,
-    };
+    let data = crate::scene::uploaded(&raster.image);
     // `Low` is nearest-neighbour, for `fill_mesh`'s reason: the raster is at device
     // resolution and placed at whole pixels, so no sample can be interpolated.
     let brush = peniko::ImageBrush::new(data).with_quality(peniko::ImageQuality::Low);

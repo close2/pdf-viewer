@@ -670,6 +670,10 @@ fn dictionary_footprint(dict: &Dictionary) -> usize {
 impl Parts {
     /// What holding this costs, for [`RASTER_BUDGET`]'s arithmetic.
     ///
+    /// Each raster is charged the bytes it holds, in whichever of [`pdf_render::SampleLayout`]'s
+    /// layouts: one held one byte a sample is charged a quarter of its four-byte twin, because the
+    /// budget bounds memory rather than pixels (ADR 6453).
+    ///
     /// A deferred mask's packed bytes are counted beside the base raster's even though
     /// [`MaskCache`] is usually holding the same allocation for the same interpretation: the
     /// budget's job is to bound what a page can hold, and over-charging bounds it, while

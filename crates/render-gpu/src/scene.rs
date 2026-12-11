@@ -1378,6 +1378,25 @@ fn apply_mask(
     Ok(())
 }
 
+/// An image as vello takes it: RGBA8 at straight alpha, `pdf_render::Image`'s own format, in a
+/// blob of its own.
+///
+/// vello reads four bytes a sample and has no format of one, so a raster held one byte a sample
+/// is expanded here, where it is handed over, to the four bytes each of its samples stands for
+/// ([`pdf_render::Image::rgba_samples`], ADR 6453): the expansion is what the upload is made of,
+/// and costs what the copy of a four-byte raster into its blob costs. Every `pdf_render::Image`
+/// this backend draws — a page's, and a shading's raster — is handed over here, so none reaches
+/// vello in the bytes it lies in; a soft mask's image is built from the mask's values and is none.
+pub(crate) fn uploaded(image: &pdf_render::Image) -> peniko::ImageData {
+    peniko::ImageData {
+        data: peniko::Blob::new(std::sync::Arc::new(image.rgba_samples().into_owned())),
+        format: peniko::ImageFormat::Rgba8,
+        alpha_type: peniko::ImageAlphaType::Alpha,
+        width: image.width,
+        height: image.height,
+    }
+}
+
 /// Draws one image over the unit square its command names.
 ///
 /// Split out of [`build`] because Vello wants an image's brush, its sampler and its blend
@@ -1430,14 +1449,7 @@ fn draw_image(
     )]
     let at = affine(placement) * to_unit;
 
-    let data = peniko::ImageData {
-        data: peniko::Blob::new(std::sync::Arc::new(image.data.to_vec())),
-        format: peniko::ImageFormat::Rgba8,
-        // Straight alpha, matching `pdf_render::Image`'s documented format.
-        alpha_type: peniko::ImageAlphaType::Alpha,
-        width: image.width,
-        height: image.height,
-    };
+    let data = uploaded(image);
     // §8.9.5.3, through the same decision the CPU backend makes: `Medium` is bilinear and
     // `Low` is nearest-neighbour, and which one an image gets is `is_smoothed`'s business so
     // that the two backends cannot disagree about a magnified image the document asked not

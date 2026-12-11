@@ -51,8 +51,9 @@ use super::{ImageError, MaskCache, Parts, decode_parts};
 /// `22060_A1_01_Plans.pdf`, four 2480 × 2630 photographs each with a soft mask — is four rasters
 /// of 26.1 MB, and a budget under their sum would hold back the fourth until the first had been
 /// drawn, which is the serial decode again. Charged at issue, from the dictionary's `/Width`
-/// and `/Height` at four bytes a sample, and released when the interpreter takes the raster:
-/// from then on the bytes are the display list's, which `RASTER_BUDGET`'s own argument
+/// and `/Height` at four bytes a sample — the most any of [`pdf_render::SampleLayout`]'s layouts
+/// holds, since the decode has not yet said which — and released when the interpreter takes the
+/// raster: from then on the bytes are the display list's, which `RASTER_BUDGET`'s own argument
 /// says it was going to spend anyway. What this bounds is the waste — rasters decoded for a `Do`
 /// that never comes.
 pub(crate) const AHEAD_BUDGET: usize = 128 << 20;
@@ -418,11 +419,13 @@ mod tests {
             &mut super::MaskCache::default(),
         )
         .expect("the image decodes");
-        let samples = |parts: &super::Parts| match &parts.picture {
-            super::super::Picture::Complete(image) => image.data.to_vec(),
-            super::super::Picture::Masked { base, .. } => base.data.to_vec(),
+        // The whole raster, its layout with its bytes: an answer from here is the decode's own,
+        // not one that draws the same pixels from other bytes (ADR 6453).
+        let raster = |parts: &super::Parts| match &parts.picture {
+            super::super::Picture::Complete(image)
+            | super::super::Picture::Masked { base: image, .. } => image.clone(),
         };
-        assert_eq!(samples(&answer), samples(&direct));
+        assert_eq!(raster(&answer), raster(&direct));
         assert!(
             ahead
                 .take(&stream, &Object::Null, &Conversion::device())

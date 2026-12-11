@@ -846,6 +846,88 @@ fn cpu_and_gpu_agree_on_an_image() {
     }
 }
 
+/// **A raster held one byte a sample draws on the GPU as its four-byte twin does, to the byte**
+/// (ADR 6453): grey, and a stencil's coverage under a paint whose alpha is partial, each beside the
+/// twin the layout's own statement builds, magnified under both samplers and reduced past the
+/// area average, at two scales. vello takes RGBA8 and nothing else, so this backend expands a
+/// one-byte raster where it uploads it; handed on as it lies, the blob would hold a quarter of the
+/// bytes its width and height promise.
+#[test]
+fn the_gpu_draws_a_one_byte_image_as_its_twin() {
+    use pdf_render::{BlendMode, Command, DisplayList, Image, SampleLayout, Size, Transform};
+
+    let _gpu = gpu_lock::Hold::unless_software("vello-device");
+    let page = |image: &Image, transform: Transform| {
+        let mut list = DisplayList::new(Size::new(200.0, 200.0));
+        list.push(Command::Image {
+            image: image.clone().into(),
+            transform,
+            alpha: 1.0,
+            clip: None,
+            mask: None,
+            blend: BlendMode::Normal,
+        });
+        list
+    };
+    let magnified = Transform::scale(120.0, 80.0).then(Transform::translate(40.0, 60.0));
+    let reduced = Transform::scale(30.0, 26.0).then(Transform::translate(10.0, 10.0));
+    let mut gpu = gpu();
+    for layout in [
+        SampleLayout::Grey,
+        SampleLayout::Coverage {
+            paint: [200, 30, 90, 180],
+        },
+    ] {
+        for (width, height, interpolate, transform) in [
+            (5, 4, false, magnified),
+            (5, 4, true, magnified),
+            (300, 260, false, reduced),
+        ] {
+            // Beginning with 0 and 255, so that a coverage meets transparent black and its paint
+            // whole.
+            let held: Vec<u8> = (0..width * height)
+                .map(|index| match index {
+                    0 => 0,
+                    1 => u8::MAX,
+                    _ => u8::try_from((index * 53 + 11) % 256).expect("under 256"),
+                })
+                .collect();
+            let one_byte = Image {
+                width,
+                height,
+                data: held.into(),
+                interpolate,
+                sample_alpha: pdf_render::SampleAlpha::Shape,
+                layout,
+            };
+            let twin = Image {
+                data: one_byte.rgba_samples().into_owned().into(),
+                layout: SampleLayout::Rgba,
+                ..one_byte.clone()
+            };
+            for scale in [1.0, 2.0] {
+                let what = format!(
+                    "{layout:?} {width}x{height}, interpolate {interpolate}, at scale {scale}"
+                );
+                let target = TargetSpec::for_page(&page(&twin, transform), scale, GENEROUS)
+                    .expect("valid target");
+                let wanted = gpu
+                    .rasterize(&page(&twin, transform), target)
+                    .expect("supported");
+                let drawn = gpu
+                    .rasterize(&page(&one_byte, transform), target)
+                    .unwrap_or_else(|error| panic!("{what}: {error}"));
+                let comparison = raster_compare::compare(&wanted, &drawn).expect("same size");
+                assert_eq!(
+                    comparison.max_error, 0,
+                    "{what}: the one-byte raster drew up to {} levels from its twin",
+                    comparison.max_error
+                );
+            }
+        }
+    }
+}
+
 /// The same axial shading, running up the page instead of across it, at two scales.
 ///
 /// Every shading scene above runs its gradient along x, and both backends once applied

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use pdf_render::Image;
+use pdf_render::{Image, SampleLayout};
 use rayon::iter::IndexedParallelIterator as _;
 use rayon::iter::ParallelIterator as _;
 use rayon::slice::ParallelSlice as _;
@@ -11,11 +11,12 @@ use rayon::slice::ParallelSliceMut as _;
 
 use super::convert::band_pixels;
 
-/// A mask's samples as [`combine_on_the_finer_grid`] reads them: `stride` bytes a sample, row by
-/// row on a `width` × `height` grid.
+/// A mask's samples as [`combine_on_the_finer_grid`] reads them, row by row on a `width` ×
+/// `height` grid.
 ///
-/// Four bytes for a decoded raster — an explicit mask's stencil, a soft mask resolved at device
-/// scale — and one for a [`MaskPlane`], which is what a soft mask decoded eagerly is held as.
+/// A decoded raster's — an explicit mask's stencil, a soft mask resolved at device scale — in the
+/// [`SampleLayout`] it holds them in, or a [`MaskPlane`]'s, one byte of opacity a sample, which is
+/// what a soft mask decoded eagerly is held as.
 ///
 /// [`MaskPlane`]: super::soft_mask::MaskPlane
 #[derive(Clone, Copy)]
@@ -26,19 +27,97 @@ pub(super) struct MaskSamples<'a> {
     pub(super) height: u32,
     /// The samples.
     pub(super) data: &'a [u8],
-    /// Bytes a sample.
-    pub(super) stride: usize,
+    /// What each of them is.
+    pub(super) held: MaskHeld,
+}
+
+/// What one of [`MaskSamples::data`]'s samples is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MaskHeld {
+    /// One byte, an opacity: a [`MaskPlane`]'s, or a stencil's marks.
+    ///
+    /// [`MaskPlane`]: super::soft_mask::MaskPlane
+    Plane,
+    /// A decoded raster's sample in this layout, which the combination is handed as the four
+    /// bytes it stands for (ADR 6453).
+    Raster(SampleLayout),
+}
+
+impl MaskHeld {
+    /// The bytes a sample takes in [`MaskSamples::data`].
+    fn stride(self) -> usize {
+        match self {
+            Self::Plane => 1,
+            Self::Raster(layout) => layout.bytes_per_sample(),
+        }
+    }
+
+    /// Whether a sample is handed on in the bytes it lies in: a plane's one, a four-byte raster's
+    /// four. A raster held one byte a sample is expanded before it is handed on.
+    fn lies_as_handed(self) -> bool {
+        matches!(self, Self::Plane | Self::Raster(SampleLayout::Rgba))
+    }
 }
 
 impl<'a> MaskSamples<'a> {
-    /// A decoded RGBA raster's samples, four bytes each.
+    /// A decoded raster's samples, in whichever layout it holds them.
     pub(super) fn of_raster(raster: &'a Image) -> Self {
         Self {
             width: raster.width,
             height: raster.height,
             data: &raster.data,
-            stride: 4,
+            held: MaskHeld::Raster(raster.layout),
         }
+    }
+
+    /// The sample at `index` as the combination is handed it, and zero past the samples, which is
+    /// what a raster built short holds there.
+    fn at(&self, index: usize) -> MaskSample {
+        match self.held {
+            // not a repair: a sample or an index of a buffer this reader built, not a value the
+            // file states.
+            MaskHeld::Plane => MaskSample::Opacity(self.data.get(index).copied().unwrap_or(0)),
+            MaskHeld::Raster(layout) => MaskSample::Raster(four_bytes(layout, self.data, index)),
+        }
+    }
+}
+
+/// One mask sample as [`combine_on_the_finer_grid`]'s `sample` is handed it.
+enum MaskSample {
+    /// A plane's byte.
+    Opacity(u8),
+    /// A raster's sample, as the four bytes it stands for.
+    Raster([u8; 4]),
+}
+
+impl MaskSample {
+    /// The bytes handed on: one, or four.
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Opacity(opacity) => std::slice::from_ref(opacity),
+            Self::Raster(sample) => sample,
+        }
+    }
+}
+
+/// The sample at `index` of a raster held in `layout`, as the four bytes it stands for —
+/// [`SampleLayout::grey_sample`] or [`SampleLayout::coverage_sample`] of a one-byte layout's byte
+/// — and transparent black past the samples, which is what a raster built short holds there.
+fn four_bytes(layout: SampleLayout, data: &[u8], index: usize) -> [u8; 4] {
+    let byte = || data.get(index).copied();
+    match layout {
+        SampleLayout::Rgba => {
+            let at = index.saturating_mul(4);
+            // not a repair: a sample or an index of a buffer this reader built, not a value the
+            // file states.
+            data.get(at..at.saturating_add(4))
+                .and_then(|sample| <[u8; 4]>::try_from(sample).ok())
+                .unwrap_or([0; 4])
+        }
+        SampleLayout::Grey => byte().map_or([0; 4], SampleLayout::grey_sample),
+        SampleLayout::Coverage { paint } => byte().map_or([0; 4], |covered| {
+            SampleLayout::coverage_sample(paint, covered)
+        }),
     }
 }
 
@@ -82,6 +161,14 @@ impl<'a> MaskSamples<'a> {
 /// stepped where a device-resolution composite would have interpolated them — visible only
 /// where the mask is *coarser* than the grid, which is the case this function is not asked
 /// about: it is the image that gets magnified in every corpus pair.
+///
+/// # A raster held one byte a sample
+///
+/// The base and a raster mask are read in the [`SampleLayout`] each holds, a sample expanded to
+/// the four bytes it stands for where it is read (ADR 6453), rather than through
+/// [`Image::rgba_samples`]: the combination is a new four-byte raster whatever its sources hold,
+/// and a four-byte copy of a source would be a third raster beside the two this holds at once,
+/// which ADR 6349's count of what a decode holds does not admit.
 ///
 /// [`MaskPlane`]: super::soft_mask::MaskPlane
 /// [`combined_grid`]: super::mask::combined_grid
@@ -147,8 +234,13 @@ pub(super) fn combine_on_the_finer_grid(
     };
 
     let pixels = width_usize.saturating_mul(height_usize);
-    let stride = mask.stride.max(1);
-    let one_grid = image.width == width
+    let stride = mask.held.stride();
+    // The paired walk hands each sample on in the bytes it lies in, so it takes a four-byte base
+    // and a mask held as it is handed; a raster held one byte a sample takes the walk below, whose
+    // scale is then the identity.
+    let one_grid = image.layout == SampleLayout::Rgba
+        && mask.held.lies_as_handed()
+        && image.width == width
         && image.height == height
         && image.data.len() == data.len()
         && mask.width == width
@@ -179,19 +271,10 @@ pub(super) fn combine_on_the_finer_grid(
                 .zip(&image_columns)
                 .zip(&mask_columns)
             {
-                let at = image_row.saturating_add(image_x).saturating_mul(4);
-                let mask_at = mask_row.saturating_add(mask_x).saturating_mul(stride);
-                let pixel = image
-                    .data
-                    .get(at..at.saturating_add(4))
-                    // not a repair: a sample or an index of a buffer this reader built, not a value
-                    // the file states.
-                    .unwrap_or(&[0, 0, 0, 0]);
-                let above = mask
-                    .data
-                    .get(mask_at..mask_at.saturating_add(stride))
-                    .unwrap_or(&[0, 0, 0, 0][..stride.min(4)]);
-                combine(pixel, above, out);
+                let pixel =
+                    four_bytes(image.layout, &image.data, image_row.saturating_add(image_x));
+                let above = mask.at(mask_row.saturating_add(mask_x));
+                combine(&pixel, above.bytes(), out);
             }
         }
     }
@@ -200,7 +283,7 @@ pub(super) fn combine_on_the_finer_grid(
         width,
         height,
         data: raster,
-        layout: pdf_render::SampleLayout::Rgba,
+        layout: SampleLayout::Rgba,
         interpolate: image.interpolate,
         // The base's, and the caller's to correct: §8.9.6.3's explicit mask leaves the alpha
         // §11.6.4.2's shape, where §11.6.5.2's soft mask makes it §11.6.4.3's opacity, and
@@ -222,11 +305,15 @@ pub(super) fn combine_on_the_finer_grid(
 /// `issue13931.pdf`'s turn 66.8 → 53.1 ms and `images.pdf`'s 51.3 → 40.7; `apply_soft_mask`
 /// 548 M → 170 M instructions on `22060_A1_01_Plans.pdf`.
 ///
+/// A raster held one byte a sample has no alpha to write the product into, and is left for
+/// [`combine_on_the_finer_grid`], whose answer is four bytes a sample (ADR 6453).
+///
 /// [`apply_soft_mask`]: super::soft_mask::apply_soft_mask
 /// [`decode_parts`]: super::decode_parts
 pub(super) fn opacity_multiplied_in_place(image: &mut Image, mask: MaskSamples<'_>) -> bool {
     let pixels = (image.width as usize).saturating_mul(image.height as usize);
-    if mask.stride != 1
+    if mask.held != MaskHeld::Plane
+        || image.layout != SampleLayout::Rgba
         || image.width != mask.width
         || image.height != mask.height
         || image.data.len() != pixels.saturating_mul(4)
