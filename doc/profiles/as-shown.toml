@@ -320,9 +320,6 @@ undeterminable = "discard"
 [site."metadata/extension-schema-container-fields"]
 remedy = "discard"
 
-[site."metadata/identification-amendment-form"]
-remedy = "discard"
-
 [site."metadata/xmp-packet-header-attributes"]
 remedy = "discard"
 

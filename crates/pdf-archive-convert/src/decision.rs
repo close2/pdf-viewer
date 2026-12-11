@@ -82,21 +82,6 @@ pub enum Loss {
     /// person to read and a machine to re-parse. Authorising the loss without that keeps
     /// nothing, and the report names every stream whose packet went either way.
     MetadataPacket,
-    /// ISO 19005-2 section 6.6.4: an amendment or corrigendum identifier of the wrong form,
-    /// removed.
-    ///
-    /// The subclause makes `pdfaid:amd` and `pdfaid:corr` optional and fixes the value as the
-    /// number and the year separated by a colon. A value that is not of that form identifies no
-    /// amendment the subclause recognises, and neither half of one can be recovered from it -
-    /// correcting it would be this converter deciding what the producer meant, which is
-    /// `doc/questions/A48`'s forbidden half. So the entry is removed, and what goes is the
-    /// producer's claim about which amendment of the part their file was made to.
-    ///
-    /// **Small, and a loss all the same.** The claim was already wrong in the standard's terms,
-    /// which is why the catalogue calls a departure here hard to want; but a reader of the
-    /// output cannot see that the file ever made it, so the report names the value that was
-    /// there.
-    AmendmentIdentifier,
     /// section 3.7: an annotation that stated no flags is made printable.
     ///
     /// ISO 19005-2 section 6.3.2 and ISO 19005-4 section 6.3.2 require every annotation but a
@@ -683,11 +668,10 @@ pub enum Loss {
 
 impl Loss {
     /// Every loss this converter knows how to ask about.
-    pub const ALL: [Self; 47] = [
+    pub const ALL: [Self; 46] = [
         Self::ImageSmoothing,
         Self::MetadataProperty,
         Self::MetadataPacket,
-        Self::AmendmentIdentifier,
         Self::AnnotationPrinting,
         Self::Jpeg2000ColourFallback,
         Self::SignatureAssertion,
@@ -740,7 +724,6 @@ impl Loss {
             Self::ImageSmoothing => "image-smoothing",
             Self::MetadataProperty => "metadata-property",
             Self::MetadataPacket => "metadata-packet",
-            Self::AmendmentIdentifier => "amendment-identifier",
             Self::AnnotationPrinting => "annotation-printing",
             Self::Jpeg2000ColourFallback => "jpeg2000-colour-fallback",
             Self::SignatureAssertion => "signature-assertion",
@@ -812,12 +795,6 @@ impl Loss {
                  what this conversion recorded; every other one states no property. Answer the \
                  site with remedy = \"preserve\" and original = \"page\" and the producer's own \
                  packet is laid out on a page appended to the document instead of being lost"
-            }
-            Self::AmendmentIdentifier => {
-                "an amendment or corrigendum identifier that is not the number and the year \
-                 separated by a colon is removed from the identification schema, so the file \
-                 stops claiming an amendment it identified incorrectly. Nothing else in the \
-                 packet changes, and the report names the value that was there"
             }
             Self::AnnotationPrinting => {
                 "an annotation that stated no flags is given the Print flag ISO 19005 requires, \
@@ -1235,8 +1212,6 @@ pub struct Authorisations {
     pub metadata_property: bool,
     /// Whether [`Loss::MetadataPacket`] was authorised.
     pub metadata_packet: bool,
-    /// Whether [`Loss::AmendmentIdentifier`] was authorised.
-    pub amendment_identifier: bool,
     /// Whether [`Loss::AnnotationPrinting`] was authorised.
     pub annotation_printing: bool,
     /// Whether [`Loss::Jpeg2000ColourFallback`] was authorised.
@@ -1349,7 +1324,6 @@ impl Authorisations {
             Loss::ImageSmoothing => self.image_smoothing,
             Loss::MetadataProperty => self.metadata_property,
             Loss::MetadataPacket => self.metadata_packet,
-            Loss::AmendmentIdentifier => self.amendment_identifier,
             Loss::AnnotationPrinting => self.annotation_printing,
             Loss::Jpeg2000ColourFallback => self.jpeg2000_colour_fallback,
             Loss::SignatureAssertion => self.signature_assertion,
@@ -1408,7 +1382,6 @@ impl Authorisations {
             Loss::ImageSmoothing => self.image_smoothing = true,
             Loss::MetadataProperty => self.metadata_property = true,
             Loss::MetadataPacket => self.metadata_packet = true,
-            Loss::AmendmentIdentifier => self.amendment_identifier = true,
             Loss::AnnotationPrinting => self.annotation_printing = true,
             Loss::Jpeg2000ColourFallback => self.jpeg2000_colour_fallback = true,
             Loss::SignatureAssertion => self.signature_assertion = true,

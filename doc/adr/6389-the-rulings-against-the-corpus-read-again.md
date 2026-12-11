@@ -1,6 +1,6 @@
 # 6389 — The rulings against the veraPDF corpus, read again against their clauses
 
-Session 2773. Status: **accepted**. Context: `CLAUDE.md` principle 5 ("the corpus is wrong" is a claim
+Session 2773. Status: **accepted**; the second item it owes lane 4 is ADR 6534. Context: `CLAUDE.md` principle 5 ("the corpus is wrong" is a claim
 about the specification, and it decays); ADR 3581 (an agreed erratum is the standard); ADRs 5856 and
 5859. Code: `crates/pdf-archive/tests/corpus.rs`'s `ADJUDICATED`, `adjudicated` and
 `unreached_rulings`. Tests: `every_ruling_names_a_swept_folder_and_one_witness`,

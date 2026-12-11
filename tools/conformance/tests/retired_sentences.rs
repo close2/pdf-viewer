@@ -77,16 +77,12 @@ const SHAPES: [&[&str]; 16] = [
 
 /// The comment lines a shape starts on that are not a retired sentence, each by its file and its
 /// whole trimmed text, read one by one when this gate was written.
-const NOT_HISTORY: [(&str, &str); 24] = [
+const NOT_HISTORY: [(&str, &str); 23] = [
     // What a file or a run states before and after: the program reporting a change it made
     // or a page it compares, not a comment narrating its own past.
     (
         "crates/pdf-archive-convert/src/decision/colour_and_graphics.rs",
         r"/// Nothing is lost and something is all the same different: the file used to state a name whose",
-    ),
-    (
-        "crates/pdf-archive-convert/src/lib.rs",
-        r"// to notice, so the report names what the file used to claim (`doc/adr/1246`).",
     ),
     (
         "crates/pdf-archive-convert/src/report.rs",

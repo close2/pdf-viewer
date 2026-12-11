@@ -926,7 +926,6 @@ fn conversion_before_deciding(
         restated_properties: Vec::new(),
         past_iso_32000_1: Vec::new(),
         replaced_packets: Vec::new(),
-        removed_identifiers: Vec::new(),
         restated_languages: Vec::new(),
         described_schemas: Vec::new(),
         described_fields: Vec::new(),
@@ -1181,13 +1180,6 @@ fn met_by_the_replacement(decided: &mut [Decided], prepared: &Prepared) {
                 .described
                 .as_ref()
                 .is_ok_and(prepare::SchemasDescribed::only_replaced),
-        ),
-        (
-            prepare::AMENDMENT_REQUIREMENT,
-            prepared
-                .amended
-                .as_ref()
-                .is_ok_and(prepare::Amended::only_replaced),
         ),
         (
             prepare::FIELDS_SITE,
@@ -2391,13 +2383,6 @@ fn apply_the_decisions(
                     .collect();
             }
         }
-    }
-    // The same again for section 6.6.4's identifier: a cut property leaves nothing in the output
-    // to notice, so the report names what the file used to claim (`doc/adr/1246`).
-    if wanted.contains(&Rewrite::AmendmentIdentifierRemoved)
-        && let Ok(amended) = &prepared.amended
-    {
-        conversion.removed_identifiers.clone_from(&amended.removed);
     }
     // `doc/adr/2066`: the same for section 6.7.4's `/Lang`, named per entry with the value the
     // producer wrote, the restated half of each site only where its rewrite is carried out.

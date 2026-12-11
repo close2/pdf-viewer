@@ -182,7 +182,6 @@ pub(super) fn bearing(rewrite: Rewrite, photographed: bool) -> Option<Unshown> {
         | Rewrite::ExtensionSchemaSpellings
         | Rewrite::ExtensionSchemaDescribed
         | Rewrite::ExtensionFieldDescribed
-        | Rewrite::AmendmentIdentifierRemoved
         | Rewrite::InformationMovedIntoThePacket
         | Rewrite::PacketHeaderAttributes
         | Rewrite::StrayCharacterDataRemoved

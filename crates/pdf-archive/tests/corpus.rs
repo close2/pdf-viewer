@@ -75,6 +75,11 @@ enum Ruling {
     /// decays — so each of these is revisitable, and the reason is what a later round revisits.
     /// Until the row follows the choice the file disagrees, and the change is owed as
     /// [`Ruling::SpecAgainstUs`]'s is.
+    #[expect(
+        dead_code,
+        reason = "no ruling is a choice today; the variant stays because the three rulings are \
+                  the set whether or not the table uses each"
+    )]
     AmbiguousSoTheirs,
 }
 
@@ -216,24 +221,6 @@ static ADJUDICATED: &[(&str, &str, Ruling, &str)] = &[
         "a recorded action stating parameters and when and no action field, named a pass. The \
          same sentence of ISO 19005-4 section 6.7.5 requires action and when of every recorded \
          action, so the field this one omits is one of the two part 4 requires.",
-    ),
-    (
-        "PDF_A-2b",
-        "veraPDF test suite 6-6-4-t01-pass-b.pdf",
-        Ruling::AmbiguousSoTheirs,
-        "an identification schema stating 2016 as its pdfaid:amd, named a pass. ISO 19005-2 \
-         section 6.6.4 gives the identifier's form — the amendment number and the year \
-         separated by a colon — for a file that conforms to a version of the part an amendment \
-         defines, and its last paragraph says the identification values do not by themselves \
-         determine conformance. **What is undecided** is whether stating pdfaid:amd puts a file \
-         under that sentence. Read as the file naming the amendment it conforms to, 2016 is \
-         malformed; read as a condition on the file's conformance, which a stated value does \
-         not establish, the sentence does not reach a file that conforms to the part as \
-         published, and Table 8 types the property an open choice of text. The corpus passes \
-         the file, so veraPDF's reading is adopted. metadata/identification-amendment-form \
-         judges a stated value and the converter cuts by the same judgement \
-         (malformed_amendment_identifiers), so the row and the converter's answer change \
-         together, in lane 4 (ADR 6389).",
     ),
     // ISO 19005-2 section 6.6.2.3.1, read against the September 2005 XMP edition part 2 names
     // (`doc/adr/1991`, `doc/adr/2020`).

@@ -935,10 +935,13 @@ pub enum Unmapped {
     /// means (`doc/adr/2680`). ISO 19005-4 section 6.7.2 admits any well-formed XMP and asks for
     /// no description of the schema; the key's name is the local name's escape, and a value that
     /// is not a text string is the row's `unreadable` answer's.
+    ///
+    /// **What a row saying nothing states, and what a run with no row at the site takes**
+    /// (`doc/questions/A2257`, ADR 6533): it loses nothing, so no profile has to authorise it.
     Carry,
     /// The key's value leaves the document, and the report names it.
     Discard,
-    /// The site keeps its refusal, naming the key.
+    /// The site keeps its refusal, naming the key. Taken only where a row states it.
     Stop,
 }
 
@@ -1040,7 +1043,7 @@ pub struct Preservation {
     /// `unmapped` at the two ISO 19005-4 section 6.1.3 sites.
     ///
     /// What becomes of a `/Info` key §14.3.3's Table 349 names no XMP counterpart for. The
-    /// default is [`Unmapped::Stop`], which a row states by saying nothing.
+    /// default is [`Unmapped::Carry`], which a row states by saying nothing (ADR 6533).
     pub unmapped: Unmapped,
     /// `unreadable` at the two ISO 19005-4 section 6.1.3 sites.
     ///
@@ -3009,15 +3012,16 @@ fn source_key(tbl: &toml::Table, site: &str) -> Result<bool, ConfigError> {
     }
 }
 
-/// `unmapped`, whose three words are [`Unmapped`]'s.
+/// `unmapped`, whose four words are [`Unmapped`]'s; a row saying nothing states `carry`, which
+/// loses nothing (`doc/questions/A2257`, ADR 6533).
 fn unmapped_key(tbl: &toml::Table, site: &str) -> Result<Unmapped, ConfigError> {
     match tbl.get("unmapped").and_then(Value::as_text) {
-        None => Ok(Unmapped::Stop),
+        None => Ok(Unmapped::Carry),
         Some(word) => Unmapped::parse(word).ok_or_else(|| ConfigError::WrongValue {
             line: tbl.line,
             site: site.to_owned(),
             key: "unmapped".to_owned(),
-            wanted: "one of \"extension-schema\", \"discard\" or \"stop\"",
+            wanted: "one of \"extension-schema\", \"carry\", \"discard\" or \"stop\"",
             found: "another word",
         }),
     }

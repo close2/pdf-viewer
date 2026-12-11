@@ -131,13 +131,6 @@ pub(super) const REMEDIES: &[Remedy] = &[
             TYPE_DESCRIBES_FIELD_SHAPE,
         ),
     },
-    Remedy {
-        requirement: "metadata/identification-amendment-form",
-        answer: Answer::Loses(
-            Loss::AmendmentIdentifier,
-            Rewrite::AmendmentIdentifierRemoved,
-        ),
-    },
     // ISO 19005-2 section 6.6.2.3.3's four tables, each naming the prefix its fields are to be
     // spelled with — and section 6.6.2.2 is why that is a requirement rather than a convention: a
     // prefix means nothing *except* where one is identified as required, and these four identify

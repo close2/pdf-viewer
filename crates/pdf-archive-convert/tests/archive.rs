@@ -1311,7 +1311,6 @@ fn image_interpolation_is_a_loss_and_needs_authorising() {
         appearance_states: false,
         automatic_states: false,
         metadata_packet: false,
-        amendment_identifier: false,
         field_appearances: false,
         xfa_form: false,
         embedded_file: false,
@@ -1499,7 +1498,6 @@ fn an_annotation_stating_no_flags_is_made_printable_only_with_authorisation() {
         appearance_states: false,
         automatic_states: false,
         metadata_packet: false,
-        amendment_identifier: false,
         field_appearances: false,
         xfa_form: false,
         embedded_file: false,
@@ -1907,7 +1905,6 @@ fn a_property_its_own_schema_does_not_define_is_removed_only_with_authorisation(
         appearance_states: false,
         automatic_states: false,
         metadata_packet: false,
-        amendment_identifier: false,
         field_appearances: false,
         xfa_form: false,
         embedded_file: false,
@@ -6741,7 +6738,6 @@ fn a_signature_widgets_missing_flags_are_answered_by_the_annotation_rule_that_st
         appearance_states: false,
         automatic_states: false,
         metadata_packet: false,
-        amendment_identifier: false,
         field_appearances: false,
         xfa_form: false,
         embedded_file: false,
@@ -8093,7 +8089,6 @@ fn a_colour_specification_the_part_ignores_is_removed_only_with_authorisation() 
         appearance_states: false,
         automatic_states: false,
         metadata_packet: false,
-        amendment_identifier: false,
         field_appearances: false,
         xfa_form: false,
         embedded_file: false,
@@ -8175,7 +8170,6 @@ fn a_file_marking_no_specification_best_keeps_the_one_a_jp2_reader_uses() {
         appearance_states: false,
         automatic_states: false,
         metadata_packet: false,
-        amendment_identifier: false,
         field_appearances: false,
         xfa_form: false,
         embedded_file: false,
@@ -8259,7 +8253,6 @@ fn two_specifications_marked_best_that_this_viewer_draws_neither_of_stay_refused
         appearance_states: false,
         automatic_states: false,
         metadata_packet: false,
-        amendment_identifier: false,
         field_appearances: false,
         xfa_form: false,
         embedded_file: false,
@@ -8332,7 +8325,6 @@ fn one_specification_with_a_method_the_part_forbids_stays_refused() {
         appearance_states: false,
         automatic_states: false,
         metadata_packet: false,
-        amendment_identifier: false,
         field_appearances: false,
         xfa_form: false,
         embedded_file: false,
@@ -11146,16 +11138,21 @@ fn a_value_the_packet_already_states_is_left_as_its_producer_wrote_it() {
 }
 
 #[test]
-fn a_key_table_349_names_nothing_for_stops_the_run_unless_the_operator_said() {
+fn a_key_table_349_names_nothing_for_stops_the_run_where_the_operator_said_stop() {
     // Table 349's NOTEs are what name every key's XMP counterpart, so a key the table does not
-    // define has no property to go in. `unmapped = "discard"` is the operator's answer;
-    // `unmapped = "extension-schema"` is recognised and refused, because a container describes a
-    // schema a packet uses and putting this key into one would need a namespace URI no file
-    // states (`doc/adr/1269`).
+    // define has no property to go in. A row saying nothing carries it under this converter's
+    // namespace (`carried_information`); `unmapped = "stop"` and `unmapped = "discard"` are the
+    // operator's other answers, and `unmapped = "extension-schema"` is recognised and refused,
+    // because a container describes a schema a packet uses and putting this key into one would
+    // need a namespace URI no file states (`doc/adr/1269`).
     let source = a_document_stating_information("/Title (A title) /Batch (4417)");
     let target = Target::Four(Flavour::Plain);
 
-    let (report, output) = convert(&source, target, Authorisations::default());
+    let stop = "[site.\"file-structure/document-information-dictionary-needs-piece-info\"]\n\
+         remedy = \"preserve\"\nunmapped = \"stop\"\n\
+         [site.\"file-structure/document-information-dictionary-holds-only-a-modification-date\"]\n\
+         remedy = \"preserve\"\nunmapped = \"stop\"\n";
+    let (report, output) = convert_with_plan(&source, &plan_from(stop, target));
     assert!(output.is_none(), "nothing is written");
     let decided = decision(
         &report,
@@ -11414,72 +11411,6 @@ fn the_modification_date_stays_in_a_dictionary_the_clause_keeps() {
             .iter()
             .any(|entry| entry.key == "ModDate" && entry.fate.contains("kept in the dictionary")),
         "and the report says so: {moved:?}"
-    );
-}
-
-#[test]
-fn a_malformed_amendment_identifier_is_cut_out_of_the_identification_schema() {
-    // ISO 19005-2 section 6.6.4 makes `pdfaid:amd` optional and fixes its value as the amendment
-    // number and the year separated by a colon. Neither half is recoverable from a value that is
-    // not of that form, so correcting it is `doc/questions/A48`'s forbidden half and removal is
-    // the remedy the subclause leaves - a loss, because the producer's claim goes with it
-    // (`doc/adr/1246`).
-    let mut packet = String::new();
-    packet.push_str("<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n");
-    packet.push_str("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n");
-    packet.push_str("<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n");
-    packet.push_str("<rdf:Description rdf:about=\"\" ");
-    packet.push_str("xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" ");
-    packet.push_str("xmlns:pdf=\"http://ns.adobe.com/pdf/1.3/\">\n");
-    packet.push_str("<pdfaid:part>2</pdfaid:part>\n<pdfaid:conformance>B</pdfaid:conformance>\n");
-    packet.push_str("<pdfaid:amd>amendment one</pdfaid:amd>\n");
-    packet.push_str("<pdf:Producer>Somebody's exporter</pdf:Producer>\n");
-    packet.push_str("</rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>");
-    let source = a_document_carrying(packet, String::new());
-    let target = Target::Two(Level::B);
-
-    let (report, output) = convert(&source, target, Authorisations::default());
-    assert!(output.is_none(), "unauthorised, so nothing is written");
-    assert_eq!(
-        decision(&report, "metadata/identification-amendment-form"),
-        Decision::Unauthorised {
-            losses: Losses::one(Loss::AmendmentIdentifier),
-            rewrite: Rewrite::AmendmentIdentifierRemoved,
-        }
-    );
-
-    let authorised = Authorisations {
-        amendment_identifier: true,
-        field_appearances: true,
-        xfa_form: true,
-        embedded_file: true,
-        ..Authorisations::default()
-    };
-    let (report, output) = convert(&source, target, authorised);
-    assert_eq!(
-        decision(&report, "metadata/identification-amendment-form"),
-        Decision::Authorised {
-            losses: Losses::one(Loss::AmendmentIdentifier),
-            rewrite: Rewrite::AmendmentIdentifierRemoved,
-        }
-    );
-    let output = output.expect("authorised, so it converts");
-    assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
-
-    let removed = &conversion(&report).removed_identifiers;
-    assert_eq!(removed.len(), 1, "one identifier went: {removed:?}");
-    let gone = removed.first().expect("the identifier that went");
-    assert_eq!(gone.spelled, "pdfaid:amd");
-    assert_eq!(gone.stated, "amendment one");
-
-    let written = String::from_utf8_lossy(&output);
-    assert!(
-        !written.contains("amendment one"),
-        "the entry is out of the packet, value and all"
-    );
-    assert!(
-        written.contains("Somebody's exporter"),
-        "and every other byte of the producer's packet crosses unchanged"
     );
 }
 
@@ -11894,7 +11825,6 @@ fn an_annotation_of_a_forbidden_subtype_goes_only_with_authorisation() {
         appearance_states: false,
         automatic_states: false,
         metadata_packet: false,
-        amendment_identifier: false,
         field_appearances: false,
         xfa_form: false,
         embedded_file: false,
@@ -12284,7 +12214,6 @@ fn an_annotation_that_drew_nothing_refuses_a_preserve_by_name() {
         appearance_states: false,
         automatic_states: false,
         metadata_packet: false,
-        amendment_identifier: false,
         field_appearances: false,
         xfa_form: false,
         embedded_file: false,
@@ -12350,7 +12279,6 @@ fn every_loss() -> Authorisations {
         appearance_states: false,
         automatic_states: false,
         metadata_packet: false,
-        amendment_identifier: false,
         field_appearances: false,
         xfa_form: false,
         embedded_file: false,

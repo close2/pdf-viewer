@@ -353,19 +353,27 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
         clauses: Clauses::only_two("6.6.4"),
         applies: Applies::Always,
         check: Check::Unchecked(
-            "the *presence* half alone, which is what is left after the row below: whether a \
-             file was written against an amendment or a corrigendum is not a fact the file \
-             states anywhere but in these two properties, so an absent entry and a correct one \
-             look the same from here. The value of one that is stated is checked",
+            "whether a file conforms to a version of the part an amendment or a corrigendum \
+             defines is not a fact the file states anywhere but in these two properties, and the \
+             subclause's last paragraph says the identification values do not by themselves \
+             determine conformance, so an absent entry and a correct one look the same from here \
+             (ADR 6534)",
         ),
     },
     Requirement {
         id: "metadata/identification-amendment-form",
-        asks: "An amendment or corrigendum identifier the identification schema does state shall \
-               be the number and the year, separated by a colon.",
+        asks: "Where the file conforms to a version of the part defined by an amendment or a \
+               corrigendum, its identifier shall be the number and the year, separated by a colon.",
         clauses: Clauses::only_two("6.6.4"),
         applies: Applies::Always,
-        check: Check::Implemented(identification_amendment_form),
+        check: Check::Unchecked(
+            "the sentence gives the form for a file that conforms to a version of the part an \
+             amendment or a corrigendum defines, and the subclause's last paragraph says the \
+             identification values do not by themselves determine conformance: a stated \
+             identifier does not bring the file under the sentence, and nothing else in the file \
+             says which version it was written against, so the value of one is not judged (ADR \
+             6534)",
+        ),
     },
     Requirement {
         id: "metadata/identification-part-number-four",
@@ -4317,83 +4325,6 @@ fn provenance_recorded_action_fields_four(exam: &Examination<'_>, findings: &mut
     recorded_action_fields(exam.document, findings, &["action", "when"]);
 }
 
-/// ISO 19005-2 section 6.6.4, the form of an amendment or corrigendum identifier that is stated.
-///
-/// Two sentences of the subclause, one shape: where a file conforms to a version of the part
-/// defined by an amendment, `pdfaid:amd` is the amendment number and year separated by a colon,
-/// and where it conforms to one defined by a corrigendum, `pdfaid:corr` is the corrigendum number
-/// and year separated by a colon.
-///
-/// **What this row can and cannot decide.** Whether a file *ought* to state one is
-/// `metadata/identification-amendment-and-corrigendum`'s row and is not decidable here: no other
-/// fact in the file says which amendment it was written against. What is decidable is the value
-/// of one the file *does* state, because stating the property is the file naming the amendment it
-/// conforms to — Table 8 gives the two properties no other meaning — and the sentence then says
-/// what that name looks like.
-///
-/// The form is read no further than the subclause states it: a colon, a number before it, a year
-/// after it, both decimal. Section 6.6.4 says `year` where ISO 19005-4 section 6.7.3 says `four
-/// digit year`, so four digits are not required here.
-fn identification_amendment_form(exam: &Examination<'_>, findings: &mut Findings) {
-    let packet = document_packet(exam.document);
-    for (local, what) in [("amd", "amendment"), ("corr", "corrigendum")] {
-        let Stated::Text(text) = stated(packet.as_ref(), local) else {
-            continue;
-        };
-        if numbered_and_dated(text) {
-            continue;
-        }
-        findings.record(
-            Where::file().named(format!("{IDENTIFICATION_PREFIX}:{local}")),
-            format!(
-                "the file states {} as its {what} identifier, where the subclause requires the \
-                 {what} number and year separated by a colon",
-                short(text)
-            ),
-        );
-    }
-}
-
-/// The identification properties one packet states in a form ISO 19005-2 section 6.6.4 rejects.
-///
-/// The names of the amendment and corrigendum identifiers where the packet states them and their
-/// value is not the number and the year separated by a colon, each under the namespace spelling
-/// the packet actually used — which is what a writer cutting them by span needs, since a packet
-/// may spell the identification namespace either of the two ways `IDENTIFICATION_URIS` admits.
-///
-/// `identification_amendment_form` is the requirement's own row and `numbered_and_dated` is
-/// the judgement both use, so a converter cannot cut an identifier this crate would have passed.
-/// A packet that does not parse yields nothing, as [`properties_outside_their_schema`] does.
-#[must_use]
-pub fn malformed_amendment_identifiers(packet: &[u8]) -> Vec<Name> {
-    let Ok(properties) = Xmp::parse(packet) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for (name, value) in properties.properties() {
-        if !IDENTIFICATION_URIS.contains(&name.namespace.as_str())
-            || !["amd", "corr"].contains(&name.local.as_str())
-        {
-            continue;
-        }
-        // A value that is not a simple one is a different fault and a different row's: this one
-        // is about the *form* of a text the schema types as text.
-        if as_text(value).is_some_and(numbered_and_dated) {
-            continue;
-        }
-        out.push(name.clone());
-    }
-    out
-}
-
-/// Whether a value is a number and a year separated by a colon, ISO 19005-2 section 6.6.4's form.
-fn numbered_and_dated(text: &str) -> bool {
-    let trimmed = text.trim();
-    trimmed
-        .split_once(':')
-        .is_some_and(|(number, year)| integer(number.trim()) && integer(year.trim()))
-}
-
 #[cfg(test)]
 mod tests {
     use crate::Examination;
@@ -4405,19 +4336,18 @@ mod tests {
         Findings, Lexical, PREDEFINED, REQUIREMENTS, catalog_metadata_stream,
         extension_property_value_types_are_defined, extension_schema_container_fields,
         extension_schema_structure_fields, extension_schemas_embedded,
-        file_identifier_changes_with_history, identification_amendment_form,
-        identification_conformance_level, identification_declares_flavour_f,
-        identification_declares_level_a, identification_part_four, identification_part_two,
-        identification_revision_year, identification_states_no_flavour,
-        identifier_kept_where_history_grew, packet_header, properties_use_known_schemas,
-        provenance_recorded_action_fields_four, states_attribute, value_type_is_defined,
-        xmp_packet_header_attributes, xmp_packets_meet_the_xmp_data_model,
+        file_identifier_changes_with_history, identification_conformance_level,
+        identification_declares_flavour_f, identification_declares_level_a,
+        identification_part_four, identification_part_two, identification_revision_year,
+        identification_states_no_flavour, identifier_kept_where_history_grew, packet_header,
+        properties_use_known_schemas, provenance_recorded_action_fields_four, states_attribute,
+        value_type_is_defined, xmp_packet_header_attributes, xmp_packets_meet_the_xmp_data_model,
         xmp_packets_state_one_rdf_element, xmp_packets_well_formed,
     };
     use super::{
         PacketFault, declared_target, extension_container_fields, identification_schema_prefix,
-        incomplete_schema_descriptions, malformed_amendment_identifiers, packet_faults,
-        properties_outside_their_description, undescribed_schemas,
+        incomplete_schema_descriptions, packet_faults, properties_outside_their_description,
+        undescribed_schemas,
     };
     use crate::target::{Flavour, Level, Target};
 
@@ -4809,24 +4739,6 @@ mod tests {
             vec![("BatchNumber", Some("Text")), ("Line", None)],
             "the form a serialisation shows, and nothing for a structure — whose own custom value \
              type's field names are no more in the file than the schema's name is"
-        );
-    }
-
-    /// ISO 19005-2 section 6.6.4's form, read as the names a writer has to cut.
-    #[test]
-    fn a_malformed_amendment_identifier_comes_back_under_the_spelling_the_packet_used() {
-        let stated = packet(
-            "https://www.aiim.org/pdfa/ns/id/",
-            "<pdfaid:amd>amendment one</pdfaid:amd>\n\
-             <pdfaid:corr>1:2020</pdfaid:corr>",
-        );
-        let names = malformed_amendment_identifiers(stated.as_bytes());
-        assert_eq!(names.len(), 1, "only the malformed one: {names:?}");
-        let name = names.first().expect("the identifier");
-        assert_eq!(name.local, "amd");
-        assert_eq!(
-            name.namespace, "https://www.aiim.org/pdfa/ns/id/",
-            "under the spelling the packet used, because a writer cuts by span"
         );
     }
 
@@ -6460,47 +6372,30 @@ mod tests {
         assert_eq!(found(provenance_recorded_action_fields_four, &file), 0);
     }
 
-    /// ISO 19005-2 section 6.6.4's form for an amendment or corrigendum identifier that is stated.
-    ///
-    /// A file that states neither is not judged here — whether it should have is the row above
-    /// this one, and nothing in the file settles it.
+    /// ISO 19005-2 section 6.6.4 gives an amendment or corrigendum identifier's form for a file
+    /// that conforms to a version of the part an amendment or a corrigendum defines, and its last
+    /// paragraph says the identification values do not by themselves determine conformance. So a
+    /// stated identifier does not bring the file under the sentence, and the row judges the value
+    /// of none, of the form or not (ADR 6534).
     #[test]
-    fn an_amendment_identifier_is_a_number_and_a_year_around_a_colon() {
-        let stated =
-            |properties: &str| document(&packet("http://www.aiim.org/pdfa/ns/id/", properties));
-
-        assert_eq!(
-            found(
-                identification_amendment_form,
-                &stated("<pdfaid:part>2</pdfaid:part>"),
-            ),
-            0,
-            "a file stating neither property"
-        );
-        assert_eq!(
-            found(
-                identification_amendment_form,
-                &stated("<pdfaid:corr>1:2007</pdfaid:corr>"),
-            ),
-            0,
-            "the form the subclause describes"
-        );
-        assert_eq!(
-            found(
-                identification_amendment_form,
-                &stated("<pdfaid:amd>2016</pdfaid:amd>"),
-            ),
-            1,
-            "a year alone is not a number and a year separated by a colon"
-        );
-        assert_eq!(
-            found(
-                identification_amendment_form,
-                &stated("<pdfaid:amd>1:2016</pdfaid:amd>\n<pdfaid:corr>later</pdfaid:corr>"),
-            ),
-            1,
-            "and the two properties are judged separately"
-        );
+    fn a_stated_amendment_identifier_is_not_judged_by_its_form() {
+        for properties in [
+            "<pdfaid:amd>2016</pdfaid:amd>",
+            "<pdfaid:amd>1:2016</pdfaid:amd>\n<pdfaid:corr>later</pdfaid:corr>",
+        ] {
+            let file = document(&packet("http://www.aiim.org/pdfa/ns/id/", properties));
+            let report = crate::check(&file, Target::Two(Level::B));
+            let judged = report
+                .judgements
+                .iter()
+                .find(|judgement| judgement.id == "metadata/identification-amendment-form")
+                .expect("part 2 states section 6.6.4, so the row is in every part 2 report");
+            assert!(
+                matches!(judged.outcome, crate::Outcome::Unchecked(_)),
+                "{properties}: {:?}",
+                judged.outcome
+            );
+        }
     }
 
     /// ISO 19005-2 section 6.6.2.3.1 through a description: `xmpMM:Ingredients`, which the 2005

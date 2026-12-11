@@ -36,6 +36,7 @@
 //! content stream, through the same structural walk (`super::rewrite`'s `DefaultSites`), and never
 //! over an entry the producer wrote.
 
+use pdf_archive::Part;
 use pdf_archive::survey::{DeviceFamily, SpaceKind, Survey};
 use pdf_syntax::Document;
 use pdf_syntax::object::{Name, Object, ObjectId};
@@ -86,14 +87,19 @@ const NO_SPARE_OBJECT: &str = "no unused object number was found for the Default
 /// **Read off the survey rather than off the failed rows**, because six of the rows a
 /// `/DefaultRGB` can answer — the group, the base and the alternate rows of both parts — state no
 /// family: which family failed is the document's, and the survey is where the validator found it.
-pub(super) fn draws_in_rgb(survey: &Survey) -> bool {
-    survey
-        .device_colours()
-        .iter()
-        .any(|colour| colour.family == DeviceFamily::Rgb && colour.default.explicit.is_none())
-        || survey.group_spaces().iter().any(|group| {
-            group.kind == SpaceKind::Device(DeviceFamily::Rgb) && group.default.explicit.is_none()
-        })
+///
+/// A use only ISO 32000-2 defines — a 3D stream's `ColorSpace`, Table 311 — counts under part 4
+/// alone: ISO 32000-1:2008's Table 300 lists no such key, so in a file whose base standard that
+/// edition is the name selects nothing, and the part 2 rows pass over it
+/// (`pdf_archive::survey::DeviceColour::only_in_iso_32000_2`, ADR 6535).
+pub(super) fn draws_in_rgb(survey: &Survey, part: Part) -> bool {
+    survey.device_colours().iter().any(|colour| {
+        colour.family == DeviceFamily::Rgb
+            && colour.default.explicit.is_none()
+            && (part == Part::Four || !colour.only_in_iso_32000_2)
+    }) || survey.group_spaces().iter().any(|group| {
+        group.kind == SpaceKind::Device(DeviceFamily::Rgb) && group.default.explicit.is_none()
+    })
 }
 
 /// The extra route only states this program's own shipped source convention.
@@ -103,7 +109,7 @@ pub(super) fn page_contexts(
     target: pdf_archive::Target,
     intent: &Intent,
 ) -> Result<Option<PageContexts>, Because> {
-    if target.part() != pdf_archive::Part::Four
+    if target.part() != Part::Four
         || intent.family != DeviceFamily::Rgb
         || intent.reported.source != ProfileSource::Shipped
     {
@@ -127,6 +133,7 @@ pub(super) fn prepare(
     intent: &Intent,
     survey: Option<&Survey>,
     page_contexts: &Result<Option<PageContexts>, Because>,
+    target: pdf_archive::Target,
     spare: &mut Spare,
 ) -> Result<DefaultRgb, Because> {
     if intent.family == DeviceFamily::Rgb {
@@ -137,7 +144,7 @@ pub(super) fn prepare(
             .ok_or(Because::NotBuiltYet(BY_THE_INTENT))?;
         contexts.selected(survey.ok_or(Because::NotBuiltYet(NOTHING_IN_RGB))?)?;
     }
-    if !survey.is_some_and(draws_in_rgb) {
+    if !survey.is_some_and(|survey| draws_in_rgb(survey, target.part())) {
         return Err(Because::NotBuiltYet(NOTHING_IN_RGB));
     }
     let missing = Because::NotBuiltYet(NO_SPARE_OBJECT);
@@ -160,4 +167,70 @@ pub(super) fn prepare(
             (at, icc_based),
         ],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write as _;
+
+    use pdf_archive::Part;
+    use pdf_archive::survey::Survey;
+    use pdf_syntax::Document;
+
+    use super::draws_in_rgb;
+
+    /// A file built from its objects, numbered from 1, with `/Root 1 0 R`.
+    fn document(objects: &[&str]) -> Document {
+        let mut out = String::from("%PDF-1.7\n");
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            let _ = write!(out, "{} 0 obj\n{body}\nendobj\n", index.saturating_add(1));
+        }
+        let xref_at = out.len();
+        let _ = write!(
+            out,
+            "xref\n0 {}\n0000000000 65535 f \n",
+            objects.len().saturating_add(1)
+        );
+        for offset in &offsets {
+            let _ = writeln!(out, "{offset:010} 00000 n ");
+        }
+        let _ = write!(
+            out,
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n",
+            objects.len().saturating_add(1)
+        );
+        Document::open(out.into_bytes()).expect("the test file opens")
+    }
+
+    /// One page carrying `annotation` as object 4, and drawing `content` as object 5.
+    fn page(annotation: &str, content: &str) -> Document {
+        let length = content.len();
+        document(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << >> \
+             /Annots [4 0 R] /Contents 5 0 R >>",
+            annotation,
+            &format!("<< /Length {length} >> stream\n{content}\nendstream"),
+            "<< /Type /3D /Subtype /U3D /ColorSpace /DeviceRGB /Length 1 >> stream\nx\nendstream",
+        ])
+    }
+
+    /// ISO 32000-2 Table 311 makes a 3D stream's `ColorSpace` the space its artwork's colour
+    /// values are encoded in, and ISO 32000-1:2008's Table 300 lists no such key: so a page whose
+    /// one `DeviceRGB` is a 3D stream's draws in RGB under part 4 and not under part 2, whose base
+    /// standard that edition is, as the validator's rows of the two parts read it. An `rg` in the
+    /// page's content is both editions' use.
+    #[test]
+    fn a_three_d_streams_device_rgb_draws_in_rgb_under_part_four_alone() {
+        let three_d = "<< /Type /Annot /Subtype /3D /Rect [0 0 10 10] /3DD 6 0 R >>";
+        let square = "<< /Type /Annot /Subtype /Square /Rect [0 0 10 10] >>";
+        let only_three_d = Survey::of(&page(three_d, "0 0 1 1 re f"));
+        assert!(draws_in_rgb(&only_three_d, Part::Four));
+        assert!(!draws_in_rgb(&only_three_d, Part::Two));
+        let filled = Survey::of(&page(square, "1 0 0 rg 0 0 1 1 re f"));
+        assert!(draws_in_rgb(&filled, Part::Two) && draws_in_rgb(&filled, Part::Four));
+    }
 }

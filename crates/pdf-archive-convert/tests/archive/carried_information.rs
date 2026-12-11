@@ -23,6 +23,7 @@ const STATE_EVERY_LOSS: &str = include_str!("../../../../doc/profiles/state-ever
 const NO_DATA_LOSS: &str = include_str!("../../../../doc/profiles/no-data-loss.toml");
 const AS_SHOWN: &str = include_str!("../../../../doc/profiles/as-shown.toml");
 const AS_IF_PRINTED: &str = include_str!("../../../../doc/profiles/as-if-printed.toml");
+const ONLY_METADATA_LOSS: &str = include_str!("../../../../doc/profiles/only-metadata-loss.toml");
 
 const PROFILES: [(&str, &str); 2] = [
     ("state-every-loss", STATE_EVERY_LOSS),
@@ -166,6 +167,105 @@ fn both_stating_profiles_carry_a_key_table_349_does_not_define() {
                 "{name}: the report names {key} and where it went: {moved:?}"
             );
         }
+    }
+}
+
+/// The two section 6.1.3 rows, each a `preserve` that says nothing about `unmapped`.
+const SAYS_NOTHING: &str = "[site.\"file-structure/document-information-dictionary-needs-piece-info\"]\n\
+     remedy = \"preserve\"\n\
+     [site.\"file-structure/document-information-dictionary-holds-only-a-modification-date\"]\n\
+     remedy = \"preserve\"\n";
+
+#[test]
+fn a_run_stating_no_answer_carries_a_key_table_349_does_not_define() {
+    // `doc/questions/A2257`: `carry` loses nothing, since the value goes into the packet as the
+    // dictionary stated it under a namespace that states only where it came from, so it is what
+    // the two rows answer where nothing states an answer: a run with no profile, and a row saying
+    // nothing about `unmapped`. Three of the keys are the corpus's most common.
+    let source = a_document_stating_information(
+        "/Title (A title) /Company (Acme) /SourceModified (D:20090914121500) /Comments (one)",
+    );
+    let unprofiled = super::convert(&source, TARGET, super::Authorisations::default());
+    let silent = convert_with_plan(&source, &plan_from(SAYS_NOTHING, TARGET));
+    for (name, (report, output)) in [("no profile", unprofiled), ("a silent row", silent)] {
+        let output = output.unwrap_or_else(|| panic!("{name}: it converts: {report:#?}"));
+        assert_eq!(
+            holds(&output, TARGET).verdict(),
+            Verdict::Conforms,
+            "{name}"
+        );
+        let packet = document_packet(&output);
+        let xmp = pdf_model::xmp::Xmp::parse(&packet).expect("the packet parses");
+        for (local, value) in [
+            ("Company", "Acme"),
+            ("SourceModified", "D:20090914121500"),
+            ("Comments", "one"),
+        ] {
+            assert_eq!(
+                xmp.text(CARRIED_INFORMATION_NAMESPACE, local),
+                Some(value),
+                "{name}: {local} carries the dictionary's value unchanged"
+            );
+        }
+        let moved = &conversion(&report).moved_information;
+        assert!(
+            moved
+                .iter()
+                .any(|entry| entry.key == "Company" && entry.fate.contains("says nothing")),
+            "{name}: the report names the key, and that no answer was stated: {moved:?}"
+        );
+    }
+
+    // A value that cannot be carried as the dictionary stated it keeps its refusal, because
+    // nothing names a second step for it.
+    for (entries, _) in NOT_CARRIED {
+        let source = a_document_stating_information(entries);
+        let (report, output) = super::convert(&source, TARGET, super::Authorisations::default());
+        assert!(output.is_none(), "nothing is written for {entries}");
+        let Decision::Refused(because) = decision(&report, NEEDS_PIECE_INFO) else {
+            panic!(
+                "refused by name for {entries}: {:?}",
+                decision(&report, NEEDS_PIECE_INFO)
+            );
+        };
+        assert!(
+            because.sentence().contains("`on-failure"),
+            "and the sentence names the second step: {}",
+            because.sentence()
+        );
+    }
+}
+
+#[test]
+fn three_profiles_still_drop_a_key_table_349_does_not_define() {
+    // `as-shown`, `as-if-printed` and `only-metadata-loss` authorise the loss and say `discard`,
+    // which the default's change leaves as they state it (`doc/questions/A2257`).
+    let source = a_document_stating_information("/Title (A title) /Company (Acme)");
+    for (name, profile) in [
+        ("as-shown", AS_SHOWN),
+        ("as-if-printed", AS_IF_PRINTED),
+        ("only-metadata-loss", ONLY_METADATA_LOSS),
+    ] {
+        let (report, output) = convert_with_plan(&source, &planned(profile));
+        let output = output.unwrap_or_else(|| panic!("{name}: it converts: {report:#?}"));
+        let packet = document_packet(&output);
+        let xmp = pdf_model::xmp::Xmp::parse(&packet).expect("the packet parses");
+        assert_eq!(
+            xmp.text(CARRIED_INFORMATION_NAMESPACE, "Company"),
+            None,
+            "{name}: the value is not carried"
+        );
+        assert!(
+            !String::from_utf8_lossy(&output).contains("Acme"),
+            "{name}: the value left the document"
+        );
+        let moved = &conversion(&report).moved_information;
+        assert!(
+            moved
+                .iter()
+                .any(|entry| entry.key == "Company" && entry.property.is_none()),
+            "{name}: the report names the key whose value left: {moved:?}"
+        );
     }
 }
 

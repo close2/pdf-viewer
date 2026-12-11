@@ -3200,9 +3200,7 @@ archive:
                            metadata, the report naming each stream and what its packet broke;
                            answer the site with a preserve remedy in a --config file and the
                            producer's own packet is laid out on a page appended to the document
-                           instead; amendment-identifier removes an amendment or corrigendum
-                           identifier that is not the number and the year separated by a colon,
-                           so the file stops claiming an amendment it identified incorrectly.
+                           instead.
                            Giving a word this program does not know prints every loss it can be
                            authorised, which is more than this paragraph names.
                            Anything not authorised stops the conversion instead of happening

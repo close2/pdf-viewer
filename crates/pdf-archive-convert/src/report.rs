@@ -1092,12 +1092,6 @@ pub struct Conversion {
     /// producer's packet broke — and where the configuration answered the site with `preserve`,
     /// `preserved` beside this says which appended pages the original bytes went onto.
     pub replaced_packets: Vec<super::prepare::ReplacedPacket>,
-    /// Every amendment or corrigendum identifier this conversion cut out of the packet.
-    ///
-    /// ISO 19005-2 section 6.6.4, and the same obligation the two lists above carry: what the
-    /// file claimed is gone from the output, so the report is the only place it is still
-    /// readable (`doc/adr/1246`).
-    pub removed_identifiers: Vec<super::prepare::RemovedIdentifier>,
     /// Every `/Lang` this conversion restated, with the value the producer wrote there.
     ///
     /// ISO 19005-2 section 6.7.4, and the same obligation: the producer's malformed tag is gone
@@ -1707,15 +1701,6 @@ impl Conversion {
                     self.described_fields
                         .iter()
                         .map(super::prepare::DescribedField::to_json)
-                        .collect(),
-                ),
-            ),
-            (
-                "removed_amendment_identifiers".to_owned(),
-                Value::Array(
-                    self.removed_identifiers
-                        .iter()
-                        .map(super::prepare::RemovedIdentifier::to_json)
                         .collect(),
                 ),
             ),

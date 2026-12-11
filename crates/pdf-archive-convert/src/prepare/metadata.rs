@@ -1742,143 +1742,6 @@ pub(super) fn prepare_fresh_packets(
     Ok(fresh)
 }
 
-/// The packets whose identification schema loses a malformed amendment identifier.
-#[derive(Debug, Default)]
-pub(crate) struct Amended {
-    /// The packet each metadata stream is to carry in place of the one it holds.
-    pub(crate) packets: BTreeMap<ObjectId, Vec<u8>>,
-    /// Every identifier removed, spelled and with the value that was there, for the report.
-    pub(crate) removed: Vec<RemovedIdentifier>,
-    /// The catalog's metadata stream, where section 6.6.2.1's replacement composes its packet
-    /// afresh: a packet stating no property states no amendment identifier, so the replacement is
-    /// what meets the requirement, and nothing is cut (`doc/adr/2455`).
-    pub(crate) replaced: Option<ObjectId>,
-}
-
-impl Amended {
-    /// Whether the packet the requirement failed in was replaced rather than edited, so that the
-    /// replacement's decision is the row's (`doc/adr/2455`).
-    pub(crate) fn only_replaced(&self) -> bool {
-        self.packets.is_empty() && self.replaced.is_some()
-    }
-}
-
-/// ISO 19005-2 section 6.6.4's form of an amendment identifier, the requirement
-/// [`prepare_amendment`] answers.
-pub(crate) const AMENDMENT_REQUIREMENT: &str = "metadata/identification-amendment-form";
-
-/// One amendment or corrigendum identifier this conversion cut, as the report names it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemovedIdentifier {
-    /// How the report spells it — the required prefix and the local name.
-    pub spelled: String,
-    /// What the packet stated for it, cut down to something a report can print.
-    pub stated: String,
-}
-
-impl RemovedIdentifier {
-    /// One removed identifier as JSON.
-    pub(crate) fn to_json(&self) -> Value {
-        Value::Object(vec![
-            ("property".to_owned(), Value::text(self.spelled.clone())),
-            ("stated".to_owned(), Value::text(self.stated.clone())),
-        ])
-    }
-}
-
-/// Why a packet holding a malformed amendment identifier cannot lose it.
-const IDENTIFIER_NOT_CUT: &str = "this file states an amendment or corrigendum identifier that \
-     is not the number and the year separated by a colon, and the packet it is in cannot be \
-     edited in place: it is not one this tree can write into by span";
-
-/// Why a packet still holding the identifier after the cut refuses the document.
-const IDENTIFIER_STILL_THERE: &str = "an amendment identifier this conversion cut is still in \
-     the packet afterwards, so the packet is half-edited rather than corrected - and a \
-     half-edited packet is not written at all, which is the rule the property removal beside \
-     this one states";
-
-/// How long a stated value the report prints before cutting it.
-///
-/// A bound rather than a reading (`CLAUDE.md` principle 3): a packet is attacker-supplied and a
-/// report is prose for a person. The cut is on a character boundary, so what is printed stays
-/// text.
-const STATED_LIMIT: usize = 48;
-
-/// One stated value, cut down to something a report can print.
-fn short(text: &str) -> String {
-    match text.char_indices().nth(STATED_LIMIT) {
-        Some((at, _)) => format!("{}...", &text[..at]),
-        None => text.to_owned(),
-    }
-}
-
-/// Cuts every amendment identifier of the wrong form out of the packet that states it.
-///
-/// **Nothing is judged here.** `pdf_archive::malformed_amendment_identifiers` is the same reading
-/// the requirement's own row is, asked of one packet's bytes, so an entry this cuts is exactly an
-/// entry that row reported. What this decides is only whether the cut can be made — and a packet
-/// still holding one afterwards refuses the document rather than being left half-edited, which is
-/// [`prepare_properties`]'s rule at the site beside it.
-///
-/// The population is the **document's own packet**, because ISO 19005-2 section 6.6.4 is a rule
-/// about the identification schema and the row reads it out of the catalog's metadata stream.
-pub(super) fn prepare_amendment(
-    document: &Document,
-    catalog: Option<&Dictionary>,
-    edited: Edited<'_>,
-) -> Result<Amended, Because> {
-    let at = catalog
-        .and_then(|catalog| catalog.get("Metadata"))
-        .and_then(Object::as_reference)
-        .ok_or(Because::NotBuiltYet(NOT_ASKED_FOR))?;
-    // The requirement is read out of this one packet, so where the fresh packet replaces it the
-    // replacement meets the requirement and the decision is the replacement's own (`doc/adr/2455`,
-    // `doc/adr/2442`'s construction).
-    if edited.fresh.is_some_and(|fresh| fresh.packet(at).is_some()) {
-        return Ok(Amended {
-            replaced: Some(at),
-            ..Amended::default()
-        });
-    }
-    let Object::Stream(stream) = document.get(at) else {
-        return Err(Because::NotBuiltYet(NOT_A_PACKET));
-    };
-    let bytes = match edited.packet(at) {
-        Some(bytes) => bytes,
-        None => producers_packet(document, &stream).ok_or(Because::NotBuiltYet(NOT_A_PACKET))?,
-    };
-    let malformed = pdf_archive::malformed_amendment_identifiers(&bytes);
-    if malformed.is_empty() {
-        return Err(Because::NotBuiltYet(NOT_ASKED_FOR));
-    }
-    let stated: Vec<RemovedIdentifier> = xmp::Xmp::parse(&bytes).map_or_default(|packet| {
-        packet
-            .properties()
-            .iter()
-            .filter(|(name, _)| malformed.contains(name))
-            .map(|(name, value)| RemovedIdentifier {
-                spelled: format!("{IDENTIFICATION_PREFIX}:{}", name.local),
-                stated: match value {
-                    xmp::Value::Text(text) => short(text),
-                    _ => "a value that is not a simple one".to_owned(),
-                },
-            })
-            .collect()
-    });
-    let cut =
-        xmp::remove(&bytes, &malformed).map_err(|_| Because::NotBuiltYet(IDENTIFIER_NOT_CUT))?;
-    // Read back rather than trusted, which is `prepare_properties`'s rule: the writer says what
-    // it cut and the packet says what it holds, and only the second is what a validator sees.
-    if !pdf_archive::malformed_amendment_identifiers(&cut).is_empty() {
-        return Err(Because::NotBuiltYet(IDENTIFIER_STILL_THERE));
-    }
-    Ok(Amended {
-        packets: BTreeMap::from([(at, cut)]),
-        removed: stated,
-        replaced: None,
-    })
-}
-
 /// The requirements the respelling answers: the container row, and the value-type row whose
 /// faults `pdf_archive::extension_container_fields` reads with it (ADR 4918).
 const CONTAINER_REQUIREMENTS: [&str; 2] = [
@@ -2146,8 +2009,6 @@ pub(super) struct Edited<'a> {
     pub(super) cleaned: Option<&'a Cleaned>,
     /// The packets a container respelling has already edited.
     pub(super) respelled: Option<&'a Respelled>,
-    /// The packet a malformed amendment identifier has already been cut out of.
-    pub(super) amended: Option<&'a Amended>,
     /// The packets an extension schema container has already been written into.
     pub(super) described: Option<&'a SchemasDescribed>,
     /// The packets whose value types have already gained a description of their fields.
@@ -2162,10 +2023,6 @@ impl Edited<'_> {
             .or_else(|| {
                 self.described
                     .and_then(|described| described.packets.get(&at).cloned())
-            })
-            .or_else(|| {
-                self.amended
-                    .and_then(|amended| amended.packets.get(&at).cloned())
             })
             .or_else(|| {
                 self.respelled
@@ -2700,15 +2557,16 @@ const MOVED: &str = "written into the XMP packet";
 const ALREADY_STATED: &str = "the packet already states this property, which §14.3.4 leaves \
      unchanged, so the dictionary's value is dropped";
 
-/// Table 349 names no counterpart, and the operator answered `unmapped = "carry"`.
+/// Table 349 names no counterpart, and the configuration answered `unmapped = "carry"` or, by
+/// saying nothing, took it (ADR 6533).
 const CARRIED: &str = "Table 349 names no XMP property for this key and the configuration answers \
-     `unmapped = \"carry\"`, so the value is written into the XMP packet unchanged, under this \
-     converter's namespace for a dictionary key, which states where the value came from and \
-     nothing about what it means";
+     `unmapped = \"carry\"`, or says nothing, which states it, so the value is written into the \
+     XMP packet unchanged, under this converter's namespace for a dictionary key, which states \
+     where the value came from and nothing about what it means";
 
 /// `unmapped = "carry"` could not carry the value, and the row's second step stated its removal.
 const STATED_REMOVED: &str = "Table 349 names no XMP property for this key and the configuration \
-     answers `unmapped = \"carry\"`, but the value has no form the packet carries as the \
+     answers `unmapped = \"carry\"`, or says nothing, which states it, but the value has no form the packet carries as the \
      dictionary stated it, so the row's second step removes it and the statement page states the \
      removal";
 
@@ -2746,9 +2604,10 @@ const DATE_KEYS: [&str; 2] = ["CreationDate", "ModDate"];
 const UNMAPPED_KEY_DECLINED: &str = "this document information dictionary states a key ISO \
      32000-2 Table 349 does not define, and Table 349's NOTEs are what name every other key's XMP \
      counterpart — so there is no property this value belongs in. The configuration's `unmapped` \
-     answer decides: `carry` writes the value into the packet under this converter's namespace \
-     for a dictionary key, `discard` drops the value and the report names the key, and `stop`, \
-     which is what a row saying nothing states, keeps this refusal";
+     answer decides: `carry`, which is what a row saying nothing states, writes the value into \
+     the packet under this converter's namespace for a dictionary key, `discard` drops the value \
+     and the report names the key, and `stop`, which this configuration states, keeps this \
+     refusal";
 
 /// Why a date this converter cannot read stops the conversion, where the value would move.
 const INFORMATION_DATE_NOT_READABLE: &str = "this document information dictionary states a \
@@ -2770,7 +2629,8 @@ const INFORMATION_VALUE_NOT_TEXT: &str = "§14.3.3 requires every document infor
 /// Why a key the configuration asks to carry stops the conversion, where its value cannot be.
 const INFORMATION_VALUE_NOT_CARRIED: &str = "§14.3.3 requires the value of a document \
      information dictionary key Table 349 does not define to be a text string, and the \
-     configuration answers `unmapped = \"carry\"`; this dictionary states such a key whose value \
+     configuration answers `unmapped = \"carry\"`, or says nothing, which states it; this \
+     dictionary states such a key whose value \
      is not a text string (or whose bytes contradict the encoding they claim), holds a character XML 1.0's Char \
      production excludes (a control character other than a tab, a line feed or a carriage \
      return, or U+FFFE or U+FFFF), or whose name is empty, so there is no property to carry it in as the dictionary stated it. The \

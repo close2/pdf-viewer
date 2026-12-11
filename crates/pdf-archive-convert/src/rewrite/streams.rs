@@ -264,13 +264,6 @@ impl Rewriter<'_> {
             self.count_framing(id, applied);
             return Rewritten::Changed(metadata_stream(&stream.dict, packet));
         }
-        // The amendment cut, which ran before the container and after the respelling.
-        if self.wants(Rewrite::AmendmentIdentifierRemoved)
-            && let Some(packet) = self.amended.and_then(|amended| amended.packets.get(&id))
-        {
-            self.count_framing(id, applied);
-            return Rewritten::Changed(metadata_stream(&stream.dict, packet));
-        }
         if (self.wants(Rewrite::ExtensionSchemaSpellings)
             || self.wants(Rewrite::ExtensionContainerDiscarded))
             && let Some(packet) = self

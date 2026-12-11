@@ -226,14 +226,17 @@ ISO 19005-4 6.1.3 · PDF/A-4, 4f, 4e · **built** (ADR 1269)
 - **Mitigation** — `preserve`: move what `/Info` holds into the XMP packet and delete the
   dictionary, which is the limits document's section 4.2 answer and §14.3.3's own direction of
   travel. Nothing is lost for the keys XMP defines a home for. For a **custom** `/Info` key there is
-  no defined home, and then the operator chooses between an extension schema container (ISO 19005-2
-  6.6.2.3.2's machinery, and `discard` where the value's type cannot be determined) and dropping it.
+  no defined home: `carry` writes its value unchanged under this converter's namespace for a
+  dictionary key (ADR 2680), and `discard` drops it.
 - **By target** — **kind difference, and it is the whole answer**: part 2 states no such rule, so a
   PDF/A-2 target carries `/Info` through untouched. This is the cleanest *retarget* answer in the
   catalogue: the document is not failing, the target is asking.
-- **From a configuration** — `remedy = "preserve"` plus `unmapped = "discard" | "stop"` and
-  `unreadable = "discard" | "stop"`. The operator needs one fact: a reader's File → Properties
-  panel changes where it reads from. Nothing else is visible.
+- **From a configuration** — `remedy = "preserve"` plus `unmapped = "carry" | "discard" | "stop"`
+  and `unreadable = "discard" | "stop"`. `carry` loses nothing, so it is what a row saying nothing
+  and a run with no profile take, and a value it cannot carry as stated keeps its refusal there
+  (`doc/questions/A2257`, ADR 6533); `as-if-printed`, `as-shown` and `only-metadata-loss` say
+  `discard`. The operator needs one fact: a reader's File → Properties panel changes where it reads
+  from. Nothing else is visible.
 - **Built** (ADR 1269). Each entry is written into the XMP packet under the property §14.3.3's
   Table 349 NOTE names for its key, in the shape ISO 19005-2 6.6.2.3.1 makes that property's — a
   `dc:title` written as a simple value would fail `metadata/properties-use-known-schemas` on the
@@ -2756,8 +2759,8 @@ ISO 19005-2 6.6.2.1, ISO 19005-4 6.7.2.1 · all six / part 2 for the third · **
   and `metadata_streams` are the three rows' own judgements read as a population, so a packet this
   replaces is exactly one they reported; `Rewrite::FreshMetadataPacket` puts a conforming packet in
   its place, stating no property of its own — the catalog's gaining the identification schema and
-  this conversion's recorded actions beside it — and it is the *first* of five writers over a packet, with the
-  other four skipping a stream it replaced because an edit by span has nothing left to write into.
+  this conversion's recorded actions beside it — and it is the *first* of four writers over a packet, with the
+  other three skipping a stream it replaced because an edit by span has nothing left to write into.
   `--authorise metadata-packet` keeps nothing; `remedy = "preserve"` with `original = "page"` and
   `fresh-packet = true` lays the producer's own bytes out on an appended page, and the report names
   every stream replaced with what its packet broke. **`original = "attach"` is built** (ADR 1270):
@@ -3006,24 +3009,16 @@ ISO 19005-2 6.6.2.3.1 · PDF/A-2b, 2u, 2a · today **built**
   (ADR 2455).
 
 #### `metadata/identification-amendment-form`
-ISO 19005-2 6.6.4 · PDF/A-2b, 2u, 2a · today **built**
+ISO 19005-2 6.6.4 · PDF/A-2b, 2u, 2a · today **unchecked** (ADR 6534)
 
-- **Mitigation** — `discard`: remove the malformed amendment identifier. Neither the number nor the
-  year can be recovered from a malformed one, the entry is optional, and what is lost is the
-  producer's claim about which amendment the file was made to — which was wrong anyway, since it did
-  not have the form the part requires.
-- **Built** (ADR 1246) as `Loss::AmendmentIdentifier`, the fourth of the five writers over a packet:
-  `pdf_archive::malformed_amendment_identifiers` is the row's own judgement read as a population and
-  `pdf_model::xmp::remove` cuts the entry by span, so every other byte of the producer's packet
-  crosses unchanged. The report names the value that was there, because the output says nothing about
-  a claim the file has stopped making.
-- **By target** — part 4's identification schema does not state this (confirmed **A**).
-- **From a configuration** — `remedy = "discard"`. The cost sentence is almost nothing, and saying
-  so is useful: *the file stops claiming an amendment it identified incorrectly*.
-- **Departure** — **B**, and hard to want.
-- **A catalog packet section 6.6.2.1 replaces** states no identifier: the row takes the decision
-  the packet's own row took, with no `amendment-identifier` loss beside it, and the fresh packet is
-  given the identification schema whether or not a row asked for it (ADR 2455).
+- **Not a refusal.** The subclause gives an amendment or corrigendum identifier's form for a file
+  that conforms to a version of the part an amendment or a corrigendum defines, and its last
+  paragraph says the identification values do not by themselves determine conformance. A stated
+  identifier therefore does not bring a file under the sentence, and nothing else in the file says
+  which version it was written against, so the row judges no value and the converter has nothing to
+  answer: the `amendment-identifier` loss and its cut (ADR 1246) went with the judgement.
+- **By target** — part 4's identification schema states no such property; section 6.7.3 gives
+  `pdfaid:rev`, the dated revision's year, instead.
 
 #### `metadata/provenance-recorded-action-fields-four`
 ISO 19005-4 6.7.5 · PDF/A-4, 4f, 4e · today `the-fence`

@@ -77,19 +77,18 @@ pub use colour_and_graphics::{DestinationProfile, ProfileSource};
 use files_and_structure::structure_tree;
 pub(super) use font_rewrites::substituted_fonts_recorded;
 use font_rewrites::{PreparedFonts, metric_directions, prepare_fonts, unicode_fonts, wanted_by};
-pub(super) use metadata::{
-    AMENDMENT_REQUIREMENT, Amended, CONTROL_NOT_SET, DEFAULT_CMYK_ACTION, DescribedField,
-    DescribedSchema, FieldsDescribed, HEADER_ACTION, Headers, Metadata, MovedEntry,
-    OmittedCharacter, RemovedIdentifier, RemovedInformation, RemovedPacket, ReplacedPacket,
-    Respelled, SUBSTITUTED_FONTS_ACTION, SchemasDescribed, field_key, metadata_stream,
-    names_a_field, undescribed_fields_in,
-};
 pub use metadata::{CARRIED_INFORMATION_NAMESPACE, CARRIED_INFORMATION_PREFIX, carried_local_name};
+pub(super) use metadata::{
+    CONTROL_NOT_SET, DEFAULT_CMYK_ACTION, DescribedField, DescribedSchema, FieldsDescribed,
+    HEADER_ACTION, Headers, Metadata, MovedEntry, OmittedCharacter, RemovedInformation,
+    RemovedPacket, ReplacedPacket, Respelled, SUBSTITUTED_FONTS_ACTION, SchemasDescribed,
+    field_key, metadata_stream, names_a_field, undescribed_fields_in,
+};
 use metadata::{
     Edited, Framing, Gained, Information, NotCarried, Recording, document_packet,
-    prepare_amendment, prepare_field_descriptions, prepare_fresh_packets, prepare_headers,
-    prepare_information, prepare_properties, prepare_respellings, prepare_schema_descriptions,
-    schema_packets, the_packet,
+    prepare_field_descriptions, prepare_fresh_packets, prepare_headers, prepare_information,
+    prepare_properties, prepare_respellings, prepare_schema_descriptions, schema_packets,
+    the_packet,
 };
 
 /// The `parameters` field of that action.
@@ -352,23 +351,17 @@ pub(super) struct Prepared {
     pub(super) appearances: Result<Appearances, Because>,
     /// The packets given a container describing the extension schemas they use, or why not.
     ///
-    /// Prepared **last of the five writers over a packet**: ISO 19005-2 section 6.6.2.3.2's
-    /// container describes what the packet says once the four editors before it have said their
+    /// Prepared **last of the four writers over a packet**: ISO 19005-2 section 6.6.2.3.2's
+    /// container describes what the packet says once the three editors before it have said their
     /// piece (`doc/adr/1245`).
     pub(super) described: Result<SchemasDescribed, Because>,
     /// The packets whose value types gain a description of every structure field they state, or
     /// why not.
     ///
-    /// Prepared **last of the six writers over a packet**, for the container's reason: ISO
-    /// 19005-2 section 6.6.2.3.1 is held against the value type the packet states once the five
+    /// Prepared **last of the five writers over a packet**, for the container's reason: ISO
+    /// 19005-2 section 6.6.2.3.1 is held against the value type the packet states once the four
     /// editors before it have said their piece (`doc/adr/2050`).
     pub(super) fields_described: Result<FieldsDescribed, Because>,
-    /// The document's packet with a malformed amendment identifier cut out, or why not.
-    ///
-    /// Prepared **after** the three writers above and **before** the metadata, because it is the
-    /// last of the four that edit a packet by span and the identification schema is restated
-    /// into what it leaves. ISO 19005-2 section 6.6.4 (`doc/adr/1246`).
-    pub(super) amended: Result<Amended, Because>,
     /// The packets with their container fields respelled, or why they cannot be.
     ///
     /// Prepared **after** the property removal and **before** the metadata, because all three
@@ -984,6 +977,7 @@ impl Prepared {
                 intent,
                 survey.as_ref(),
                 &rgb_page_contexts,
+                plan.target,
                 &mut spare,
             ),
             (true, Err(because)) => Err(*because),
@@ -1123,25 +1117,7 @@ impl Prepared {
         let discards = respelled
             .as_ref()
             .map_or_default(|respelled| names_discarded(&respelled.removed));
-        // Section 6.6.4's amendment identifier is cut last of the four editors, in what the
-        // three before it left: the schema is restated into this, so a cut taken from the
-        // producer's original would undo them.
-        let amended = asked(wanted(Rewrite::AmendmentIdentifierRemoved), || {
-            prepare_amendment(
-                document,
-                catalog.as_ref(),
-                Edited {
-                    fresh: fresh.as_ref().ok(),
-                    headers: headers.as_ref().ok(),
-                    cleaned: properties.as_ref().ok(),
-                    respelled: respelled.as_ref().ok(),
-                    amended: None,
-                    described: None,
-                    fields: None,
-                },
-            )
-        });
-        // Section 6.6.2.3.2's container is written last of the five editors, into what the four
+        // Section 6.6.2.3.2's container is written last of the four editors, into what the three
         // before it left: a schema described from a packet the removal has already cut is
         // described from what that packet now says.
         let described = asked(wanted(Rewrite::ExtensionSchemaDescribed), || {
@@ -1157,14 +1133,13 @@ impl Prepared {
                     headers: headers.as_ref().ok(),
                     cleaned: properties.as_ref().ok(),
                     respelled: respelled.as_ref().ok(),
-                    amended: amended.as_ref().ok(),
                     described: None,
                     fields: None,
                 },
             )
         });
-        // Section 6.6.2.3.1's undescribed structure fields are described last of the six editors,
-        // in what the five before it left: the value type a field is added to is the one the
+        // Section 6.6.2.3.1's undescribed structure fields are described last of the five editors,
+        // in what the four before it left: the value type a field is added to is the one the
         // packet states once every other edit is in it (`doc/adr/2050`).
         let fields_described = asked(wanted(Rewrite::ExtensionFieldDescribed), || {
             prepare_field_descriptions(
@@ -1176,7 +1151,6 @@ impl Prepared {
                     headers: headers.as_ref().ok(),
                     cleaned: properties.as_ref().ok(),
                     respelled: respelled.as_ref().ok(),
-                    amended: amended.as_ref().ok(),
                     described: described.as_ref().ok(),
                     fields: None,
                 },
@@ -1323,12 +1297,11 @@ impl Prepared {
             headers: headers.as_ref().ok(),
             cleaned: properties.as_ref().ok(),
             respelled: respelled.as_ref().ok(),
-            amended: amended.as_ref().ok(),
             described: described.as_ref().ok(),
             fields: fields_described.as_ref().ok(),
         };
-        // ISO 19005-4 section 6.1.3's two rows, read against the packet as the five writers
-        // above left it: §14.3.4 permits an addition only into a silence, so what the packet
+        // ISO 19005-4 section 6.1.3's two rows, read against the packet as the writers above
+        // left it: §14.3.4 permits an addition only into a silence, so what the packet
         // already says has to be the packet this conversion is actually going to write. Before
         // the preserved pages, because the statement page lists each entry the rows' second step
         // removed (`doc/adr/2681`).
@@ -1338,9 +1311,10 @@ impl Prepared {
                 catalog.as_ref(),
                 document_packet(document, catalog.as_ref(), edited).as_deref(),
                 // The operator's answers for a key Table 349 names nothing for and for a value
-                // not of its key's form, read the way the extension schema container reads
-                // `undeterminable`: a site the configuration says nothing about states `stop`,
-                // which refuses either by name.
+                // not of its key's form. A site the configuration says nothing about carries the
+                // first, which loses nothing (`doc/questions/A2257`, ADR 6533), and states `stop`
+                // for the second and for a value the packet cannot carry as stated, which refuses
+                // either by name, as the extension schema container reads `undeterminable`.
                 plan.preservations
                     .iter()
                     .find(|preservation| {
@@ -1348,7 +1322,7 @@ impl Prepared {
                     })
                     .map_or(
                         (
-                            super::config::Unmapped::Stop,
+                            super::config::Unmapped::Carry,
                             false,
                             NotCarried::Refused,
                             false,
@@ -2101,7 +2075,6 @@ impl Prepared {
             to_unicode,
             appearances,
             fresh,
-            amended,
             described,
             fields_described,
             properties,
@@ -2220,7 +2193,6 @@ impl Prepared {
             | Rewrite::ValueInItsTypesSpelling
             | Rewrite::OneItemArrayAsItsItem => self.properties.as_ref().err().copied(),
             Rewrite::FreshMetadataPacket => self.fresh.as_ref().err().copied(),
-            Rewrite::AmendmentIdentifierRemoved => self.amended.as_ref().err().copied(),
             Rewrite::ExtensionSchemaDescribed => self.described.as_ref().err().copied(),
             Rewrite::ExtensionFieldDescribed => self.fields_described.as_ref().err().copied(),
             Rewrite::ExtensionSchemaSpellings | Rewrite::ExtensionContainerDiscarded => {

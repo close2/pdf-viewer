@@ -7,10 +7,9 @@
 //! schema requirement at that stream, and the decision is the replacement's own rather than a
 //! refusal that no container was prepared (`doc/adr/2442`).
 //!
-//! The two editors after the container meet the same shape the same way (`doc/adr/2455`): section
-//! 6.6.4's amendment identifier is a property of the catalog's packet, and section 6.6.2.3.1's
-//! structure fields are properties of a packet's value types, so a packet stating no property
-//! states neither, and each row takes the replacement's decision too.
+//! The editor after the container meets the same shape the same way (`doc/adr/2455`): section
+//! 6.6.2.3.1's structure fields are properties of a packet's value types, so a packet stating no
+//! property states none, and the row takes the replacement's decision too.
 use super::{
     Authorisations, Decision, Level, Loss, Losses, Rewrite, Target, Verdict, a_document_carrying,
     convert, convert_with_plan, decision, holds, plan_from,
@@ -106,7 +105,6 @@ fn the_shipped_profiles_answer_both_rows_with_the_preserved_packet() {
     }
 }
 
-const AMENDMENT: &str = "metadata/identification-amendment-form";
 const FIELDS: &str = "metadata/extension-schema-structure-fields-are-described";
 
 /// `packet` with a second `rdf:RDF` element after its first, stating a property of a predefined
@@ -121,21 +119,6 @@ fn with_a_second_rdf_element(packet: &str) -> String {
          <pdf:Producer>an exporter</pdf:Producer>\n</rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>",
         1,
     )
-}
-
-/// A catalog packet of two `rdf:RDF` elements, the first stating a `pdfaid:amd` that is not the
-/// amendment number and the year separated by a colon (section 6.6.4).
-fn two_rdf_elements_one_stating_a_malformed_amendment() -> Vec<u8> {
-    let mut packet = String::new();
-    packet.push_str("<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n");
-    packet.push_str("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n");
-    packet.push_str("<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n");
-    packet.push_str("<rdf:Description rdf:about=\"\" ");
-    packet.push_str("xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\">\n");
-    packet.push_str("<pdfaid:part>2</pdfaid:part>\n<pdfaid:conformance>B</pdfaid:conformance>\n");
-    packet.push_str("<pdfaid:amd>amendment one</pdfaid:amd>\n");
-    packet.push_str("</rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>");
-    a_document_carrying(with_a_second_rdf_element(&packet), String::new())
 }
 
 /// The packet of `super::a_packet_whose_structure_states_an_undescribed_field`, whose value type
@@ -184,24 +167,6 @@ fn the_row_takes_the_replacements_decision(source: &[u8], requirement: &str) {
 }
 
 #[test]
-fn an_amendment_identifier_in_a_replaced_packet_takes_the_replacements_decision() {
-    let source = two_rdf_elements_one_stating_a_malformed_amendment();
-    the_row_takes_the_replacements_decision(&source, AMENDMENT);
-    // Not one loss more: the identifier goes with the packet, and nothing asks the caller for
-    // `amendment-identifier` beside `metadata-packet`.
-    let (report, _) = convert(
-        &source,
-        Target::Two(Level::B),
-        Authorisations {
-            metadata_packet: true,
-            ..Authorisations::default()
-        },
-    );
-    let removed_identifiers = &super::conversion(&report).removed_identifiers;
-    assert!(removed_identifiers.is_empty(), "{removed_identifiers:?}");
-}
-
-#[test]
 fn a_structure_field_in_a_replaced_packet_takes_the_replacements_decision() {
     let source = two_rdf_elements_one_stating_an_undescribed_field();
     the_row_takes_the_replacements_decision(&source, FIELDS);
@@ -223,35 +188,28 @@ fn a_structure_field_in_a_replaced_packet_takes_the_replacements_decision() {
 }
 
 #[test]
-fn the_shipped_profiles_answer_the_two_rows_with_the_preserved_packet() {
+fn the_shipped_profiles_answer_the_field_row_with_the_preserved_packet() {
     let target = Target::Two(Level::B);
-    for (source, requirement) in [
-        (
-            two_rdf_elements_one_stating_a_malformed_amendment(),
-            AMENDMENT,
-        ),
-        (two_rdf_elements_one_stating_an_undescribed_field(), FIELDS),
-    ] {
-        for name in ["as-if-printed", "as-shown"] {
-            let shipped = pdf_archive_convert::profiles::named(name).expect("a shipped profile");
-            let plan = plan_from(shipped.text, target);
-            let (report, output) = convert_with_plan(&source, &plan);
-            assert!(
-                matches!(decision(&report, ONE_RDF), Decision::Configured { .. }),
-                "{name}: the profile's preserve answers the packet row"
-            );
-            assert_eq!(
-                decision(&report, requirement),
-                decision(&report, ONE_RDF),
-                "{name} {requirement}"
-            );
-            let output = output.unwrap_or_else(|| panic!("{name} {requirement}: converts"));
-            assert_eq!(
-                holds(&output, target).verdict(),
-                Verdict::Conforms,
-                "{name} {requirement}"
-            );
-        }
+    let (source, requirement) = (two_rdf_elements_one_stating_an_undescribed_field(), FIELDS);
+    for name in ["as-if-printed", "as-shown"] {
+        let shipped = pdf_archive_convert::profiles::named(name).expect("a shipped profile");
+        let plan = plan_from(shipped.text, target);
+        let (report, output) = convert_with_plan(&source, &plan);
+        assert!(
+            matches!(decision(&report, ONE_RDF), Decision::Configured { .. }),
+            "{name}: the profile's preserve answers the packet row"
+        );
+        assert_eq!(
+            decision(&report, requirement),
+            decision(&report, ONE_RDF),
+            "{name} {requirement}"
+        );
+        let output = output.unwrap_or_else(|| panic!("{name} {requirement}: converts"));
+        assert_eq!(
+            holds(&output, target).verdict(),
+            Verdict::Conforms,
+            "{name} {requirement}"
+        );
     }
 }
 

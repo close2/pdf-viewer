@@ -73,9 +73,6 @@ undeterminable = "discard"
 [site."metadata/extension-schema-container-fields"]
 remedy = "discard"         # the container goes, and the properties it described go with it
 
-[site."metadata/identification-amendment-form"]
-remedy = "discard"         # an amendment identifier that is malformed claims nothing recoverable
-
 [site."metadata/xmp-packet-header-attributes"]
 remedy = "discard"         # deprecated framing attributes; nothing a reader of the packet uses
 

@@ -1,6 +1,6 @@
 # 6253 — The refusals ranked again, and five outright classes taken to their clauses
 
-Session 2756. Status: **accepted**. Nothing is built. One question is open: Q2257.
+Session 2756. Status: **accepted**. Nothing is built. Q2257 is answered: ADR 6533.
 Context: ADR 5974, the first ranking, whose method this repeats; ADRs 1269, 1952, 2358, 2680,
 2692, 2748, 4718 and 5855; `doc/questions/A48`, `doc/questions/A779`. Clauses: ISO 19005-2 and
 ISO 19005-4 sections 6.1.2, 6.1.3, 6.3.3, 6.9/6.10 and 6.2.11.7.2; ISO 32000-2 §7.5.2, §8.11.4.3,

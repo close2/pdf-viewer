@@ -43,9 +43,9 @@ use pdf_transform::Refusal;
 use super::fonts::{Metrics, Substitutes};
 use super::jpeg2000::Specifications;
 use super::prepare::{
-    Amended, Appearances, Cleaned, DefaultCmyk, ExtraAppearanceStates, FieldAppearances,
-    FieldsDescribed, ForbiddenAnnotations, Fresh, Headers, HiddenAnnotations, Intent, Metadata,
-    Prepared, Respelled, SchemasDescribed, metadata_stream,
+    Appearances, Cleaned, DefaultCmyk, ExtraAppearanceStates, FieldAppearances, FieldsDescribed,
+    ForbiddenAnnotations, Fresh, Headers, HiddenAnnotations, Intent, Metadata, Prepared, Respelled,
+    SchemasDescribed, metadata_stream,
 };
 use super::preserve::Composed;
 use super::reader_resources::ReaderResources;
@@ -392,21 +392,6 @@ pub enum Rewrite {
     /// and every property in a namespace it described goes with it — section 3.9's loss, named
     /// per property (`super::extension_container`).
     ExtensionContainerDiscarded,
-    /// The identification schema loses an amendment or corrigendum identifier of the wrong form.
-    ///
-    /// ISO 19005-2 section 6.6.4 makes `pdfaid:amd` and `pdfaid:corr` optional and fixes their
-    /// value as the number and the year separated by a colon. Neither half can be recovered from
-    /// a value that is not of that form — correcting it would be deciding what the producer
-    /// meant, which is `doc/questions/A48`'s forbidden half — and the entry being optional is
-    /// what leaves removal available at all.
-    ///
-    /// `pdf_model::xmp::remove` cuts the property out of the producer's own bytes by span, so
-    /// every other byte of the packet crosses unchanged. **A separate rewrite from the
-    /// identification schema beside it** although both write the same packet: a document whose
-    /// only fault is the form of this one entry asks for no restatement of part, conformance or
-    /// revision, and `doc/adr/0947`'s rule is that nothing is changed that no failed requirement
-    /// asked for.
-    AmendmentIdentifierRemoved,
     /// Every extension schema a packet uses and describes nowhere gains a container describing it.
     ///
     /// ISO 19005-2 section 6.6.2.3.2 requires every extension schema a metadata stream uses to be
@@ -1676,11 +1661,6 @@ impl Rewrite {
                  discarded, and every property in a namespace it described goes with it, each \
                  named in the report and in the file's xmpMM:History"
             }
-            Self::AmendmentIdentifierRemoved => {
-                "an amendment or corrigendum identifier whose value is not the number and the \
-                 year separated by a colon is cut out of the identification schema, leaving \
-                 every other byte of the packet as its producer wrote it"
-            }
             Self::ExtensionSchemaDescribed => {
                 "an extension schema the packet uses and describes nowhere gains a container \
                  describing it: the namespace, the prefix, each property's name and the value \
@@ -2252,7 +2232,6 @@ impl Rewrite {
             Self::MetadataStreamType => "metadata-stream-type",
             Self::ExtensionSchemaSpellings => "extension-schema-spellings",
             Self::ExtensionContainerDiscarded => "extension-container-discarded",
-            Self::AmendmentIdentifierRemoved => "amendment-identifier-removed",
             Self::ExtensionSchemaDescribed => "extension-schema-described",
             Self::ExtensionFieldDescribed => "extension-field-described",
             Self::AnnotationFlags => "annotation-flags",
@@ -2543,7 +2522,6 @@ impl<'a> Rewriter<'a> {
             supplied_cmyk: prepared.supplied_cmyk.as_ref().ok(),
             to_unicode: prepared.to_unicode.as_ref().ok(),
             fresh: prepared.fresh.as_ref().ok(),
-            amended: prepared.amended.as_ref().ok(),
             described: prepared.described.as_ref().ok(),
             fields_described: prepared.fields_described.as_ref().ok(),
             cleaned: prepared.properties.as_ref().ok(),
@@ -2776,11 +2754,6 @@ fn count_what_has_no_place(
         && let Ok(fresh) = &prepared.fresh
     {
         applied.insert(Rewrite::FreshMetadataPacket, fresh.replaced.len());
-    }
-    if wanted.contains(&Rewrite::AmendmentIdentifierRemoved)
-        && let Ok(amended) = &prepared.amended
-    {
-        applied.insert(Rewrite::AmendmentIdentifierRemoved, amended.removed.len());
     }
     if wanted.contains(&Rewrite::ExtensionSchemaDescribed)
         && let Ok(described) = &prepared.described
@@ -3573,8 +3546,6 @@ struct Rewriter<'a> {
     to_unicode: Option<&'a DerivedMaps>,
     /// The packet each metadata stream is to carry in place of one this tree cannot read.
     fresh: Option<&'a Fresh>,
-    /// The packet each metadata stream is to carry, where a malformed amendment identifier goes.
-    amended: Option<&'a Amended>,
     /// The packet each metadata stream is to carry, where an extension schema gains a container.
     described: Option<&'a SchemasDescribed>,
     /// The packet each metadata stream is to carry, where a value type gains its fields.
@@ -4563,7 +4534,6 @@ impl Rewriter<'_> {
             || self.wants(Rewrite::OneItemArrayAsItsItem)
             || self.wants(Rewrite::ExtensionContainerDiscarded)
             || self.wants(Rewrite::FreshMetadataPacket)
-            || self.wants(Rewrite::AmendmentIdentifierRemoved)
             || self.wants(Rewrite::ExtensionSchemaDescribed)
             || self.wants(Rewrite::ExtensionFieldDescribed)
             || self.wants(Rewrite::InformationMovedIntoThePacket)
