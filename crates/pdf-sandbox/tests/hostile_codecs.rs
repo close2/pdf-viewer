@@ -101,6 +101,7 @@ fn a_halftone_grid_past_the_budget_is_refused_by_name() {
     let refused = pdf_sandbox::decode_here(&Request::Jbig2 {
         data: &data,
         globals: &[],
+        reduction: 1,
     });
     assert_refused_by_name(refused, "halftone grid", before);
 }
@@ -190,6 +191,7 @@ fn intermediate_regions_held_past_the_budget_together_are_refused_by_name() {
     let refused = pdf_sandbox::decode_here(&Request::Jbig2 {
         data: &data,
         globals: &[],
+        reduction: 1,
     });
     assert_refused_by_name(refused, "holds at once", before);
 }

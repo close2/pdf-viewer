@@ -27,7 +27,11 @@ use crate::{Decoded, SandboxError};
 /// when one of them goes wrong.
 pub(crate) fn here(request: &Request<'_>) -> Result<Decoded, SandboxError> {
     let decoded = match request {
-        Request::Jbig2 { data, globals } => jbig2(data, globals).map(Decoded::Bilevel),
+        Request::Jbig2 {
+            data,
+            globals,
+            reduction,
+        } => jbig2(data, globals, *reduction).map(Decoded::Bilevel),
         Request::Jpx { data, indices } => jpx(data, *indices).map(Decoded::Raster),
         Request::JpxWhole {
             data,
@@ -72,6 +76,54 @@ pub(crate) fn here(request: &Request<'_>) -> Result<Decoded, SandboxError> {
 /// A bilevel decoder holds about a byte per pixel, so 2^28 pixels is comfortably inside
 /// [`crate::lockdown`]'s gigabyte.
 const MAX_PIXELS: u64 = 1 << 28;
+
+/// Largest bilevel grid this will decode where each delivered sample is the mean of a square of
+/// them ([`Bilevel::reduction`], ADR 6669), in the filter's own pixels.
+///
+/// Four times [`MAX_PIXELS`], because what a reduced decode holds of the grid is one bit a pixel
+/// at most: `CCITTFaxDecode` keeps one scan line, and `hayro-jbig2` the page's bitmap packed one
+/// bit a pixel (128 MiB here) and, for a generic region as large as the page, the region's beside
+/// it. With [`MAX_REDUCED_SAMPLES`]' answer and its copy onto the wire, that is half of
+/// [`crate::lockdown`]'s gigabyte.
+pub(crate) const MAX_REDUCED_PIXELS: u64 = 1 << 30;
+
+/// Most samples a reduced bilevel decode delivers, one byte each: half the parent's answer limit
+/// (`MAX_RESPONSE`, 2^28 bytes), so the answer and its head always fit in one response.
+pub(crate) const MAX_REDUCED_SAMPLES: u64 = 1 << 27;
+
+/// Refuses a bilevel grid this decoder is given no room for, by name: past [`MAX_PIXELS`] at a
+/// reduction of 1, and past [`MAX_REDUCED_PIXELS`] or with more than [`MAX_REDUCED_SAMPLES`]
+/// samples delivered above it. A reduction of zero is no square and is refused too: the pipe
+/// carries no invariants.
+fn bilevel_admitted(
+    filter: &str,
+    (width, height): (u32, u32),
+    reduction: u32,
+) -> Result<(), String> {
+    let pixels = u64::from(width).saturating_mul(u64::from(height));
+    match reduction {
+        0 => Err(format!("{filter}: a reduction of zero")),
+        1 if pixels > MAX_PIXELS => Err(format!(
+            "{filter}: {width}x{height} exceeds {MAX_PIXELS} pixels"
+        )),
+        1 => Ok(()),
+        _ if pixels > MAX_REDUCED_PIXELS => Err(format!(
+            "{filter}: {width}x{height} exceeds the {MAX_REDUCED_PIXELS} pixels a reduced decode \
+             is given room for"
+        )),
+        _ => {
+            let samples = u64::from(width.div_ceil(reduction))
+                .saturating_mul(u64::from(height.div_ceil(reduction)));
+            if samples > MAX_REDUCED_SAMPLES {
+                return Err(format!(
+                    "{filter}: {width}x{height} reduced by {reduction} is {samples} samples, past \
+                     the {MAX_REDUCED_SAMPLES} a reduced decode delivers"
+                ));
+            }
+            Ok(())
+        }
+    }
+}
 
 /// Largest continuous-tone image this will produce, in *samples* — pixels times channels.
 ///
@@ -141,9 +193,16 @@ enum JpxBudget {
 /// # Errors
 ///
 /// Returns a description of what the decoder refused, which the page reports verbatim.
-pub(crate) fn jbig2(data: &[u8], globals: &[u8]) -> Result<Bilevel, String> {
-    jbig2_within_budget(globals)?;
-    jbig2_within_budget(data)?;
+pub(crate) fn jbig2(data: &[u8], globals: &[u8], reduction: u32) -> Result<Bilevel, String> {
+    // A reduced decode holds the page's bitmap packed whatever it delivers, so its segments are
+    // bounded by the grid it admits (ADR 6669).
+    let room = if reduction > 1 {
+        MAX_REDUCED_PIXELS
+    } else {
+        MAX_PIXELS
+    };
+    jbig2_within_budget(globals, room)?;
+    jbig2_within_budget(data, room)?;
     let globals = (!globals.is_empty()).then_some(globals);
     let (image, short) = match hayro_jbig2::Image::new_embedded(data, globals) {
         Ok(image) => (image, None),
@@ -178,14 +237,9 @@ pub(crate) fn jbig2(data: &[u8], globals: &[u8]) -> Result<Bilevel, String> {
     };
 
     let (width, height) = (image.width(), image.height());
-    let pixels = u64::from(width).saturating_mul(u64::from(height));
-    if pixels > MAX_PIXELS {
-        return Err(format!(
-            "JBIG2: {width}x{height} exceeds {MAX_PIXELS} pixels"
-        ));
-    }
+    bilevel_admitted("JBIG2", (width, height), reduction)?;
 
-    let mut rows = PackedRows::new("JBIG2", width, height);
+    let mut rows = PackedRows::new("JBIG2", (width, height), reduction);
     if let Some(where_it_ends) = short.as_deref() {
         rows.note_damage(shortfall_sentence(where_it_ends));
     }
@@ -390,18 +444,18 @@ const MAX_HALFTONE_CELLS: u64 = MAX_SAMPLES;
 /// page and dropped, but an intermediate region's (7.4.1's segment types 4, 20, 36 and 40) is
 /// stored for a later segment to refer to, and so is a pattern dictionary's collective bitmap: the
 /// fork keeps each for the page's life. The walk adds each such segment's pixels to what the
-/// segments before it left held, and refuses the stream where that passes [`MAX_PIXELS`] too, so
+/// segments before it left held, and refuses the stream where that passes `room` too, so
 /// a page of many intermediate regions, each inside the bound alone, is refused by name rather
 /// than held (review 2493's Y03, ADR 5880).
-fn jbig2_within_budget(stream: &[u8]) -> Result<(), String> {
+fn jbig2_within_budget(stream: &[u8], room: u64) -> Result<(), String> {
     let mut at = 0usize;
     let mut kept = 0u64;
     let mut keep = |number: u32, pixels: u64| {
         kept = kept.saturating_add(pixels);
-        if kept > MAX_PIXELS {
+        if kept > room {
             return Err(format!(
                 "JBIG2: segment {number} brings the bitmaps the decoder holds at once for later \
-                 segments to {kept} pixels, past the {MAX_PIXELS} this decoder is given room for"
+                 segments to {kept} pixels, past the {room} this decoder is given room for"
             ));
         }
         Ok(())
@@ -424,10 +478,10 @@ fn jbig2_within_budget(stream: &[u8]) -> Result<(), String> {
         ) && let (Some(width), Some(height)) = (field(0, 4), field(4, 4))
         {
             let pixels = width.saturating_mul(height);
-            if pixels > MAX_PIXELS {
+            if pixels > room {
                 return Err(format!(
                     "JBIG2: segment {} states a region of {width}x{height}, {pixels} pixels, \
-                         past the {MAX_PIXELS} this decoder is given room for",
+                         past the {room} this decoder is given room for",
                     header.number
                 ));
             }
@@ -457,10 +511,10 @@ fn jbig2_within_budget(stream: &[u8]) -> Result<(), String> {
                 .saturating_add(1)
                 .saturating_mul(width)
                 .saturating_mul(height);
-            if pixels > MAX_PIXELS {
+            if pixels > room {
                 return Err(format!(
                     "JBIG2: segment {} states a pattern dictionary of {} patterns of \
-                         {width}x{height}, {pixels} pixels, past the {MAX_PIXELS} this decoder \
+                         {width}x{height}, {pixels} pixels, past the {room} this decoder \
                          is given room for",
                     header.number,
                     most.saturating_add(1)
@@ -598,8 +652,11 @@ struct PackedRows {
     row_bytes: usize,
     /// Rows expected, so a short or long decode is caught rather than reshaped.
     height: u32,
-    /// The packed output.
+    /// The packed output, or where [`Self::reduced`] is kept, the row in progress.
     rows: Vec<u8>,
+    /// The mean of each square of samples, where the request asked for one (ADR 6669): each
+    /// whole row is folded into it and dropped, so the grid is never held.
+    reduced: Option<Reduced>,
     /// The byte being filled.
     partial: u8,
     /// How many bits of `partial` are filled, always less than eight.
@@ -614,14 +671,22 @@ struct PackedRows {
 }
 
 impl PackedRows {
-    fn new(filter: &'static str, width: u32, height: u32) -> Self {
+    /// Packs a grid of `width` by `height`, or reduces it by `reduction` where that is above 1.
+    fn new(filter: &'static str, (width, height): (u32, u32), reduction: u32) -> Self {
         let row_bytes = (width as usize).saturating_add(7) / 8;
+        let reduced = (reduction > 1).then(|| Reduced::new((width, height), reduction));
+        let held_rows = if reduced.is_some() {
+            1
+        } else {
+            height as usize
+        };
         Self {
             filter,
             width,
             row_bytes,
             height,
-            rows: Vec::with_capacity(row_bytes.saturating_mul(height as usize)),
+            rows: Vec::with_capacity(row_bytes.saturating_mul(held_rows)),
+            reduced,
             partial: 0,
             filled: 0,
             delivered: None,
@@ -649,11 +714,11 @@ impl PackedRows {
     /// The sentence back, where not one whole row was delivered: there is nothing to draw, and
     /// a blank picture reported as damaged would be a picture this reader made up.
     fn stop_short(&mut self, reason: String) -> Result<(), String> {
-        let whole = self.rows.len().checked_div(self.row_bytes).unwrap_or(0);
-        if whole == 0 {
+        let held = self.rows.len().checked_div(self.row_bytes).unwrap_or(0);
+        if self.whole_rows() == 0 {
             return Err(reason);
         }
-        self.rows.truncate(whole.saturating_mul(self.row_bytes));
+        self.rows.truncate(held.saturating_mul(self.row_bytes));
         self.partial = 0;
         self.filled = 0;
         self.stopped_by = Some(reason);
@@ -680,14 +745,25 @@ impl PackedRows {
     /// cannot: a bilevel image that is one row short unpacks into a page that looks right
     /// and is wrong at the bottom edge, and no comparison metric would name the cause.
     fn finish(self) -> Result<Bilevel, String> {
-        let expected = self.row_bytes.saturating_mul(self.height as usize);
-        if self.rows.len() != expected {
-            return Err(format!(
-                "{}: the decoder produced {} packed bytes where {expected} were expected",
-                self.filter,
-                self.rows.len()
-            ));
-        }
+        let (reduction, rows) = if let Some(reduced) = self.reduced {
+            if reduced.rows_in != self.height as usize || !self.rows.is_empty() {
+                return Err(format!(
+                    "{}: the decoder produced {} rows where {} were expected",
+                    self.filter, reduced.rows_in, self.height
+                ));
+            }
+            (reduced.factor, reduced.finish())
+        } else {
+            let expected = self.row_bytes.saturating_mul(self.height as usize);
+            if self.rows.len() != expected {
+                return Err(format!(
+                    "{}: the decoder produced {} packed bytes where {expected} were expected",
+                    self.filter,
+                    self.rows.len()
+                ));
+            }
+            (1, self.rows)
+        };
         let delivered = self.delivered.unwrap_or(self.height as usize);
         Ok(Bilevel {
             width: self.width,
@@ -699,8 +775,27 @@ impl PackedRows {
                 .concealed
                 .min(u32::try_from(delivered).unwrap_or(u32::MAX)),
             stopped_by: self.stopped_by,
-            rows: self.rows,
+            reduction,
+            rows,
         })
+    }
+
+    /// The whole rows delivered so far: those folded into the reduction and those held.
+    fn whole_rows(&self) -> usize {
+        let held = self.rows.len().checked_div(self.row_bytes).unwrap_or(0);
+        self.reduced
+            .as_ref()
+            .map_or(held, |reduced| reduced.rows_in.saturating_add(held))
+    }
+
+    /// Folds the row just finished into the reduction, where there is one, and drops it.
+    fn fold_finished_row(&mut self) {
+        if let Some(reduced) = self.reduced.as_mut()
+            && self.rows.len() >= self.row_bytes
+        {
+            reduced.add_row(self.rows.get(..self.row_bytes).unwrap_or_default());
+            self.rows.clear();
+        }
     }
 
     /// Appends one sample, `one` being the bit the filter delivers rather than a colour.
@@ -750,6 +845,7 @@ impl PackedRows {
             self.partial = 0;
             self.filled = 0;
         }
+        self.fold_finished_row();
     }
 
     /// Fills any rows the decoder never produced with the sample value `one`.
@@ -768,13 +864,232 @@ impl PackedRows {
     /// so it is a choice, and it is made here: blank, which is what an unsent fax scan line is.
     fn pad_to_height(&mut self, one: bool) {
         self.end_row();
-        self.delivered = Some(self.rows.len().checked_div(self.row_bytes).unwrap_or(0));
-        let expected = self.row_bytes.saturating_mul(self.height as usize);
+        let delivered = self.whole_rows();
+        self.delivered = Some(delivered);
         let byte = if one { 0xFF } else { 0x00 };
-        while self.rows.len() < expected {
-            self.rows.push(byte);
+        if let Some(reduced) = self.reduced.as_mut() {
+            let row = vec![byte; self.row_bytes];
+            for _ in delivered..self.height as usize {
+                reduced.add_row(&row);
+            }
+        } else {
+            let expected = self.row_bytes.saturating_mul(self.height as usize);
+            while self.rows.len() < expected {
+                self.rows.push(byte);
+            }
         }
     }
+}
+
+/// The mean of each `factor` × `factor` square of a bilevel grid, made a packed row at a time
+/// (ADR 6669).
+///
+/// Each delivered sample is the share of the square's samples whose bit is 1, scaled to 0–255
+/// and rounded to nearest, so a square of all ones is 255 and one of all zeros is 0 exactly. The
+/// squares tile the grid from its top-left corner, and those at the right and bottom edges hold
+/// what is left of the grid; each one's share is of the samples it holds. What the share *means*
+/// — which bit is ink, and what colour — is the image dictionary's, and the caller's to apply:
+/// the mean of the two values a bit can map to is the same line between them whatever they are.
+struct Reduced {
+    /// The side of a square, at least 2.
+    factor: u32,
+    /// The grid's width in samples.
+    width: u32,
+    /// The grid's height in samples, past which a row is counted and not folded.
+    height: u32,
+    /// The ones counted so far in each square of the band in progress, in the rows counted by
+    /// their ones.
+    ones: Vec<u32>,
+    /// The zeros counted so far in each square of the band in progress, in the rows counted by
+    /// their zeros.
+    zeros: Vec<u32>,
+    /// How many rows of the band in progress are folded.
+    band_rows: u32,
+    /// How many of them were counted by their zeros.
+    band_rows_of_zeros: u32,
+    /// Where the side divides a byte (2 or 4), each byte value's count in each of the squares it
+    /// covers, left to right: a byte inside the width is then a lookup and two or four additions.
+    pieces: Option<Box<[[u8; 4]; 256]>>,
+    /// Every row handed to [`Self::add_row`], past the grid included.
+    rows_in: usize,
+    /// The finished bands, one byte a square.
+    out: Vec<u8>,
+}
+
+impl Reduced {
+    fn new((width, height): (u32, u32), factor: u32) -> Self {
+        let across = width.div_ceil(factor) as usize;
+        let down = height.div_ceil(factor) as usize;
+        Self {
+            factor,
+            width,
+            height,
+            ones: vec![0; across],
+            zeros: vec![0; across],
+            band_rows: 0,
+            band_rows_of_zeros: 0,
+            pieces: matches!(factor, 2 | 4).then(|| pieces_of_a_byte(factor)),
+            rows_in: 0,
+            out: Vec::with_capacity(across.saturating_mul(down)),
+        }
+    }
+
+    /// Folds one packed row, most significant bit first, into the band in progress.
+    ///
+    /// **A row is counted by whichever bit it holds fewer of**, and a byte holding none of that
+    /// bit is passed over: a scanned page is mostly one long white run, so most of its bytes are
+    /// all one value and cost a comparison. Counting every byte instead cost 1.6 s of the witness's
+    /// 2.0 s, against the decode's 0.4 s (ADR 6669). A row counted by its zeros adds its zeros, and
+    /// [`Self::end_band`] turns them back into ones, a square's `columns` per such row less its
+    /// zeros; that is exact, so the choice moves no sample.
+    ///
+    /// A byte that is counted is split where a square's edge crosses it, and each piece counted at
+    /// once. Bits past the grid's width are not samples and are not counted, whatever they hold.
+    fn add_row(&mut self, row: &[u8]) {
+        self.rows_in = self.rows_in.saturating_add(1);
+        if self.rows_in > self.height as usize {
+            return;
+        }
+        let factor = self.factor as usize;
+        let width = self.width as usize;
+        // The padding bits of the last byte may tip the choice; the choice only decides speed.
+        let ones_in_row = row.iter().fold(0_usize, |sum, byte| {
+            sum.saturating_add(byte.count_ones() as usize)
+        });
+        let by_zeros = ones_in_row.saturating_mul(2) > width;
+        let pieces = self.pieces.as_deref();
+        let per_byte = 8_usize.checked_div(factor).unwrap_or_default();
+        let (passed_over, counts) = if by_zeros {
+            self.band_rows_of_zeros = self.band_rows_of_zeros.saturating_add(1);
+            (u8::MAX, &mut self.zeros)
+        } else {
+            (0, &mut self.ones)
+        };
+        for (index, &byte) in row.iter().enumerate() {
+            if byte == passed_over {
+                continue;
+            }
+            let byte = if by_zeros { !byte } else { byte };
+            let first = index.saturating_mul(8);
+            let end = first.saturating_add(8).min(width);
+            if let Some(pieces) = pieces
+                && end == first.saturating_add(8)
+                && let Some(each) = pieces.get(usize::from(byte))
+            {
+                let square = index.saturating_mul(per_byte);
+                for (count, &piece) in counts
+                    .iter_mut()
+                    .skip(square)
+                    .zip(each.iter().take(per_byte))
+                {
+                    *count = count.saturating_add(u32::from(piece));
+                }
+                continue;
+            }
+            let mut at = first;
+            while at < end {
+                let square = at.checked_div(factor).unwrap_or_default();
+                let until = square.saturating_add(1).saturating_mul(factor).min(end);
+                // The bits of this byte from `at` to `until`, most significant first: shifted to
+                // the top of the byte, then down past the bits after them.
+                let from_bit = u32::try_from(at.saturating_sub(first)).unwrap_or_default();
+                let to_bit = u32::try_from(until.saturating_sub(first)).unwrap_or(8);
+                let piece = byte
+                    .checked_shl(from_bit)
+                    .and_then(|top| {
+                        top.checked_shr(8_u32.saturating_sub(to_bit.saturating_sub(from_bit)))
+                    })
+                    .unwrap_or_default();
+                if let Some(count) = counts.get_mut(square) {
+                    *count = count.saturating_add(piece.count_ones());
+                }
+                at = until;
+            }
+        }
+        self.band_rows = self.band_rows.saturating_add(1);
+        if self.band_rows == self.factor || self.rows_in == self.height as usize {
+            self.end_band();
+        }
+    }
+
+    /// Writes the band in progress as one row of squares and starts the next.
+    fn end_band(&mut self) {
+        let factor = u64::from(self.factor);
+        let width = u64::from(self.width);
+        let rows = u64::from(self.band_rows);
+        let rows_of_zeros = u64::from(self.band_rows_of_zeros);
+        // Every square but the last of a band holds `factor` columns, so its share is a lookup in
+        // one table of the band's `held + 1` answers rather than a division a square: on the
+        // witness that is 77 760 000 divisions (ADR 6669). A square past the table's reach, which
+        // only a side above 256 makes, is divided as the last one is.
+        let full = factor.saturating_mul(rows);
+        let table: Vec<u8> = if full <= 1 << 16 {
+            (0..=full).map(|ones| share(ones, full)).collect()
+        } else {
+            Vec::new()
+        };
+        for (square, (ones, zeros)) in self.ones.iter_mut().zip(&mut self.zeros).enumerate() {
+            let left = u64::try_from(square)
+                .unwrap_or(u64::MAX)
+                .saturating_mul(factor);
+            let columns = factor.min(width.saturating_sub(left));
+            let held = columns.saturating_mul(rows);
+            let all_ones = u64::from(*ones)
+                .saturating_add(columns.saturating_mul(rows_of_zeros))
+                .saturating_sub(u64::from(*zeros));
+            let looked_up = (held == full)
+                .then(|| usize::try_from(all_ones).ok())
+                .flatten()
+                .and_then(|index| table.get(index).copied());
+            self.out
+                .push(looked_up.unwrap_or_else(|| share(all_ones, held)));
+            *ones = 0;
+            *zeros = 0;
+        }
+        self.band_rows = 0;
+        self.band_rows_of_zeros = 0;
+    }
+
+    /// The finished samples, the last band included where the grid's height is not a multiple
+    /// of the factor.
+    fn finish(mut self) -> Vec<u8> {
+        if self.band_rows > 0 {
+            self.end_band();
+        }
+        self.out
+    }
+}
+
+/// For a side of 2 or 4, how many ones each byte value holds in each of the `8 ÷ side` squares
+/// it covers, most significant bits first; the entries past `8 ÷ side` are zero.
+fn pieces_of_a_byte(side: u32) -> Box<[[u8; 4]; 256]> {
+    let mut table = Box::new([[0_u8; 4]; 256]);
+    let mask = 0xFF_u8
+        .checked_shr(8_u32.saturating_sub(side))
+        .unwrap_or_default();
+    for (value, each) in (0..=u8::MAX).zip(table.iter_mut()) {
+        for (piece, count) in (1_u32..).zip(each.iter_mut()) {
+            // The piece's bits are those `side × piece` from the top, shifted down to the bottom.
+            let Some(shift) = 8_u32.checked_sub(side.saturating_mul(piece)) else {
+                break;
+            };
+            let bits = value.checked_shr(shift).unwrap_or_default() & mask;
+            *count = u8::try_from(bits.count_ones()).unwrap_or_default();
+        }
+    }
+    table
+}
+
+/// `ones` of `held` samples as a share of 255, rounded to nearest: ⌊(510 × ones + held) ÷ (2 ×
+/// held)⌋ in integers. No square holds more than 2^30 samples, so nothing here comes near `u64`'s
+/// end; a square of no samples, which no grid has, is 0.
+fn share(ones: u64, held: u64) -> u8 {
+    let share = ones
+        .saturating_mul(510)
+        .saturating_add(held)
+        .checked_div(held.saturating_mul(2))
+        .unwrap_or_default();
+    u8::try_from(share).unwrap_or(u8::MAX)
 }
 
 impl hayro_jbig2::Decoder for PackedRows {
@@ -827,13 +1142,11 @@ pub(crate) fn ccitt(data: &[u8], parameters: CcittParameters) -> Result<Bilevel,
     // Both numbers, because either can be the larger: the decode may legitimately stop short of
     // the image (Table 11's `/Rows` under an `/EndOfBlock` of false), and a document may equally
     // state more scan lines than its `/Height`, in which case the decoder writes them here.
-    let pixels = u64::from(width).saturating_mul(u64::from(height.max(bound)));
-    if pixels > MAX_PIXELS {
-        return Err(format!(
-            "CCITTFaxDecode: {width}x{} exceeds {MAX_PIXELS} pixels",
-            height.max(bound)
-        ));
-    }
+    bilevel_admitted(
+        "CCITTFaxDecode",
+        (width, height.max(bound)),
+        parameters.reduction,
+    )?;
 
     let settings = pdf_ccitt::Parameters {
         coding: pdf_ccitt::Coding::from_k(i64::from(parameters.k)),
@@ -846,7 +1159,7 @@ pub(crate) fn ccitt(data: &[u8], parameters: CcittParameters) -> Result<Bilevel,
     };
 
     let mut rows = CcittRows {
-        packed: PackedRows::new("CCITTFaxDecode", width, height),
+        packed: PackedRows::new("CCITTFaxDecode", (width, height), parameters.reduction),
         black_is_1: parameters.black_is_1,
         columns: width,
     };
@@ -1448,7 +1761,7 @@ mod tests {
             hayro_jbig2::Image::new_embedded(region, Some(&globals)).is_err(),
             "the stray byte is what this test is about"
         );
-        let bilevel = jbig2(region, &globals).expect("the segments are whole on both sides");
+        let bilevel = jbig2(region, &globals, 1).expect("the segments are whole on both sides");
         assert_eq!((bilevel.width, bilevel.height), (3562, 851));
         assert_eq!(bilevel.stopped_by, None);
     }
@@ -1463,7 +1776,7 @@ mod tests {
     fn a_length_that_counted_the_end_of_line_marker_still_decodes() {
         let mut data = ONE_PAGE_AND_ONE_REGION.to_vec();
         data.push(b'\n');
-        let bilevel = jbig2(&data, b"").expect("the segments are whole");
+        let bilevel = jbig2(&data, b"", 1).expect("the segments are whole");
         assert_eq!((bilevel.width, bilevel.height), (3562, 851));
         assert_eq!(bilevel.delivered, 851);
         assert_eq!(bilevel.stopped_by, None);
@@ -1478,7 +1791,7 @@ mod tests {
     #[test]
     fn a_stream_ending_inside_a_segment_draws_the_segments_before_it() {
         let cut = PAGE_INFORMATION + 20;
-        let bilevel = jbig2(&ONE_PAGE_AND_ONE_REGION[..cut], b"").expect("one whole segment");
+        let bilevel = jbig2(&ONE_PAGE_AND_ONE_REGION[..cut], b"", 1).expect("one whole segment");
         assert_eq!((bilevel.width, bilevel.height), (3562, 851));
         assert_eq!(
             bilevel.delivered, 851,
@@ -1553,7 +1866,8 @@ mod tests {
     #[test]
     fn a_generic_region_on_the_extended_template_decodes() {
         assert_eq!(ONE_PAGE_AND_ONE_REGION[GENERIC_REGION_FLAGS], 0x00);
-        let ordinary = jbig2(ONE_PAGE_AND_ONE_REGION, b"").expect("the file's own stream decodes");
+        let ordinary =
+            jbig2(ONE_PAGE_AND_ONE_REGION, b"", 1).expect("the file's own stream decodes");
         assert!(
             ordinary.rows.iter().any(|byte| *byte != 0xFF),
             "a page with no black pixel would not tell one template from the other"
@@ -1574,8 +1888,8 @@ mod tests {
             (-2, -2),
             (-3, -1),
         ];
-        let extended =
-            jbig2(&on_the_extended_template(nominal), b"").expect("the extended template decodes");
+        let extended = jbig2(&on_the_extended_template(nominal), b"", 1)
+            .expect("the extended template decodes");
         assert_eq!(
             (extended.width, extended.height),
             (ordinary.width, ordinary.height)
@@ -1587,7 +1901,102 @@ mod tests {
     /// A stream with no whole segment at all stays a refusal carrying the codec's sentence.
     #[test]
     fn a_stream_with_no_whole_segment_is_refused() {
-        let refused = jbig2(&ONE_PAGE_AND_ONE_REGION[..10], b"").expect_err("nothing to draw");
+        let refused = jbig2(&ONE_PAGE_AND_ONE_REGION[..10], b"", 1).expect_err("nothing to draw");
         assert!(refused.starts_with("JBIG2: "), "{refused}");
+    }
+
+    /// ADR 6669's reference: the mean of each `side` × `side` square of a packed grid, counted a
+    /// sample at a time — the definition [`Reduced`] computes a byte at a time.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "test code: the reference is written as the definition reads, on grids of a few \
+                  thousand samples"
+    )]
+    fn box_filter(packed: &[u8], (width, height): (u32, u32), side: u32) -> Vec<u8> {
+        let row_bytes = width.div_ceil(8) as usize;
+        let bit = |x: u32, y: u32| {
+            let byte = packed[y as usize * row_bytes + x as usize / 8];
+            (byte >> (7 - x % 8)) & 1
+        };
+        let mut out = Vec::new();
+        for top in (0..height).step_by(side as usize) {
+            for left in (0..width).step_by(side as usize) {
+                let (mut ones, mut held) = (0_u64, 0_u64);
+                for y in top..(top + side).min(height) {
+                    for x in left..(left + side).min(width) {
+                        ones += u64::from(bit(x, y));
+                        held += 1;
+                    }
+                }
+                out.push(u8::try_from((ones * 255 * 2 + held) / (2 * held)).unwrap());
+            }
+        }
+        out
+    }
+
+    /// A reduced JBIG2 decode is the box filter of the full decode, square for square, at every
+    /// side and over the edge squares a side that does not divide the grid leaves.
+    #[test]
+    fn a_reduced_decode_is_the_mean_of_each_square_of_the_full_one() {
+        let full = jbig2(ONE_PAGE_AND_ONE_REGION, b"", 1).expect("the file's own stream decodes");
+        for side in [2, 3, 7, 64] {
+            let reduced = jbig2(ONE_PAGE_AND_ONE_REGION, b"", side).expect("a reduced decode");
+            assert_eq!(reduced.reduction, side);
+            assert_eq!((reduced.width, reduced.height), (full.width, full.height));
+            assert_eq!(
+                reduced.grid(),
+                (full.width.div_ceil(side), full.height.div_ceil(side))
+            );
+            assert_eq!(Some(reduced.rows.len()), reduced.rows_bytes());
+            assert!(
+                reduced.rows == box_filter(&full.rows, (full.width, full.height), side),
+                "side {side}: not the mean of each square"
+            );
+        }
+    }
+
+    /// The reducer against the reference on rows that are not whole bytes, with the bits past the
+    /// width set, as a filter's padding of an undelivered row sets them: they are not samples.
+    #[test]
+    fn the_bits_past_the_width_are_not_counted() {
+        let (width, height) = (21_u32, 11_u32);
+        let row_bytes = width.div_ceil(8) as usize;
+        // A fixed pseudo-random grid, so every phase of a square against a byte occurs.
+        let mut state = 0x2545_F491_u32;
+        let mut packed = Vec::new();
+        for _ in 0..height {
+            for _ in 0..row_bytes {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                packed.push(state.to_be_bytes()[0]);
+            }
+        }
+        let mut cleared = packed.clone();
+        for row in cleared.chunks_mut(row_bytes) {
+            *row.last_mut().unwrap() &= 0xF8;
+        }
+        for side in 2..=9 {
+            let mut reduced = Reduced::new((width, height), side);
+            for row in packed.chunks(row_bytes) {
+                reduced.add_row(row);
+            }
+            assert_eq!(
+                reduced.finish(),
+                box_filter(&cleared, (width, height), side),
+                "side {side}"
+            );
+        }
+    }
+
+    /// The bound a reduced decode is given, refused by name past it and at a reduction of zero.
+    #[test]
+    fn a_reduced_decode_is_bounded_by_its_own_numbers() {
+        assert!(bilevel_admitted("CCITTFaxDecode", (21_600, 14_400), 1).is_err());
+        assert!(bilevel_admitted("CCITTFaxDecode", (21_600, 14_400), 2).is_ok());
+        assert!(bilevel_admitted("CCITTFaxDecode", (32_768, 32_768), 2).is_err());
+        assert!(bilevel_admitted("CCITTFaxDecode", (32_768, 32_768), 3).is_ok());
+        assert!(bilevel_admitted("CCITTFaxDecode", (32_768, 32_769), 3).is_err());
+        assert!(bilevel_admitted("JBIG2", (16, 16), 0).is_err());
     }
 }

@@ -33,6 +33,7 @@ fuzz_target!(|data: &[u8]| {
     let Ok(decoded) = pdf_sandbox::decode_here(&Request::Jbig2 {
         data: segments,
         globals,
+        reduction: 1,
     }) else {
         return;
     };

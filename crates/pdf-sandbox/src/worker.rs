@@ -180,9 +180,11 @@ fn answer_into(
 /// Decodes one request, or says why not.
 fn answer(request: &protocol::Request<'_>, admitted: u64) -> Result<Decoded, String> {
     match request {
-        protocol::Request::Jbig2 { data, globals } => {
-            decode::jbig2(data, globals).map(Decoded::Bilevel)
-        }
+        protocol::Request::Jbig2 {
+            data,
+            globals,
+            reduction,
+        } => decode::jbig2(data, globals, *reduction).map(Decoded::Bilevel),
         protocol::Request::Jpx { data, indices } => {
             decode::jpx(data, *indices).map(Decoded::Raster)
         }

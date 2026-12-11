@@ -109,6 +109,7 @@ fn request() -> Request<'static> {
     Request::Jbig2 {
         data: IMAGE,
         globals: GLOBALS,
+        reduction: 1,
     }
 }
 
@@ -228,6 +229,7 @@ fn rubbish_is_refused_and_the_worker_survives_it() {
         .decode(&Request::Jbig2 {
             data: b"this is not a JBIG2 segment stream",
             globals: b"",
+            reduction: 1,
         })
         .unwrap_err();
     assert!(
@@ -266,6 +268,7 @@ fn a_decode_past_the_deadline_is_killed_and_the_next_request_answered() {
     let outcome = sandbox.decode(&Request::Jbig2 {
         data: &large,
         globals: &[],
+        reduction: 1,
     });
     if cfg!(target_os = "linux") {
         assert!(

@@ -306,6 +306,15 @@ pub const WORKER_PATH_VARIABLE: &str = "PDF_SANDBOX_WORKER";
 /// than it is answered within, by the ordinary worker (ADR 1333).
 pub const ORDINARY_SAMPLES: u64 = decode::MAX_SAMPLES;
 
+/// The largest bilevel grid, in the filter's own pixels, that a `CCITTFaxDecode` or `JBIG2Decode`
+/// request asking for a reduction above 1 is decoded at (ADR 6669); past it the request is
+/// refused by name.
+pub const REDUCED_BILEVEL_PIXELS: u64 = decode::MAX_REDUCED_PIXELS;
+
+/// The most samples a reduced bilevel decode delivers, one byte each (ADR 6669): a caller picks
+/// the reduction that brings the grid within it.
+pub const REDUCED_BILEVEL_SAMPLES: u64 = decode::MAX_REDUCED_SAMPLES;
+
 /// How much processor time a single decode may spend before the worker is killed.
 ///
 /// The worker's processor time **on this request**, read and enforced by the parent: the worker

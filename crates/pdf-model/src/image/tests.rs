@@ -1294,3 +1294,135 @@ fn a_grey_frame_is_written_one_byte_as_its_twin() {
         assert_eq!(one.rgba_samples(), four.rgba_samples(), "{space}");
     }
 }
+
+/// `rows` scan lines of ITU-T T.6 (`/K -1`) coding that are each white from end to end, under a
+/// reference line that is white too: each line is one vertical-mode code `V0` (T.6 Table 1, the
+/// single bit 1), because `a1` and `b1` both sit at the line's end. Eight lines a byte.
+fn white_group_4_lines(rows: usize) -> Vec<u8> {
+    vec![0xFF; rows.div_ceil(8)]
+}
+
+/// [`super::decode_parts`] of [`image_file`]'s image, under a black fill.
+fn parts_of(document: &pdf_syntax::Document) -> Result<super::Parts, super::ImageError> {
+    let object = document.get(pdf_syntax::ObjectId::new(3, 0));
+    let stream = object.as_stream().expect("object 3 is the image");
+    super::decode_parts(
+        document,
+        stream,
+        &pdf_syntax::Dictionary::new(),
+        pdf_render::Color::BLACK,
+        &crate::colour::Conversion::device(),
+        &mut super::cache::MaskCache::default(),
+    )
+}
+
+/// A side of 16 400 samples, so the grid (268 960 000) is just past `MAX_SAMPLES` (2^28).
+const PAST_THE_BUDGET: u32 = 16_400;
+
+/// ADR 6669: a bilevel image past the sample budget is drawn from the mean of each 2 × 2 square
+/// of its samples, one byte a sample, and the page says so; §8.9.5.2's `/Decode` decides the two
+/// levels the mean lies between, and §8.9.6.2 makes an image mask's mean a coverage of the paint.
+#[test]
+fn a_bilevel_image_past_the_budget_is_drawn_reduced_and_said_to_be() {
+    let side = PAST_THE_BUDGET;
+    let lines = white_group_4_lines(side as usize);
+    let ccitt = format!(
+        "/Width {side} /Height {side} /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns {side} >>"
+    );
+    let reduced = side / 2;
+    // White is the bit 1 under Table 11's default `/BlackIs1 false`: a grey image's level 1, and
+    // under `/Decode [1 0]` its level 0 and a stencil's paint.
+    for (entries, layout, level) in [
+        (
+            "/ColorSpace /DeviceGray /BitsPerComponent 1",
+            pdf_render::SampleLayout::Grey,
+            255,
+        ),
+        (
+            "/ColorSpace /DeviceGray /BitsPerComponent 1 /Decode [1 0]",
+            pdf_render::SampleLayout::Grey,
+            0,
+        ),
+        (
+            "/ImageMask true /Decode [1 0]",
+            pdf_render::SampleLayout::Coverage {
+                paint: [0, 0, 0, 255],
+            },
+            255,
+        ),
+        (
+            "/ImageMask true",
+            pdf_render::SampleLayout::Coverage {
+                paint: [0, 0, 0, 255],
+            },
+            0,
+        ),
+    ] {
+        let document = image_file(&format!("{ccitt} {entries}"), &lines, &[]);
+        let parts = parts_of(&document).expect("drawn reduced");
+        let sentence = parts.shortfall.clone().expect("the reduction is said");
+        assert!(sentence.contains("2 x 2"), "{sentence}");
+        assert_eq!(parts.stated_height, None);
+        let super::Picture::Complete(image) = parts.picture else {
+            panic!("{entries}: a picture with nothing to pair")
+        };
+        assert_eq!((image.width, image.height), (reduced, reduced), "{entries}");
+        assert_eq!(image.layout, layout, "{entries}");
+        assert_eq!(image.data.len(), (reduced as usize).pow(2), "{entries}");
+        assert!(image.data.iter().all(|&byte| byte == level), "{entries}");
+    }
+}
+
+/// A decode that ends with its data short of the grid keeps the squares it delivered whole and
+/// places them in the top of the unit square (`Parts::stated_height`), the rest unpainted.
+#[test]
+fn a_reduced_image_that_stops_short_keeps_its_whole_squares() {
+    let side = PAST_THE_BUDGET;
+    let document = image_file(
+        &format!(
+            "/Width {side} /Height {side} /ColorSpace /DeviceGray /BitsPerComponent 1 \
+             /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns {side} >>"
+        ),
+        &white_group_4_lines(side as usize / 2),
+        &[],
+    );
+    let parts = parts_of(&document).expect("drawn reduced");
+    assert_eq!(parts.stated_height, Some(side / 2));
+    let super::Picture::Complete(image) = &parts.picture else {
+        panic!("a picture with nothing to pair")
+    };
+    assert_eq!((image.width, image.height), (side / 2, side / 4));
+    assert!(image.data.iter().all(|&byte| byte == 255));
+}
+
+/// The reduction is for an image with nothing to pair by position and two levels that are greys
+/// or a stencil's; one with a colour key past the budget keeps its refusal, and one within the
+/// budget is drawn on its own grid with nothing said.
+#[test]
+fn a_bilevel_image_the_reduction_does_not_reach_is_drawn_as_before() {
+    let side = PAST_THE_BUDGET;
+    let keyed = image_file(
+        &format!(
+            "/Width {side} /Height {side} /ColorSpace /DeviceGray /BitsPerComponent 1 /Mask [0 0] \
+             /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns {side} >>"
+        ),
+        &white_group_4_lines(side as usize),
+        &[],
+    );
+    assert!(matches!(
+        parts_of(&keyed),
+        Err(super::ImageError::TooLarge { .. })
+    ));
+    let within = image_file(
+        "/Width 64 /Height 64 /ColorSpace /DeviceGray /BitsPerComponent 1 \
+         /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 64 >>",
+        &white_group_4_lines(64),
+        &[],
+    );
+    let parts = parts_of(&within).expect("drawn");
+    assert_eq!(parts.shortfall, None);
+    let super::Picture::Complete(image) = parts.picture else {
+        panic!("a picture with nothing to pair")
+    };
+    assert_eq!((image.width, image.height), (64, 64));
+}

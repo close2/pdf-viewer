@@ -61,6 +61,7 @@ mod jbig2;
 mod jpx;
 mod layout;
 mod mask;
+mod reduced;
 mod soft_mask;
 mod space;
 #[cfg(test)]
@@ -250,6 +251,11 @@ pub struct Parts {
     /// is the pair `doc/HANDOVER.md` sets: suppressing the drawing throws away the scan lines
     /// the file carries, and suppressing the report makes a page whose lower half this program
     /// left blank indistinguishable from one the producer left blank.
+    ///
+    /// A bilevel image past the sample budget, drawn from the mean of each square of its samples
+    /// rather than from its own grid, says so here too, ahead of any sentence of its filter's: the
+    /// picture is then coarser than the one the file describes, which is this program's choice
+    /// and is never made silently (ADR 6669).
     pub shortfall: Option<String>,
     /// The sentence for a `DCTDecode` frame whose dimensions the dictionary contradicts, or
     /// `None` where they agree or the codec is another one; `image::mask::contradicted_frame` has

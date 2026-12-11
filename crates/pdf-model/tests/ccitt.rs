@@ -112,6 +112,7 @@ fn scanned_image(name: &str) -> Option<(Vec<u8>, CcittParameters)> {
             end_of_block: true,
             black_is_1: false,
             damaged_rows_before_error: 0,
+            reduction: 1,
         };
         return Some((image.data.to_vec(), parameters));
     }
@@ -211,4 +212,62 @@ fn a_scanned_page_comes_back_mostly_white() {
         ink > 0.0,
         "an all-white result means nothing decoded at all"
     );
+}
+
+/// ADR 6669: a reduced decode is the mean of each square of the full one, on a corpus scan.
+///
+/// The reference is the definition counted a sample at a time over the packed rows of the
+/// unreduced decode of the same data: the share of each `side` × `side` square's samples whose bit
+/// is 1, of the samples the square holds at the grid's right and bottom edges, scaled to 0–255
+/// and rounded to nearest. The scan is far inside the budget, so the reduction is asked for by
+/// name; the route that asks for it past the budget is `pdf_model::image`'s own test.
+#[test]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "test code: the reference is written as the definition reads, on one page's grid"
+)]
+fn a_reduced_decode_is_the_mean_of_each_square_of_the_full_one() {
+    let Some((data, parameters)) = scanned_image(SCANNED_PAGE) else {
+        println!("skipped: the doc/pdf.js submodule is not checked out");
+        return;
+    };
+    let full = decode(&data, parameters);
+    let (width, height) = (parameters.columns, parameters.height);
+    let row_bytes = width.div_ceil(8) as usize;
+    for side in [2_u32, 3, 5] {
+        let reduced = match pdf_sandbox::decode(&Request::Ccitt {
+            data: &data,
+            parameters: CcittParameters {
+                reduction: side,
+                ..parameters
+            },
+        }) {
+            Ok(Decoded::Bilevel(bilevel)) => bilevel,
+            other => panic!("side {side}: {other:?}"),
+        };
+        assert_eq!(reduced.reduction, side);
+        let (across, down) = reduced.grid();
+        assert_eq!(
+            (across, down),
+            (width.div_ceil(side), height.div_ceil(side))
+        );
+        let mut expected = Vec::with_capacity(reduced.rows.len());
+        for top in (0..height).step_by(side as usize) {
+            for left in (0..width).step_by(side as usize) {
+                let (mut ones, mut held) = (0_u64, 0_u64);
+                for y in top..(top + side).min(height) {
+                    for x in left..(left + side).min(width) {
+                        let byte = full[y as usize * row_bytes + x as usize / 8];
+                        ones += u64::from((byte >> (7 - x % 8)) & 1);
+                        held += 1;
+                    }
+                }
+                expected.push(((ones * 510 + held) / (2 * held)) as u8);
+            }
+        }
+        assert!(
+            reduced.rows == expected,
+            "side {side}: the reduced decode is not the mean of each square of the full one"
+        );
+    }
 }

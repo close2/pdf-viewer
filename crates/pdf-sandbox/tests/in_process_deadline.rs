@@ -25,10 +25,12 @@ fn an_in_process_decode_past_its_deadline_is_abandoned_counted_and_ended() {
     let large = Request::Jbig2 {
         data: &large,
         globals: &[],
+        reduction: 1,
     };
     let small = Request::Jbig2 {
         data: &small,
         globals: &[],
+        reduction: 1,
     };
     let deadline = Duration::from_millis(100);
 

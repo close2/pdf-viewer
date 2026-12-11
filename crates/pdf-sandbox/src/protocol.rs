@@ -136,6 +136,9 @@ pub enum Request<'a> {
         data: &'a [u8],
         /// The `/JBIG2Globals` stream, or empty. Table 12.
         globals: &'a [u8],
+        /// The side of the square of samples each delivered sample stands for: 1 for the
+        /// filter's own grid, packed, and more for [`Bilevel::reduction`]'s mean of each square.
+        reduction: u32,
     },
     /// The `JPXDecode` filter (ISO 32000-2 §7.4.9).
     Jpx {
@@ -350,6 +353,10 @@ pub struct CcittParameters {
     /// if `EndOfLine` is true and K is non-negative" — is applied by `pdf_ccitt`, beside the
     /// concealment it governs (ADR 1349).
     pub damaged_rows_before_error: u32,
+    /// The side of the square of samples each delivered sample stands for: 1 for the filter's
+    /// own grid, packed, and more for [`Bilevel::reduction`]'s mean of each square. Not a Table
+    /// 11 entry: the reader's answer to a grid past its budget (ADR 6669).
+    pub reduction: u32,
 }
 
 impl Default for CcittParameters {
@@ -366,12 +373,13 @@ impl Default for CcittParameters {
             end_of_block: true,
             black_is_1: false,
             damaged_rows_before_error: 0,
+            reduction: 1,
         }
     }
 }
 
 /// How many bytes [`CcittParameters`] occupies on the wire.
-const CCITT_PARAMETERS_LEN: usize = 4 + 4 + 4 + 4 + 4 + 1;
+const CCITT_PARAMETERS_LEN: usize = 4 + 4 + 4 + 4 + 4 + 1 + 4;
 
 /// Bit positions of the four booleans, in Table 11's order.
 const CCITT_END_OF_LINE: u8 = 1 << 0;
@@ -391,8 +399,10 @@ impl CcittParameters {
         rows.copy_from_slice(&self.rows.to_be_bytes());
         let (height, rest) = rest.split_at_mut(4);
         height.copy_from_slice(&self.height.to_be_bytes());
-        let (damaged, flags) = rest.split_at_mut(4);
+        let (damaged, rest) = rest.split_at_mut(4);
         damaged.copy_from_slice(&self.damaged_rows_before_error.to_be_bytes());
+        let (flags, reduction) = rest.split_at_mut(1);
+        reduction.copy_from_slice(&self.reduction.to_be_bytes());
         for (set, bit) in [
             (self.end_of_line, CCITT_END_OF_LINE),
             (self.encoded_byte_align, CCITT_ENCODED_BYTE_ALIGN),
@@ -420,6 +430,7 @@ impl CcittParameters {
         let height = u32::from_be_bytes(bytes.get(12..16)?.try_into().ok()?);
         let damaged_rows_before_error = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
         let flags = *bytes.get(20)?;
+        let reduction = u32::from_be_bytes(bytes.get(21..25)?.try_into().ok()?);
         Some(Self {
             k,
             columns,
@@ -430,6 +441,7 @@ impl CcittParameters {
             end_of_block: flags & CCITT_END_OF_BLOCK != 0,
             black_is_1: flags & CCITT_BLACK_IS_1 != 0,
             damaged_rows_before_error,
+            reduction,
         })
     }
 }
@@ -467,8 +479,46 @@ pub struct Bilevel {
     /// reached the grid. Carried so that the rows it did deliver can be drawn and the shortfall
     /// said out loud in the same breath, which is what `pdf_model::image` does with it.
     pub stopped_by: Option<String>,
-    /// Packed rows, `ceil(width / 8)` bytes each.
+    /// The side of the square of the filter's samples each sample of [`Self::rows`] stands for.
+    ///
+    /// 1 where `rows` is the filter's own grid, packed. Above 1 where the request asked for a
+    /// reduction (ADR 6669): `rows` then holds `ceil(width / reduction)` by
+    /// `ceil(height / reduction)` samples of one byte each, row by row, each the share of the
+    /// filter's samples in its square whose value is 1, scaled to 0–255 and rounded to nearest. A
+    /// square at the right or bottom edge holds fewer samples, and its share is of those it holds.
+    /// [`Self::width`], [`Self::height`], [`Self::delivered`] and [`Self::concealed`] count the
+    /// filter's own grid whatever this is.
+    pub reduction: u32,
+    /// Packed rows, `ceil(width / 8)` bytes each, or the reduced samples [`Self::reduction`]
+    /// describes.
     pub rows: Vec<u8>,
+}
+
+impl Bilevel {
+    /// The grid [`Self::rows`] holds: the filter's own where nothing was reduced, and
+    /// `ceil(width / reduction)` by `ceil(height / reduction)` where it was.
+    #[must_use]
+    pub fn grid(&self) -> (u32, u32) {
+        let reduction = self.reduction.max(1);
+        (
+            self.width.div_ceil(reduction),
+            self.height.div_ceil(reduction),
+        )
+    }
+
+    /// How many bytes [`Self::rows`] holds for its grid: packed rows at a reduction of 1, one
+    /// byte a sample above it. `None` where the count passes `usize`.
+    #[must_use]
+    pub fn rows_bytes(&self) -> Option<usize> {
+        let (width, height) = self.grid();
+        let width = usize::try_from(width).ok()?;
+        let row = if self.reduction > 1 {
+            width
+        } else {
+            width.checked_add(7)? / 8
+        };
+        row.checked_mul(usize::try_from(height).ok()?)
+    }
 }
 
 /// What a JPEG 2000 codestream says its samples mean.
@@ -705,8 +755,17 @@ pub(crate) fn encode_request_beside(request: &Request<'_>, region: u64, passed: 
     let encoded_parameters;
     let encoded_samples;
     let encoded_dct;
+    let encoded_globals: Vec<u8>;
     let (kind, flags, primary, auxiliary) = match request {
-        Request::Jbig2 { data, globals } => (KIND_JBIG2, 0, *data, *globals),
+        // The reduction first, as four bytes, and the globals after it, whatever their length.
+        Request::Jbig2 {
+            data,
+            globals,
+            reduction,
+        } => {
+            encoded_globals = [reduction.to_be_bytes().as_slice(), globals].concat();
+            (KIND_JBIG2, 0, *data, encoded_globals.as_slice())
+        }
         Request::Jpx { data, indices } => (
             KIND_JPX,
             if *indices { FLAG_INDICES } else { 0 },
@@ -880,7 +939,8 @@ pub(crate) fn typed_request(wire: &Wire) -> Option<Request<'_>> {
     match wire.kind {
         KIND_JBIG2 => Some(Request::Jbig2 {
             data: &wire.primary,
-            globals: &wire.auxiliary,
+            globals: wire.auxiliary.get(4..)?,
+            reduction: u32::from_be_bytes(wire.auxiliary.get(..4)?.try_into().ok()?),
         }),
         KIND_JPX => Some(Request::Jpx {
             data: &wire.primary,
@@ -971,11 +1031,12 @@ fn response_parts(decoded: &Decoded) -> (u8, Vec<u8>, &[u8]) {
     match decoded {
         Decoded::Bilevel(bilevel) => {
             let stopped_by = bilevel.stopped_by.as_deref().unwrap_or("").as_bytes();
-            let mut payload = Vec::with_capacity(stopped_by.len().saturating_add(28));
+            let mut payload = Vec::with_capacity(stopped_by.len().saturating_add(32));
             payload.extend_from_slice(&bilevel.width.to_be_bytes());
             payload.extend_from_slice(&bilevel.height.to_be_bytes());
             payload.extend_from_slice(&bilevel.delivered.to_be_bytes());
             payload.extend_from_slice(&bilevel.concealed.to_be_bytes());
+            payload.extend_from_slice(&bilevel.reduction.to_be_bytes());
             payload.extend_from_slice(&length(stopped_by));
             payload.extend_from_slice(stopped_by);
             (STATUS_BILEVEL, payload, bilevel.rows.as_slice())
@@ -1401,6 +1462,10 @@ fn parse_bilevel(payload: &[u8], bulk: Option<Vec<u8>>) -> Result<Decoded, Sandb
             "{concealed} rows concealed of {delivered} delivered"
         )));
     }
+    let (reduction, rest) = dimensions_one(rest)?;
+    if reduction == 0 {
+        return Err(malformed("a reduction of zero".to_owned()));
+    }
     let stopped_by_len = rest
         .get(..4)
         .and_then(|slice| <[u8; 4]>::try_from(slice).ok())
@@ -1420,28 +1485,26 @@ fn parse_bilevel(payload: &[u8], bulk: Option<Vec<u8>>) -> Result<Decoded, Sandb
             .ok_or_else(|| malformed("truncated samples".to_owned()))?,
         bulk,
     )?;
-    let row_bytes = usize::try_from(width)
-        .ok()
-        .and_then(|width| width.checked_add(7))
-        .map(|bits| bits / 8)
-        .ok_or_else(|| malformed("implausible width".to_owned()))?;
-    let expected = row_bytes
-        .checked_mul(usize::try_from(height).unwrap_or(usize::MAX))
-        .ok_or_else(|| malformed("implausible size".to_owned()))?;
-    if rest.len() != expected {
-        return Err(malformed(format!(
-            "{width}x{height} needs {expected} packed bytes, got {}",
-            rest.len()
-        )));
-    }
-    Ok(Decoded::Bilevel(Bilevel {
+    let mut bilevel = Bilevel {
         width,
         height,
         delivered,
         concealed,
         stopped_by,
-        rows: rest.into_vec(),
-    }))
+        reduction,
+        rows: Vec::new(),
+    };
+    let expected = bilevel
+        .rows_bytes()
+        .ok_or_else(|| malformed("implausible size".to_owned()))?;
+    if rest.len() != expected {
+        return Err(malformed(format!(
+            "{width}x{height} reduced by {reduction} needs {expected} bytes, got {}",
+            rest.len()
+        )));
+    }
+    bilevel.rows = rest.into_vec();
+    Ok(Decoded::Bilevel(bilevel))
 }
 
 /// Splits one leading big-endian `u32` off a payload.
@@ -1601,6 +1664,7 @@ mod tests {
         let request = Request::Jbig2 {
             data: b"segments",
             globals: b"globals",
+            reduction: 3,
         };
         let encoded = encode_request(&request);
         let mut cursor = std::io::Cursor::new(encoded);
@@ -1609,7 +1673,8 @@ mod tests {
             typed_request(&wire),
             Some(Request::Jbig2 {
                 data: b"segments",
-                globals: b"globals"
+                globals: b"globals",
+                reduction: 3,
             })
         );
     }
@@ -1652,6 +1717,7 @@ mod tests {
             delivered: 2,
             concealed: 1,
             stopped_by: None,
+            reduction: 1,
             rows: vec![0b1010_1010, 0b1000_0000, 0x00, 0x00],
         });
         let encoded = encode_response(&decoded);
@@ -1668,6 +1734,7 @@ mod tests {
             delivered: 1,
             concealed: 0,
             stopped_by: Some("CCITTFaxDecode: invalid CCITT code sequence".to_owned()),
+            reduction: 1,
             rows: vec![0b1010_1010, 0b1000_0000, 0x00, 0x00],
         });
         let encoded = encode_response(&decoded);
@@ -1684,6 +1751,7 @@ mod tests {
             delivered: 3,
             concealed: 0,
             stopped_by: None,
+            reduction: 1,
             rows: vec![0; 4],
         });
         let encoded = encode_response(&decoded);

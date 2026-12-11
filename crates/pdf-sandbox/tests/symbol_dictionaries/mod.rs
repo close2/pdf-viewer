@@ -34,10 +34,15 @@ pub(crate) fn request(framed: &[u8]) -> Request<'_> {
         return Request::Jbig2 {
             data: framed,
             globals: &[],
+            reduction: 1,
         };
     };
     let (globals, data) = rest.split_at(usize::from(u16::from_be_bytes(*length)).min(rest.len()));
-    Request::Jbig2 { data, globals }
+    Request::Jbig2 {
+        data,
+        globals,
+        reduction: 1,
+    }
 }
 
 /// Whether `outcome` is the codec's refusal of one of the seven: its own sentence naming the bound

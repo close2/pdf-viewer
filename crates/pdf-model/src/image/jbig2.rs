@@ -38,7 +38,7 @@ pub(super) fn decode_jbig2(
         dict,
         resources,
     } = at;
-    let bilevel = jbig2_bilevel(document, source, (width, height))?;
+    let bilevel = jbig2_bilevel(document, source, (width, height), 1)?;
     let space = if painting.is_mask {
         ColourSpace::Mask
     } else {
@@ -65,11 +65,13 @@ pub(super) fn decode_jbig2(
 }
 
 /// The one-bit rows a `JBIG2Decode` filter delivers (§7.4.7), read through the sandbox with the
-/// filter's own `/JBIG2Globals`, and held to the dictionary's grid.
+/// filter's own `/JBIG2Globals`, and held to the dictionary's grid — or, at a `reduction` above 1,
+/// the mean of each square of that side (`pdf_sandbox::Bilevel::reduction`, ADR 6669).
 pub(super) fn jbig2_bilevel(
     document: &Document,
     source: &ImageStream,
     (width, height): (u32, u32),
+    reduction: u32,
 ) -> Result<pdf_sandbox::Bilevel, ImageError> {
     let globals = match source.parms.as_ref() {
         Some(parms) => globals(document, parms)?,
@@ -81,6 +83,7 @@ pub(super) fn jbig2_bilevel(
         // not a repair: ISO 32000-2 §7.3.9 treats a null or absent /JBIG2Globals (Table 12) as no
         // entry; any other type is refused above.
         globals: globals.as_deref().unwrap_or_default(),
+        reduction,
     })
     .map_err(ImageError::from)?;
     let Decoded::Bilevel(bilevel) = decoded else {
@@ -256,7 +259,7 @@ mod tests {
             parms: Some(parms),
             data: Arc::from(&[][..]),
         };
-        let answer = jbig2_bilevel(&document, &source, (1, 1));
+        let answer = jbig2_bilevel(&document, &source, (1, 1), 1);
         assert!(
             matches!(
                 &answer,
@@ -298,9 +301,9 @@ mod tests {
         };
         // Neither answer is asked about: eight mebibytes of zeros are no JBIG2 segments, and what
         // is measured is how often the filter ran to send them.
-        let _ = jbig2_bilevel(&document, &source, (1, 1));
+        let _ = jbig2_bilevel(&document, &source, (1, 1), 1);
         let first = document.decoded_streams().misses;
-        let _ = jbig2_bilevel(&document, &source, (1, 1));
+        let _ = jbig2_bilevel(&document, &source, (1, 1), 1);
         assert_eq!(
             document.decoded_streams().misses,
             first,

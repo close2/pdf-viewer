@@ -585,6 +585,7 @@ fn annex_k_streams_against_their_reference_bitmaps() {
         let request = Request::Jbig2 {
             data: &data,
             globals: &globals,
+            reduction: 1,
         };
 
         pdf_sandbox::set_isolation(Isolation::InProcess);

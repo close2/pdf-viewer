@@ -131,7 +131,7 @@ pub(super) fn decode_ccitt(
         dict,
         resources,
     } = at;
-    let (bilevel, damaged_rows) = ccitt_bilevel(document, source, (width, height))?;
+    let (bilevel, damaged_rows) = ccitt_bilevel(document, source, (width, height), 1)?;
     let shortfall = ccitt_shortfall(&bilevel, height, damaged_rows);
 
     let space = if painting.is_mask {
@@ -172,11 +172,13 @@ pub(super) fn decode_ccitt(
 
 /// The one-bit rows a `CCITTFaxDecode` filter delivers (§7.4.6) under Table 11's parameters,
 /// read through the sandbox and held to the dictionary's grid, with the `/DamagedRowsBeforeError`
-/// its shortfall is judged by.
+/// its shortfall is judged by — or, at a `reduction` above 1, the mean of each square of that side
+/// (`pdf_sandbox::Bilevel::reduction`, ADR 6669).
 pub(super) fn ccitt_bilevel(
     document: &Document,
     source: &ImageStream,
     (width, height): (u32, u32),
+    reduction: u32,
 ) -> Result<(pdf_sandbox::Bilevel, u32), ImageError> {
     let parms = source.parms.as_ref();
     let entry = |key: &str| match parms.map(|parms| document.get_key(parms, key)) {
@@ -263,6 +265,7 @@ pub(super) fn ccitt_bilevel(
         end_of_block,
         black_is_1,
         damaged_rows_before_error: damaged_rows,
+        reduction,
     };
 
     let decoded = pdf_sandbox::decode(&Request::Ccitt {

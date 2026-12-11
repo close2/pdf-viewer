@@ -30,6 +30,7 @@ use super::jbig2::{decode_jbig2, jbig2_bilevel};
 use super::jpx::decode_jpx;
 use super::layout;
 use super::mask::{MaskEntry, apply_explicit_mask, contradicted_frame, mask_entry, stencil_plane};
+use super::reduced::reduced_bilevel;
 use super::soft_mask::{
     MaskPlane, SoftMaskEntry, Softened, apply_soft_mask, eager_soft_mask, prematte_alpha,
     soft_mask_entry, stated_grid,
@@ -67,9 +68,11 @@ pub(super) fn decode_parts_in(
     let width = positive_integer(document, dict, "Width")?;
     let height = positive_integer(document, dict, "Height")?;
 
+    // Past the budget, a bilevel image is drawn from the mean of each square of its samples and
+    // said to be, and any other image is refused by name (ADR 6669).
     let samples = u64::from(width).saturating_mul(u64::from(height));
     if samples > MAX_SAMPLES {
-        return Err(ImageError::TooLarge { samples });
+        return reduced_bilevel(at, stream, (fill, into), (width, height));
     }
 
     // An image mask is one bit per sample, painted in the fill colour, and carries no
@@ -908,7 +911,7 @@ pub fn filter_samples(document: &Document, stream: &Stream) -> Result<FilterSamp
             })
         }
         Some(b"CCITTFaxDecode" | b"CCF") => {
-            let (bilevel, damaged_rows) = ccitt_bilevel(document, &source, (width, height))?;
+            let (bilevel, damaged_rows) = ccitt_bilevel(document, &source, (width, height), 1)?;
             let shortfall = ccitt_shortfall(&bilevel, height, damaged_rows);
             Ok(FilterSamples {
                 width,
@@ -920,7 +923,7 @@ pub fn filter_samples(document: &Document, stream: &Stream) -> Result<FilterSamp
             })
         }
         Some(b"JBIG2Decode") => {
-            let bilevel = jbig2_bilevel(document, &source, (width, height))?;
+            let bilevel = jbig2_bilevel(document, &source, (width, height), 1)?;
             Ok(FilterSamples {
                 width,
                 height,
@@ -959,7 +962,7 @@ pub fn filter_samples(document: &Document, stream: &Stream) -> Result<FilterSamp
 /// A `JPXDecode` image stating no `/ColorSpace` is exempt from the second, since the same row
 /// has that image's array ignored unless the image is a mask, and an image whose colour space
 /// cannot be read is left to the route that reads it, which says so in its own words.
-fn inconsistent_entries(
+pub(super) fn inconsistent_entries(
     document: &Document,
     dict: &Dictionary,
     resources: &Dictionary,
@@ -1162,7 +1165,7 @@ fn grid_bytes(
 ///
 /// `most`, where it is known, is the grid's own length in bytes, and a chain behind no codec
 /// decodes no further than it ([`Document::image_stream_within`], ADR 5845).
-fn image_source(
+pub(super) fn image_source(
     document: &Document,
     stream: &Stream,
     most: Option<usize>,
