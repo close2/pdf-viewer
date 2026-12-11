@@ -551,9 +551,10 @@ pub(crate) fn knockout_average(
 
 /// Composites a layer onto a surface under a non-separable blend mode.
 ///
-/// Both pixmaps hold premultiplied eight-bit RGBA and cover the same pixels; `layer` is
-/// what the command drew onto transparency, which is the source colour and shape §11.3.6
-/// is written over. A separable mode never reaches here — it is `tiny-skia`'s — and the
+/// Both runs hold premultiplied eight-bit RGBA and are the same pixels; `layer` is what the
+/// command drew onto transparency, which is the source colour and shape §11.3.6 is written
+/// over. A run rather than a pixmap, so that a caller holding the rectangle a mark can reach
+/// composites that rectangle's rows and nothing else (ADR 6382). A separable mode never reaches here — it is `tiny-skia`'s — and the
 /// layer is returned unapplied rather than misapplied if one does.
 ///
 /// # The arithmetic
@@ -572,15 +573,11 @@ pub(crate) fn knockout_average(
 /// undefined": a zero result alpha needs both inputs transparent, and every term is then
 /// zero.
 pub(crate) fn composite(
-    surface: &mut tiny_skia::PixmapMut<'_>,
-    layer: &tiny_skia::Pixmap,
+    surface: &mut [tiny_skia::PremultipliedColorU8],
+    layer: &[tiny_skia::PremultipliedColorU8],
     mode: Computed,
 ) {
-    for (destination, source) in surface
-        .pixels_mut()
-        .iter_mut()
-        .zip(layer.pixels().iter().copied())
-    {
+    for (destination, source) in surface.iter_mut().zip(layer.iter().copied()) {
         let alpha_s = f32::from(source.alpha()) / 255.0;
         if alpha_s == 0.0 {
             // αs = 0 leaves every term but (1 − αs)·cb, which is the backdrop unchanged.
@@ -704,8 +701,8 @@ mod tests {
         set(&mut surface, destination);
         set(&mut layer, source);
         super::composite(
-            &mut surface.as_mut(),
-            &layer,
+            surface.pixels_mut(),
+            layer.pixels(),
             Computed::Overprint(pdf_render::Overprint::new(kept)),
         );
         let drawn = surface.pixels()[0];

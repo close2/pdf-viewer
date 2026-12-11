@@ -66,7 +66,7 @@ impl CpuRasterizer {
         // — ~3.1 G shaded pixels and as many luminosity derivations for masks whose read
         // rows total ~2% of that (`pdf-model/examples/clip_chain_census`, soft-mask lines).
         // With the restriction the page draws in 1.5 s, byte-identically. ADR 0783.
-        let marked = marked_rows(&mask.commands, surface);
+        let marked = marked_rows(list, &mask.commands, surface);
         let restricted = masks.soft_mask_rows(id, marked);
         let narrowed = restricted != marked;
         // The drawing surface: the page's own target with the restricted run of rows, so the
@@ -195,9 +195,9 @@ impl CpuRasterizer {
 /// one-row mask keeps [`Built`](crate::mask_cache::Built) free of an empty case no other entry has.
 ///
 /// [`misses_surface`]: crate::surface::misses_surface
-fn marked_rows(commands: &[Command], surface: Surface) -> Band {
+fn marked_rows(list: &DisplayList, commands: &[Command], surface: Surface) -> Band {
     let mut extent = None;
-    if !marks_extent(commands, surface.page.transform, &mut extent, 0) {
+    if !marks_extent(list, commands, surface.page.transform, &mut extent, 0) {
         return surface.rows;
     }
     let one_row = Band {
@@ -609,6 +609,7 @@ mod tests {
 
         // The restriction must narrow, or this test would stay green with the feature gone.
         let marked = marked_rows(
+            &list,
             &list.soft_mask(mask).expect("registered above").commands,
             surface,
         );
@@ -681,7 +682,7 @@ mod tests {
         };
 
         // The page transform flips y, so page y 30..40 is device rows 60..70 of 100.
-        let alone = marked_rows(&[bar(30.0, 40.0)], surface);
+        let alone = marked_rows(&list, &[bar(30.0, 40.0)], surface);
         assert!(
             alone.top <= 60 && alone.top >= 58 && alone.height >= 10 && alone.height <= 14,
             "one bar at device rows 60..70 answered {alone:?}"
@@ -689,6 +690,7 @@ mod tests {
 
         // A group's elements carry the extents, so nesting must not widen the answer.
         let grouped = marked_rows(
+            &list,
             &[pdf_render::Command::Group {
                 commands: vec![bar(30.0, 40.0)],
                 alpha: 1.0,
@@ -705,12 +707,13 @@ mod tests {
         assert_eq!(alone, grouped, "a group widened its elements' own extent");
 
         // An empty list marks nothing: one degenerate row, not the surface.
-        let nothing = marked_rows(&[], surface);
+        let nothing = marked_rows(&list, &[], surface);
         assert_eq!(nothing, Band { top: 0, height: 1 });
 
         // A leaf whose extent cannot be measured — an empty path has no bounds — widens
         // the answer to the whole surface, which is `device_bounds`'s documented reading.
         let unbounded = marked_rows(
+            &list,
             &[pdf_render::Command::Fill {
                 path: std::sync::Arc::new(Path::new()),
                 transform: Transform::IDENTITY,

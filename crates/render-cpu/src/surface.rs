@@ -4,7 +4,9 @@
 //! [`ToDevice`] the page transform with that band's first row — and a window's first column —
 //! subtracted last, which is what makes a strip's pixels and a window's the page's.
 
-use pdf_render::{Command, MAX_GROUP_DEPTH, TargetSpec, Transform};
+use pdf_render::{ClipId, Command, DisplayList, MAX_GROUP_DEPTH, TargetSpec, Transform};
+
+use crate::mask_cache::{ChainBounds, chain_bounds};
 
 /// A contiguous run of **page** rows: the only rows a command is allowed to mark.
 ///
@@ -322,6 +324,29 @@ pub(crate) fn band_pixels(surface: Surface, band: Band) -> core::ops::Range<usiz
     first..last
 }
 
+/// The pixel ranges of each row of `window` in a buffer covering `surface`, whose rows are the
+/// surface's and whose columns are its shown ones, `window` lying inside both.
+///
+/// The one place a window's rows are found in a buffer: a group's window is cut out of the
+/// band and the buffer and put back by these ranges, and a computed mode's layer is cleared and
+/// composited over them (ADRs 5461, 6382).
+pub(crate) fn window_pixels(
+    surface: Surface,
+    window: Shown,
+) -> impl Iterator<Item = core::ops::Range<usize>> {
+    let stride = surface.width() as usize;
+    let across = window.width as usize;
+    let first = window.left.saturating_sub(surface.shown.left) as usize;
+    let top = window.top.saturating_sub(surface.rows.top) as usize;
+    (0..window.height as usize).map(move |row| {
+        let from = top
+            .saturating_add(row)
+            .saturating_mul(stride)
+            .saturating_add(first);
+        from..from.saturating_add(across)
+    })
+}
+
 /// Accumulates the device rectangle the leaves of `commands` can mark, on the page's own grid.
 ///
 /// `true` when every leaf answered; `false` the moment one cannot — an extent
@@ -332,8 +357,13 @@ pub(crate) fn band_pixels(surface: Surface, band: Band) -> core::ops::Range<usiz
 /// walked, so this walk can meet nesting the draw never did.
 ///
 /// The extents are the ones [`misses_surface`] culls by, so a caller that takes the same margin
-/// it takes reads a pixel outside the answer as a pixel no command of the list can mark.
+/// it takes reads a pixel outside the answer as a pixel no command of the list can mark. Each
+/// is narrowed by its command's clip ([`within_clip`]), because what a clipped command marks is
+/// its intersection with the clipping path — ISO 32000-2 §8.5.4, "\[t]he effective shape is the
+/// intersection of the object's intrinsic shape with the clipping path" — and a group's
+/// elements are walked with the group's own clip applied to what they reach (ADR 6381).
 pub(crate) fn marks_extent(
+    list: &DisplayList,
     commands: &[Command],
     to_device: Transform,
     extent: &mut Option<pdf_render::Rect>,
@@ -343,26 +373,74 @@ pub(crate) fn marks_extent(
         return false;
     }
     for command in commands {
-        // A group's own extent is its elements' — the documented `None` of
-        // `device_bounds` — so the elements are what get asked.
-        if let Command::Group { commands, .. } = command {
-            if !marks_extent(commands, to_device, extent, depth.saturating_add(1)) {
+        let marked = if let Command::Group { commands, .. } = command {
+            // A group's own extent is its elements' — the documented `None` of
+            // `device_bounds` — so the elements are what get asked.
+            let mut elements = None;
+            if !marks_extent(
+                list,
+                commands,
+                to_device,
+                &mut elements,
+                depth.saturating_add(1),
+            ) {
                 return false;
             }
-            continue;
-        }
-        let Some(bounds) = command.device_bounds(to_device) else {
-            return false;
+            elements
+        } else {
+            let Some(bounds) = command.device_bounds(to_device) else {
+                return false;
+            };
+            let finite = [bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y]
+                .iter()
+                .all(|edge| edge.is_finite());
+            if !finite {
+                return false;
+            }
+            Some(bounds)
         };
-        let finite = [bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y]
-            .iter()
-            .all(|edge| edge.is_finite());
-        if !finite {
-            return false;
-        }
-        *extent = Some(extent.map_or(bounds, |extent| extent.union(bounds)));
+        let Some(marked) =
+            marked.and_then(|marked| within_clip(list, command.clip(), marked, to_device))
+        else {
+            continue;
+        };
+        *extent = Some(extent.map_or(marked, |extent| extent.union(marked)));
     }
     true
+}
+
+/// `marked`, a command's device extent, narrowed to the rectangle its clip chain's mask is
+/// banded by, or `None` where the chain admits no pixel and the command is not drawn at all.
+///
+/// The rectangle is [`chain_bounds`]' — [`crate::mask_cache::MaskCache::build`]'s own — so that
+/// "admits nothing" here is the draw's own answer and not a second reading of it, and the mask is
+/// zero outside it with the margin every caller takes. **The narrowing keeps that margin exact**:
+/// each caller rounds a rectangle outward and widens it by a pixel, and rounding outward is
+/// monotone, so the pixels of the intersection so widened are the intersection of the two widened
+/// rectangles' pixels. Where the rectangles do not meet that equality fails — two marks a pixel
+/// apart can share their margins' pixel — and the command's own extent is kept, as it is where the
+/// chain cannot be measured: both are a bound, and the wider one is the safe direction.
+fn within_clip(
+    list: &DisplayList,
+    clip: Option<ClipId>,
+    marked: pdf_render::Rect,
+    to_device: Transform,
+) -> Option<pdf_render::Rect> {
+    let Some(id) = clip else {
+        return Some(marked);
+    };
+    match chain_bounds(list, id, to_device) {
+        ChainBounds::Nothing => None,
+        ChainBounds::Unmeasured => Some(marked),
+        ChainBounds::Within(region) => Some(
+            pdf_render::Rect {
+                min: pdf_render::Point::new(region.left(), region.top()),
+                max: pdf_render::Point::new(region.right(), region.bottom()),
+            }
+            .intersection(marked)
+            .unwrap_or(marked),
+        ),
+    }
 }
 
 /// Whether a command's own extent lies wholly above or below `surface`'s rows.

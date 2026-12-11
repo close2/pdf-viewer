@@ -8,7 +8,7 @@ use pdf_render::{BackendError, ClipId, Command, DisplayList, MAX_GROUP_DEPTH, So
 
 use crate::compose::Compose;
 use crate::mask_cache::{Admitted, MaskCache};
-use crate::surface::{Band, Shown, Surface, band_pixels, marks_extent};
+use crate::surface::{Band, Shown, Surface, band_pixels, marks_extent, window_pixels};
 use crate::{CpuRasterError, CpuRasterizer, blend, scan};
 
 impl CpuRasterizer {
@@ -75,9 +75,9 @@ impl CpuRasterizer {
         else {
             return Ok(());
         };
-        let reach = group_window(&group, surface, band, admits);
+        let reach = group_window(list, &group, surface, band, admits);
         #[cfg(test)]
-        let reach = if masks.whole_groups {
+        let reach = if masks.whole.groups {
             Reach::Surface
         } else {
             reach
@@ -283,7 +283,7 @@ fn composite_back(
             tiny_skia::Transform::identity(),
             mask,
         );
-        blend::composite(rows, &layer, mode);
+        blend::composite(rows.pixels_mut(), layer.pixels(), mode);
         return Ok(());
     }
 
@@ -760,7 +760,7 @@ fn group_blit_mask<'a>(
 /// What of a surface a transparency group can change ([`group_window`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reach {
-    /// No pixel: its elements mark nothing its band and clip admit.
+    /// No pixel: its elements mark nothing, or nothing its band and clip admit.
     Nothing,
     /// This window of the surface, narrower or shorter than the band across it.
     Window(Shown),
@@ -769,9 +769,9 @@ enum Reach {
 }
 
 /// The part of `surface` a group can change: the rows of its `band` and the columns its clip
-/// admits, both narrowed to the device rectangle its elements can mark (ADR 5461). It is what
-/// [`CpuRasterizer::draw_group`] composites back; the elements are still drawn on the surface,
-/// under the masks the rest of the page is drawn under.
+/// admits, both narrowed to the device rectangle its elements can mark within their own clips
+/// (ADRs 5461, 6381). It is what [`CpuRasterizer::draw_group`] composites back; the elements are
+/// still drawn on the surface, under the masks the rest of the page is drawn under.
 ///
 /// # Why no pixel outside it changes
 ///
@@ -784,26 +784,32 @@ enum Reach {
 /// `blend::interpolate` puts back as itself and §11.4.4's removal turns into that same
 /// transparency. The elements' marks are bounded by [`marks_extent`] with [`Band::covering`]'s
 /// pixel of margin on every side — the extents every cull in this backend reads
-/// ([`crate::surface::misses_surface`]).
+/// ([`crate::surface::misses_surface`]) — each cut to the bounds its clip chain's mask is built
+/// in, so an element whose chain admits nothing marks nothing, as the draw finds it.
 ///
 /// **The benchmark that justifies it**, per `CLAUDE.md`'s rule: `poppler-57-0.pdf`, whose 978
 /// groups each composited back a band the width of the sheet — `blend::composite`, `memset`,
 /// `tiny-skia`'s `gather` and `source_over` were 44% of its draw at 1:1 (ADR 5461). What it costs
-/// is three copies of the window's pixels, each a fraction of the band they replace.
+/// is three copies of the window's pixels, each a fraction of the band they replace. And
+/// `GHOSTSCRIPT-688696-0.pdf`, whose 68 068 soft-masked groups each hold two images that clips cut
+/// to a few pixels or to nothing: measured by the images' own extents their windows came to 13.1 G
+/// pixels and the page drew in 315 s at one thread; cut by the clips, in 28 s (ADR 6381).
 fn group_window(
+    list: &DisplayList,
     group: &Group<'_>,
     surface: Surface,
     band: Band,
     admits: Option<tiny_skia::Rect>,
 ) -> Reach {
     let mut extent = None;
-    if !marks_extent(group.commands, surface.page.transform, &mut extent, 0) {
+    if !marks_extent(list, group.commands, surface.page.transform, &mut extent, 0) {
         return Reach::Surface;
     }
-    // A group with nothing in it marks nothing, and is left to the construction that has always
-    // drawn it rather than given a case of its own.
+    // A group whose elements mark nothing — it has none, or a clip that admits nothing cuts every
+    // one away — changes no pixel, for the reason below that a pixel outside its window is left
+    // as it was found.
     let Some(marks) = extent else {
-        return Reach::Surface;
+        return Reach::Nothing;
     };
     let shown = surface.shown;
     let mut left = f64::from(shown.left).max(f64::from(marks.min.x).floor() - 1.0);
@@ -839,26 +845,22 @@ fn group_window(
 }
 
 /// The byte ranges of each row of `window`: in a buffer covering `surface`, and in one covering
-/// the window alone.
+/// the window alone — [`window_pixels`]' rows, four bytes a pixel.
 fn window_rows(
     surface: Surface,
     window: Shown,
 ) -> impl Iterator<Item = (core::ops::Range<usize>, core::ops::Range<usize>)> {
-    let stride = (surface.width() as usize).saturating_mul(4);
     let across = (window.width as usize).saturating_mul(4);
-    let first = window.left.saturating_sub(surface.shown.left) as usize * 4;
-    let top = window.top.saturating_sub(surface.rows.top) as usize;
-    (0..window.height as usize).map(move |row| {
-        let from = top
-            .saturating_add(row)
-            .saturating_mul(stride)
-            .saturating_add(first);
-        let to = row.saturating_mul(across);
-        (
-            from..from.saturating_add(across),
-            to..to.saturating_add(across),
-        )
-    })
+    window_pixels(surface, window)
+        .enumerate()
+        .map(move |(row, pixels)| {
+            let from = pixels.start.saturating_mul(4);
+            let to = row.saturating_mul(across);
+            (
+                from..from.saturating_add(across),
+                to..to.saturating_add(across),
+            )
+        })
 }
 
 /// `window` of `pixmap`, which covers `surface`, as a pixmap of its own.
@@ -1190,7 +1192,7 @@ mod tests {
                 let mut pixmap = tiny_skia::Pixmap::new(surface.width(), surface.rows.height)
                     .expect("a small surface");
                 let mut masks = MaskCache::new(surface, true, MASK_BUDGET);
-                masks.whole_groups = whole_groups;
+                masks.whole.groups = whole_groups;
                 rasterizer
                     .encode(
                         &mut pixmap.as_mut(),
@@ -1252,7 +1254,7 @@ mod tests {
                 if fresh {
                     masks.group_buffers_kept = 0;
                 }
-                masks.whole_groups = whole_groups;
+                masks.whole.groups = whole_groups;
                 rasterizer
                     .encode(
                         &mut pixmap.as_mut(),
@@ -1335,5 +1337,338 @@ mod tests {
             "outside the band the buffer holds rows nothing can read, and copying them \
              was 2.85 s of a 6.6 s page (ADRs 0271, 0328)"
         );
+    }
+
+    /// One drawing of a surface: its pixels, what it spent and the group buffers it allocated.
+    type Drawing = (tiny_skia::Pixmap, u64, usize);
+
+    /// Draws `list` on each of a page, a strip of it and a window of it, once with `wide` set on
+    /// the cache and once without, and returns per surface the two drawings, the two spends and the
+    /// group buffers the narrow draw allocated.
+    fn on_three_surfaces(
+        list: &DisplayList,
+        target: TargetSpec,
+        wide: fn(&mut MaskCache),
+    ) -> Vec<(Surface, [Drawing; 2])> {
+        let surfaces = [
+            Surface::whole(target),
+            Surface {
+                rows: Band {
+                    top: 101,
+                    height: 57,
+                },
+                ..Surface::whole(target)
+            },
+            Surface::showing(
+                target,
+                Shown {
+                    left: 211,
+                    top: 47,
+                    width: 389,
+                    height: 160,
+                },
+            ),
+        ];
+        let rasterizer = CpuRasterizer::new();
+        surfaces
+            .into_iter()
+            .map(|surface| {
+                let draw = |widened: bool| {
+                    let mut pixmap = tiny_skia::Pixmap::new(surface.width(), surface.rows.height)
+                        .expect("a small surface");
+                    let mut masks = MaskCache::new(surface, true, MASK_BUDGET);
+                    if widened {
+                        wide(&mut masks);
+                    }
+                    rasterizer
+                        .encode(
+                            &mut pixmap.as_mut(),
+                            list,
+                            list.commands(),
+                            surface,
+                            &mut masks,
+                            0,
+                            Compose::Over,
+                        )
+                        .expect("the list draws");
+                    (
+                        pixmap,
+                        masks.composited.spent(),
+                        masks.group_buffers_allocated,
+                    )
+                };
+                (surface, [draw(false), draw(true)])
+            })
+            .collect()
+    }
+
+    /// `count` transparency groups on a sheet two thousand pixels wide, each holding a mark the
+    /// width of the sheet that a clip cuts down — `GHOSTSCRIPT-688696-0.pdf`'s 68 068 groups, whose
+    /// clipped images reached 13.1 G pixels of windows and drew 1.0 M (ADR 6381). The clips cycle
+    /// through every way a chain bounds what it admits: a small rectangle; two rectangles that do
+    /// not meet, which admit nothing; a rectangle of no height, which rules a line a pixel past its
+    /// own bound; a rectangle that misses its thin mark by less than a pixel, whose margins still
+    /// share one; and a clipped group nesting an unclipped mark. The modes cycle as well.
+    fn groups_cut_by_their_clips(count: u16) -> (DisplayList, TargetSpec) {
+        let mut list = DisplayList::new(Size::new(2000.0, 300.0));
+        list.push(fill(
+            quad([(0.0, 20.3), (2000.0, 41.7), (2000.0, 280.2), (0.0, 259.9)]),
+            Color::rgb(0.2, 0.5, 0.8),
+            None,
+        ));
+        let mut clip = |corners: [(f32, f32); 4], parent: Option<ClipId>| {
+            list.add_clip(Clip {
+                path: quad(corners),
+                transform: Transform::IDENTITY,
+                fill_rule: FillRule::NonZero,
+                parent,
+            })
+            .expect("under the clip limit")
+        };
+        let rectangle = |(x, y): (f32, f32), (w, h): (f32, f32)| {
+            [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+        };
+        let mut commands = Vec::new();
+        for index in 0..count {
+            let at = f32::from(index);
+            let (x, y) = (11.3 + at * 31.7, 40.2 + (at * 17.37) % 200.0);
+            let colour = Color::rgb(0.9, 0.3 + (at % 7.0) / 10.0, 0.1);
+            let sheet_wide = |top: f32, height: f32| {
+                quad([
+                    (0.0, top),
+                    (2000.0, top + 1.3),
+                    (2000.0, top + height + 1.3),
+                    (0.0, top + height),
+                ])
+            };
+            let element = match index % 5 {
+                0 => fill(
+                    sheet_wide(y - 9.6, 21.0),
+                    colour,
+                    Some(clip(rectangle((x, y), (6.4, 5.3)), None)),
+                ),
+                1 => {
+                    let outer = clip(rectangle((x, y), (6.4, 5.3)), None);
+                    fill(
+                        sheet_wide(y - 9.6, 21.0),
+                        colour,
+                        Some(clip(rectangle((x + 40.0, y), (6.4, 5.3)), Some(outer))),
+                    )
+                }
+                2 => fill(
+                    sheet_wide(y - 9.6, 21.0),
+                    colour,
+                    Some(clip(rectangle((x, y + 0.4), (8.2, 0.0)), None)),
+                ),
+                3 => fill(
+                    sheet_wide(y, 2.1),
+                    colour,
+                    Some(clip(rectangle((x, y + 3.8), (6.4, 5.3)), None)),
+                ),
+                _ => {
+                    let cut = clip(rectangle((x, y), (6.4, 5.3)), None);
+                    let Command::Group { commands, .. } = group(
+                        vec![fill(sheet_wide(y - 9.6, 21.0), colour, None)],
+                        BlendMode::Normal,
+                        true,
+                    ) else {
+                        unreachable!("`group` builds a group")
+                    };
+                    Command::Group {
+                        commands,
+                        alpha: 0.8,
+                        clip: Some(cut),
+                        mask: None,
+                        blend: BlendMode::Normal,
+                        isolated: true,
+                        knockout: false,
+                        alpha_is_shape: false,
+                        blending: None,
+                    }
+                }
+            };
+            let mode = match index % 4 {
+                1 => BlendMode::Multiply,
+                2 => BlendMode::Hue,
+                _ => BlendMode::Normal,
+            };
+            commands.push(group(vec![element], mode, index % 4 != 3));
+        }
+        for command in commands {
+            list.push(command);
+        }
+        let target = TargetSpec::for_page(&list, 1.0, 1 << 30).expect("valid target");
+        (list, target)
+    }
+
+    /// A group whose elements a clip cuts down comes back over what the clips admit, and not over
+    /// the elements' own extents — byte for byte the group composited back across its band, on a
+    /// page, a strip and a window alike (ADR 6381). Its marks reach no further than its clips: an
+    /// element is the intersection of its shape with its clip (§8.5.4), and the chain's bounds are
+    /// the mask cache's own, so a chain the draw gives no mask marks nothing here either.
+    #[test]
+    fn a_group_comes_back_over_what_its_elements_clips_admit() {
+        let (list, target) = groups_cut_by_their_clips(60);
+        let sheet = u64::from(target.width) * u64::from(target.height);
+        for (surface, [(windowed, narrow, _), (whole, wide, _)]) in
+            on_three_surfaces(&list, target, |masks| masks.whole.groups = true)
+        {
+            assert!(
+                windowed.data() == whole.data(),
+                "a group drawn on its clipped window differs on {surface:?}"
+            );
+            assert!(
+                narrow < wide,
+                "no group was narrowed on {surface:?}: {narrow} against {wide}"
+            );
+        }
+        let mut rasterizer = CpuRasterizer::new().with_strips(1);
+        rasterizer
+            .rasterize(&list, target)
+            .expect("drawn within the bound");
+        // The backdrop is charged a sheet. The twelve unclipped marks a clipped group nests are
+        // drawn, and charged, across their own rows of the sheet before the group's clip cuts them
+        // back; the twelve marks a clip misses by less than a pixel come back over their own rows;
+        // every other group costs a few dozen pixels, and the twelve whose chains admit nothing
+        // cost none. Came back across its band, each of those twelve was charged a sheet.
+        let spent = rasterizer.composited();
+        assert!(
+            spent < sheet + 12 * 2000 * 24 + 12 * 2000 * 8 + 24 * 400,
+            "60 clipped groups spent {spent} pixels on a sheet of {sheet}"
+        );
+    }
+
+    /// `count` small marks under the modes this backend computes, strewn across a sheet two
+    /// thousand pixels wide: fills at fractional corners, a stroke with a mitre join and one dashed
+    /// with round caps, and a fill thinner than a pixel, every fifth cut by a clip that crosses it
+    /// (trap 52) — `GHOSTSCRIPT-692627-0.pdf`'s 3 946 overprinted marks, each of which made, cleared
+    /// and composited a layer the width of its 2376-pixel sheet (ADR 6382).
+    fn computed_marks_across_a_wide_sheet(count: u16) -> (DisplayList, TargetSpec) {
+        let mut list = DisplayList::new(Size::new(2000.0, 300.0));
+        list.push(fill(
+            quad([(0.0, 20.3), (2000.0, 41.7), (2000.0, 280.2), (0.0, 259.9)]),
+            Color::rgb(0.2, 0.5, 0.8),
+            None,
+        ));
+        let band = list
+            .add_clip(Clip {
+                path: quad([(0.0, 90.4), (2000.0, 90.4), (2000.0, 170.6), (0.0, 170.6)]),
+                transform: Transform::IDENTITY,
+                fill_rule: FillRule::NonZero,
+                parent: None,
+            })
+            .expect("under the clip limit");
+        for index in 0..count {
+            let at = f32::from(index);
+            let (x, y) = (7.3 + at * 9.71, 60.2 + (at * 13.37) % 180.0);
+            let colour = Color::rgb(0.9, 0.3 + (at % 7.0) / 10.0, 0.1);
+            let clip = (index % 5 == 0).then_some(band);
+            let mode = match index % 5 {
+                0 => BlendMode::Hue,
+                1 => BlendMode::Saturation,
+                2 => BlendMode::Color,
+                3 => BlendMode::Luminosity,
+                _ => BlendMode::Overprint(pdf_render::Overprint::new([true, false, true])),
+            };
+            let stroke = |path: Path, stroke: pdf_render::Stroke| Command::Stroke {
+                path: Arc::new(path),
+                transform: Transform::IDENTITY,
+                stroke,
+                paint: Paint::Solid(colour),
+                clip,
+                mask: None,
+                blend: mode,
+            };
+            let mut polyline = Path::new();
+            polyline.push(PathCommand::MoveTo(Point::new(x, y)));
+            polyline.push(PathCommand::LineTo(Point::new(x + 5.3, y + 0.9)));
+            polyline.push(PathCommand::LineTo(Point::new(x + 0.7, y + 2.2)));
+            let mark = match index % 4 {
+                0 => fill(
+                    quad([
+                        (x, y),
+                        (x + 4.6, y + 2.1),
+                        (x + 2.5, y + 6.7),
+                        (x - 2.1, y + 4.6),
+                    ]),
+                    colour,
+                    clip,
+                ),
+                1 => stroke(
+                    polyline,
+                    pdf_render::Stroke {
+                        width: 2.3,
+                        join: pdf_render::LineJoin::Miter,
+                        miter_limit: 10.0,
+                        ..pdf_render::Stroke::default()
+                    },
+                ),
+                2 => stroke(
+                    polyline,
+                    pdf_render::Stroke {
+                        width: 1.7,
+                        cap: pdf_render::LineCap::Round,
+                        dash_array: vec![1.5, 0.8],
+                        dash_phase: 0.3,
+                        ..pdf_render::Stroke::default()
+                    },
+                ),
+                _ => fill(
+                    quad([(x, y), (x + 7.9, y), (x + 7.9, y + 0.3), (x, y + 0.3)]),
+                    colour,
+                    clip,
+                ),
+            };
+            let mark = match mark {
+                Command::Fill {
+                    path,
+                    transform,
+                    paint,
+                    fill_rule,
+                    clip,
+                    mask,
+                    ..
+                } => Command::Fill {
+                    path,
+                    transform,
+                    paint,
+                    fill_rule,
+                    clip,
+                    mask,
+                    blend: mode,
+                },
+                stroked => stroked,
+            };
+            list.push(mark);
+        }
+        let target = TargetSpec::for_page(&list, 1.0, 1 << 30).expect("valid target");
+        (list, target)
+    }
+
+    /// A mark under a computed mode is drawn on a layer the cache keeps, cleared and composited
+    /// over the pixels the mark can reach, and the page is the page drawn with a fresh layer
+    /// composited across each mark's band, byte for byte, on a page, a strip and a window alike
+    /// (ADR 6382). Outside its window the layer is the transparency it was cleared to, which
+    /// `blend::composite` leaves the backdrop under; inside, each pixel is the same function of
+    /// the same two values. One layer serves all 140 marks.
+    #[test]
+    fn a_computed_modes_layer_is_composited_over_its_window() {
+        let (list, target) = computed_marks_across_a_wide_sheet(140);
+        for (surface, [(windowed, narrow, allocated), (whole, wide, _)]) in
+            on_three_surfaces(&list, target, |masks| masks.whole.layers = true)
+        {
+            assert!(
+                windowed.data() == whole.data(),
+                "a layer composited over its window differs on {surface:?}"
+            );
+            assert_eq!(
+                narrow, wide,
+                "what a mark is charged is its window either way, on {surface:?}"
+            );
+            assert_eq!(
+                allocated, 1,
+                "140 marks under a computed mode allocated {allocated} layers on {surface:?}"
+            );
+        }
     }
 }

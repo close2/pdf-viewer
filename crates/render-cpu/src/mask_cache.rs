@@ -238,22 +238,18 @@ pub(crate) struct MaskCache {
     suspicions: area::Suspicions,
     /// Buffers finished transparency groups handed back, for the next group of this band to draw
     /// into instead of allocating its own (ADR 5565): a buffer the width of the surface, allocated
-    /// zeroed for every group, was `memset`'s 12.4 % of `poppler-57-0` at 1:1. At most
+    /// zeroed for every group, was `memset`'s 12.4 % of `poppler-57-0` at 1:1. A computed mode's
+    /// layer is drawn on one too ([`Self::surface_buffer`], ADR 6382). At most
     /// [`GROUP_BUFFERS_KEPT`]; a group nested deeper allocates the rest as before.
     group_buffers: Vec<tiny_skia::Pixmap>,
     /// Pixels of mask every chain this cache built was converted over: what a clip costs to
     /// build, counted so that a test can hold it to the columns the chain admits (ADR 5365).
     #[cfg(test)]
     converted: u64,
-    /// Converts every chain over the whole surface's width, as this cache did before ADR 5365,
-    /// so that a test can hold the narrow conversion to the wide one byte for byte.
+    /// The constructions this cache's draws were narrowed from, each of which a test switches back
+    /// on to hold the narrowed draw to it byte for byte.
     #[cfg(test)]
-    whole_width: bool,
-    /// Composites every transparency group back across its whole band, as this backend did
-    /// before ADR 5461, so that a test can hold a group brought back over its window to it byte
-    /// for byte.
-    #[cfg(test)]
-    pub(crate) whole_groups: bool,
+    pub(crate) whole: Whole,
     /// How many group buffers are kept between groups, [`GROUP_BUFFERS_KEPT`] but where a test
     /// keeps none, allocating every group a buffer of its own as this backend did before ADR 5565,
     /// to hold a reused buffer to a fresh one byte for byte.
@@ -263,6 +259,21 @@ pub(crate) struct MaskCache {
     /// to the buffers they nest in (ADR 5565).
     #[cfg(test)]
     pub(crate) group_buffers_allocated: usize,
+}
+
+/// The constructions [`MaskCache`]'s draws were narrowed from, each switched back on by a test
+/// that holds the narrowed draw to it byte for byte.
+#[cfg(test)]
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Whole {
+    /// Converts every chain over the whole surface's width, as this cache did before ADR 5365.
+    pub(crate) width: bool,
+    /// Composites every transparency group back across its whole band, as this backend did
+    /// before ADR 5461.
+    pub(crate) groups: bool,
+    /// Draws a computed mode's every command onto a fresh layer and composites it across its
+    /// band, as this backend did before ADR 6382.
+    pub(crate) layers: bool,
 }
 
 /// Largest total size of the masks a [`MaskCache`] holds, in bytes.
@@ -313,8 +324,31 @@ impl MaskCache {
         Some(self.group_buffers.swap_remove(at))
     }
 
-    /// Keeps `buffer`, a finished group's, for the next group, unless [`GROUP_BUFFERS_KEPT`] are
-    /// kept already.
+    /// A buffer the size of the surface, holding whatever its last user left in it: one a finished
+    /// group or layer handed back, or a fresh one where none was — the caller clears what it reads.
+    ///
+    /// # Errors
+    ///
+    /// [`CpuRasterError::Allocation`] if a fresh one does not fit.
+    pub(crate) fn surface_buffer(&mut self) -> Result<tiny_skia::Pixmap, CpuRasterError> {
+        let (width, height) = (self.surface.width(), self.surface.rows.height);
+        #[cfg(test)]
+        let kept = if self.whole.layers {
+            None
+        } else {
+            self.take_group_buffer(width, height)
+        };
+        #[cfg(not(test))]
+        let kept = self.take_group_buffer(width, height);
+        match kept {
+            Some(buffer) => Ok(buffer),
+            None => tiny_skia::Pixmap::new(width, height)
+                .ok_or(CpuRasterError::Allocation { width, height }),
+        }
+    }
+
+    /// Keeps `buffer`, a finished group's or layer's, for the next to draw into, unless
+    /// [`GROUP_BUFFERS_KEPT`] are kept already.
     pub(crate) fn give_back_group_buffer(&mut self, buffer: tiny_skia::Pixmap) {
         #[cfg(test)]
         let kept = self.group_buffers_kept;
@@ -350,9 +384,7 @@ impl MaskCache {
             #[cfg(test)]
             converted: 0,
             #[cfg(test)]
-            whole_width: false,
-            #[cfg(test)]
-            whole_groups: false,
+            whole: Whole::default(),
             #[cfg(test)]
             group_buffers_kept: GROUP_BUFFERS_KEPT,
             #[cfg(test)]
@@ -937,11 +969,7 @@ impl MaskCache {
         chain: &[ClipId],
     ) -> Result<Option<Built>, CpuRasterError> {
         let mut shapes = Vec::with_capacity(chain.len());
-        // The effective clip is the intersection of the chain, so it lies within the
-        // intersection of the chain's bounds. Path bounds are control-point bounds,
-        // which overstate a curve — the safe direction, since too large a band only
-        // costs work while too small a one would erase pixels the clip admits.
-        let mut bounds: Option<tiny_skia::Rect> = None;
+        let mut bounds = ChainBounds::Unmeasured;
 
         for &id in chain {
             let clip = list.clip(id).ok_or(CpuRasterError::UnknownClip(id))?;
@@ -953,22 +981,9 @@ impl MaskCache {
                 return Ok(None);
             }
             let path = convert::path(&clip.path).ok_or(CpuRasterError::InvalidPath)?;
-            // A bound that overflows to infinity is left out of the measurement rather
-            // than reported. The band is an optimisation over which rows may be marked,
-            // so leaving a clip out of it only widens the band; what is drawn is decided
-            // by the mask, which is built from the paths themselves either way.
-            if let Some(device) = path.bounds().transform(convert::transform(
-                clip.transform.then(self.surface.page.transform),
-            )) {
-                let device = room_for_marks(&clip.path, device);
-                bounds = match bounds {
-                    None => Some(device),
-                    // An empty intersection is an empty clip, not a failure.
-                    Some(outer) => match outer.intersect(&device) {
-                        Some(both) => Some(both),
-                        None => return Ok(None),
-                    },
-                };
+            bounds = bounds.meet(clip, &path, self.surface.page.transform);
+            if bounds == ChainBounds::Nothing {
+                return Ok(None);
             }
             shapes.push(Shape {
                 path,
@@ -995,13 +1010,18 @@ impl MaskCache {
         if shapes.is_empty() {
             return Err(CpuRasterError::UnknownClip(id));
         }
+        let bounds = match bounds {
+            ChainBounds::Within(bounds) => Some(bounds),
+            // Nothing in the chain could be measured, so nothing bounds the band.
+            ChainBounds::Unmeasured => None,
+            ChainBounds::Nothing => return Ok(None),
+        };
         let band = match bounds {
             Some(bounds) => match Band::covering(bounds, self.surface) {
                 Some(band) => band,
                 // The clip admits no row of this surface at all.
                 None => return Ok(None),
             },
-            // Nothing in the chain could be measured, so nothing bounds the band.
             None => self.surface.rows,
         };
         // The columns, kept for the same reason the rows are and treated the same way: a whole
@@ -1169,7 +1189,7 @@ impl MaskCache {
     fn columns_of(&self, rounded: tiny_skia::IntRect) -> Surface {
         #[cfg(test)]
         {
-            if self.whole_width {
+            if self.whole.width {
                 return self.surface;
             }
         }
@@ -1269,6 +1289,84 @@ impl MaskCache {
             }
         }
     }
+}
+
+/// What a clip chain's links bound on the device: the rectangle [`MaskCache::build`] bands the
+/// chain's mask by, outside which — read with [`Band::covering`]'s pixel of margin, the rows and
+/// the columns alike — the mask admits no pixel.
+///
+/// The effective clip is the intersection of the chain, so it lies within the intersection of the
+/// chain's bounds. Path bounds are control-point bounds, which overstate a curve — the safe
+/// direction, since too large a band only costs work while too small a one would erase pixels the
+/// clip admits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ChainBounds {
+    /// No link has been measured, or none could be: nothing bounds the chain.
+    Unmeasured,
+    /// Every pixel the chain admits lies within this device rectangle and its margin.
+    Within(tiny_skia::Rect),
+    /// The chain admits no pixel: two of its links' bounds do not meet.
+    Nothing,
+}
+
+impl ChainBounds {
+    /// These bounds met with one more link, `clip`, whose path converts to `path`, on a page
+    /// drawn by `page`.
+    fn meet(self, clip: &pdf_render::Clip, path: &tiny_skia::Path, page: Transform) -> Self {
+        // A bound that overflows to infinity is left out of the measurement rather than reported.
+        // The band is an optimisation over which rows may be marked, so leaving a clip out of it
+        // only widens the band; what is drawn is decided by the mask, which is built from the
+        // paths themselves either way.
+        let Some(device) = path
+            .bounds()
+            .transform(convert::transform(clip.transform.then(page)))
+        else {
+            return self;
+        };
+        let device = room_for_marks(&clip.path, device);
+        match self {
+            Self::Unmeasured => Self::Within(device),
+            // An empty intersection is an empty clip, not a failure.
+            Self::Within(outer) => outer.intersect(&device).map_or(Self::Nothing, Self::Within),
+            Self::Nothing => Self::Nothing,
+        }
+    }
+}
+
+/// The [`ChainBounds`] of the chain clip `id` ends, on a page drawn by `page` — and with them
+/// whether [`MaskCache::build`] gives that clip a mask at all, so that a caller bounding what a
+/// clipped mark can reach reads the same answer the draw acts on (ADR 6381).
+///
+/// Met from the leaf towards the root, where the build meets them from the root: an intersection
+/// is the same whichever order it is taken in, and so is whether it comes out empty. `Unmeasured`
+/// where the draw reports an error instead — an unknown or cyclic link, or a path the converter
+/// refuses — and `Nothing` for a link that is an empty path, which the build refuses as a chain
+/// that admits nothing.
+pub(crate) fn chain_bounds(list: &DisplayList, id: ClipId, page: Transform) -> ChainBounds {
+    let mut bounds = ChainBounds::Unmeasured;
+    let mut at = Some(id);
+    // The chain is a parent list rather than a cycle by construction, and a malformed one is the
+    // build's to report; the bound only keeps this from spinning on it.
+    for _ in 0..=list.clip_count() {
+        let Some(next) = at else {
+            return bounds;
+        };
+        let Some(clip) = list.clip(next) else {
+            return ChainBounds::Unmeasured;
+        };
+        if clip.admits_nothing() {
+            return ChainBounds::Nothing;
+        }
+        let Some(path) = convert::path(&clip.path) else {
+            return ChainBounds::Unmeasured;
+        };
+        bounds = bounds.meet(clip, &path, page);
+        if bounds == ChainBounds::Nothing {
+            return bounds;
+        }
+        at = clip.parent;
+    }
+    ChainBounds::Unmeasured
 }
 
 /// A clip's device bound, widened where §10.7.4's marks will reach past its path.
@@ -1885,7 +1983,7 @@ mod tests {
         for surface in surfaces {
             let mut narrow = MaskCache::new(surface, true, MASK_BUDGET);
             let mut wide = MaskCache::new(surface, true, MASK_BUDGET);
-            wide.whole_width = true;
+            wide.whole.width = true;
             for &id in &ids {
                 let read = |cache: &mut MaskCache| {
                     cache

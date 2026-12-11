@@ -11,7 +11,7 @@ use crate::compose::Compose;
 use crate::groups::Group;
 use crate::image::ImagePlacement;
 use crate::mask_cache::{Admitted, MaskCache};
-use crate::surface::{Band, Surface, ToDevice, misses_surface};
+use crate::surface::{Band, Shown, Surface, ToDevice, misses_surface, window_pixels};
 use crate::{CpuRasterError, CpuRasterizer, blend, scan};
 
 impl CpuRasterizer {
@@ -170,6 +170,15 @@ impl CpuRasterizer {
         let reach = marks_reach(command, surface.page.transform);
         // Held apart from the cache, which the mask below borrows from until the draw is done.
         let composited = std::sync::Arc::clone(&masks.composited);
+        // A mode this backend computes draws the command onto a layer of its own, and the layer
+        // is a buffer the cache keeps — taken out here, before the clip below borrows the cache,
+        // and given back once it is composited (ADR 6382).
+        let layer = match compose.computed(command.blend()) {
+            Some(mode) => Some((mode, masks.surface_buffer()?)),
+            None => None,
+        };
+        #[cfg(test)]
+        let whole_layers = masks.whole.layers;
         // Resolved before the match so that every arm shares one code path for
         // clip handling; a per-arm lookup would be a place for them to diverge.
         // The clip admits no row of the target, so nothing this command draws can
@@ -180,12 +189,18 @@ impl CpuRasterizer {
             admits,
         }) = masks.effective(list, command.clip(), command.mask(), reach)?
         else {
+            if let Some((_, buffer)) = layer {
+                masks.give_back_group_buffer(buffer);
+            }
             return Ok(());
         };
 
         // Charged before it is drawn, so that a draw past the bound is refused before the work
         // rather than after it (`crate::composited`).
-        composited.charge(composited_over(reach, command, surface, band, admits))?;
+        let window = composited_window(reach, command, surface, band, admits);
+        composited.charge(window.map_or(0, |window| {
+            u64::from(window.width).saturating_mul(u64::from(window.height))
+        }))?;
 
         // Everything below draws into the band rather than the page, which is what
         // keeps a command's cost proportional to the pixels its clip can admit.
@@ -200,28 +215,31 @@ impl CpuRasterizer {
         // it — so such a command is drawn onto transparency first and composited by
         // `blend::composite`. Drawing onto transparency loses nothing: with αb = 0 the
         // compositing formula collapses to the source, whatever the blend mode.
-        if let Some(mode) = compose.computed(command.blend()) {
-            let mut layer = tiny_skia::Pixmap::new(surface.width(), band.height).ok_or(
-                CpuRasterError::Allocation {
+        if let Some((mode, mut buffer)) = layer {
+            #[cfg(test)]
+            let window = whole_layers
+                .then_some(Shown {
+                    left: surface.shown.left,
+                    top: band.top,
                     width: surface.width(),
                     height: band.height,
-                },
-            )?;
-            self.draw(
-                &mut layer.as_mut(),
-                command,
-                to_device,
-                (clip, admits),
-                compose,
-            )?;
-            let mut rows = band
-                .rows(pixmap, surface)
-                .ok_or(CpuRasterError::Allocation {
-                    width: surface.width(),
-                    height: band.height,
-                })?;
-            blend::composite(&mut rows, &layer, mode);
-            return Ok(());
+                })
+                .or(window);
+            let drawn = match window {
+                Some(window) => self.draw_on_layer(
+                    pixmap,
+                    &mut buffer,
+                    command,
+                    (surface, band, window),
+                    to_device,
+                    (clip, admits),
+                    (compose, mode),
+                ),
+                // Nothing the command marks reaches a pixel this band shows.
+                None => Ok(()),
+            };
+            masks.give_back_group_buffer(buffer);
+            return drawn;
         }
 
         let mut rows = band
@@ -232,6 +250,73 @@ impl CpuRasterizer {
             })?;
 
         self.draw(&mut rows, command, to_device, (clip, admits), compose)?;
+        Ok(())
+    }
+
+    /// Draws `command` onto `buffer`'s rows of `band` and composites them onto `pixmap`'s by
+    /// `mode` — over `window`, the pixels the command is composited over, and nowhere else.
+    ///
+    /// `buffer` covers the surface and holds whatever its last user left in it, so the window is
+    /// cleared first: the layer the command is drawn onto is then a fresh band's transparency
+    /// wherever it is read. The band's rows are drawn at the band's own device map, as a band's
+    /// fresh layer always was, so every mark lands on the same arithmetic; only what is cleared
+    /// and composited is narrowed, from the band across the surface to the window.
+    ///
+    /// **Exact, not an approximation.** The window is [`composited_window`]'s bound on what the
+    /// command can mark, so outside it the layer is the transparency it was cleared to, and
+    /// [`blend::composite`] leaves the backdrop under a transparent source as it found it. The
+    /// benchmark that justifies it, per `CLAUDE.md`'s rule: `GHOSTSCRIPT-692627-0.pdf`, whose 3 946
+    /// overprinted marks of a few dozen pixels each made, cleared and composited a layer of
+    /// 2 376 × 3 402 pixels (ADR 6382).
+    ///
+    /// # Errors
+    ///
+    /// As [`CpuRasterizer::draw`], and [`CpuRasterError::Allocation`] if the band does not lie
+    /// within the surface.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the command's draw and the layer it is drawn on, each argument one the draw \
+                  of a band already carries"
+    )]
+    fn draw_on_layer(
+        &self,
+        pixmap: &mut tiny_skia::PixmapMut<'_>,
+        buffer: &mut tiny_skia::Pixmap,
+        command: &Command,
+        (surface, band, window): (Surface, Band, Shown),
+        to_device: ToDevice,
+        clip: (scan::Clip<'_>, Option<tiny_skia::Rect>),
+        (compose, mode): (Compose, blend::Computed),
+    ) -> Result<(), CpuRasterError> {
+        let unplaced = || CpuRasterError::Allocation {
+            width: surface.width(),
+            height: band.height,
+        };
+        let in_band = Surface {
+            rows: band,
+            ..surface
+        };
+        let mut whole = buffer.as_mut();
+        let mut layer = band.rows(&mut whole, surface).ok_or_else(unplaced)?;
+        for pixels in window_pixels(in_band, window) {
+            layer
+                .pixels_mut()
+                .get_mut(pixels)
+                .ok_or_else(unplaced)?
+                .fill(tiny_skia::PremultipliedColorU8::TRANSPARENT);
+        }
+        self.draw(&mut layer, command, to_device, clip, compose)?;
+        let drawn = layer.as_ref();
+        let mut rows = band.rows(pixmap, surface).ok_or_else(unplaced)?;
+        for pixels in window_pixels(in_band, window) {
+            blend::composite(
+                rows.pixels_mut()
+                    .get_mut(pixels.clone())
+                    .ok_or_else(unplaced)?,
+                drawn.pixels().get(pixels).ok_or_else(unplaced)?,
+                mode,
+            );
+        }
         Ok(())
     }
 
@@ -465,19 +550,21 @@ fn coverage_twin(command: &Command) -> Option<Command> {
 
 /// The pixels of `surface` a command is composited over: the rows of `band` its clip admits and
 /// the surface's columns, both narrowed to its marks' device reach grown by a pixel, and the
-/// columns to the rectangle `admits` outside which the clip is zero.
+/// columns to the rectangle `admits` outside which the clip is zero. `None` where that leaves no
+/// pixel.
 ///
 /// `reach` is [`marks_reach`]'s answer in the page's space, mapped here onto the page's device
 /// grid — the grid the band's rows and the surface's columns are counted on; a command it cannot
-/// bound falls back to [`Command::device_bounds`], and one that neither bounds is charged its whole
-/// band. A bound throughout, so the charge errs upward (`crate::composited`).
-fn composited_over(
+/// bound falls back to [`Command::device_bounds`], and one that neither bounds is composited over
+/// its whole band. A bound throughout: the command is charged it (`crate::composited`), and a mode
+/// this backend computes composites it and nothing more ([`CpuRasterizer::draw_on_layer`]).
+fn composited_window(
     reach: Option<pdf_render::Rect>,
     command: &Command,
     surface: Surface,
     band: Band,
     admits: Option<tiny_skia::Rect>,
-) -> u64 {
+) -> Option<Shown> {
     let page = surface.page.transform;
     let marks = reach
         .map(|reach| reach.mapped(page))
@@ -501,15 +588,21 @@ fn composited_over(
         left = left.max(f64::from(admits.left()).floor());
         right = right.min(f64::from(admits.right()).ceil());
     }
-    let area = (right - left).max(0.0) * (bottom - top).max(0.0);
+    if right <= left || bottom <= top {
+        return None;
+    }
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
-        reason = "a product of two non-negative whole numbers each at most MAX_EXTENT = 2^24, \
-                  which f64 holds exactly"
+        reason = "whole numbers clamped to the surface's own columns and the band's rows, each \
+                  below MAX_EXTENT = 2^24, which f64 holds exactly"
     )]
-    let pixels = area as u64;
-    pixels
+    Some(Shown {
+        left: left as u32,
+        top: top as u32,
+        width: (right - left) as u32,
+        height: (bottom - top) as u32,
+    })
 }
 
 /// Whether a fill, a stroke or an image is placed by a matrix with no inverse, which ISO 32000-2
