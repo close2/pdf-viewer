@@ -19006,6 +19006,8 @@ mod statement;
 mod assumed_inks_default;
 #[path = "archive/carried_information.rs"]
 mod carried_information;
+#[path = "archive/constructed_appearance_fonts.rs"]
+mod constructed_appearance_fonts;
 #[path = "archive/overprint_beside_a_default.rs"]
 mod overprint_beside_a_default;
 #[path = "archive/press_assumed.rs"]
@@ -19202,9 +19204,12 @@ fn a_constructed_appearance_is_converted_as_the_content_it_is() {
 #[test]
 fn a_constructed_appearance_is_converted_beside_a_page_font_the_source_never_embedded() {
     // A text field with no appearance, whose `/DA` names an unembedded Helvetica, on a page that
-    // also draws text in an unembedded Times-Roman. The output fails the font requirement the
-    // source failed too, so the requirement is not one the source met, and the output is
-    // converted once more all the same.
+    // also draws text in an unembedded Times-Roman. The source fails the font requirement at the
+    // page's face, and the survey the fonts are prepared from reads the field's constructed
+    // appearance as well (ADR 6629): `/DR` names the Helvetica as an object of the document, so
+    // the first pass embeds both faces and its output stands, with nothing left to settle. A face
+    // only a constructed stream holds is still the second conversion's, which the free-text test
+    // above holds.
     let source = Conforming {
         catalog: "/AcroForm << /Fields [6 0 R] /DR << /Font << /Helv 8 0 R >> >> \
                   /DA (/Helv 0 Tf 0 g) >>"
@@ -19226,12 +19231,11 @@ fn a_constructed_appearance_is_converted_beside_a_page_font_the_source_never_emb
     .build();
     let (report, output) = to_part_two(&source);
     let report_text = format!("{:?}", report.report.refused);
-    let output =
-        output.unwrap_or_else(|| panic!("the second conversion embeds both: {report_text}"));
+    let output = output.unwrap_or_else(|| panic!("the first pass embeds both: {report_text}"));
     let held = holds(&output, Target::Two(Level::B));
     assert_eq!(held.verdict(), Verdict::Conforms, "{}", held.render());
     let conversion = report.conversion;
-    assert_ne!(conversion.settled, [] as [&str; 0]);
+    assert_eq!(conversion.settled, [] as [&str; 0]);
 }
 
 #[test]

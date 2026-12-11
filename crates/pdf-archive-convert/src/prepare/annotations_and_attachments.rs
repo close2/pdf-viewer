@@ -351,6 +351,135 @@ pub(super) fn prepare_field_appearances(
     Ok(found)
 }
 
+/// The appearance streams [`prepare_appearances`] and [`prepare_field_appearances`] will write,
+/// by the annotation each is the normal appearance of, every stream they number held back in its
+/// place — the form a reader of the stream alone reads (ADR 6629).
+///
+/// ISO 19005-2 section 6.2.11.4.1 and ISO 19005-4 section 6.2.10.4.1 bind every glyph a font
+/// renders, and a value laid out in a `/DR` font is rendered by that font in the written file.
+/// The embedding decides which glyphs a subset keeps, and a derived `ToUnicode` map which codes
+/// it states, from the survey of what is shown, so these streams are read by that survey before
+/// it decides; a glyph only a field shows is otherwise cut from the subset, and the second
+/// conversion (ADR 2534) can then only give it `.notdef`.
+///
+/// Built on a copy of `spare` and a record of subset names of its own, so the conversion's own
+/// numbering and naming are untouched: the construction reads the source document and nothing the
+/// embedding writes, so the streams the conversion writes afterwards show the same codes in the
+/// same fonts. Only a stream whose fonts are all objects the document holds is kept
+/// ([`names_only_the_documents_fonts`]). `annotations` is section 6.3.3's construction where it
+/// was asked, with what that takes; `fields` says whether Table 224's was. A construction that
+/// refuses adds nothing, as the one it stands for writes nothing.
+pub(super) fn constructed_ahead(
+    document: &Document,
+    target: Target,
+    annotations: Option<(Option<&ForbiddenAnnotations>, bool)>,
+    fields: bool,
+    spare: &Spare,
+) -> BTreeMap<ObjectId, Object> {
+    let mut spare = Spare { next: spare.next };
+    let mut names = SubsetNames::default();
+    let appearances = annotations.and_then(|(forbidden, blank_toggles_granted)| {
+        prepare_appearances(
+            document,
+            target,
+            forbidden,
+            blank_toggles_granted,
+            (&mut spare, &mut names),
+        )
+        .ok()
+    });
+    let field_appearances = fields
+        .then(|| {
+            prepare_field_appearances(
+                document,
+                target,
+                appearances.as_ref(),
+                (&mut spare, &mut names),
+            )
+            .ok()
+        })
+        .flatten();
+    let mut ahead = BTreeMap::new();
+    let written = appearances
+        .iter()
+        .map(|appearances| (&appearances.at, &appearances.written))
+        .chain(
+            field_appearances
+                .iter()
+                .map(|fields| (&fields.at, &fields.written)),
+        );
+    for (at, written) in written {
+        let numbered: BTreeMap<ObjectId, &Object> =
+            written.iter().map(|(id, object)| (*id, object)).collect();
+        for (annotation, stream) in at {
+            if let Some(stream) = numbered.get(stream) {
+                let held = held_in_place(stream, &numbered);
+                if names_only_the_documents_fonts(&held) {
+                    ahead.insert(*annotation, held);
+                }
+            }
+        }
+    }
+    ahead
+}
+
+/// Whether `stream` shows text and every font its resources name is an object the document holds.
+///
+/// A font dictionary the construction wrote itself — a `/DA` font no `/DR` defines, or a face from
+/// this machine — is held only inside the stream the conversion inserts, which no rewrite of the
+/// document's objects reaches, so the first pass could embed nothing for it: the second conversion
+/// reads it as the content it then is (ADR 2534). Such a stream is left out whole, since a survey
+/// reads a stream whole.
+fn names_only_the_documents_fonts(stream: &Object) -> bool {
+    let Object::Stream(stream) = stream else {
+        return false;
+    };
+    let fonts = stream
+        .dict
+        .get("Resources")
+        .and_then(Object::as_dict)
+        .and_then(|resources| resources.get("Font"))
+        .and_then(Object::as_dict);
+    fonts.is_some_and(|fonts| {
+        fonts.iter().next().is_some()
+            && fonts
+                .iter()
+                .all(|(_, font)| matches!(font, Object::Reference(_)))
+    })
+}
+
+/// `object` with each reference to one of `numbered`'s objects replaced by that object: the
+/// inverse of [`streams_numbered`], whose numbers only ever name streams it numbered below the one
+/// naming them, so the replacing ends.
+fn held_in_place(object: &Object, numbered: &BTreeMap<ObjectId, &Object>) -> Object {
+    let entries = |dict: &Dictionary| {
+        let mut out = Dictionary::new();
+        for (key, value) in dict.iter() {
+            out.insert(key.clone(), held_in_place(value, numbered));
+        }
+        out
+    };
+    match object {
+        Object::Reference(id) => numbered
+            .get(id)
+            .map_or_else(|| object.clone(), |held| held_in_place(held, numbered)),
+        Object::Stream(stream) => Object::Stream(std::sync::Arc::new(Stream {
+            dict: entries(&stream.dict),
+            data: stream.data.clone(),
+            decryption_failed: stream.decryption_failed,
+        })),
+        Object::Dictionary(dict) => Object::Dictionary(entries(dict)),
+        Object::Array(items) => Object::Array(
+            items
+                .iter()
+                .map(|item| held_in_place(item, numbered))
+                .collect::<Vec<_>>()
+                .into(),
+        ),
+        other => other.clone(),
+    }
+}
+
 /// A constructed appearance with every stream held inside its dictionary given a number of its own.
 ///
 /// §7.3.8.1: "\[a]ll streams shall be indirect objects". A value set in a face from this machine

@@ -8,6 +8,7 @@ use pdf_model::page::Page;
 use pdf_syntax::Dictionary;
 use pdf_syntax::Object;
 use pdf_syntax::ObjectId;
+use std::collections::BTreeMap;
 
 use super::{
     Blending, DefaultSpace, DeviceColour, DeviceFamily, GroupSpace, IccProfile, IccSelection,
@@ -20,7 +21,16 @@ const THREE_D_ARTWORK: &str = "a 3D stream's ColorSpace entry";
 
 impl Walk<'_> {
     /// One page: its group, its content, and its annotations' appearances.
-    pub(super) fn page(&mut self, page: &Page, index: usize) {
+    ///
+    /// `constructed` holds the appearance streams a conversion will write, by the annotation each
+    /// is the normal appearance of ([`super::Survey::with_appearances`]); it is empty for a walk
+    /// of the document alone.
+    pub(super) fn page(
+        &mut self,
+        page: &Page,
+        index: usize,
+        constructed: &BTreeMap<ObjectId, Object>,
+    ) {
         // §7.8.3: a page's content is associated with the dictionary its own `Resources` entry
         // designates *or* one it inherits, and only the first of those is explicit. Read the
         // same way a form XObject's entry is, so that an entry reaching no dictionary counts
@@ -62,7 +72,7 @@ impl Walk<'_> {
         if let Some(ledger) = &mut self.ledger {
             ledger.leave();
         }
-        self.annotations(page, index, &blending, own);
+        self.annotations(page, index, &blending, own, constructed);
     }
 
     /// Notes that a content stream has been opened, and answers with what [`Walk::run`] needs.
@@ -165,7 +175,14 @@ impl Walk<'_> {
     /// each of the three entries is drawn under some condition, so all of them are content the
     /// document renders. §12.5.2's own `BM` entry is part of the graphics state the appearance
     /// is drawn in, so Annex Q's blend-mode test applies to it as it does to a `gs`.
-    fn annotations(&mut self, page: &Page, index: usize, blending: &Blending, own: bool) {
+    fn annotations(
+        &mut self,
+        page: &Page,
+        index: usize,
+        blending: &Blending,
+        own: bool,
+        constructed: &BTreeMap<ObjectId, Object>,
+    ) {
         let Object::Array(annotations) = pdf_model::page_annots(self.document, &page.dict) else {
             return;
         };
@@ -175,6 +192,9 @@ impl Walk<'_> {
             ..State::default()
         };
         for annotation in annotations.iter() {
+            let written = annotation
+                .as_reference()
+                .and_then(|id| constructed.get(&id));
             let Object::Dictionary(annotation) = self.document.resolve(annotation) else {
                 continue;
             };
@@ -182,6 +202,9 @@ impl Walk<'_> {
                 self.survey.transparent.insert(index);
             }
             self.three_d_artwork(&annotation, page, index, blending, own);
+            if let Some(written) = written {
+                self.appearance(written, index, &state);
+            }
             let appearances = self.document.get_key(&annotation, "AP");
             let Some(appearances) = appearances.as_dict() else {
                 continue;

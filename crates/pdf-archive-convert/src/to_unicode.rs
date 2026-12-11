@@ -99,6 +99,9 @@ pub(super) struct DerivedMaps {
 /// fonts need a `CMap` would be re-deriving the reading, and would write one into a font the
 /// standard excuses.
 ///
+/// `constructed` is the appearance streams the conversion will write, walked with the pages
+/// ([`Survey::with_appearances`]).
+///
 /// # Errors
 ///
 /// The reason no `CMap` could be derived, which becomes the reason the requirements it would have
@@ -107,6 +110,7 @@ pub(super) struct DerivedMaps {
 /// font and a file meeting it for one of two has not met it.
 pub(super) fn derive(
     document: &Document,
+    constructed: &BTreeMap<ObjectId, Object>,
     fonts: &[ObjectId],
     target: Target,
     as_read: bool,
@@ -115,7 +119,9 @@ pub(super) fn derive(
     if fonts.is_empty() {
         return Err(NO_FONT_NAMED);
     }
-    let survey = Survey::of(document);
+    // The appearances the conversion constructs are walked with the pages, because the codes a
+    // field's value shows in a `/DR` font are codes the written file shows in it (ADR 6629).
+    let survey = Survey::with_appearances(document, constructed);
     // **The survey is walked once and read by object**, whatever the number of fonts: the fonts
     // are the requirements' whole population (`doc/adr/2616`), up to `pdf_archive::MAX_NAMED`,
     // and a search of the survey's fonts for each — or a second walk for each, which the

@@ -265,7 +265,10 @@ recovered (ADR 2502).
    preserved — so that **a decision that cannot be carried out is a refusal rather than a plan**.
    Each is made for its own rows whatever another row decides: a refusal elsewhere neither
    withholds a row's construction nor answers for it, so a row's decision is the same under every
-   target that binds it the same way (ADR 6597).
+   target that binds it the same way (ADR 6597). The substitute faces are prepared from a survey
+   that also reads the appearance streams the conversion will construct, built once ahead of them
+   by `constructed_ahead` wherever they name only fonts the document holds, so a glyph only a
+   field's value shows is in the subset cut for its `/DR` font (ADR 6629).
    `crates/pdf-archive-convert/src/remedies.rs::Remedies` does the same for the `derive`,
    `supply` and fetched `preserve` rows, and a row whose program has not run yet is a request
    returned to the caller rather than a process started here.
@@ -375,8 +378,10 @@ flowchart TD
 `crates/pdf-archive-convert/src/accessibility.rs`,
 `crates/pdf-archive-convert/src/prepare/colour_and_graphics.rs`,
 `crates/pdf-archive-convert/src/actions.rs`, `crates/pdf-archive-convert/src/relocated_by_default.rs`,
-`crates/pdf-archive-convert/src/hidden_for_good.rs`, ADR 0947, ADR 0816, ADR 2502, ADR 2516, ADR
-2596, ADR 2670, ADR 5725, ADR 6269 and ADR 6597.
+`crates/pdf-archive-convert/src/hidden_for_good.rs`,
+`crates/pdf-archive-convert/src/prepare/annotations_and_attachments.rs`,
+`crates/pdf-archive/src/survey.rs`, ADR 0947, ADR 0816, ADR 2502, ADR 2516, ADR
+2596, ADR 2670, ADR 5725, ADR 6269, ADR 6597 and ADR 6629.
 Redraw it when a refusal joins or leaves the routes outside the decision list, when the
 decision table stops being one answer per requirement, when a sixth kind of *no* joins `Because`,
 when the configured answer stops coming before the table's, when a fifth place answers a
@@ -435,8 +440,11 @@ The remedies come in five shapes, and they differ by what happens to the documen
 The invoice's free-text annotation is the case that needs the next stage. ISO 19005-2 section 6.3.3
 asks for an appearance dictionary, and the conversion constructs one: `pdf_model::appearance` builds
 a form XObject from the annotation's own `/DA`, as Table 177 says the text is formatted (by
-§12.7.4.3's variable text rules). That stream names `/Helv` — a face nothing in the file embeds —
-and **no pass over the source saw it**, because it did not exist when stage 2 surveyed the fonts.
+§12.7.4.3's variable text rules). That stream names `/Helv` — a face nothing in the file embeds,
+written by the construction itself because no `/DR` defines it — and **no pass over the source saw
+it**: stage 2's fonts read a constructed stream only where every font it names is an object the
+document holds (ADR 6629), and a dictionary only the inserted stream holds is one no rewrite of
+the document's objects reaches.
 
 **Every remedy that writes something is conditional on the file saying so.** The packet that says
 so is composed in stage 2: `Prepared::of` calls
@@ -479,8 +487,9 @@ flowchart TD
 `crates/pdf-archive-convert/src/prepare/colour_and_graphics.rs`,
 `crates/pdf-archive-convert/src/prepare/metadata.rs`, `crates/pdf-archive-convert/src/transfer.rs`,
 `crates/pdf-archive-convert/src/boundaries.rs`, `crates/pdf-archive-convert/src/actions.rs`,
-`crates/pdf-archive-convert/src/report.rs`, ADR 0927, ADR 1014, ADR 1123, ADR 1285, ADR 2130, ADR
-2306, ADR 2394, ADR 2516, ADR 2518, ADR 2562 and ADR 2600. Redraw it when a page stating a loss may carry text that
+`crates/pdf-archive-convert/src/report.rs`,
+`crates/pdf-archive-convert/src/prepare/annotations_and_attachments.rs`, ADR 0927, ADR 1014, ADR
+1123, ADR 1285, ADR 2130, ADR 2306, ADR 2394, ADR 2516, ADR 2518, ADR 2562, ADR 2600 and ADR 6629. Redraw it when a page stating a loss may carry text that
 is neither a fact computed from the file nor the fixed vocabulary, when a remedy is carried out
 without an `xmpMM:History` entry, or when `rewrite.rs` starts deciding.
 

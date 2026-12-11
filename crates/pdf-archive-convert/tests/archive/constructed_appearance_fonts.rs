@@ -1,0 +1,169 @@
+//! The fonts a constructed appearance shows, part of the population the font embedding reads
+//! (ADR 6629, review 2380 finding V04).
+//!
+//! ISO 19005-2 section 6.2.11.4.1 and ISO 19005-4 section 6.2.10.4.1 bind every glyph a font
+//! renders, and §12.7.4.3 lays a field's value out in the `/DA` font its `/DR` names, so a field
+//! appearance this conversion constructs renders that font in the written file. The embedding
+//! decides which glyphs a subset keeps from what is shown, and before ADR 6629 it saw only the
+//! pages: a glyph only the field showed was cut, and the second conversion (ADR 2534) could then
+//! only give it `.notdef`.
+use std::sync::Arc;
+
+use super::{
+    Conforming, Decision, Level, Target, a_supplied_font, conversion, convert, convert_with_plan,
+    holds,
+};
+use pdf_archive::{Flavour, Verdict};
+use pdf_archive_convert::{Authorisations, LgcPack, Loss, PackFiles, Rewrite};
+
+/// The requirement a glyph cut from a subset fails, and the rewrite that answered it by
+/// `.notdef` before ADR 6629.
+const EVERY_GLYPH_DEFINED: &str = "fonts/embedded-programs-define-every-glyph-shown";
+
+/// A form asking for its field's appearance, whose `/DA` font is `font` under `/F1`, with the page
+/// showing `page` in it — or nothing at all, where `page` is `None` — and the field's value
+/// `value`, a §7.9.2.2 text string written as it goes in the file.
+fn a_form_in(base: Conforming, font: &[&str], page: Option<&str>, value: &str) -> Vec<u8> {
+    let (resources, contents) = page.map_or_else(
+        || (String::new(), b"0 g 10 100 20 20 re f".to_vec()),
+        |shown| {
+            (
+                "/Font << /F1 6 0 R >>".to_owned(),
+                format!("0 g BT /F1 12 Tf 10 100 Td ({shown}) Tj ET").into_bytes(),
+            )
+        },
+    );
+    let mut objects: Vec<String> = font.iter().map(|object| (*object).to_owned()).collect();
+    let widget = 6_usize.saturating_add(objects.len());
+    objects.push(format!(
+        "<< /Type /Annot /Subtype /Widget /F 4 /Rect [10 10 190 40] /T (Total) /FT /Tx \
+         /V {value} /DA (/F1 12 Tf 0 g) >>"
+    ));
+    Conforming {
+        catalog: format!(
+            "/AcroForm << /Fields [{widget} 0 R] /NeedAppearances true /DA (/F1 12 Tf 0 g) \
+             /DR << /Font << /F1 6 0 R >> >> >>"
+        ),
+        page: format!("/Annots [{widget} 0 R]"),
+        resources,
+        contents: Some((String::new(), contents)),
+        objects,
+        ..base
+    }
+    .build()
+}
+
+/// Helvetica, one of the standard 14, named and never carried.
+const HELVETICA: &[&str] =
+    &["<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"];
+
+/// `Times-Roman` with no program, its codes 65 to 67 naming Greek small beta, Latin small a with
+/// ogonek and Cyrillic capital Zhe by the Adobe Glyph List's names, which the shipped serif face
+/// does not hold and the Latin-Greek-Cyrillic pack's does (ADR 2934).
+const TIMES_SHOWING_GREEK_POLISH_AND_CYRILLIC: &[&str] = &[
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /FirstChar 65 /LastChar 67 \
+     /Widths [500 444 900] /Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding \
+     /Differences [65 /beta /aogonek /afii10024] >> /FontDescriptor 7 0 R >>",
+    "<< /Type /FontDescriptor /FontName /Times-Roman /Flags 34 /FontBBox [-168 -218 1000 898] \
+     /ItalicAngle 0 /Ascent 683 /Descent -217 /CapHeight 662 /StemV 84 >>",
+];
+
+/// Both parts, each with the fixture built for it.
+fn both_parts() -> [(Target, Conforming); 2] {
+    [
+        (Target::Two(Level::B), Conforming::part_two()),
+        (Target::Four(Flavour::Plain), Conforming::default()),
+    ]
+}
+
+#[test]
+fn a_font_only_a_field_shows_is_embedded_by_the_conversion_of_the_first_output() {
+    // The case the finding planted: no page shows Helvetica, so no survey of the source sees it,
+    // and the source fails no font requirement. The first output's constructed appearance
+    // renders it unembedded, and ADR 2534's second conversion embeds it as the content it is.
+    for (target, base) in both_parts() {
+        let source = a_form_in(base, HELVETICA, None, "(abc)");
+        let (report, output) = convert(&source, target, Authorisations::default());
+        let output = output.expect("the constructed appearance's font is embedded");
+        let held = holds(&output, target);
+        assert_eq!(held.verdict(), Verdict::Conforms, "{}", held.render());
+        assert!(
+            conversion(&report)
+                .settled
+                .contains(&"fonts/font-programs-embedded"),
+            "the second conversion embedded it: {:?}",
+            conversion(&report).settled
+        );
+    }
+}
+
+#[test]
+fn a_whole_face_embedded_for_a_page_draws_what_only_the_field_shows() {
+    // The shipped face is embedded whole, so the field's own letters are in the program whatever
+    // the survey saw, and the first output stands.
+    for (target, base) in both_parts() {
+        let source = a_form_in(base, HELVETICA, Some("a"), "(xyz)");
+        let (report, output) = convert(&source, target, Authorisations::default());
+        let held = holds(&output.expect("it converts"), target);
+        assert_eq!(held.verdict(), Verdict::Conforms, "{}", held.render());
+        assert_eq!(conversion(&report).settled, [] as [&str; 0]);
+    }
+}
+
+/// A reader of the pack directory `QUORRA_LGC_PACK` names.
+#[derive(Debug)]
+struct Directory(std::path::PathBuf);
+
+impl PackFiles for Directory {
+    fn read(&self, file: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.0.join(file)).ok()
+    }
+}
+
+#[test]
+#[ignore = "needs the Latin-Greek-Cyrillic pack, a download that is not part of a checkout: \
+            QUORRA_LGC_PACK=<dir> names it (doc/lgc-pack.md)"]
+fn a_glyph_only_a_field_shows_is_kept_in_the_subset_the_pages_ask_for() {
+    // The page shows beta, which only the pack's serif face draws, so the embedding cuts that
+    // face to a subset; the field shows a with ogonek and Zhe in the same font. Before ADR 6629
+    // the subset held beta alone, the first output failed the glyph requirement at the field's
+    // two codes, and the second conversion answered it with `NotdefGlyphGiven`: two boxes where
+    // the value is, in a file both validators pass.
+    let directory = std::env::var_os("QUORRA_LGC_PACK")
+        .expect("QUORRA_LGC_PACK names the directory the pack was unpacked into");
+    for (target, base) in both_parts() {
+        let source = a_form_in(
+            base,
+            TIMES_SHOWING_GREEK_POLISH_AND_CYRILLIC,
+            Some("A"),
+            "<FEFF01050416>",
+        );
+        let mut plan = a_supplied_font(target, "NotThisFont", &[]);
+        plan.lgc_pack = Some(LgcPack::new(Arc::new(Directory(directory.clone().into()))));
+        let mut authorised = Authorisations::default();
+        authorised.authorise(Loss::MachineFace);
+        plan.authorised = authorised;
+        let (report, output) = convert_with_plan(&source, &plan);
+        let held = holds(&output.expect("it converts"), target);
+        assert_eq!(held.verdict(), Verdict::Conforms, "{}", held.render());
+        let conversion = conversion(&report);
+        assert!(
+            conversion.settled.is_empty(),
+            "the first output stands, its subset holding the field's glyphs: {:?}",
+            conversion.settled
+        );
+        assert!(
+            !conversion.decided.iter().any(|decided| {
+                decided.requirement == EVERY_GLYPH_DEFINED
+                    || matches!(
+                        decided.decision,
+                        Decision::Stated {
+                            rewrite: Rewrite::NotdefGlyphGiven,
+                            ..
+                        }
+                    )
+            }),
+            "no glyph the field shows is answered by .notdef"
+        );
+    }
+}

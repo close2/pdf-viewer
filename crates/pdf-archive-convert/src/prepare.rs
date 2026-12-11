@@ -54,9 +54,9 @@ pub(super) use annotations_and_attachments::{
     nothing_drawn,
 };
 use annotations_and_attachments::{
-    appends_derived_pages, attachment_outcomes, flagless_annotations, prepare_appearances,
-    prepare_extra_appearance_states, prepare_field_appearances, prepare_forbidden_annotations,
-    prepare_hidden_annotations, the_attached_files,
+    appends_derived_pages, attachment_outcomes, constructed_ahead, flagless_annotations,
+    prepare_appearances, prepare_extra_appearance_states, prepare_field_appearances,
+    prepare_forbidden_annotations, prepare_hidden_annotations, the_attached_files,
 };
 pub(super) use appended_pages::{MOST_ATTACHMENTS_AS_PAGES, SUBTYPE_REQUIREMENTS, attached_bytes};
 use appended_pages::{
@@ -1253,6 +1253,32 @@ impl Prepared {
                 as_pages,
             )
         });
+        // **The appearances this conversion constructs are content the fonts are prepared for**:
+        // a value laid out in a `/DR` font is shown by that font in the written file, so the
+        // survey the fonts are prepared from walks them as their annotations' normal appearances
+        // (ADR 6629). A second walk, and only where something will be constructed and a reader
+        // of the fonts' survey or of the `ToUnicode` derivation's is asked; the survey every other
+        // rewrite reads stays the source's.
+        let constructed = if survey.is_some() || wanted(Rewrite::ToUnicode) {
+            constructed_ahead(
+                document,
+                plan.target,
+                wanted(Rewrite::AppearanceDictionary).then(|| {
+                    (
+                        forbidden_annotations.as_ref().ok(),
+                        plan.authorised.grants(Loss::FieldAppearances),
+                    )
+                }),
+                wanted(Rewrite::NeedAppearancesCleared) && plan.forms.construct_appearances,
+                &spare,
+            )
+        } else {
+            BTreeMap::new()
+        };
+        let fonts_survey = survey
+            .as_ref()
+            .filter(|_| !constructed.is_empty())
+            .map(|_| Survey::with_appearances(document, &constructed));
         // Before the preserved pages, because the statement page lists the pages the fonts'
         // preparation photographed and the faces it embedded with a loss (`doc/adr/2600`).
         let PreparedFonts {
@@ -1266,7 +1292,7 @@ impl Prepared {
             wanted(Rewrite::SubstituteFontProgram),
             metric_directions(&failed),
             (
-                survey.as_ref(),
+                fonts_survey.as_ref().or(survey.as_ref()),
                 input,
                 as_drawn.as_ref().ok(),
                 type3_granted
@@ -1938,6 +1964,7 @@ impl Prepared {
                 .and_then(|fonts| {
                     to_unicode::derive(
                         document,
+                        &constructed,
                         &fonts,
                         plan.target,
                         wanted(Rewrite::FontMapsAsRead),

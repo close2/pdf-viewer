@@ -964,8 +964,33 @@ impl Survey {
         (survey, ledger.unwrap_or_default())
     }
 
+    /// The same walk over a document a conversion is about to give appearance streams it does
+    /// not hold yet: each of `constructed`'s streams is walked as the normal appearance of the
+    /// annotation its key names, on the page whose `/Annots` lists that annotation, beside every
+    /// appearance the annotation already states.
+    ///
+    /// ISO 32000-2 §12.5.5 makes an annotation's normal appearance content the document renders,
+    /// so a font a constructed appearance shows its text in is a font the written file renders,
+    /// and a reader of this survey that decides what that file holds — which glyphs a subset
+    /// keeps, which codes a `ToUnicode` map states — has to see it before the file exists
+    /// (ADR 6629). A stream is read as given: one that names a stream by reference names an
+    /// object `document` holds.
+    #[must_use]
+    pub fn with_appearances(document: &Document, constructed: &BTreeMap<ObjectId, Object>) -> Self {
+        Self::walked_with(document, None, constructed).0
+    }
+
     /// One walk, with or without a ledger.
     fn walked(document: &Document, ledger: Option<Ledger>) -> (Self, Option<Ledger>) {
+        Self::walked_with(document, ledger, &BTreeMap::new())
+    }
+
+    /// One walk, with or without a ledger, and with the appearances a conversion will write.
+    fn walked_with(
+        document: &Document,
+        ledger: Option<Ledger>,
+        constructed: &BTreeMap<ObjectId, Object>,
+    ) -> (Self, Option<Ledger>) {
         let mut walk = Walk {
             document,
             visited: BTreeMap::new(),
@@ -990,7 +1015,7 @@ impl Survey {
             let Some(page) = page else {
                 continue;
             };
-            walk.page(&page, index);
+            walk.page(&page, index, constructed);
         }
         walk.settle_shown();
         (walk.survey, walk.ledger)
