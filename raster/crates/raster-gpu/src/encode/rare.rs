@@ -27,12 +27,13 @@
 //! where "the quad is exactly the tile" is load-bearing for the shader's texel lookup.
 
 use raster_scene::{
-    Affine, BlendMode, ClipId, ImageFilter, ImageId, MaskId, Paint, Point, Rect, ShadingKind,
+    Affine, BlendMode, ClipId, Color, ImageFilter, ImageId, MaskId, MeshId, Paint, Point, RampId,
+    Rect, ShadingKind,
 };
 
 use super::clips::ResolvedClip;
 use super::device_space::{apply, compose, transform_preserves_axes};
-use super::function::FunctionGeometry;
+use super::function::{FunctionGeometry, FunctionPaint};
 use super::meet::{clip_to_rect, polygon_overlap, rectangle_overlap};
 use super::{ChildOp, DrawStyle, Encoder, Op};
 use crate::error::RenderError;
@@ -194,6 +195,70 @@ pub(crate) struct QuadPlacement {
 pub(super) enum RarePaint {
     Shaded(ShadedGeometry),
     Function(FunctionGeometry),
+}
+
+/// A [`Paint`] split by the lane that draws it, once, where a command's paint is first read.
+///
+/// The split is the type's rather than each caller's: a solid colour goes to the instance lanes,
+/// and everything else reaches [`Encoder::rare_paint`] as a [`NonSolid`], which has no colour
+/// arm for that function to refuse.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum PaintLane {
+    /// A single uniform colour, for the instance lanes.
+    Solid(Color),
+    /// Every other paint: one quad over a coverage source.
+    Rare(NonSolid),
+}
+
+/// A paint the rare lane resolves: [`Paint`] less its `Solid` arm, each variant's fields as the
+/// scene states them.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum NonSolid {
+    /// ISO 32000-2 §8.7.4.5.2/.3: a ramp swept by the kind's geometry, through §8.7.4.3's
+    /// shading matrix.
+    Shading {
+        /// The uploaded colour ramp.
+        ramp: RampId,
+        /// The sweep, in the shading's own space.
+        kind: ShadingKind,
+        /// Shading space → scene space.
+        transform: Affine,
+    },
+    /// §8.7.4.5.5–.7, pre-rasterised by the caller and sampled at absolute device pixels.
+    Mesh(MeshId),
+    /// §8.7.4.5.2's type 1 shading, evaluated by the device per fragment (ADR 0053).
+    Function(FunctionPaint),
+}
+
+impl From<Paint> for PaintLane {
+    fn from(paint: Paint) -> Self {
+        match paint {
+            Paint::Solid(color) => Self::Solid(color),
+            Paint::Shading {
+                ramp,
+                kind,
+                transform,
+            } => Self::Rare(NonSolid::Shading {
+                ramp,
+                kind,
+                transform,
+            }),
+            Paint::Mesh(mesh) => Self::Rare(NonSolid::Mesh(mesh)),
+            Paint::Function {
+                program,
+                domain,
+                matrix,
+                range,
+                background,
+            } => Self::Rare(NonSolid::Function(FunctionPaint {
+                program,
+                domain,
+                matrix,
+                range,
+                background,
+            })),
+        }
+    }
 }
 
 impl Encoder<'_> {
@@ -376,16 +441,16 @@ impl Encoder<'_> {
     /// shading transform made the sweep unmappable — a degenerate shading matrix
     /// paints nothing rather than something arbitrary (brief section 4.7).
     ///
-    /// Callers guarantee `paint` is not `Solid`. The shaded *command's* transform is
-    /// deliberately absent here: a shading anchors to the scene through its own
+    /// A solid colour never reaches here: [`PaintLane`] split it off. The shaded *command's*
+    /// transform is deliberately absent here: a shading anchors to the scene through its own
     /// transform (§8.7.4.3), not to the path it fills.
     #[expect(clippy::cast_precision_loss)] // mesh anchors are device pixel indices
-    pub(super) fn rare_paint(&mut self, paint: Paint) -> Result<Option<RarePaint>, RenderError> {
+    pub(super) fn rare_paint(&mut self, paint: NonSolid) -> Result<Option<RarePaint>, RenderError> {
         match paint {
-            // The two callers matched Solid off before calling.
-            Paint::Solid(_) => unreachable!("rare_paint is called for non-solid paints only"),
-            Paint::Function { .. } => Ok(self.function_geometry(paint)?.map(RarePaint::Function)),
-            Paint::Shading {
+            NonSolid::Function(function) => {
+                Ok(self.function_geometry(function)?.map(RarePaint::Function))
+            }
+            NonSolid::Shading {
                 ramp,
                 kind,
                 transform,
@@ -425,7 +490,7 @@ impl Encoder<'_> {
                     ],
                 })))
             }
-            Paint::Mesh(mesh) => {
+            NonSolid::Mesh(mesh) => {
                 let Some(stored) = self.resources.mesh(mesh) else {
                     return Err(RenderError::UnknownMesh { mesh });
                 };
@@ -657,4 +722,40 @@ fn texel_transform(to_device: &DeviceTransform, width: u32, height: u32) -> Opti
     ];
     #[expect(clippy::cast_possible_truncation)] // rounding to f32 once is the point
     Some(texel.map(|coefficient| coefficient as f32))
+}
+
+#[cfg(test)]
+mod tests {
+    use raster_scene::{Affine, Color, FnRange, FunctionId, MeshId, Paint, Point, Rect};
+
+    use super::{NonSolid, PaintLane};
+
+    /// A solid colour goes to the instance lanes and every other paint to the rare lane with its
+    /// fields whole, so that neither `rare_paint` nor `function_geometry` has an arm to refuse.
+    #[test]
+    fn a_paint_is_split_once_by_the_lane_that_draws_it() {
+        let ink = Color::new(0.25, 0.5, 0.75, 1.0);
+        assert!(matches!(
+            PaintLane::from(Paint::Solid(ink)),
+            PaintLane::Solid(colour) if colour == ink
+        ));
+        assert!(matches!(
+            PaintLane::from(Paint::Mesh(MeshId(3))),
+            PaintLane::Rare(NonSolid::Mesh(MeshId(3)))
+        ));
+        let domain = Rect::new(Point::new(0.0, 0.0), Point::new(1.0, 2.0));
+        let function = Paint::Function {
+            program: FunctionId(7),
+            domain,
+            matrix: Affine::IDENTITY,
+            range: FnRange::Gray([0.0, 1.0]),
+            background: Some(ink),
+        };
+        let PaintLane::Rare(NonSolid::Function(carried)) = PaintLane::from(function) else {
+            panic!("a function paint is the rare lane's");
+        };
+        assert_eq!(carried.program, FunctionId(7));
+        assert_eq!(carried.domain, domain);
+        assert_eq!(carried.background, Some(ink));
+    }
 }

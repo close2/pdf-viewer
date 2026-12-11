@@ -107,13 +107,7 @@ pub(super) fn restrictions_menu(
                 );
                 per_operation.append_item(&item);
             }
-            let note = viewer_host::restriction::inert(operation);
-            let label = if note.is_empty() {
-                word.to_owned()
-            } else {
-                format!("{word} ({note})")
-            };
-            per_scope.append_submenu(Some(&label), &per_operation);
+            per_scope.append_submenu(Some(word), &per_operation);
         }
         let note = scope.note();
         let label = if note.is_empty() {

@@ -20,7 +20,7 @@ use raster_scene::{Affine, BlendMode, ClipId, Compose, FillRule, MaskId, Outline
 use super::clips::ResolvedClip;
 use super::device_space::{apply, compose, tile_side, transform_preserves_axes};
 use super::parallel::{Draw, Job};
-use super::rare::RarePaint;
+use super::rare::{PaintLane, RarePaint};
 use super::thin::ThinAxis;
 use super::{ChildOp, DrawStyle, Encoder, Op};
 use crate::atlas::GlyphPlacement;
@@ -266,66 +266,30 @@ impl<'a> Encoder<'a> {
             FillRule::NonZero => Rule::NonZero,
             FillRule::EvenOdd => Rule::EvenOdd,
         };
-        if let Paint::Solid(color) = paint {
-            let Some(bounds) = bounds else {
-                return Ok(()); // no geometry: draws nothing
-            };
-            // ISO 32000-2 §10.7.4's marks for the subpaths that enclose no area,
-            // placed per viewport from the resident collapse table — before the
-            // fill itself, whose area rules paint nothing of them at any scale.
-            let ink = MarkInk::Solid(color);
-            self.encode_collapsed_marks(&stored.marks, &to_device, &resolved, ink, style, mask)?;
-            // A rectangle is not a path (RENDER_LIBRARY.md section 6.4) and a fill is the only
-            // way a document says one: the caller's 995-page corpus emits no
-            // `Command::Rect` at all, so this is the door real pages take to ADR 0007's
-            // lane (ADR 0047). The three conditions are the shaded arm's below, and each
-            // is the same requirement seen on a different paint:
-            //
-            // - a **residue** clip has to meet a coverage mask, and the
-            //   analytic lane has nowhere to put one;
-            // - an **oblique** transform makes the four edges a parallelogram, whose
-            //   coverage `rect.wgsl` cannot express;
-            // - `rect_hint` is what says the outline is four axis-aligned edges at all.
-            //
-            // The **fill rule** is deliberately not among them. `axis_aligned_rect`
-            // accepts exactly one closed subpath of four corners, and for a simple
-            // closed curve §8.5.3.3.3's even-odd rule and §8.5.3.3.2's non-zero rule
-            // bound the same region: a ray from an interior point crosses the boundary
-            // an odd number of times, and those crossings sum to a winding of ±1
-            // whichever direction the corners were given in. So `rule` cannot change
-            // the mark, which is why it is not asked about here.
-            if resolved.residues.is_none()
-                && transform_preserves_axes(&to_device)
-                && let Some(hint) = stored.rect_hint
-            {
-                match self.clipped_device_rect(hint, &to_device, &resolved) {
-                    Some(device_rect) => {
-                        self.push_rect_instance(device_rect, color, style, mask)?;
-                    }
-                    // The cull above tests bounds inflated by `CULL_MARGIN`; this one
-                    // is exact, so it can still fire, and a command that reaches no
-                    // pixel is counted wherever it is discovered.
-                    None => self.note_culled(),
-                }
-                return Ok(());
+        let source = match PaintLane::from(paint) {
+            PaintLane::Rare(source) => source,
+            PaintLane::Solid(color) => {
+                let Some(bounds) = bounds else {
+                    return Ok(()); // no geometry: draws nothing
+                };
+                let placement = SolidFill {
+                    outline,
+                    stored,
+                    transform,
+                    to_device,
+                    rule,
+                    color,
+                    bounds,
+                    style,
+                    mask,
+                };
+                return self.fill_solid_lanes(&placement, &resolved);
             }
-            let placement = SolidFill {
-                outline,
-                stored,
-                transform,
-                to_device,
-                rule,
-                color,
-                bounds,
-                style,
-                mask,
-            };
-            return self.fill_solid(&placement, &resolved);
-        }
+        };
         // Shading, mesh or function paint (§8.7.4.5): one quad over a coverage source.
         // The rect-hinted case needs no scratch tile — analytic coverage, mirroring the
         // rectangle lane (ADR 0011).
-        let Some(rare) = self.rare_paint(paint)? else {
+        let Some(rare) = self.rare_paint(source)? else {
             return Ok(());
         };
         // The paint is resolved, so the fill may now be dropped for being out of
@@ -574,6 +538,62 @@ impl<'a> Encoder<'a> {
                 self.push_rare_coverage(rare, &polylines, Rule::NonZero, resolved, style, mask)
             }
         }
+    }
+
+    /// A solid fill's §10.7.4 marks, then the rectangle lane where its outline is one, and
+    /// [`Encoder::fill_solid`]'s three lanes for everything else.
+    fn fill_solid_lanes(
+        &mut self,
+        fill: &SolidFill<'a>,
+        resolved: &ResolvedClip,
+    ) -> Result<(), RenderError> {
+        // ISO 32000-2 §10.7.4's marks for the subpaths that enclose no area,
+        // placed per viewport from the resident collapse table — before the
+        // fill itself, whose area rules paint nothing of them at any scale.
+        let ink = MarkInk::Solid(fill.color);
+        self.encode_collapsed_marks(
+            &fill.stored.marks,
+            &fill.to_device,
+            resolved,
+            ink,
+            fill.style,
+            fill.mask,
+        )?;
+        // A rectangle is not a path (RENDER_LIBRARY.md section 6.4) and a fill is the only
+        // way a document says one: the caller's 995-page corpus emits no
+        // `Command::Rect` at all, so this is the door real pages take to ADR 0007's
+        // lane (ADR 0047). The three conditions are the shaded arm's in `encode_fill`, and
+        // each is the same requirement seen on a different paint:
+        //
+        // - a **residue** clip has to meet a coverage mask, and the
+        //   analytic lane has nowhere to put one;
+        // - an **oblique** transform makes the four edges a parallelogram, whose
+        //   coverage `rect.wgsl` cannot express;
+        // - `rect_hint` is what says the outline is four axis-aligned edges at all.
+        //
+        // The **fill rule** is deliberately not among them. `axis_aligned_rect`
+        // accepts exactly one closed subpath of four corners, and for a simple
+        // closed curve §8.5.3.3.3's even-odd rule and §8.5.3.3.2's non-zero rule
+        // bound the same region: a ray from an interior point crosses the boundary
+        // an odd number of times, and those crossings sum to a winding of ±1
+        // whichever direction the corners were given in. So `rule` cannot change
+        // the mark, which is why it is not asked about here.
+        if resolved.residues.is_none()
+            && transform_preserves_axes(&fill.to_device)
+            && let Some(hint) = fill.stored.rect_hint
+        {
+            match self.clipped_device_rect(hint, &fill.to_device, resolved) {
+                Some(device_rect) => {
+                    self.push_rect_instance(device_rect, fill.color, fill.style, fill.mask)?;
+                }
+                // `encode_fill`'s cull tests bounds inflated by `CULL_MARGIN`; this
+                // one is exact, so it can still fire, and a command that reaches no
+                // pixel is counted wherever it is discovered.
+                None => self.note_culled(),
+            }
+            return Ok(());
+        }
+        self.fill_solid(fill, resolved)
     }
 
     /// The solid arm of the fill walk: three lanes, and the cache decides between them.

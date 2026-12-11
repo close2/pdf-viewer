@@ -97,9 +97,9 @@ how-a-form-field-is-filled.md	Stage 2	crates/viewer-ui/src/bin/quorra-confined/t
 how-a-form-field-is-filled.md	Stage 2	crates/viewer-ui/src/bin/quorra/typing.rs	a140505debd476df
 how-a-form-field-is-filled.md	Stage 2	crates/viewer-ui/src/bin/quorra/typing/aiming.rs	1c99c376cc442efc
 how-a-form-field-is-filled.md	Stage 2	crates/viewer-ui/src/bin/quorra/typing/keys.rs	d4a63ebda9820d5e
-how-a-form-field-is-filled.md	Stage 2	crates/viewer-ui/src/bin/quorra/window.rs	3ef70a57f3d1a1a0
+how-a-form-field-is-filled.md	Stage 2	crates/viewer-ui/src/bin/quorra/window.rs	e8c8ea66ff2ab9c3
 how-a-form-field-is-filled.md	Stage 2	doc/rfc/0010-a-windows-native-host-in-dotnet-on-the-c-abi.md	103df9ac3d1b994b
-how-a-form-field-is-filled.md	Stage 3	crates/pdf-model/src/restriction.rs	df64bfe8b3c21bf7
+how-a-form-field-is-filled.md	Stage 3	crates/pdf-model/src/restriction.rs	5ce5dc8136169b07
 how-a-form-field-is-filled.md	Stage 3	crates/pdf-model/src/view.rs	2b1b9ce6b3f34e11
 how-a-form-field-is-filled.md	Stage 3	crates/pdf-model/src/view/annotations.rs	3c8307191cb89a7f
 how-a-form-field-is-filled.md	Stage 3	crates/pdf-model/src/view/fields.rs	d91d7f22858f2668
@@ -420,7 +420,7 @@ how-text-is-selected-and-copied.md	Stage 3	crates/viewer-qt/src/host/input.rs	8f
 how-text-is-selected-and-copied.md	Stage 3	crates/viewer-ui/src/bin/quorra-confined/input.rs	56fa66bdeffa31e8
 how-text-is-selected-and-copied.md	Stage 3	crates/viewer-ui/src/bin/quorra/overlays.rs	ce7d244e26141b7a
 how-text-is-selected-and-copied.md	Stage 3	crates/viewer-ui/src/bin/quorra/sidebar.rs	5a303f0c0129ed66
-how-text-is-selected-and-copied.md	Stage 3	crates/viewer-ui/src/bin/quorra/window.rs	3ef70a57f3d1a1a0
+how-text-is-selected-and-copied.md	Stage 3	crates/viewer-ui/src/bin/quorra/window.rs	e8c8ea66ff2ab9c3
 how-text-is-selected-and-copied.md	Stage 3	doc/rfc/0010-a-windows-native-host-in-dotnet-on-the-c-abi.md	103df9ac3d1b994b
 how-text-is-selected-and-copied.md	Stage 4	crates/pdf-model/src/content/report.rs	9f6bf8bd097d5378
 how-text-is-selected-and-copied.md	Stage 4	crates/pdf-model/src/structure.rs	e50d7dccf187c596

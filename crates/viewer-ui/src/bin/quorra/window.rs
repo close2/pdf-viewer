@@ -1083,45 +1083,10 @@ impl App {
     /// because a person may have resized it while the bar was up and the core was told nothing.
     fn take_the_opening(&mut self) {
         if let Some(opening) = self.opening.take() {
-            let (viewer, events) = opening.join().expect("the thread opening the document");
-            self.viewer = viewer;
-            // What a clip's window of its own can be here (ISO 32000-2 Table 294's `/W` 0 and 1,
-            // §13.2.7.5), before any rendition is judged (ADR 3587).
-            drop(
-                self.viewer
-                    .handle(Command::OpensMediaWindows(self.media_screens)),
-            );
-            self.launch.mark("document joined");
-            // Page one as it was drawn while it was read goes to the renderer whose first frame of
-            // it is finished from that drawing (ADR 1855).
-            if let Some(ahead) = self.ahead.take() {
-                if let Some(window) = self.device_window() {
-                    window.draw_ahead(ahead);
-                } else if let Some(composer) = self.composer() {
-                    composer.draw_ahead(ahead);
-                }
+            match opening.join() {
+                Ok((viewer, events)) => self.take_in(viewer, events),
+                Err(_) => self.say_the_opening_stopped(),
             }
-            if self.loading.take().is_some() {
-                println!("note: {}", viewer_host::loading::READ);
-            }
-            // **What page one does not need is read beside it** (ADR 1543): the outline and the
-            // placed page tree, which the open no longer reads, on a thread of their own while
-            // this one draws. Taken before `receive`, so that the panel's lists do not ask for
-            // the outline on this thread first.
-            self.preparing = self.viewer.preparation().map(|preparation| {
-                let (send, answer) = std::sync::mpsc::channel();
-                let waker = self.waker.clone();
-                std::thread::spawn(move || {
-                    // A window that has closed has nobody to give the answer to.
-                    if send.send(preparation.run()).is_ok()
-                        && let Some(waker) = waker
-                    {
-                        let _ = waker.send_event(());
-                    }
-                });
-                answer
-            });
-            self.receive(events);
         }
         self.retitle();
         let Some(state) = self.state.as_ref() else {
@@ -1142,6 +1107,61 @@ impl App {
             height: size.height.max(1),
             scale,
         });
+    }
+
+    /// Takes in the viewer the opening thread opened, and what its open said.
+    fn take_in(&mut self, viewer: viewer_core::Viewer, events: Vec<viewer_core::Event>) {
+        self.viewer = viewer;
+        // What a clip's window of its own can be here (ISO 32000-2 Table 294's `/W` 0 and 1,
+        // §13.2.7.5), before any rendition is judged (ADR 3587).
+        drop(
+            self.viewer
+                .handle(Command::OpensMediaWindows(self.media_screens)),
+        );
+        self.launch.mark("document joined");
+        // Page one as it was drawn while it was read goes to the renderer whose first frame of
+        // it is finished from that drawing (ADR 1855).
+        if let Some(ahead) = self.ahead.take() {
+            if let Some(window) = self.device_window() {
+                window.draw_ahead(ahead);
+            } else if let Some(composer) = self.composer() {
+                composer.draw_ahead(ahead);
+            }
+        }
+        if self.loading.take().is_some() {
+            println!("note: {}", viewer_host::loading::READ);
+        }
+        // **What page one does not need is read beside it** (ADR 1543): the outline and the
+        // placed page tree, which the open no longer reads, on a thread of their own while
+        // this one draws. Taken before `receive`, so that the panel's lists do not ask for
+        // the outline on this thread first.
+        self.preparing = self.viewer.preparation().map(|preparation| {
+            let (send, answer) = std::sync::mpsc::channel();
+            let waker = self.waker.clone();
+            std::thread::spawn(move || {
+                // A window that has closed has nobody to give the answer to.
+                if send.send(preparation.run()).is_ok()
+                    && let Some(waker) = waker
+                {
+                    let _ = waker.send_event(());
+                }
+            });
+            answer
+        });
+        self.receive(events);
+    }
+
+    /// The opening thread ended in a panic, whose own words the panic hook has already put on the
+    /// terminal. **The window says the document could not be opened and stays up**, as it does for
+    /// a document the core refused (ADR 0564): the viewer it holds is the one it was made with,
+    /// which holds no document, and the reader is told why the window is empty rather than met
+    /// with a second panic at the join.
+    fn say_the_opening_stopped(&mut self) {
+        self.loading = None;
+        self.ahead = None;
+        let said = viewer_host::cannot_open(&self.title, OPENING_STOPPED);
+        eprintln!("{said}");
+        self.refused.say(said);
     }
 
     /// Tells page one's drawing ahead how large the window is, while the document is opening —
@@ -1254,6 +1274,11 @@ impl App {
 /// How many characters the title's bar is: a twentieth of the page each, which is as fine as a
 /// title bar's text can be read and short enough to leave the document's name in front of it.
 const BAR_CELLS: usize = 20;
+
+/// Why the window is empty when the thread opening the document panicked: the reason
+/// [`viewer_host::cannot_open`] puts after the document's name. A defect in this program rather
+/// than in the file, and said as one.
+const OPENING_STOPPED: &str = "the thread opening it stopped on a defect in this program";
 
 #[cfg(test)]
 #[path = "window/headless.rs"]

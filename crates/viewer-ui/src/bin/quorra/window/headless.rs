@@ -79,9 +79,25 @@ fn window_on(path: &Path, reader: viewer_host::ReaderWords) -> App {
             )
         }
     });
+    let mut app = launched(path, trusting, opening);
+    app.take_the_opening();
+    app.dispatch(Command::Resize {
+        width: 800,
+        height: 1000,
+        scale: 1.0,
+    });
+    app
+}
+
+/// The window as the launch path makes it, its document opening on `opening`.
+fn launched(
+    path: &Path,
+    trusting: viewer_host::Trusting,
+    opening: viewer_host::Loading<(viewer_core::Viewer, Vec<viewer_core::Event>)>,
+) -> App {
     let launch = crate::timing::Launch::new();
     let trace = crate::trace::Trace::off(launch.began);
-    let mut app = App::new(Launching {
+    App::new(Launching {
         path: path.to_path_buf(),
         also: Vec::new(),
         fragment: None,
@@ -107,14 +123,31 @@ fn window_on(path: &Path, reader: viewer_host::ReaderWords) -> App {
         // As the launch's when the helper is there: a sound is played as the window plays one
         // (ADRs 3301, 3417).
         hearing: viewer_host::sound::Hearing::Here,
-    });
+    })
+}
+
+/// A panic on the thread opening the document is said, and the window stays up empty: the join
+/// is a refusal the window handles as it handles a document the core refused (ADR 0564), never a
+/// second panic.
+#[test]
+fn a_panic_opening_the_document_is_said_and_the_window_stays_up() {
+    let opening =
+        viewer_host::Loading::start(|| -> (viewer_core::Viewer, Vec<viewer_core::Event>) {
+            panic!("the opening fell over")
+        });
+    let mut app = launched(
+        &temporary("opening-panicked.pdf"),
+        viewer_host::ReaderWords::default().trusting(),
+        opening,
+    );
     app.take_the_opening();
+    assert!(app.opening.is_none(), "the thread is joined");
+    assert!(app.refused.shown(), "the window says why it is empty");
     app.dispatch(Command::Resize {
         width: 800,
         height: 1000,
         scale: 1.0,
     });
-    app
 }
 
 /// The core's point for page point `(x, y)` on page one, as the window's pointer arrives there.

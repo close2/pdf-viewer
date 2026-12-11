@@ -37,43 +37,41 @@ impl WindingTexture {
         gpu: &wgpu::Device,
         extent: wgpu::Extent3d,
     ) -> &wgpu::TextureView {
-        let fits = self
-            .held
-            .as_ref()
-            .is_some_and(|(held, _, _)| held.width >= extent.width && held.height >= extent.height);
-        if !fits {
-            let size = wgpu::Extent3d {
-                width: self
-                    .held
-                    .as_ref()
-                    .map_or(extent.width, |(held, _, _)| held.width.max(extent.width)),
-                height: self
-                    .held
-                    .as_ref()
-                    .map_or(extent.height, |(held, _, _)| held.height.max(extent.height)),
-                depth_or_array_layers: 1,
-            };
-            let texture = gpu.create_texture(&wgpu::TextureDescriptor {
-                label: Some("raster winding"),
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: WINDING_FORMAT,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-            });
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            self.held = Some((size, texture, view));
-        }
-        // `held` is `Some` on both paths — it either fitted or was just replaced — and
-        // saying so with a match rather than an `expect` keeps the invariant in the
-        // type rather than in a panic message.
-        match self.held.as_ref() {
-            Some((_, _, view)) => view,
-            None => unreachable!("the branch above assigns `held` when it does not fit"),
-        }
+        let held = match self.held.take() {
+            Some(held) if held.0.width >= extent.width && held.0.height >= extent.height => held,
+            outgrown => {
+                let size = covering(outgrown.as_ref().map(|(size, _, _)| *size), extent);
+                let texture = gpu.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("raster winding"),
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: WINDING_FORMAT,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                });
+                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                (size, texture, view)
+            }
+        };
+        // `insert` answers the place it filled, so the view comes from the texture just kept or
+        // just made, and there is no empty case to be told about.
+        &self.held.insert(held).2
+    }
+}
+
+/// The extent a replacement winding texture takes: at least `asked` in both dimensions, and never
+/// smaller than the one it replaces, so that the texture only ever grows (see [`WindingTexture`]).
+fn covering(outgrown: Option<wgpu::Extent3d>, asked: wgpu::Extent3d) -> wgpu::Extent3d {
+    let (width, height) = outgrown.map_or((asked.width, asked.height), |held| {
+        (held.width.max(asked.width), held.height.max(asked.height))
+    });
+    wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
     }
 }
 
@@ -189,4 +187,29 @@ pub(super) fn resolve(
     // so another pane's quad would read texels that belong to somebody else.
     let first_tile = pane.first_tile;
     pass.draw(0..4, first_tile..first_tile.saturating_add(pane.tile_count));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::covering;
+
+    fn extent(width: u32, height: u32) -> wgpu::Extent3d {
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        }
+    }
+
+    /// The first texture is the pane's size, and a replacement covers both the pane that did not
+    /// fit and the texture it replaces, in each dimension separately.
+    #[test]
+    fn a_replacement_covers_the_pane_and_the_texture_it_replaces() {
+        assert_eq!(covering(None, extent(16, 8)), extent(16, 8));
+        assert_eq!(covering(Some(extent(16, 8)), extent(8, 32)), extent(16, 32));
+        assert_eq!(
+            covering(Some(extent(16, 32)), extent(64, 4)),
+            extent(64, 32)
+        );
+    }
 }

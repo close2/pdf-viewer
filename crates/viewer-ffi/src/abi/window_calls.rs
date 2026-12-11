@@ -2509,15 +2509,15 @@ pub unsafe extern "C" fn quorra_window_restriction_read(
     let Some(row) = window.restriction_rows().get(index).copied() else {
         return Status::OutOfRange.code();
     };
-    let (nesting, checked, label, note) =
-        match row {
-            viewer_host::Row::Scope { label, note, .. }
-            | viewer_host::Row::Machine { label, note } => (0, false, label, note),
-            viewer_host::Row::Operation { label, note, .. }
-            | viewer_host::Row::Act { label, note } => (1, false, label, note),
-            viewer_host::Row::Level(entry) => (2, entry.chosen, entry.label, ""),
-            viewer_host::Row::ActLevel(entry) => (2, entry.chosen, entry.label, ""),
-        };
+    let (nesting, checked, label, note) = match row {
+        viewer_host::Row::Scope { label, note, .. } | viewer_host::Row::Machine { label, note } => {
+            (0, false, label, note)
+        }
+        viewer_host::Row::Operation { label, .. } => (1, false, label, ""),
+        viewer_host::Row::Act { label, note } => (1, false, label, note),
+        viewer_host::Row::Level(entry) => (2, entry.chosen, entry.label, ""),
+        viewer_host::Row::ActLevel(entry) => (2, entry.chosen, entry.label, ""),
+    };
     let text = match part {
         0 => label,
         1 => note,

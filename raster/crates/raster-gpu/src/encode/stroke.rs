@@ -17,6 +17,7 @@ use raster_scene::{Affine, BlendMode, ClipId, Command, MaskId, OutlineId, Paint}
 use super::device_space::compose;
 use super::expansion::{self, Expansion};
 use super::parallel::{Draw, Job};
+use super::rare::PaintLane;
 use super::{ChildOp, DrawStyle, Encoder, Op};
 use crate::error::RenderError;
 use crate::raster::{self, Rule};
@@ -157,8 +158,8 @@ impl Encoder<'_> {
         device_width: f32,
         mask: Option<u32>,
     ) -> Result<(), RenderError> {
-        match paint {
-            Paint::Solid(color) => {
+        match PaintLane::from(paint) {
+            PaintLane::Solid(color) => {
                 // The width goes with the expansion, and it is the whole reason a stroke
                 // reaches the lane chooser differently from a fill: a rule at 45° has a
                 // device box far wider than the mark, and its own width is the only bound
@@ -174,8 +175,8 @@ impl Encoder<'_> {
             }
             // Every non-solid paint is one quad over the stroke's coverage: which one it
             // is decided by `rare_paint`, and nothing about the difference reaches here.
-            Paint::Shading { .. } | Paint::Mesh(_) | Paint::Function { .. } => {
-                let Some(rare) = self.rare_paint(paint)? else {
+            PaintLane::Rare(source) => {
+                let Some(rare) = self.rare_paint(source)? else {
                     return Ok(());
                 };
                 let style = self.style;

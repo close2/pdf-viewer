@@ -3936,9 +3936,8 @@ fn row_words(row: &viewer_host::Row) -> (f32, String, &'static str) {
         viewer_host::Row::Scope { label, note, .. } | viewer_host::Row::Machine { label, note } => {
             (0.0, (*label).to_owned(), *note)
         }
-        viewer_host::Row::Operation { label, note, .. } | viewer_host::Row::Act { label, note } => {
-            (1.0, (*label).to_owned(), *note)
-        }
+        viewer_host::Row::Operation { label, .. } => (1.0, (*label).to_owned(), ""),
+        viewer_host::Row::Act { label, note } => (1.0, (*label).to_owned(), *note),
         viewer_host::Row::Level(entry) => (2.0, level(entry.chosen, entry.label), ""),
         viewer_host::Row::ActLevel(entry) => (2.0, level(entry.chosen, entry.label), ""),
     }

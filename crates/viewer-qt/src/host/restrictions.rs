@@ -33,8 +33,13 @@ impl Host {
                     note: note.to_owned(),
                     chosen: false,
                 },
-                viewer_host::Row::Operation { label, note, .. }
-                | viewer_host::Row::Act { label, note } => crate::bridge::ffi::QtMenuEntry {
+                viewer_host::Row::Operation { label, .. } => crate::bridge::ffi::QtMenuEntry {
+                    depth: 1,
+                    label: label.to_owned(),
+                    note: String::new(),
+                    chosen: false,
+                },
+                viewer_host::Row::Act { label, note } => crate::bridge::ffi::QtMenuEntry {
                     depth: 1,
                     label: label.to_owned(),
                     note: note.to_owned(),

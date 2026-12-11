@@ -24,7 +24,7 @@
 //! Everything else about the program was settled at `Device::upload_function`: the frame
 //! never asks whether a program can be lowered, only whether this shading may name it.
 
-use raster_scene::{FnRange, FunctionId, Paint};
+use raster_scene::{Affine, Color, FnRange, FunctionId, Rect};
 
 use super::rare::QuadPlacement;
 use super::{DrawStyle, Encoder};
@@ -98,6 +98,23 @@ impl FunctionOp {
     }
 }
 
+/// A [`Paint::Function`](raster_scene::Paint::Function)'s fields, carried whole: what
+/// [`Encoder::function_geometry`] takes, so that only a function paint can be asked for its
+/// geometry and the question has no other variant to refuse.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct FunctionPaint {
+    /// The uploaded program.
+    pub(super) program: FunctionId,
+    /// ISO 32000-2 §8.7.4.5.2's `Domain`, in the shading's own space.
+    pub(super) domain: Rect,
+    /// §8.7.4.5.2's `Matrix`: shading space → scene space.
+    pub(super) matrix: Affine,
+    /// §7.10.1's `Range`, and the component count with it.
+    pub(super) range: FnRange,
+    /// §8.7.4.5.2's `Background`; `None` leaves points outside the domain unpainted.
+    pub(super) background: Option<Color>,
+}
+
 /// The shading-space half of a function paint, resolved once per command — the twin of
 /// `ShadedGeometry`, and separate from it for the reason the module comment gives.
 #[derive(Debug, Clone, Copy)]
@@ -110,7 +127,7 @@ pub(super) struct FunctionGeometry {
 }
 
 impl Encoder<'_> {
-    /// The shading-space geometry of a [`Paint::Function`], or `None` where a singular
+    /// The shading-space geometry of a [`FunctionPaint`], or `None` where a singular
     /// `Matrix` makes the shading unmappable.
     ///
     /// `None` cannot actually be reached through a validated scene — the scene boundary
@@ -120,20 +137,15 @@ impl Encoder<'_> {
     /// alternative to a check is an `unwrap` on a caller's arithmetic.
     pub(super) fn function_geometry(
         &mut self,
-        paint: Paint,
+        paint: FunctionPaint,
     ) -> Result<Option<FunctionGeometry>, RenderError> {
-        let Paint::Function {
+        let FunctionPaint {
             program,
             domain,
             matrix,
             range,
             background,
-        } = paint
-        else {
-            // The callers match on the variant before calling; a second arm here would be
-            // a second answer to which paints this lane draws.
-            unreachable!("function_geometry is called for Paint::Function only")
-        };
+        } = paint;
         let Some(stored) = self.resources.function(program) else {
             return Err(RenderError::UnknownFunction { program });
         };

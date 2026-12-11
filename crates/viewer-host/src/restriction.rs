@@ -148,15 +148,6 @@ pub const DOCUMENT_NOTE: &str =
 /// under [`DOCUMENT`] and nowhere else.
 pub const INHERIT: &str = "use the window's level";
 
-/// What a window says beside an operation it has no verb for.
-///
-/// §7.6.4.2's Table 22 states eight positions and this program's windows perform six of them;
-/// assembling is `pdf-transform`'s verb. The level is settable anyway, because a policy with a
-/// hole in it would have to grow a message to fill it and because the day a window gains the verb
-/// the level is already the reader's (ADR 1144) — and it says so out loud rather than looking like
-/// a switch that does nothing.
-pub const INERT: &str = "no verb in this window yet";
-
 /// What a window says when a document asks for §12.2's `/HideMenubar`: the command menus go and
 /// the levels' menu stays.
 ///
@@ -424,8 +415,6 @@ pub enum Row {
         /// The operation's word — `viewer_core::RestrictionPolicy::word`'s, so that a person
         /// reads the same six everywhere this program takes them.
         label: &'static str,
-        /// [`INERT`] where this window performs nothing of the kind, empty otherwise.
-        note: &'static str,
         /// Which operation it heads.
         operation: Operation,
     },
@@ -787,7 +776,6 @@ impl Restrictions {
             for operation in RestrictionPolicy::OPERATIONS {
                 rows.push(Row::Operation {
                     label: RestrictionPolicy::word(operation),
-                    note: inert(operation),
                     operation,
                 });
                 rows.extend(self.entries(scope, operation).into_iter().map(Row::Level));
@@ -895,39 +883,6 @@ impl Restrictions {
     }
 }
 
-/// [`INERT`] where no window performs this operation, and nothing where one does.
-///
-/// Six of §7.6.4.2's eight positions reach a gesture in this program's windows: copying is
-/// `Command::Copy`, annotating and filling in are edits, modifying is what §7.11.4's attach and
-/// detach are, printing is `Command::Print` behind [`crate::WindowAct::Print`] (ADR 1180), and
-/// bit 12's quality is asked of the same press (ADR 1203). Assembling is `pdf-transform`'s verb
-/// and no window has one.
-///
-/// §12.11.6's processing is not one of the table's positions at all and every window performs it,
-/// because opening a document is the first thing any of them does (ADR 1167). Table 286's media
-/// hand-off is asked wherever a rendition action is activated, which every window does through
-/// `viewer_core` (ADR 1961), and an XFA form's declined save wherever a window saves, which is
-/// `viewer_core`'s save in every window (ADR 2763). A read-only field or annotation is reached
-/// by the same edits, and a locked layer by every window's layer panel (ADRs 4007, 4008).
-#[must_use]
-pub const fn inert(operation: Operation) -> &'static str {
-    match operation {
-        Operation::Extract
-        | Operation::Annotate
-        | Operation::FillInForm
-        | Operation::Modify
-        | Operation::Print
-        | Operation::PrintFaithfully
-        | Operation::Process
-        | Operation::HandOverMedia
-        | Operation::Save
-        | Operation::OverridePreference
-        | Operation::ChangeReadOnly
-        | Operation::SwitchLockedLayer => "",
-        Operation::Assemble => INERT,
-    }
-}
-
 /// The same level in this crate's vocabulary as `pdf-model`'s.
 ///
 /// `viewer_core::RestrictionLevel::level` is this read the other way round; the four levels
@@ -945,7 +900,7 @@ const fn named(level: Level) -> RestrictionLevel {
 #[cfg(test)]
 mod tests {
     use super::{
-        Chose, DO_NOT, GO_AHEAD, INERT, INHERIT, MACHINE, Restrictions, Row, Scope, asked, declined,
+        Chose, DO_NOT, GO_AHEAD, INHERIT, MACHINE, Restrictions, Row, Scope, asked, declined,
     };
     use pdf_model::restriction::Operation;
     use viewer_core::{Command, RestrictionLevel, RestrictionPolicy, RestrictionScope};
@@ -1167,21 +1122,22 @@ mod tests {
         }
     }
 
-    /// The two operations no window performs say so, and the other four do not.
+    /// Every operation heads its levels under both scopes, assembling among them: each is one a
+    /// window performs (assembling is `Command::Archive`'s, ADR 1954), so no heading carries a
+    /// word saying otherwise.
     #[test]
-    fn an_operation_with_no_verb_in_this_window_says_so() {
+    fn every_operation_heads_its_levels_in_both_scopes() {
         let rows = Restrictions::new(RestrictionPolicy::default()).rows();
-        let inert: Vec<Operation> = rows
+        let headed: Vec<Operation> = rows
             .iter()
             .filter_map(|row| match row {
-                Row::Operation {
-                    note, operation, ..
-                } if *note == INERT => Some(*operation),
+                Row::Operation { operation, .. } => Some(*operation),
                 _ => None,
             })
             .collect();
-        // Twice over, because the list has both scopes in it.
-        assert_eq!(inert, [Operation::Assemble, Operation::Assemble]);
+        let once = RestrictionPolicy::OPERATIONS;
+        assert_eq!(headed, [once, once].concat());
+        assert!(headed.contains(&Operation::Assemble));
     }
 
     /// §12.2's `/HideMenubar` is answered in words, and the words name the clause and the rule.

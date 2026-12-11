@@ -202,17 +202,19 @@ impl Bit {
 /// every face's, because every face processes a document before it does anything else with one.
 /// One module reads every restriction source for every operation this tree performs (ADR 0803).
 ///
+/// [`Operation::Extract`] is asked by both: by `viewer_core`'s `Command::Copy`, where text leaves a
+/// window's document — a command rather than a query, because a readback also answers a drag that
+/// merely *shows* a selection and a query can raise no question to ask (ADR 1144) — and by
+/// `pdf_transform`'s verbs, where a file written out is unambiguously a copy. Table 22's carve-out
+/// for bit 5, "for the limited purpose of providing this content to assistive technology, a PDF
+/// reader should behave as if this bit was set to 1", is answered by where the level is asked: at
+/// the copy, and never at the queries a page's text and §14.9's structure are read through (ADR
+/// 2844).
+///
 /// **What is missing and why**, because the absences are decisions rather than gaps:
 ///
 /// - **Bit 10** is the one position of Table 22 with no arm here, and the table says why: "PDF
 ///   readers shall ignore this bit". [`Bit`] does not name it either.
-/// - **Copying from a window** is the host's rather than this crate's: what crosses is the
-///   readback, and the same query answers a drag that merely *shows* a selection. Table 22 also
-///   carves the bit itself — "for the limited purpose of providing this content to assistive
-///   technology, a PDF reader should behave as if this bit was set to 1" — so a window's copy
-///   would have to be distinguishable from §14.9's tree at the point it is asked, which is a
-///   distinction only a host can make. `doc/todo/38` holds it. [`Operation::Extract`] is the
-///   batch tool's, where a file written out is unambiguously a copy.
 /// - **Saving** is not in §7.6.4.1's list of operations user access can be controlled over, and
 ///   §12.8.2.3's usage rights are a *grant* rather than a restriction — what a save owes them is
 ///   the withdrawal in `crate::view::ViewState::save`, which is correctness rather than policy
