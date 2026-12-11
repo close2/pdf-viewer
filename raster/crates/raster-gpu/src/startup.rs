@@ -124,6 +124,10 @@ pub const DEFAULT_MAX_RESOURCE_BYTES: u64 = 512 * 1024 * 1024;
 /// figure; the default is the same figure for every other caller.
 pub const DEFAULT_MAX_PATH_EDGES: u64 = 1 << 22;
 
+/// [`Options::max_tile_time`]'s default: a second, the figure past which the caller's viewer
+/// warns that a frame is slow and draws it on the lane predicted sooner (the caller's ADR 1831).
+pub const DEFAULT_MAX_TILE_TIME: Duration = Duration::from_secs(1);
+
 /// The default glyph-atlas budget, in bytes (an R8 texel is one byte).
 ///
 /// The brief's section 6.3: the atlas is sized from a budget the caller sets, never from a constant
@@ -298,6 +302,15 @@ pub struct Options {
     ///
     /// [`RenderError::PathEdges`]: crate::error::RenderError::PathEdges
     pub max_path_edges: u64,
+    /// The longest one tile of the compute lane may be predicted to take (ADR 6469). The device
+    /// prices a tile from its edges, its rows and its cells before it is asked of the lane: under
+    /// [`Coverage::Compute`] a tile predicted past this refuses the frame by
+    /// [`RenderError::TileTime`], and under [`Coverage::Cpu`] the reroute is declined for one the
+    /// processor is predicted to draw sooner (ADR 0090's contract: the reroute changes a frame's
+    /// time and never its verdict).
+    ///
+    /// [`RenderError::TileTime`]: crate::error::RenderError::TileTime
+    pub max_tile_time: Duration,
     /// The most device memory retained encodes may hold between frames — their instance
     /// streams, kept so that a replay sends none of them again — in bytes. A **request**, as
     /// [`Options::max_frame_bytes`] is: the device holds it to the smaller of this and its frame
@@ -411,6 +424,7 @@ impl Default for Options {
             max_frame_bytes: DEFAULT_MAX_FRAME_BYTES,
             max_resource_bytes: DEFAULT_MAX_RESOURCE_BYTES,
             max_path_edges: DEFAULT_MAX_PATH_EDGES,
+            max_tile_time: DEFAULT_MAX_TILE_TIME,
             max_resident_bytes: DEFAULT_MAX_FRAME_BYTES,
             atlas_budget: DEFAULT_ATLAS_BUDGET,
             glyph_quantum: Some(DEFAULT_GLYPH_QUANTUM),

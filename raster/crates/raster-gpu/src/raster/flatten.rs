@@ -367,16 +367,22 @@ pub(crate) fn most_edges_of(segments: &[Segment]) -> u64 {
     })
 }
 
-/// Whether `segments` flattened under `transform` make at most `most` edges, counted as
-/// [`flatten_within`] counts them, without keeping the path's points.
+/// The edges `segments` flatten into under `transform`, counted as [`flatten_within`] counts them
+/// without keeping the path's points — `None` once the count passes `most`, where it stops.
 ///
-/// **The device's reroute asks this before it takes a fill off the processor** (`encode/fill.rs`'s
-/// `assisted`): the reroute changes a frame's time and never its verdict (ADR 0090), so a fill whose
-/// flattening [`flatten_within`] would refuse stays on the processor and is refused there by name,
-/// on every adapter (ADR 6317). The segment walk is [`flatten_keeping`]'s with its polylines kept as
+/// **Two bounds ask it, and the count is the one figure both decide on.** The device's reroute
+/// asks it before it takes a fill off the processor (`encode/fill.rs`'s `assisted`): the reroute
+/// changes a frame's time and never its verdict (ADR 0090), so a fill whose flattening
+/// [`flatten_within`] would refuse stays on the processor and is refused there by name, on every
+/// adapter (ADR 6317). The compute lane's price asks it with the most edges one tile may hold
+/// inside the bound on its time (ADR 6469). The segment walk is [`flatten_keeping`]'s with its polylines kept as
 /// two numbers, and one curve at a time is cut into a buffer that is reused, so the question costs
 /// the halving and one curve's points, never the path's.
-pub(crate) fn edges_within(segments: &[Segment], transform: DeviceTransform, most: u64) -> bool {
+pub(crate) fn edges_within(
+    segments: &[Segment],
+    transform: DeviceTransform,
+    most: u64,
+) -> Option<u64> {
     // `flatten_keeping`'s `Made::edges` and `current`, as counts: the edges of the polylines
     // finished, the points of the one being made, and its last point, where a curve starts.
     let mut finished = 0u64;
@@ -418,10 +424,10 @@ pub(crate) fn edges_within(segments: &[Segment], transform: DeviceTransform, mos
             }
         }
         if finished.saturating_add(points.saturating_sub(1)) > most {
-            return false;
+            return None;
         }
     }
-    finished.saturating_add(edges_of(points, false)) <= most
+    Some(finished.saturating_add(edges_of(points, false))).filter(|&edges| edges <= most)
 }
 
 /// Whether a closed polyline's `points` are convex and go round once: every turn the same

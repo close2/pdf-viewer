@@ -546,6 +546,13 @@ pub struct Counters {
     /// [`layers_culled`](Counters::layers_culled) instead, so the two move in opposite
     /// directions on the same page.
     pub layer_textures: u32,
+    /// Edges the compute lane's count pass found over every tile of this frame — the
+    /// device's own count, read in the eight bytes the frame reads at its end (ADR 0095).
+    /// Zero on a frame that ran no compute tile.
+    ///
+    /// The figure the device's time follows, and the one a host compares with the price
+    /// the encoder made before the device drew (ADR 6469).
+    pub compute_edges: u64,
 }
 
 /// Where a frame's device commands came from: this call's encode, or one retained

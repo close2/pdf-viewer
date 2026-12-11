@@ -197,6 +197,9 @@ pub struct Device {
     /// the option's override) and fixed for the device's life, so a retained encode's
     /// key needs no extra field for it.
     compute_assist: bool,
+    /// The compute lane's price for this adapter's class and the bound on one tile's time
+    /// (ADR 6469), fixed at construction as `compute_assist` is.
+    tile_price: crate::compute::price::TilePrice,
     /// Whether a frame subdivides its encode phase (ADR 0023).
     instrument_encode: bool,
     /// How many threads a frame's geometry may use, as the host stated it

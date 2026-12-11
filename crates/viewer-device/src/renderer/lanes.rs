@@ -609,6 +609,7 @@ pub(super) fn remembered(
             | RenderError::ScratchExhausted { .. }
             | RenderError::OutlineConversionBudgetExceeded { .. }
             | RenderError::PathEdges { .. }
+            | RenderError::TileTime { .. }
             | RenderError::TargetTooLarge { .. }
             | RenderError::ViewportTransformTooLarge { .. }
             | RenderError::PipelineUnavailable { .. },

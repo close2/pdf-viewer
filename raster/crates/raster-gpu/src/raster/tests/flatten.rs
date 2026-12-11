@@ -357,12 +357,14 @@ fn the_edge_count_without_the_points_is_the_flattening_s_own() {
         .iter()
         .map(|polyline| polyline.points.len() as u64 - 1 + u64::from(polyline.closed))
         .sum::<u64>();
-    assert!(
+    assert_eq!(
         edges_within(&path, IDENTITY, edges),
-        "at the flattening's count"
+        Some(edges),
+        "at the flattening's count, the count"
     );
-    assert!(
-        !edges_within(&path, IDENTITY, edges - 1),
+    assert_eq!(
+        edges_within(&path, IDENTITY, edges - 1),
+        None,
         "one edge below the flattening's count"
     );
     assert!(

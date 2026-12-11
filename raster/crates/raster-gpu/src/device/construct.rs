@@ -20,6 +20,7 @@
 //! Dropping a device is here too, because it is the far end of the same thread: one
 //! compiling inside the driver may not outlive the device it compiles for (ADR 0018).
 
+use crate::compute::price::TilePrice;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -276,9 +277,9 @@ impl Device {
             crate::section::Open::begin(crate::section::DeviceWork::BringUp, info.device_type);
         // ADR 0090's auto: the hybrid's compute dispatches only pay on a real device;
         // a software "device" loses to the scanline they replace.
-        let compute_assist = options
-            .compute_assist
-            .unwrap_or(info.device_type != wgpu::DeviceType::Cpu);
+        let software = info.device_type == wgpu::DeviceType::Cpu;
+        let compute_assist = options.compute_assist.unwrap_or(!software);
+        let tile_price = TilePrice::of(software, options.max_tile_time);
 
         let surface_state = surface
             .map(|surface| SurfaceState::new(surface, &adapter, &info.name))
@@ -355,6 +356,7 @@ impl Device {
             glyph_quantum: options.glyph_quantum,
             coverage: options.coverage,
             compute_assist,
+            tile_price,
             instrument_encode: options.instrument_encode,
             // A request becomes a number here: zero means "one", and nothing above the
             // machine's own parallelism can be honoured by the machine.

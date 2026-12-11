@@ -595,7 +595,7 @@ impl<'a> Encoder<'a> {
     ) -> Result<(), RenderError> {
         let stored = fill.stored;
         if self.coverage == Coverage::Compute && self.compute_takes(fill, resolved) {
-            return self.fill_on_compute(fill, resolved);
+            return self.fill_on_compute_priced(fill, resolved);
         }
         let (bx0, by0, bx1, by1) = fill.bounds;
         let (tile_width, tile_height) = (tile_side(bx0, bx1), tile_side(by0, by1));
@@ -751,7 +751,8 @@ impl<'a> Encoder<'a> {
         if !(self.compute_assist
             && self.coverage == Coverage::Cpu
             && self.compute_takes(fill, resolved)
-            && self.processor_would_flatten(fill))
+            && self.processor_would_flatten(fill)
+            && self.reroute_keeps_time(fill, resolved))
         {
             return Ok(false);
         }
@@ -768,7 +769,58 @@ impl<'a> Encoder<'a> {
     fn processor_would_flatten(&self, fill: &SolidFill<'a>) -> bool {
         let segments = &fill.stored.segments;
         raster::most_edges_of(segments) <= self.max_path_edges
-            || raster::edges_within(segments, fill.to_device, self.max_path_edges)
+            || raster::edges_within(segments, fill.to_device, self.max_path_edges).is_some()
+    }
+
+    /// Whether the reroute is the lane to take on time (ADR 6469): its tile predicted inside the
+    /// bound on one tile's time, or past it and still predicted sooner on the device than on the
+    /// processor. The processor's verdict stands either way, so this decides a frame's time and
+    /// nothing else (ADR 0090).
+    fn reroute_keeps_time(&self, fill: &SolidFill<'a>, resolved: &ResolvedClip) -> bool {
+        let Some((_, _, width, height)) = self.visible_tile(fill.bounds, resolved) else {
+            return true;
+        };
+        self.tile_within_time(&fill.stored.segments, &fill.to_device, width, height)
+            || !self.tile_price.processor_sooner_past(width, height)
+    }
+
+    /// Whether the compute lane's tile of `width` × `height` for `segments` under `to_device` is
+    /// predicted inside the bound on one tile's time (ADR 6469): by the depth cap's bound on its
+    /// edges where that alone keeps it inside, otherwise by counting its flattening against the
+    /// most edges the bound leaves the tile — [`raster::edges_within`]'s count, which stops where
+    /// it passes them.
+    fn tile_within_time(
+        &self,
+        segments: &[raster_scene::Segment],
+        to_device: &DeviceTransform,
+        width: u32,
+        height: u32,
+    ) -> bool {
+        let most = self.tile_price.most_edges(width, height);
+        raster::most_edges_of(segments) <= most
+            || raster::edges_within(segments, *to_device, most).is_some()
+    }
+
+    /// Under [`Coverage::Compute`], the refusal of a frame whose tile for `segments` is predicted
+    /// past the bound on one tile's time (ADR 6469) — before the tile is seated, so that no device
+    /// time is spent on a frame the caller draws elsewhere. A tile the view culls costs nothing.
+    pub(super) fn refuse_past_time(
+        &self,
+        segments: &[raster_scene::Segment],
+        to_device: &DeviceTransform,
+        bounds: (f32, f32, f32, f32),
+        resolved: &ResolvedClip,
+    ) -> Result<(), RenderError> {
+        match self.visible_tile(bounds, resolved) {
+            Some((_, _, width, height))
+                if !self.tile_within_time(segments, to_device, width, height) =>
+            {
+                Err(RenderError::TileTime {
+                    bound: self.tile_price.bound(),
+                })
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Whether the compute lane may draw this fill: no residue clip to meet, and an
@@ -778,6 +830,23 @@ impl<'a> Encoder<'a> {
     /// flattening for the question (ADR 6317).
     fn compute_takes(&self, fill: &SolidFill<'a>, resolved: &ResolvedClip) -> bool {
         resolved.residues.is_none() && fill.stored.winds_two_values(self.max_path_edges)
+    }
+
+    /// One solid fill onto the compute lane under [`Coverage::Compute`]: refused first where its
+    /// tile is predicted past the bound on one tile's time (ADR 6469), which the hybrid's reroute
+    /// asks in `assisted` and answers by declining instead.
+    fn fill_on_compute_priced(
+        &mut self,
+        fill: &SolidFill<'a>,
+        resolved: &ResolvedClip,
+    ) -> Result<(), RenderError> {
+        self.refuse_past_time(
+            &fill.stored.segments,
+            &fill.to_device,
+            fill.bounds,
+            resolved,
+        )?;
+        self.fill_on_compute(fill, resolved)
     }
 
     /// One solid fill onto the compute lane, by [`Encoder::fill_compute`].

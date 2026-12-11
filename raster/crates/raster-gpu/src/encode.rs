@@ -136,6 +136,7 @@ pub(crate) use replay::{ReplayList, ReplayRecord};
 
 use crate::atlas::{AtlasStore, GlyphKey};
 use crate::census::Census;
+use crate::compute::price::TilePrice;
 use crate::error::RenderError;
 use crate::frame::LaneCounts;
 use crate::instrument::EncodeClock;
@@ -171,6 +172,8 @@ struct Encoder<'a> {
     /// ADR 0090: under [`Coverage::Cpu`], tiles the atlas will not hold flatten on
     /// the device instead of the processor.
     compute_assist: bool,
+    /// The compute lane's price and the bound on one tile's time (ADR 6469).
+    tile_price: TilePrice,
     /// The narrowest mark the device lane's sample lattice cannot lose, in device pixels,
     /// from the frame's own sample count — the width ADR 0070's fifth lane condition
     /// compares a mark's thin axis against (ADR 2296).
@@ -343,6 +346,7 @@ pub(crate) fn encode(
     quantum: Option<u16>,
     coverage: Coverage,
     compute_assist: bool,
+    tile_price: TilePrice,
     // The device's *effective* sample count — already rounded to a square and clamped by
     // construction, so this is what the grid really is rather than what was asked for.
     coverage_samples: u32,
@@ -359,7 +363,7 @@ pub(crate) fn encode(
         atlas,
         kept,
         quantum,
-        (coverage, compute_assist, coverage_samples),
+        (coverage, compute_assist, coverage_samples, tile_price),
         instrument,
         threads,
         kept_lines::Before::Nothing,
@@ -384,6 +388,7 @@ pub(crate) fn encode_whole(
     quantum: Option<u16>,
     coverage: Coverage,
     compute_assist: bool,
+    tile_price: TilePrice,
     coverage_samples: u32,
     instrument: bool,
     threads: usize,
@@ -398,7 +403,7 @@ pub(crate) fn encode_whole(
         atlas,
         kept,
         quantum,
-        (coverage, compute_assist, coverage_samples),
+        (coverage, compute_assist, coverage_samples, tile_price),
         instrument,
         threads,
         kept_lines::Before::Whole,
@@ -417,7 +422,7 @@ fn walk_scene(
     atlas: &mut AtlasStore,
     kept: &mut KeptMeets,
     quantum: Option<u16>,
-    (coverage, compute_assist, coverage_samples): (Coverage, bool, u32),
+    (coverage, compute_assist, coverage_samples, tile_price): (Coverage, bool, u32, TilePrice),
     instrument: bool,
     threads: usize,
     before: kept_lines::Before<'static>,
@@ -445,6 +450,7 @@ fn walk_scene(
         quantum,
         coverage,
         compute_assist,
+        tile_price,
         coverage_samples,
         instrument,
         threads,
@@ -524,6 +530,7 @@ pub(crate) fn encode_kept(
     quantum: Option<u16>,
     coverage: Coverage,
     compute_assist: bool,
+    tile_price: TilePrice,
     coverage_samples: u32,
     instrument: bool,
     threads: usize,
@@ -556,6 +563,7 @@ pub(crate) fn encode_kept(
         quantum,
         coverage,
         compute_assist,
+        tile_price,
         coverage_samples,
         instrument,
         threads,
@@ -602,6 +610,7 @@ pub(crate) fn replay(
     quantum: Option<u16>,
     coverage: Coverage,
     compute_assist: bool,
+    tile_price: TilePrice,
     coverage_samples: u32,
     instrument: bool,
     threads: usize,
@@ -627,6 +636,7 @@ pub(crate) fn replay(
         quantum,
         coverage,
         compute_assist,
+        tile_price,
         coverage_samples,
         instrument,
         threads,
@@ -731,6 +741,7 @@ fn encoder_for<'a>(
     quantum: Option<u16>,
     coverage: Coverage,
     compute_assist: bool,
+    tile_price: TilePrice,
     coverage_samples: u32,
     instrument: bool,
     threads: usize,
@@ -745,6 +756,7 @@ fn encoder_for<'a>(
         visible: target_rect(viewport),
         coverage,
         compute_assist,
+        tile_price,
         vanishing_width: thin::vanishing_width(coverage_samples),
         winding: crate::winding::Sheet::default(),
         compute: crate::compute::ComputeSheet::default(),

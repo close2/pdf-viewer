@@ -60,6 +60,8 @@
 //! with a name. The persistent buffers are charged at their capacity against that same
 //! budget.
 
+pub(crate) mod price;
+
 use crate::error::{PipelineProblem, RenderError};
 use crate::keyhash::FastMap;
 use crate::pipeline::captured;
@@ -966,18 +968,30 @@ pub(crate) struct ComputeRun {
 }
 
 impl ComputeRun {
-    /// The flag and the total, read after the frame's own wait: `None` when the emit
-    /// fit — the steady road — and `Some(total_edges)` where it met the capacity and
-    /// the frame must grow and re-run before any present (ADR 0095).
+    /// The flag and the total, read after the frame's own wait: whether the emit met the
+    /// capacity, so that the frame must grow and re-run before any present (ADR 0095), and
+    /// the edges the count pass found, which a frame that fit reports as its own.
     ///
     /// # Errors
     ///
     /// The map's own refusals; the work is already complete when this is called, so
     /// the poll returns without waiting.
-    pub(crate) fn overflowed(&self, gpu: &wgpu::Device) -> Result<Option<u64>, RenderError> {
+    pub(crate) fn scanned(&self, gpu: &wgpu::Device) -> Result<Scanned, RenderError> {
         let (flag, total) = read_flag_and_total(gpu, &self.readback, "overflow")?;
-        Ok((flag != 0).then_some(u64::from(total)))
+        Ok(Scanned {
+            overflowed: flag != 0,
+            edges: u64::from(total),
+        })
     }
+}
+
+/// What the eight-byte readback says once the frame's own wait is paid.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Scanned {
+    /// The emit met the capacity: the frame grows to [`Scanned::edges`] and runs again.
+    pub overflowed: bool,
+    /// The edges the count pass found over every tile of the frame: the device's own count.
+    pub edges: u64,
 }
 
 /// The readback's two words — the overflow flag and the scanned total — mapped, waited for

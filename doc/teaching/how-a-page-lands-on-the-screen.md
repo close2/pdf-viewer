@@ -436,9 +436,12 @@ general outline takes a coverage lane. Coverage for the glyph and path lanes com
 (`raster/crates/raster-gpu/src/raster.rs`, `raster/doc/adr/0008-cpu-coverage-rasterisation.md`),
 except that a hardware adapter flattens a fill whose tile the atlas will not hold on the device
 instead (raster's ADR 0090) — a reroute that changes the frame's time and a rounding tie by one
-level, and not whether a path past `MOST_PATH_EDGES` is refused (ADR 6317); `Compute` runs the same exact-area
-arithmetic on the device (raster's ADR 0080); and `Gpu` accumulates winding on the device (raster's
-ADR 0016). The window takes `Compute` on a hardware adapter and `Cpu` on a software one
+level, and not whether a path past `MOST_PATH_EDGES` is refused (ADR 6317), and that is declined for a
+tile the device is predicted to hold past a second where the processor is predicted sooner
+(`raster/crates/raster-gpu/src/compute/price.rs`, ADR 6469); `Compute` runs the same exact-area
+arithmetic on the device (raster's ADR 0080), and refuses a frame one of whose tiles it is predicted
+to hold past that second before it draws any of it (ADR 6469); and `Gpu` accumulates winding on the
+device (raster's ADR 0016). The window takes `Compute` on a hardware adapter and `Cpu` on a software one
 (`crates/viewer-device/src/renderer/sharp.rs`). Whichever lane draws, the oracle comparison bounds
 what the adapter's arithmetic changes.
 Splitting the scene from the device is the library's whole design
@@ -486,8 +489,9 @@ flowchart TD
 `crates/render-raster/src/scene/fills.rs`, `crates/render-raster/src/present.rs`,
 `raster/crates/raster-scene/src/scene/builder.rs`, `raster/crates/raster-gpu/src/device/render.rs`,
 `raster/crates/raster-gpu/src/shaders/rect.wgsl`, `raster/crates/raster-gpu/src/startup.rs`,
-`raster/crates/raster-gpu/src/raster.rs`, `crates/viewer-device/src/renderer/sharp.rs`,
-`crates/viewer-device/src/renderer/lanes.rs`, ADR 1201, ADR 1082, ADR 1341, ADR 6309, ADR 6421, ADR 0139,
+`raster/crates/raster-gpu/src/raster.rs`, `raster/crates/raster-gpu/src/compute/price.rs`,
+`crates/viewer-device/src/renderer/sharp.rs`,
+`crates/viewer-device/src/renderer/lanes.rs`, ADR 1201, ADR 1082, ADR 1341, ADR 6309, ADR 6421, ADR 6469, ADR 0139,
 ADR 0697, ADR 1831 and `doc/oracle-and-corpus.md`. Redraw it when a rasteriser is added or retired, when the oracle
 changes, when the window's lane changes the order of scene, viewport and device, or when
 ADR 1201 is superseded (it supersedes the *record* of ADR 0002 and is the current account of

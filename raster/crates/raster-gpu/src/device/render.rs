@@ -333,6 +333,7 @@ impl Device {
                 self.glyph_quantum,
                 self.coverage,
                 self.compute_assist,
+                self.tile_price,
                 self.coverage_samples,
                 self.instrument_encode,
                 self.encode_threads,
@@ -351,6 +352,7 @@ impl Device {
                 self.glyph_quantum,
                 self.coverage,
                 self.compute_assist,
+                self.tile_price,
                 self.coverage_samples,
                 self.instrument_encode,
                 self.encode_threads,
@@ -371,6 +373,7 @@ impl Device {
             self.glyph_quantum,
             self.coverage,
             self.compute_assist,
+            self.tile_price,
             self.coverage_samples,
             self.instrument_encode,
             self.encode_threads,
@@ -398,6 +401,7 @@ impl Device {
             self.glyph_quantum,
             self.coverage,
             self.compute_assist,
+            self.tile_price,
             self.coverage_samples,
             self.instrument_encode,
             self.encode_threads,
@@ -467,7 +471,7 @@ impl Device {
         // The streams of an encode no cell keeps, made by the first attempt and read by the
         // others: nothing a pass does writes an instance buffer (ADR 1993).
         let this_frame: OnceCell<KeptInstances> = OnceCell::new();
-        let (upload_time, upload_bytes, upload_spans, compute_stamped, ran) = loop {
+        let (upload_time, upload_bytes, upload_spans, compute_stamped, ran, compute_edges) = loop {
             let mut upload = self.upload(encoded, kept, &this_frame)?;
             let upload_time = upload.time.saturating_add(paint_time);
             let upload_bytes = reported(&mut first_split, upload.split, paint_bytes);
@@ -485,33 +489,32 @@ impl Device {
                     upload_spans,
                     compute_stamped,
                     ran,
+                    0,
                 );
             };
-            match run.overflowed(&self.gpu)? {
-                None => {
-                    break (
-                        upload_time,
-                        upload_bytes,
-                        upload_spans,
-                        compute_stamped,
-                        ran,
-                    );
-                }
-                Some(total) => {
-                    // Growth refuses by name past the budget, exactly as the
-                    // per-frame allocation it replaces did.
-                    self.compute_persist
-                        .grow(&self.gpu, total, self.limits.max_frame_bytes)?;
-                    attempts = attempts.saturating_add(1);
-                    if attempts > 3 {
-                        // Three growths that still overflow mean the scanned total
-                        // and the emit disagree, which the shared walk makes
-                        // impossible; refusing beats presenting a truncated frame.
-                        return Err(RenderError::ReadbackFailed {
-                            detail: "the compute capacity kept overflowing its own scan".into(),
-                        });
-                    }
-                }
+            let scanned = run.scanned(&self.gpu)?;
+            if !scanned.overflowed {
+                break (
+                    upload_time,
+                    upload_bytes,
+                    upload_spans,
+                    compute_stamped,
+                    ran,
+                    scanned.edges,
+                );
+            }
+            // Growth refuses by name past the budget, exactly as the
+            // per-frame allocation it replaces did.
+            self.compute_persist
+                .grow(&self.gpu, scanned.edges, self.limits.max_frame_bytes)?;
+            attempts = attempts.saturating_add(1);
+            if attempts > 3 {
+                // Three growths that still overflow mean the scanned total
+                // and the emit disagree, which the shared walk makes
+                // impossible; refusing beats presenting a truncated frame.
+                return Err(RenderError::ReadbackFailed {
+                    detail: "the compute capacity kept overflowing its own scan".into(),
+                });
             }
         };
         // A replayed frame spent nothing on geometry or staging, and the clock inside a
@@ -559,7 +562,7 @@ impl Device {
             encode_phases,
             upload_spans,
             timings: (encode_time, upload_time),
-            counters: self.counters(encoded, upload_bytes, layer_textures),
+            counters: self.counters(encoded, upload_bytes, layer_textures, compute_edges),
             reports,
             source,
             token: std::sync::Arc::clone(&self.pending),
@@ -603,6 +606,7 @@ impl Device {
         encoded: &Encoded,
         upload_bytes: UploadSplit,
         layer_textures: u32,
+        compute_edges: u64,
     ) -> Counters {
         Counters {
             commands: encoded.commands,
@@ -630,6 +634,7 @@ impl Device {
             bytes_uploaded: upload_bytes.total(),
             uploads: upload_bytes,
             layer_textures,
+            compute_edges,
         }
     }
 

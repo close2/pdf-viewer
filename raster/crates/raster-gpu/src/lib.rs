@@ -91,9 +91,9 @@ pub use section::{
 };
 pub use startup::{
     Coverage, DEFAULT_ATLAS_BUDGET, DEFAULT_COVERAGE_SAMPLES, DEFAULT_GLYPH_QUANTUM,
-    DEFAULT_MAX_FRAME_BYTES, DEFAULT_MAX_PATH_EDGES, DEFAULT_MAX_RESOURCE_BYTES, LaunchInstance,
-    LaunchSteps, Options, StartupTimings, WarmUp, create_instance, create_instance_with,
-    create_launch_instance, create_launch_instance_timed,
+    DEFAULT_MAX_FRAME_BYTES, DEFAULT_MAX_PATH_EDGES, DEFAULT_MAX_RESOURCE_BYTES,
+    DEFAULT_MAX_TILE_TIME, LaunchInstance, LaunchSteps, Options, StartupTimings, WarmUp,
+    create_instance, create_instance_with, create_launch_instance, create_launch_instance_timed,
 };
 pub use target::{Backdrop, Target};
 pub use viewport::Viewport;

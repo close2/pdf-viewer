@@ -534,3 +534,127 @@ fn a_fill_inside_the_bound_on_its_edges_is_drawn_where_the_device_takes_the_rero
         "the enclosed row is inked"
     );
 }
+
+/// The tile the next four tests draw: `RING` × `RING` texels inside a regular polygon of `edges`,
+/// 100 000 pixels in radius so that no atlas holds the outline and the reroute is asked of it —
+/// the shape `examples/compute_price.rs` measured the lane's time on.
+const RING: u32 = 512;
+
+/// The bound the next four tests set on one tile's time. It leaves the tile about 40 000 edges on
+/// llvmpipe's fit and 100 000 on the RX 580's, so a ring of 262 144 is past it and one of 1 024
+/// inside it on either adapter, and the verdicts are the same on both (trap 87).
+const TILE_BOUND: std::time::Duration = std::time::Duration::from_millis(200);
+
+fn ring(edges: u32) -> Vec<Segment> {
+    let radius = 1e5;
+    let mut path: Vec<Segment> = (0..edges)
+        .map(|i| {
+            let angle = std::f32::consts::TAU * i as f32 / edges as f32;
+            let at = Point::new(
+                RING as f32 / 2.0 + radius * angle.cos(),
+                RING as f32 / 2.0 + radius * angle.sin(),
+            );
+            if i == 0 {
+                Segment::MoveTo(at)
+            } else {
+                Segment::LineTo(at)
+            }
+        })
+        .collect();
+    path.push(Segment::Close);
+    path
+}
+
+fn draw_ring(device: &mut Device, edges: u32) -> Result<raster_gpu::Frame, RenderError> {
+    let outline = device.upload_outline(&ring(edges)).unwrap();
+    let mut builder = SceneBuilder::new();
+    builder
+        .fill(
+            outline,
+            Affine::IDENTITY,
+            FillRule::NonZero,
+            black(),
+            None,
+            BlendMode::Normal,
+            Compose::default(),
+            None,
+        )
+        .unwrap();
+    device.render(
+        &builder.finish(),
+        &Viewport::full(RING, RING, Affine::IDENTITY),
+        Target::Readback,
+    )
+}
+
+/// A device on the software adapter whose tiles are priced against [`TILE_BOUND`], on the lane
+/// `coverage` and with the reroute as `compute_assist` says.
+fn priced_device(coverage: raster_gpu::Coverage, compute_assist: bool) -> Device {
+    common::gpu_lock_hook::install();
+    Device::headless(&Options {
+        adapter: Some("llvmpipe".into()),
+        coverage,
+        compute_assist: Some(compute_assist),
+        max_tile_time: TILE_BOUND,
+        ..Options::default()
+    })
+    .expect("llvmpipe is present wherever this suite runs")
+}
+
+/// **A compute tile predicted past the bound on one tile's time refuses the frame** (ADR 6469):
+/// before the device is asked, by name, so that the caller draws it on the lane predicted sooner.
+#[test]
+fn a_compute_tile_predicted_past_the_bound_on_its_time_is_refused() {
+    let mut device = priced_device(raster_gpu::Coverage::Compute, false);
+    match draw_ring(&mut device, 1 << 18) {
+        Err(RenderError::TileTime { bound }) => {
+            assert_eq!(bound, TILE_BOUND, "the refusal names the bound");
+        }
+        other => panic!(
+            "expected TileTime, got {:?}",
+            other.map(|frame| frame.counters().compute_edges)
+        ),
+    }
+}
+
+/// The control: a tile of the same size predicted inside the bound is drawn by the lane, so the
+/// refusal above is the price's and not the tile's size.
+#[test]
+fn a_compute_tile_predicted_inside_the_bound_on_its_time_is_drawn() {
+    let mut device = priced_device(raster_gpu::Coverage::Compute, false);
+    let frame = draw_ring(&mut device, 1 << 10).expect("the frame draws");
+    assert_eq!(frame.counters().compute_edges, 1 << 10, "the lane drew it");
+}
+
+/// **A reroute predicted past the bound on one tile's time is declined** where the processor is
+/// predicted to draw the tile sooner (ADR 6469, ADR 0090): the frame is drawn, by the processor,
+/// and the device counts no edge of it.
+#[test]
+fn a_reroute_predicted_past_the_bound_on_its_time_is_declined() {
+    let mut device = priced_device(raster_gpu::Coverage::Cpu, true);
+    let frame = draw_ring(&mut device, 1 << 18).expect("the processor draws the frame");
+    assert_eq!(
+        frame.counters().compute_edges,
+        0,
+        "the device was not asked for the tile"
+    );
+    let pixels = frame.into_raster().unwrap().into_pixels();
+    assert_eq!(
+        alpha(&pixels, RING, RING / 2, RING / 2),
+        255,
+        "the ring's middle is inked"
+    );
+}
+
+/// The control: the reroute takes a tile of the same size predicted inside the bound, so the
+/// decline above is the price's and not the reroute's own conditions.
+#[test]
+fn a_reroute_predicted_inside_the_bound_on_its_time_is_taken() {
+    let mut device = priced_device(raster_gpu::Coverage::Cpu, true);
+    let frame = draw_ring(&mut device, 1 << 10).expect("the frame draws");
+    assert_eq!(
+        frame.counters().compute_edges,
+        1 << 10,
+        "the device drew the tile"
+    );
+}

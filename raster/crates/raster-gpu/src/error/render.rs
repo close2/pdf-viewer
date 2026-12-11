@@ -179,6 +179,22 @@ pub enum RenderError {
         /// ([`Options::max_path_edges`](crate::startup::Options::max_path_edges)).
         limit: u64,
     },
+    /// One tile of the compute lane was predicted to take longer than the bound on one tile's
+    /// time (ADR 6469). The lane walks a tile's edges in one invocation and reads every one of
+    /// them from each of its rows, so a tile of a million edges holds the device for seconds where
+    /// a processor draws it in a fraction of that; the frame is refused before the device is asked,
+    /// so that the caller draws it on the lane predicted sooner. Raised when the count passes the
+    /// edges the bound leaves the tile, so the message names the bound and not the tile's count,
+    /// which the refusal is there not to make.
+    #[error(
+        "a tile of the compute lane is predicted to take longer than {bound:?}, this device's \
+         bound on one tile's time"
+    )]
+    TileTime {
+        /// The configured bound
+        /// ([`Options::max_tile_time`](crate::startup::Options::max_tile_time)).
+        bound: std::time::Duration,
+    },
     /// `Target::Surface` or
     /// [`Device::invalidate_surface`](crate::device::Device::invalidate_surface) on a
     /// device constructed with [`Device::headless`](crate::device::Device::headless).
