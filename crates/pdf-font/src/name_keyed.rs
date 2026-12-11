@@ -40,6 +40,10 @@ pub struct NameKeyed {
     /// glyph directly — but a code's glyph name is what a document with no `/ToUnicode`
     /// means by that code, so text extraction and [`crate::LoadedFont::code_for`] would
     /// otherwise lose every code the PDF encoding left to the program.
+    ///
+    /// A Type 1 program also names the codes [`Self::builtin`] leaves without a glyph: its
+    /// array's `.notdef` fill and a predefined encoding's names are still the names its encoding
+    /// gives those codes (ADR 6645).
     pub builtin_names: Box<[Option<Arc<str>>; 256]>,
 }
 

@@ -228,7 +228,26 @@ impl Program {
             }
         }
 
-        Ok(NameKeyed::new(&by_glyph, builtin))
+        let mut keyed = NameKeyed::new(&by_glyph, builtin);
+        // The code table stays as it is, a code left to the fill reaching no glyph there, but the
+        // fill is still the name the program gives the code, and §9.6.5.2 makes that the name
+        // the code selects: the Adobe Type 1 Font Format's `0 1 255 {1 index exch /.notdef put}
+        // for` puts `.notdef` in every slot no assignment replaces, and a predefined encoding
+        // names its codes whether or not the charset holds the glyph. `Encoding::glyph_name`
+        // states both, so a code the program leaves unset selects `.notdef` by name, which is
+        // what ISO 19005-2 section 6.2.11.8 calls a reference to it (ADR 6645).
+        if let Some(encoding) = self.font.encoding() {
+            for (code, slot) in keyed.builtin_names.iter_mut().enumerate() {
+                if slot.is_some() {
+                    continue;
+                }
+                let Ok(code) = u8::try_from(code) else {
+                    continue;
+                };
+                *slot = encoding.glyph_name(code).map(std::sync::Arc::from);
+            }
+        }
+        Ok(keyed)
     }
 
     /// Every glyph's name, by glyph index, as `read-fonts` orders them.

@@ -161,11 +161,21 @@ pub enum NotdefReference {
 /// one the `CMap` maps there. A code that reaches no glyph at all is not answered: that means this
 /// reader's selection ended nowhere, and naming the file for it would report our gap as the
 /// producer's fault.
+///
+/// **A code whose selected name is `.notdef` is answered too**, though the code table holds no
+/// glyph for it: a slot a Type 1 program's own `/Encoding` array leaves to the Adobe Type 1 Font
+/// Format's `.notdef` fill selects that name ([`LoadedFont::selected_glyph_name`]), and the
+/// drawing step draws glyph 0 for it rather than the table (ADR 2956). The name is the question
+/// [`unlisted_glyph_name`] asks of the same show, so the two rows read one answer (ADR 6645).
 #[must_use]
 pub fn notdef_reference(font: &LoadedFont, code: Code) -> Option<NotdefReference> {
     if font.drawn_cid(code) == Some(0) {
         Some(NotdefReference::Cid0)
-    } else if font.glyph_index(code) == Some(NOTDEF_GLYPH) {
+    } else if font.glyph_index(code) == Some(NOTDEF_GLYPH)
+        || (font.glyph_index(code).is_none()
+            && !font.is_substituted()
+            && font.selected_glyph_name(code) == Some(".notdef"))
+    {
         Some(NotdefReference::Glyph0)
     } else {
         None
@@ -715,6 +725,33 @@ mod type3_tests {
         let (document, font) = type3_font("<< /Differences [65 /A /B] >>");
         assert_eq!(
             unlisted_glyph_name(&document, &font, "F1", [b"AB".as_slice()]),
+            None
+        );
+    }
+
+    /// ADR 6645: a font dictionary with no `/Encoding` leaves every code to the program's own
+    /// (ISO 32000-2 §9.6.5.2, Table 112), and the fixture program's array assigns code 65 alone,
+    /// over the Adobe Type 1 Font Format's `.notdef` fill. Code 66 therefore selects `.notdef` by
+    /// name, which section 6.2.11.8's rule reports as a reference and which rules section
+    /// 6.2.11.7.2's second exemption out — one reading for both rows.
+    #[test]
+    fn a_code_the_program_encoding_leaves_unset_selects_notdef_by_name() {
+        let (document, font) = type1_font("");
+        let loaded = crate::LoadedFont::load(&document, &font, "F1").expect("the fixture loads");
+        let (a, b) = (crate::Code::single_byte(65), crate::Code::single_byte(66));
+        assert_eq!(loaded.selected_glyph_name(a), Some("A"));
+        assert_eq!(loaded.selected_glyph_name(b), Some(".notdef"));
+        assert_eq!(
+            super::notdef_reference(&loaded, b),
+            Some(super::NotdefReference::Glyph0),
+            "section 6.2.11.8's row reads the same show as a reference"
+        );
+        assert_eq!(
+            unlisted_glyph_name(&document, &font, "F1", [b"AB".as_slice()]),
+            Some(".notdef".to_owned())
+        );
+        assert_eq!(
+            unlisted_glyph_name(&document, &font, "F1", [b"A".as_slice()]),
             None
         );
     }

@@ -2578,7 +2578,10 @@ fn truetype_codes_reach_glyphs_by_the_standard_route(
 ///
 /// A code that reaches *no* glyph is not reported here. That answer means `pdf-font`'s selection
 /// route ended nowhere rather than at glyph 0 — a shortfall of this reader is possible there, and
-/// a rule that named the file for it would be reporting our gap as the producer's fault.
+/// a rule that named the file for it would be reporting our gap as the producer's fault. The one
+/// exception is a code whose selected name is `.notdef`, a slot a Type 1 program's own array
+/// leaves to its fill: the name is the program's statement, and section 6.2.11.7.2's exemption
+/// reads the same one (ADR 6645).
 ///
 /// **A Type 3 font is asked by name**, because it has no program and no glyph 0: §9.6.4's
 /// `/CharProcs` keys its glyph descriptions by glyph name and the encoding's `/Differences`
