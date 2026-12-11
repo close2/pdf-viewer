@@ -30,7 +30,7 @@
     reason = "test code whose entire product is a report a person reads"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use pdf_archive::{Flavour, Level, Outcome, Target, check};
@@ -50,15 +50,11 @@ use pdf_syntax::{Document, FileBytes};
 /// disagreement is never evidence of ambiguity by itself — that inference is the one
 /// `CLAUDE.md` principle 5 forbids, because it turns every difference into a licence to copy.
 ///
-/// The two rulings no adjudication has reached yet are kept rather than added when first
-/// needed, because the *set* is the policy: a reader of this table has to be able to see that
-/// "the standard decided against us" and "the standard did not decide" are available answers,
-/// or the only ruling ever recorded will be the comfortable one.
+/// The three rulings are the set whether or not the table uses each, because the *set* is the
+/// policy: a reader of this table has to be able to see that "the standard decided against us"
+/// and "the standard did not decide" are available answers, or the only ruling ever recorded will
+/// be the comfortable one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    dead_code,
-    reason = "the unreached rulings are the policy, not spare code"
-)]
 enum Ruling {
     /// The clause decides, and it decides for this crate. The corpus is wrong.
     ///
@@ -72,238 +68,232 @@ enum Ruling {
     /// Never written without the sentence saying *what* is undecided. `CLAUDE.md` requires a
     /// silence in the standard to be argued rather than asserted, and warns that such a claim
     /// decays — so each of these is revisitable, and the reason is what a later round revisits.
+    /// Until the row follows the choice the file disagrees, and the change is owed as
+    /// [`Ruling::SpecAgainstUs`]'s is.
     AmbiguousSoTheirs,
 }
 
 /// Every disagreement that has been adjudicated, so that a sweep can show only the new ones.
 ///
-/// Keyed by the corpus file's own name, which is stable and which names the clause it is about.
-static ADJUDICATED: &[(&str, Ruling, &str)] = &[
+/// Keyed by the folder a witness sits in and by the corpus file's own name, which names the
+/// clause it is about. The name alone is not a key: the parts' folders reuse a test number for
+/// different tests — `PDF_A-2b`'s `6-2-5-t05-fail-a` states a rendering intent, `PDF_A-4`'s a
+/// halftone — and a ruling read against one would settle the other unread.
+///
+/// Each ruling is read against the clause and the edition of ISO 32000 that the witness's part
+/// binds — ISO 32000-1:2008 for part 2, ISO 32000-2 for part 4 — each as its agreed errata correct
+/// it (ADR 3581), and states the sentence that decides it: ISO 19005 and ISO 32000-1 by section
+/// and in paraphrase, ISO 32000-2 verbatim in quotation marks. ADR 6389 is the reading of each.
+static ADJUDICATED: &[(&str, &str, Ruling, &str)] = &[
     (
+        "PDF_A-2b",
         "veraPDF test suite 6-2-5-t03-fail-b.pdf",
         Ruling::SpecAgainstTheCorpus,
-        "ISO 19005-2 section 6.2.5 permits a halftone's `TransferFunction` only where the base \
-        standard \
-         requires it, and ISO 32000-2's Table 130 requires it of a component representing \
-         'either a nonprimary or nonstandard primary colour component'. This file's Type 5 \
-         halftone names `Red`, `Green` and `Blue` — which ISO 32000-2 §10.6.5.6 lists among the \
-         'Primary colour components for the standard native device colour spaces … Red, Green, \
-         and Blue for DeviceRGB'. So the entry is not required of them, and the corpus's own \
-         outline calls them 'non-primary'. The standard names them primary in a list, which is \
-         as decided as a clause gets.",
+        "a Type 5 halftone whose Red, Green and Blue components state no TransferFunction, \
+         expected to fail ISO 19005-2 section 6.2.5, which permits the entry only as ISO 32000-1 \
+         requires it. ISO 32000-1 requires it of a component of a type 5 halftone that represents \
+         a nonprimary or nonstandard primary colour component (the TransferFunction entries of \
+         its Tables 130 to 133), and its 10.5.5.6 names Gray, the three components of DeviceRGB \
+         and the four of DeviceCMYK as the primary colour components for the standard native \
+         device colour spaces. So the entry is not required of these three, and the file \
+         conforms. ISO 32000-2 §10.6.5.6 lists the same components as the \"Primary colour \
+         components for the standard native device colour spaces\", and its errata #310 and \
+         #311 leave the list as it was. The witness's outline calls the three non-primary.",
     ),
-    // ISO 19005-2 section 6.6.2.3.3, two witnesses that were one argument and are now two.
+    // ISO 19005-2 section 6.6.2.3.3. TechNote 0010's A029, which the ISO working group resolved
+    // parts 1 to 3 are read with, lets an extension schema that defines no custom value types
+    // omit `pdfaSchema:valueType`, and a value type that defines no structured fields omit
+    // `pdfaType:field`, a validator treating each absence as an empty array
+    // (`crate::clarification`). It names those two fields and no other, so `-t01-pass-e`, which
+    // omits the first, agrees, and the witness below, which omits `pdfaSchema:property`, does
+    // not. `-t03-fail-b` omits `pdfaType:field` and is named a fail; A029 permits that absence,
+    // and the file is a `missed` for another clause's fault this crate does not yet check — its
+    // `fs:property1` carries a `cvt:field1` that no value type describes, section 6.6.2.3.1's
+    // question about a custom structure's fields.
     //
-    // **`TN 0009` is settled, by a different document.** Both files were ruled against the corpus
-    // (ADR 0931) because the record said to be contrary — PDF Association TN 0009 section 4.3, on a
-    // field that may be absent where a schema defines no custom types — returned HTTP 403 and could
-    // not be read. `doc/TechNote0010.pdf` is now held, and its item A029 is that reading in an
-    // authoritative form: the ISO working group resolved that parts 1 to 3 are read as if an
-    // extension schema defining no custom value types may omit `pdfaSchema:valueType`, and a value
-    // type defining no structured fields may omit `pdfaType:field`, a validator allowing each
-    // absence and treating it as an empty array. `crate::clarification` carries it.
-    //
-    // **It settles one of the two files and not the other**, which is the clarification's own
-    // asymmetry rather than a compromise. `t01-pass-e` omits `pdfaSchema:valueType` and its one
-    // property uses the predefined `Boolean` type, so it is A029's first case exactly; it now
-    // agrees and has left this table. `t05-pass-a` omits `pdfaSchema:property`, which A029 does
-    // not mention in any of its four sentences — so section 6.6.2.3.2's own sentence stands for
-    // that field and the file stays ruled against the corpus, below.
-    //
-    // **And one witness moved the other way**, which is recorded here because it does not appear
-    // in this table: `6-6-2-3-3-t03-fail-b` omits `pdfaType:field` and is named a fail, and A029
-    // permits that absence in as many words. It is now a `missed` rather than an agreement, and
-    // that is the honest column for it — the file is non-conforming for a reason this crate does
-    // not yet check, its own `fs:property1` carrying a `cvt:field1` that no value type describes,
-    // which is section 6.6.2.3.1's question about a *custom* structure's fields. Catching it
-    // again by keeping a rule A029 withdrew would be the right verdict for a reason the
-    // committee has ruled out.
-    //
-    // **The row that remains is still the first to revisit** if the owner ever exercises the
-    // fourth path `crate::errata` and ADR 0922 reserve to them — a conflict the standard decides,
-    // where they rule that this crate follows veraPDF anyway. It is recorded as the standard
-    // decides it, with the argument for the other answer written out so that it does not have to
-    // be rediscovered.
+    // This ruling is the first to revisit if the owner exercises the fourth path `crate::errata`
+    // and ADR 0922 reserve to them: following veraPDF where the standard decides otherwise.
     (
+        "PDF_A-2b",
         "veraPDF test suite 6-6-2-3-3-t05-pass-a.pdf",
         Ruling::SpecAgainstTheCorpus,
-        "ISO 19005-2 section 6.6.2.3.2's last sentence is literal: all fields described in each of \
-         section 6.6.2.3.3's tables shall be present in any extension schema container schema, \
-         and Table 3 lists `pdfaSchema:property` among them. This file omits it and is named a \
-         pass. **TechNote 0010's A029 is now readable and does not reach this field** — it \
-         grants `pdfaSchema:valueType` and `pdfaType:field` and no others — so the published \
-         sentence still governs. Two further facts point the same way: **veraPDF's own \
-         implementation disagrees with veraPDF's own corpus here**, `veraPDF-library` issue \
-         #1257 being a user whose file was failed for exactly this missing field and closed with \
-         the maintainer confirming the file was at fault; and a schema that describes no \
-         properties at all describes nothing any property could use.",
+        "an extension schema with no pdfaSchema:property, named a pass. ISO 19005-2 section \
+         6.6.2.3.2's last sentence requires every field section 6.6.2.3.3's tables describe to be \
+         present in any extension schema container schema, and its Table 3 lists \
+         pdfaSchema:property. TechNote 0010's A029 relieves pdfaSchema:valueType and \
+         pdfaType:field and no other field. The witness's outline credits the pass to the PDF \
+         Validation TWG's view that the field is not essential for validating custom \
+         properties; no ISO resolution and no erratum agreed in pdf-issues states that view \
+         (issue #578, the one open question on these tables, asks about value types), so under \
+         ADR 3581 it is not the standard and the published sentence governs. veraPDF's \
+         implementation reads the sentence as this crate does: veraPDF-library issue #1257 is a \
+         file failed for this missing field, closed with the maintainer confirming the file was \
+         at fault.",
     ),
-    // ISO 19005-4's section 6.2.5 lost its transfer-function provision to erratum #314, and the
-    // corpus predates the correction: three of its PDF/A-4 witnesses exercise a sentence part 4 no
-    // longer states. `crate::errata` carries the erratum; this is what it does to a sweep.
+    // ISO 19005-4 section 6.2.5, as erratum #314 corrects it, states no transfer-function
+    // provision, and three PDF/A-4 witnesses exercise the sentence the correction removed.
+    // `crate::errata` carries the erratum.
     (
+        "PDF_A-4",
         "veraPDF test suite 6-2-5-t05-fail-a.pdf",
         Ruling::SpecAgainstTheCorpus,
-        "a Type 5 halftone naming Red, Green and Blue whose components state no \
-         TransferFunction, expected to fail ISO 19005-4 section 6.2.5. **Two independent reasons, \
-         and \
-         either alone settles it.** First, the provision is gone: PDF Association issue #314 is \
-         ISO approved and its resolution is that the TransferFunction sentence is removed from \
-         PDF/A-4 altogether, so no part 4 target is held to it — `crate::errata` withdraws the \
-         row from part 4 and the report says so. Second, on the published sentence the entry \
-         would not be required of these colourants anyway: ISO 32000-2 §10.6.5.6 lists Red, \
-         Green and Blue among the 'Primary colour components for the standard native device \
-         colour spaces', and §10.5 lists the same eight names, so Table 130's condition — a \
-         component representing 'either a nonprimary or nonstandard primary colour component' — \
-         does not hold. Part 4's own NOTE 1 narrows the primary set to the four process \
-         colourants of DeviceCMYK, which is the shorter list this witness is built on; a note \
-         is informative and the base standard's list is not. The \
-         sibling `6-2-5-t03-fail-b` is the same disagreement seen under part 2, where the \
-         provision does still stand.",
+        "a Type 5 halftone whose Red, Green and Blue components state no TransferFunction, \
+         expected to fail ISO 19005-4 section 6.2.5. PDF Association issue #314, ISO approved, \
+         removes that subclause's TransferFunction sentence from part 4 altogether, so no part 4 \
+         target is held to it, and under ADR 3581 the corrected text is the standard. The \
+         witness follows part 4's NOTE 1, which treats every colourant but the four of \
+         DeviceCMYK as needing the entry; held to the published sentence it would conform \
+         anyway, since ISO 32000-2 §10.6.5.6 lists Red, Green and Blue among the \"Primary \
+         colour components for the standard native device colour spaces\", and §10.5 names the \
+         same eight, a transfer function \"for red, green, blue, and gray or their complements \
+         cyan, magenta, yellow, and black\". PDF_A-2b's 6-2-5-t03-fail-b is the same \
+         construction under part 2, where the provision stands.",
     ),
     (
+        "PDF_A-4",
         "veraPDF test suite 6-2-5-t05-fail-b.pdf",
         Ruling::SpecAgainstTheCorpus,
-        "the converse construction — a Type 5 halftone naming Cyan, Magenta, Yellow and Black \
-         with a TransferFunction present — and **this crate reads the sentence exactly as the \
-         corpus does**: held to ISO 19005-2 section 6.2.5 the file is failed, under \
-         `graphics/halftone-transfer-function-only-where-required`, at the Cyan component. It is \
-         missed under PDF/A-4 for one reason only, which is that PDF Association issue #314 \
-         removed the provision from part 4. So this row records an erratum rather than a \
-         reading.",
+        "a Type 5 halftone whose Cyan, Magenta, Yellow and Black components state a \
+         TransferFunction, expected to fail ISO 19005-4 section 6.2.5. This crate reads the \
+         published sentence as the corpus does — held to ISO 19005-2 section 6.2.5 the file is \
+         failed under graphics/halftone-transfer-function-only-where-required, at object 15's \
+         Cyan — and passes it at part 4 for one reason: issue #314, ISO approved, removed the \
+         sentence from part 4. The ruling records an erratum rather than a reading.",
     ),
     (
+        "PDF_A-4",
         "veraPDF test suite 6-2-5-t05-fail-c.pdf",
         Ruling::SpecAgainstTheCorpus,
         "a Type 1 halftone set as a graphics state's HT with a TransferFunction, which the base \
-         standard requires only of a Type 5 halftone's component. The same erratum: held to \
-         ISO 19005-2 section 6.2.5 this crate fails the file at object 12's HT entry, and PDF/A-4 \
-         no \
-         longer states the sentence that would fail it there.",
+         standard requires only of a type 5 halftone's component. The same erratum: held to ISO \
+         19005-2 section 6.2.5 the file is failed at object 12's HT entry, and part 4 no longer \
+         states the sentence that would fail it.",
     ),
     (
-        "veraPDF test suite 6-2-11-5-t01-fail-c.pdf",
-        Ruling::SpecAgainstTheCorpus,
-        "a Type 3 font whose `d0` disagrees with its `/Widths`, expected to fail ISO 19005-2 \
-         section 6.2.11.5. **Part 2 states no Type 3 rule**: `d0` and `d1` appear nowhere in \
-         ISO 19005-2, and ISO 19005-4 section 6.2.10.5 *added* the sentence. And section 6.2.11.5 \
-         is about a \
-         font embedded in a conforming file agreeing with the embedded font *program*, which \
-         ISO 32000-2 §9.6.4 settles for this case: font dictionaries for other fonts \
-         \"refer to a separate font program for the actual glyph descriptions; a Type 3 font \
-         dictionary contains the glyph descriptions\". There is no font program for part 2's \
-         sentence to be about, so the rule is part 4's alone — which is where this crate \
-         implements it.",
-    ),
-    (
+        "PDF_A-2u",
         "veraPDF test suite 6-2-11-7-2-t01-fail-f.pdf",
         Ruling::SpecAgainstTheCorpus,
-        "a Type 0 font whose descendant CIDFont uses the Adobe-Japan1 character collection and \
-         states no `ToUnicode`, expected to fail ISO 19005-2 section 6.2.11.7.2. That subclause's \
-         third \
-         exemption names the collection in as many words — Type 0 fonts whose descendant CIDFont \
-         uses Adobe-GB1, Adobe-CNS1, Adobe-Japan1 or Adobe-Korea1 — so the font is exempt and \
-         the file conforms. The witness's own outline states the exempt condition as its reason \
-         for failing. Its siblings `-pass-h`, `-pass-i` and `-pass-j` are the same construction \
-         over Korea1, GB1 and CNS1 and are expected to pass; there is no `-pass-g`, which is \
-         what a file moved from the pass set to the fail set leaves behind.",
+        "a Type 0 font whose descendant CIDFont states the Adobe registry and the Japan1 \
+         ordering and which has no ToUnicode, expected to fail ISO 19005-2 section 6.2.11.7.2. \
+         The subclause's third exemption names Type 0 fonts whose descendant CIDFont uses the \
+         Adobe-GB1, Adobe-CNS1, Adobe-Japan1 or Adobe-Korea1 character collection, so the font \
+         is exempt; no erratum in pdf-issues and no item of TechNote 0010 narrows the \
+         exemption. The witness's outline states the exempt condition as its reason for \
+         failing, and its siblings -pass-h, -pass-i and -pass-j are the same construction over \
+         Korea1, GB1 and CNS1, named passes. The file is failed here for another fault, under \
+         section 6.2.11.3.1: its CIDFont's supplement is above its CMap's, which erratum #77 \
+         forbids as ADR 3582 reads it and the printed clause permits.",
     ),
-    // ISO 19005-2 section 6.6.6 and ISO 19005-4 section 6.7.5, five witnesses that were one
-    // argument and are now two arguments with different answers.
-    //
-    // **veraPDF implements neither subclause**: `PDFA-2B.xml` and `PDFA-4.xml` carry no rule
-    // whose clause is `6.6.6` or `6.7.5`, which is why every witness in both directories is named
-    // a pass. All five were ruled against the corpus (ADR 0931), on the reasoning that the
-    // resolution said to justify them reached this tree only through a third party's test
-    // fixture's outline and a conference summary that contradicted it — neither readable as a
-    // source of truth.
-    //
-    // **Part 2's three are no longer disagreements at all.** `doc/TechNote0010.pdf` is held, and
-    // its item A021 is the resolution in an authoritative form: the ISO working group resolved
-    // that ISO 19005-2 and ISO 19005-3 are read as if requirements on the `xmpMM:History`
-    // property were requirements on the writing application, and therefore irrelevant to ISO
-    // 19005 validation. `metadata/provenance-recorded-action-fields` is a
-    // `Check::OutsideValidation` row on that record, so `6-6-6-t01-pass-b`, `-c` and `-d` — one
-    // missing `action`, one missing `parameters`, one missing `when` — are now agreements and
-    // have left this table. The corpus was right about all three, for a reason nobody here could
-    // read until the document was obtained (`doc/adr/0931`).
-    //
-    // **Part 2's rule was the whole of the argument, and part 4's survives it.** A021's
-    // `Pertaining` line names parts 2 and 3 and no other, and its closing note says only that the
-    // proposal was accepted in principle for the part then being drafted. That part was published
-    // in 2020 as ISO 19005-4, and its section 6.7.5 states `action` and `when` as requirements
-    // anyway — so the note records an intention and the standard records a rule, and principle 5
-    // reads the standard. The two witnesses below stay ruled against the corpus.
+    // ISO 19005-4 section 6.7.5. veraPDF implements no rule for it, nor for part 2's section
+    // 6.6.6, which is why every witness in both directories is named a pass. Part 2's
+    // `6-6-6-t01-pass-b`, `-c` and `-d` agree: TechNote 0010's A021 reads parts 2 and 3's
+    // history requirements as the writing application's, and
+    // `metadata/provenance-recorded-action-fields` is a `Check::OutsideValidation` row on that
+    // record. Part 4's two below do not, for the reason their rulings give.
     (
+        "PDF_A-4",
         "veraPDF test suite 6-7-5-t01-pass-b.pdf",
         Ruling::SpecAgainstTheCorpus,
-        "a recorded action whose time field is spelled with a capital W, named a pass under \
-         ISO 19005-4 section 6.7.5. XML names are case-sensitive and the XMP Specification's \
-         ResourceEvent value type spells the field in lower case, so the file states a field \
-         that value type does not define and states none the subclause requires.",
+        "a recorded action whose time field is spelled When, named a pass. XML names are \
+         case-sensitive, and the witness's outline says the when field is not specified, so \
+         the two readings agree that it is absent and differ on whether that fails. ISO 19005-4 \
+         section 6.7.5 requires the action and when fields of every action xmpMM:History \
+         records, and only recommends parameters, softwareAgent and instanceID. TechNote 0010's \
+         A021, which reads the history's requirements as the writing application's, names \
+         parts 2 and 3 alone, and part 4 — the part its note says the proposal was accepted in \
+         principle for — made parameters, the field A021's background objects to, a \
+         recommendation and kept action and when required.",
     ),
     (
+        "PDF_A-4",
         "veraPDF test suite 6-7-5-t01-pass-c.pdf",
         Ruling::SpecAgainstTheCorpus,
-        "a recorded action stating parameters and when and no action field, under the part that \
-         requires action and when and only recommends parameters — so the one field it omits is \
-         one of the two part 4 requires.",
+        "a recorded action stating parameters and when and no action field, named a pass. The \
+         same sentence of ISO 19005-4 section 6.7.5 requires action and when of every recorded \
+         action, so the field this one omits is one of the two part 4 requires.",
     ),
     (
+        "PDF_A-2b",
         "veraPDF test suite 6-6-4-t01-pass-b.pdf",
-        Ruling::SpecAgainstTheCorpus,
+        Ruling::AmbiguousSoTheirs,
         "an identification schema stating 2016 as its pdfaid:amd, named a pass. ISO 19005-2 \
-         section 6.6.4 says an amendment identifier is the amendment number and the year separated \
-         by \
-         a colon, and this value is a year alone. **The file was built for a different rule**: \
-         veraPDF's `PDFA-2B.xml` has exactly one rule about `amd`, that its namespace prefix be \
-         `pdfaid`, and this document and its sibling `-pass-a` are the two witnesses for that \
-         rule and its `corr` twin. `-pass-a` states `1:2007`, which is the form section 6.6.4 \
-         describes; the value here was never the subject of the test.",
+         section 6.6.4 gives the identifier's form — the amendment number and the year \
+         separated by a colon — for a file that conforms to a version of the part an amendment \
+         defines, and its last paragraph says the identification values do not by themselves \
+         determine conformance. **What is undecided** is whether stating pdfaid:amd puts a file \
+         under that sentence. Read as the file naming the amendment it conforms to, 2016 is \
+         malformed; read as a condition on the file's conformance, which a stated value does \
+         not establish, the sentence does not reach a file that conforms to the part as \
+         published, and Table 8 types the property an open choice of text. The corpus passes \
+         the file, so veraPDF's reading is adopted. metadata/identification-amendment-form \
+         judges a stated value and the converter cuts by the same judgement \
+         (malformed_amendment_identifiers), so the row and the converter's answer change \
+         together, in lane 4 (ADR 6389).",
     ),
     (
+        "PDF_A-4e",
         "veraPDF test suite 6-2-4-3-t02-fail-a.pdf",
-        Ruling::SpecAgainstTheCorpus,
-        "a `DeviceRGB` on a 3D stream's `ColorSpace` with no output intent, expected to fail \
-         ISO 19005-4 section 6.2.4.3 under the engineering annex. **Annex B sends 3D artwork \
-         colour \
-         somewhere else.** section B.2.3 makes the `ColorSpace` key the space the artwork is \
-         specified \
-         in, defaults it to sRGB when absent, then says a conforming processor is not required \
-         to colour manage 3D artwork at all — and that one which does shall follow section \
-         6.2.4.2's \
-         rules for ICCBased colours, with the profile based on that key or on sRGB. So the key \
-         is the basis of a profile rather than a device-colour use on a page, section 6.2.4.2 \
-         governs \
-         rather than section 6.2.4.3, and the only `shall` in the subclause binds a processor. \
-         This \
-         crate reports section B.2.3 as a `Check::Processor` row, which is what it is.",
+        Ruling::SpecAgainstUs,
+        "a 3D stream whose ColorSpace is DeviceRGB, in a file with no output intent, expected to \
+         fail ISO 19005-4 section 6.2.4.3. **The corpus is right.** Section 6.2.4.3 permits \
+         DeviceRGB only where a device-independent DefaultRGB is set when it is used, the \
+         blending space then current is a device-independent RGB-based one, or the PDF/A output \
+         intent then current has an RGB destination profile. ISO 32000-2's Table 311 makes the \
+         key \"The RGB colour space in which the 3D artwork's colour values are encoded\", and \
+         erratum #18, ISO approved, adds: \"If the name is DeviceRGB and the page where the \
+         annotation referencing the 3D stream is used has a DefaultRGB color space, then the \
+         DefaultRGB color space shall be used (see 8.6.5.6 Default colour spaces).\" So the key \
+         is a use of DeviceRGB, remapped by the page's default as section 6.2.4.3's first \
+         condition names, and the subclause binds it; Annex B.2.3 says what a processor that \
+         colour-manages 3D artwork does and exempts no file. The row that reaches a 3D stream's \
+         ColorSpace is owed with the converter's answer to it, in lane 4 (ADR 6389).",
     ),
-    // ISO 19005-2 section 6.6.2.3.1, the one pass file this crate fails since the XMP edition
-    // part 2 names was read as its September 2005 one (`doc/adr/1991`, `doc/adr/2020`).
+    // ISO 19005-2 section 6.6.2.3.1, read against the September 2005 XMP edition part 2 names
+    // (`doc/adr/1991`, `doc/adr/2020`).
     (
+        "PDF_A-2b",
         "veraPDF test suite 6-6-2-3-1-t07-pass-m.pdf",
         Ruling::SpecAgainstTheCorpus,
-        "an `xmp:Rating` of `1.0`, expected to pass. The subclause admits the predefined schemas \
-         of the XMP Specification, and part 2 identifies that document only as its September \
-         2005 edition. That edition types `xmp:Rating` a closed choice of Integer, and defines an \
-         Integer as a decimal numeric string with an optional sign — its Real is the type that \
-         admits a single decimal point — so `1.0` is not a value of the property's type, and \
-         TechNote 0010's A020, which the working group resolved parts 1 to 3 are read with, \
-         holds a value to its type alone. The sibling `-t07-pass-l` states `1` and passes here \
-         too. The corpus reads the later editions' Real for this property, while reading the \
-         2005 edition for the four properties ADR 1991 read; a later edition is not the one \
-         part 2 names.",
+        "an xmp:Rating of 1.0, named a pass. ISO 19005-2 section 6.6.2.3.1 admits the \
+         predefined schemas of the XMP Specification, which the part names only in its \
+         bibliography, as the September 2005 edition. That edition types xmp:Rating a closed \
+         choice of Integer and defines an Integer as a decimal numeric string with an optional \
+         sign — its Real is the type that admits a decimal point — so 1.0 is not a value of the \
+         property's type, and TechNote 0010's A020, which the working group resolved parts 1 to \
+         3 are read with, judges a value by its type alone and an Integer as the XMP \
+         Specification defines it. The witness's outline names its subject as the property's \
+         place in the 2005 edition's basic schema, which this crate grants: the sibling \
+         -t07-pass-l states 1 and passes. The corpus reads the later editions' Real.",
     ),
 ];
 
 /// Whether a file's disagreement with this crate has already been read against the clause.
-fn adjudicated(path: &Path) -> Option<(Ruling, &'static str)> {
+fn adjudicated(folder: &str, path: &Path) -> Option<(Ruling, &'static str)> {
     let name = path.file_name()?.to_str()?;
     ADJUDICATED
         .iter()
-        .find(|(file, _, _)| *file == name)
-        .map(|(_, ruling, why)| (*ruling, *why))
+        .find(|(at, file, _, _)| *at == folder && *file == name)
+        .map(|(_, _, ruling, why)| (*ruling, *why))
+}
+
+/// The rulings no disagreement reached in a sweep of the folders it visited.
+///
+/// A ruling records a reading of a clause against a witness that disagreed. When the witness
+/// agrees — the row it named was built, or the corpus was corrected — or is no longer in the
+/// corpus, the ruling's sentence describes nothing, and it is read again rather than left to
+/// settle a file that no longer needs it.
+fn unreached_rulings(
+    swept: &[&str],
+    reached: &BTreeSet<(String, String)>,
+) -> Vec<(&'static str, &'static str)> {
+    ADJUDICATED
+        .iter()
+        .filter(|(folder, _, _, _)| swept.contains(folder))
+        .filter(|(folder, file, _, _)| {
+            !reached.contains(&((*folder).to_owned(), (*file).to_owned()))
+        })
+        .map(|(folder, file, _, _)| (*folder, *file))
+        .collect()
 }
 
 /// Where the corpus is, when somebody has fetched it.
@@ -400,6 +390,8 @@ struct Tally {
     /// *new* disagreements stand out, and one that re-reported every settled one would bury
     /// them.
     settled: usize,
+    /// The names behind `settled`, so that a sweep can say which rulings it reached.
+    settled_names: Vec<String>,
     /// The names behind `missed`, so the column can be worked on rather than only counted.
     ///
     /// A number tells a reader how much is left and nothing about what; twenty-three names fit
@@ -473,7 +465,12 @@ fn sweep(root: &Path, folder: &str, target: Target) -> BTreeMap<String, Tally> {
             (Intended::Fail, true) | (Intended::Pass, false) => {
                 tally.agreed = tally.agreed.saturating_add(1);
             }
-            _ if adjudicated(&path).is_some() => tally.settled = tally.settled.saturating_add(1),
+            _ if adjudicated(folder, &path).is_some() => {
+                tally.settled = tally.settled.saturating_add(1);
+                if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
+                    tally.settled_names.push(name.to_owned());
+                }
+            }
             // The corpus wanted this document failed and it is failed, under a clause that
             // states the requirement rather than the one whose directory it sits in.
             (Intended::Fail, false) if anywhere => {
@@ -558,6 +555,51 @@ fn report(name: &str, by_clause: &BTreeMap<String, Tally>) {
     }
 }
 
+/// The corpus's folders this test sweeps, each with the target its witnesses are written for.
+fn sweeps() -> [(&'static str, Target); 6] {
+    [
+        ("PDF_A-4", Target::Four(Flavour::Plain)),
+        ("PDF_A-4f", Target::Four(Flavour::F)),
+        ("PDF_A-4e", Target::Four(Flavour::E)),
+        ("PDF_A-2b", Target::Two(Level::B)),
+        ("PDF_A-2u", Target::Two(Level::U)),
+        ("PDF_A-2a", Target::Two(Level::A)),
+    ]
+}
+
+#[test]
+fn every_ruling_names_a_swept_folder_and_one_witness() {
+    let folders = sweeps().map(|(folder, _)| folder);
+    let mut keys = BTreeSet::new();
+    for (folder, file, _, _) in ADJUDICATED {
+        assert!(
+            folders.contains(folder),
+            "{folder} is no folder this test sweeps, so its ruling could never settle {file}"
+        );
+        assert!(
+            keys.insert((folder, file)),
+            "{folder}/{file} is ruled twice"
+        );
+    }
+}
+
+#[test]
+fn a_ruling_no_disagreement_reached_is_named() {
+    let folders = sweeps().map(|(folder, _)| folder);
+    let every: BTreeSet<(String, String)> = ADJUDICATED
+        .iter()
+        .map(|(folder, file, _, _)| ((*folder).to_owned(), (*file).to_owned()))
+        .collect();
+    let none: [(&str, &str); 0] = [];
+    assert_eq!(unreached_rulings(&folders, &every), none);
+    assert_eq!(
+        unreached_rulings(&folders, &BTreeSet::new()).len(),
+        ADJUDICATED.len()
+    );
+    // A folder the sweep did not visit says nothing about the rulings filed under it.
+    assert_eq!(unreached_rulings(&[], &BTreeSet::new()), none);
+}
+
 #[test]
 #[ignore = "needs doc/veraPDF-corpus, which is 239 MB and not part of a checkout"]
 fn the_two_readings_of_iso_19005_compared_clause_by_clause() {
@@ -565,17 +607,27 @@ fn the_two_readings_of_iso_19005_compared_clause_by_clause() {
         println!("doc/veraPDF-corpus is not here; nothing to compare");
         return;
     };
-    for (folder, target) in [
-        ("PDF_A-4", Target::Four(Flavour::Plain)),
-        ("PDF_A-4f", Target::Four(Flavour::F)),
-        ("PDF_A-4e", Target::Four(Flavour::E)),
-        ("PDF_A-2b", Target::Two(Level::B)),
-        ("PDF_A-2u", Target::Two(Level::U)),
-        ("PDF_A-2a", Target::Two(Level::A)),
-    ] {
+    let mut swept = Vec::new();
+    let mut reached = BTreeSet::new();
+    for (folder, target) in sweeps() {
         if !root.join(folder).is_dir() {
             continue;
         }
-        report(folder, &sweep(&root, folder, target));
+        let by_clause = sweep(&root, folder, target);
+        for tally in by_clause.values() {
+            for name in &tally.settled_names {
+                reached.insert((folder.to_owned(), name.clone()));
+            }
+        }
+        swept.push(folder);
+        report(folder, &by_clause);
+    }
+    let unreached = unreached_rulings(&swept, &reached);
+    println!(
+        "\n== rulings no disagreement reached: {} ==",
+        unreached.len()
+    );
+    for (folder, file) in unreached {
+        println!("  {folder}/{file}: the witness agrees or is gone, so its ruling is read again");
     }
 }

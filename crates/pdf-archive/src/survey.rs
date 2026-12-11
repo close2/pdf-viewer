@@ -150,7 +150,7 @@
 //! the stream) and `marked_content`. ADR 2176 gives the cut.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use pdf_model::Pages;
@@ -863,6 +863,18 @@ pub struct Survey {
     /// The text shown under a resource name nothing defines and that is one of §9.6.2.2's
     /// fourteen, by name.
     undefined_fonts: BTreeMap<Vec<u8>, SelectedFont>,
+    /// The strings each font a resource defines has shown, by the font's key, while the walk
+    /// runs; `Walk::settle_shown` empties it into each font's [`SelectedFont::shown`].
+    ///
+    /// A hash map while the walk runs, because a text-showing operator looks every string up:
+    /// over ADR 6085's thirty dearest documents at part 4 that is 2.18 million look-ups into maps
+    /// of about 3 670 strings each, and in [`SelectedFont::shown`]'s tree each is a search of a
+    /// few dozen byte comparisons where hashed it is one — 0.45 % of that report's instructions
+    /// (ADR 6390). The tree is what every reader of a survey takes, so the walk hands each map to
+    /// it once, when it is done.
+    shown_index: BTreeMap<FontKey, HashMap<Vec<u8>, Replacement>>,
+    /// [`Self::shown_index`] for the fonts nothing defines, by resource name.
+    undefined_index: BTreeMap<Vec<u8>, HashMap<Vec<u8>, Replacement>>,
     /// Every device colour space selection the walk reached.
     colours: Vec<DeviceColour>,
     /// Every transparency group `CS` entry the walk reached.
@@ -966,6 +978,7 @@ impl Survey {
             };
             walk.page(&page, index);
         }
+        walk.settle_shown();
         (walk.survey, walk.ledger)
     }
 

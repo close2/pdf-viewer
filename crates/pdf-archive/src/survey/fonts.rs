@@ -5,6 +5,7 @@ use pdf_syntax::Dictionary;
 use pdf_syntax::Object;
 use pdf_syntax::object::Name;
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 use std::collections::BTreeSet;
 
@@ -16,6 +17,27 @@ use super::{
 };
 
 impl Walk<'_> {
+    /// Hands each font's strings from the walk's hash maps to its [`SelectedFont::shown`].
+    ///
+    /// Once, when the walk is done, and into an empty tree: nothing else writes `shown` while
+    /// the walk runs. The tree orders its strings by their bytes whatever order a hash map held
+    /// them in, so every reader of the survey sees what it saw when the tree was searched per
+    /// string.
+    pub(super) fn settle_shown(&mut self) {
+        // Each key was entered beside its font's own entry, at the one place either is made, so
+        // every lookup below finds the font.
+        for (key, shown) in std::mem::take(&mut self.survey.shown_index) {
+            if let Some(font) = self.survey.fonts.get_mut(&key) {
+                font.shown = shown.into_iter().collect();
+            }
+        }
+        for (name, shown) in std::mem::take(&mut self.survey.undefined_index) {
+            if let Some(font) = self.survey.undefined_fonts.get_mut(&name) {
+                font.shown = shown.into_iter().collect();
+            }
+        }
+    }
+
     /// A text-showing operator: the font it ran with, and the marks it made.
     pub(super) fn show(&mut self, state: &State, operands: &Operands<'_>, context: &Context<'_>) {
         if let Some((font, id, set_by)) = &state.font_set_by_gs {
@@ -100,6 +122,7 @@ impl Walk<'_> {
             || FontKey::Direct(context.page, name.clone().into_bytes()),
             FontKey::Indirect,
         );
+        let shown = self.survey.shown_index.entry(key.clone()).or_default();
         let entry = self
             .survey
             .fonts
@@ -115,6 +138,7 @@ impl Walk<'_> {
             });
         note_shown(
             entry,
+            shown,
             rendered,
             strings,
             &self.marks,
@@ -140,6 +164,7 @@ impl Walk<'_> {
             || FontKey::Direct(context.page, name.to_vec()),
             FontKey::Indirect,
         );
+        let shown = self.survey.shown_index.entry(key.clone()).or_default();
         let entry = self
             .survey
             .fonts
@@ -155,6 +180,7 @@ impl Walk<'_> {
             });
         note_shown(
             entry,
+            shown,
             rendered,
             strings,
             &self.marks,
@@ -185,6 +211,11 @@ impl Walk<'_> {
         let Some(dict) = standard_font_definition(name) else {
             return;
         };
+        let shown = self
+            .survey
+            .undefined_index
+            .entry(name.to_vec())
+            .or_default();
         let entry = self
             .survey
             .undefined_fonts
@@ -200,6 +231,7 @@ impl Walk<'_> {
             });
         note_shown(
             entry,
+            shown,
             rendered,
             strings,
             &self.marks,
@@ -388,12 +420,14 @@ pub fn standard_font_definition(name: &[u8]) -> Option<Dictionary> {
 
 /// Adds one text-showing operator's strings to a font's record of what it drew.
 ///
-/// Read before the entry is borrowed, and once rather than per string: every string a single
-/// text-showing operator draws stands inside the same sequences. The stack is lent to `widen`
-/// rather than collected into a list, because collecting one would be a heap allocation per
-/// text-showing operator on a tagged page — which is most of them.
+/// The marks are read once rather than per string: every string a single text-showing operator
+/// draws stands inside the same sequences. The stack is lent to `widen` rather than collected
+/// into a list, because collecting one would be a heap allocation per text-showing operator on a
+/// tagged page — which is most of them. The strings go to the walk's hash map for the font, which
+/// `Walk::settle_shown` hands to [`SelectedFont::shown`] when the walk is done.
 fn note_shown(
     entry: &mut SelectedFont,
+    shown: &mut HashMap<Vec<u8>, Replacement>,
     rendered: bool,
     strings: &[Vec<u8>],
     marks: &[Mark],
@@ -405,7 +439,7 @@ fn note_shown(
     let enclosing: &[Mark] = if settled { &[] } else { marks };
     entry.rendered |= rendered;
     for text in strings {
-        if let Some(replacement) = entry.shown.get_mut(text) {
+        if let Some(replacement) = shown.get_mut(text) {
             widen(replacement, bare, enclosing, page);
             continue;
         }
@@ -417,6 +451,6 @@ fn note_shown(
         *budget = budget.saturating_sub(text.len());
         let mut replacement = Replacement::default();
         widen(&mut replacement, bare, enclosing, page);
-        entry.shown.insert(text.clone(), replacement);
+        shown.insert(text.clone(), replacement);
     }
 }
