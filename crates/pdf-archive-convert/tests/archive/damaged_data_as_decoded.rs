@@ -217,3 +217,28 @@ fn data_no_filter_decodes_is_refused_by_name() {
         );
     }
 }
+
+/// A page's content stream whose `ASCII85Decode` data ends in a group past 2^32, which ISO 32000-2
+/// §7.4.3 says shall cause an error: the window draws the groups before it and the reader logs
+/// that as damage (ADR 6357), while the whole decode refuses the data (ADR 0587). The search finds
+/// the stream through its window and, with no decoded bytes to restate it from, refuses it by its
+/// own sentence where no photograph takes it off its page (ADR 6405).
+#[test]
+fn a_content_stream_only_its_window_decodes_is_refused_by_its_own_sentence() {
+    // `0 0 10 10 re f \n` in base 85, then the group no four bytes encode to.
+    let data = b"0H`%l0ea_)0HbCI+D)`'uuuuu~>";
+    for target in TARGETS {
+        let source = a_page_under(target, "/Filter /ASCII85Decode", data);
+        let (report, output) = convert(&source, target, authorised_by("as-shown", target));
+        assert!(output.is_none(), "{target}");
+        let Decision::Refused(because) = decision(&report, SITE) else {
+            panic!("{target}: {}", conversion(&report).render());
+        };
+        let sentence = because.sentence();
+        assert!(
+            sentence.contains("decodes only in part as this reader draws it")
+                && sentence.contains("ADR 6405"),
+            "{target}: {sentence}"
+        );
+    }
+}

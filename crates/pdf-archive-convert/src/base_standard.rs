@@ -27,7 +27,11 @@
 //!   `/DecodeParms` that does not pair with its `/Filter` is answered where a restatement
 //!   re-encodes the stream anyway, and refused by name elsewhere unless a photograph takes the
 //!   stream off its page. The streams searched are those the output carries, the ones the
-//!   cross-reference table omits and the rewrite still copies included (ADR 3549).
+//!   cross-reference table omits and the rewrite still copies included (ADR 3549). A content
+//!   stream whose whole decode refuses its data is asked again through the window the reader
+//!   draws it through, which draws what comes before a fault such as an `ASCII85Decode` group past
+//!   2^32 (ADR 0587) and logs that reading under this class (ADR 6357); with no decoded bytes to
+//!   re-encode, it is answered only where a photograph takes it off its page (ADR 6405).
 //! - **Data no stage decodes at all** (`syntax/stream-data-undecodable`) has no bytes to write.
 //!   Where the stream is a function — a role no rewrite here replaces — on a page no photograph
 //!   takes, it is refused by name before anything is written (ADR 3551). Any other role's stream
@@ -36,14 +40,17 @@
 //!   output's log still holds (ADR 3521).
 //!
 //! The log places stream damage at the whole file, because the decoder is handed data without its
-//! object, so the streams are found here by decoding each one the output carries again.
+//! object, so the streams are found here by decoding each one the output carries again, by the
+//! route that read it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use pdf_archive::Target;
 use pdf_archive::repairs::BASE_STANDARD;
+use pdf_archive::survey::Survey;
+use pdf_model::Pages;
 use pdf_syntax::object::{Object, ObjectId, Stream};
-use pdf_syntax::{Damage, Document, RepairClass, Site, repair};
+use pdf_syntax::{Damage, Document, Pumped, RepairClass, Site, StreamSource, repair};
 
 use super::decision::{Because, Loss, Losses};
 use super::rewrite::{Cut, reencoded_through_flate};
@@ -346,6 +353,11 @@ fn restated(
     let (mut found_damage, mut found_unpaired) = (false, false);
     let programs = font_programs(examination.objects());
     let unlisted = carried_and_unlisted(document, examination.objects());
+    let windows = if damaged {
+        drawn_through(document, examination.survey())
+    } else {
+        BTreeMap::new()
+    };
     let population = examination
         .objects()
         .iter()
@@ -355,7 +367,9 @@ fn restated(
         let Object::Stream(stream) = object else {
             continue;
         };
-        let damage = damaged.then(|| first_damage(document, stream)).flatten();
+        let damage = damaged
+            .then(|| first_damage(document, stream, windows.get(&id).copied()))
+            .flatten();
         let parameters_off = unpaired && super::rewrite::parameters_unpaired(document, stream);
         found_damage |= damage.is_some();
         found_unpaired |= parameters_off;
@@ -370,12 +384,21 @@ fn restated(
                 .push((id, Because::TheFence(UNDECODABLE_FUNCTION)));
             continue;
         }
-        let Some((stage, damage)) = damage else {
+        let Some(found) = damage else {
             if parameters_off {
                 out.refused
                     .push((id, Because::NotBuiltYet(PARAMETERS_UNPAIRED)));
             }
             continue;
+        };
+        let (stage, damage) = match found {
+            Found::Decoded(stage, damage) => (stage, damage),
+            // No decoded bytes to re-encode: a photograph that takes the stream off its page
+            // answers it (`settled`), and nothing else here does.
+            Found::Drawn => {
+                out.refused.push((id, Because::NotBuiltYet(DRAWN_IN_PART)));
+                continue;
+            }
         };
         let written = reencoded_through_flate(document, stream, &stream.dict, Cut::DamageAdmitted)
             .ok_or(Because::NotBuiltYet(NOT_REENCODED))?;
@@ -489,11 +512,82 @@ fn cut_ascii_data_alone(document: &Document, stream: &Stream) -> bool {
         && reencoded_through_flate(document, stream, &stream.dict, Cut::AsciiAdmitted).is_some()
 }
 
-/// The first stage in front of the stream's image codec, if any, that reported damage, and the
-/// damage: the stream `pdf_syntax` logged as `syntax/stream-data-damaged`, asked again of the one
-/// stream (`pdf_syntax::Document::decoded_stream_data_reported` keeps the first damage in a chain
-/// for the same reason, and a framing missing gives way to a later stage's damage).
-fn first_damage(document: &Document, stream: &Stream) -> Option<(String, Damage)> {
+/// The source a content stream is drawn through, which is the route that logged its damage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Window {
+    /// A page's `/Contents` part, read by `Document::stream_source`.
+    Contents,
+    /// One of ISO 32000-2 §7.8.2's other content streams, read by
+    /// `Document::nested_content_source`, which decodes whole what the memo would keep.
+    Nested,
+}
+
+/// What asking one stream again finds of the damage the log names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Found {
+    /// The whole decode's damage: the first stage in front of the image codec that reported it, by
+    /// the name the stream states it under, and what it reported. This is what is re-encoded.
+    Decoded(String, Damage),
+    /// Only the window the stream is drawn through met damage, after a prefix; the whole decode
+    /// refuses the data, so there are no decoded bytes to re-encode.
+    Drawn,
+}
+
+/// Every content stream object the reader draws, with the source it is read through: each page's
+/// `/Contents` parts, and every other content stream the survey opened.
+fn drawn_through(document: &Document, survey: &Survey) -> BTreeMap<ObjectId, Window> {
+    let mut out: BTreeMap<ObjectId, Window> = survey
+        .opened_streams()
+        .iter()
+        .filter_map(|opened| opened.object)
+        .map(|id| (id, Window::Nested))
+        .collect();
+    for page in Pages::new(document).every().into_iter().flatten() {
+        for id in super::hexadecimal::contents_of(document, &page.dict) {
+            out.insert(id, Window::Contents);
+        }
+    }
+    out
+}
+
+/// Whether the window `stream` is drawn through meets damage after a prefix has come out, which
+/// the content reader logs as `syntax/stream-data-damaged` (ADR 6357).
+///
+/// Asked through the same source the reader takes, so a nested stream the memo decodes whole is
+/// not found by a window the reader never ran over it.
+fn drawn_in_part(document: &Document, stream: &Stream, window: Window) -> bool {
+    /// How much of the decode one turn of the pump writes; any size answers the same.
+    const TURN: usize = 16 * 1024;
+    let source = match window {
+        Window::Contents => document.stream_source(stream),
+        Window::Nested => document.nested_content_source(stream),
+    };
+    let Ok(StreamSource::Pumped { mut pump, .. }) = source else {
+        return false;
+    };
+    let most = document.limits().max_stream_len;
+    let mut turn = vec![0u8; TURN];
+    let mut kept = 0usize;
+    // Every `Wrote` is progress (`Pump::pump` answers otherwise once nothing moves) and the
+    // encoded bytes are finite, so the loop ends at the stream's end, at its damage, or past the
+    // document's bound on a decode, where the whole decode refuses as a bound and not as damage.
+    while kept <= most {
+        match pump.pump(&mut turn) {
+            Pumped::Wrote(wrote) => kept = kept.saturating_add(wrote),
+            Pumped::Ended(_) => return false,
+            // A part nothing came out of is a refusal, as the reader reports it, not damage.
+            Pumped::Damaged(wrote, _) => return kept.saturating_add(wrote) > 0,
+        }
+    }
+    false
+}
+
+/// The damage the log names, asked again of one stream: the first stage in front of the stream's
+/// image codec, if any, that reported damage, and the damage (`pdf_syntax::Document::
+/// decoded_stream_data_reported` keeps the first damage in a chain for the same reason, and a
+/// framing missing gives way to a later stage's damage); or, for a content stream whose whole
+/// decode refuses the data, its window's.
+fn first_damage(document: &Document, stream: &Stream, window: Option<Window>) -> Option<Found> {
     if document.is_external(stream) || stream.decryption_failed {
         return None;
     }
@@ -508,12 +602,16 @@ fn first_damage(document: &Document, stream: &Stream) -> Option<(String, Damage)
                 first = Some((String::from_utf8_lossy(filter).into_owned(), damage));
             }
         });
-    // A stage that refuses after one that reported damage leaves that damage in the log; one that
-    // refuses before any did is `refused_as_the_files`'s, not this.
+    // A stage that refuses after one that reported damage leaves that damage in the log. One that
+    // refuses before any did is the whole decode's `syntax/stream-data-undecodable`, except where
+    // the reader drew the stream through a window, which draws what an `ASCII85Decode` group the
+    // grammar refuses leaves before it (ADR 0587) and logs that as this class (ADR 6357).
     if walked.is_err() && first.is_none() {
-        return None;
+        return window
+            .is_some_and(|window| drawn_in_part(document, stream, window))
+            .then_some(Found::Drawn);
     }
-    first
+    first.map(|(stage, damage)| Found::Decoded(stage, damage))
 }
 
 /// What a stage's damage was, worded for the report's sentence.
@@ -763,6 +861,15 @@ const NOT_REENCODED: &str = "a stream of this file decodes only in part \
      and it cannot be written as the bytes this reader decoded: its decode parameters name another \
      object, or a stage this reader does not decode stands in front of its image codec (ADR 3521)";
 
+/// Why a content stream only its window decodes, and that in part, stops the conversion where no
+/// photograph takes it off its page.
+const DRAWN_IN_PART: &str = "a content stream of this file decodes only in part as this reader \
+     draws it (syntax/stream-data-damaged, ISO 32000-2 §7.4), which ISO 19005 section 5.1 does not \
+     admit: the window it is drawn through stops at a fault the whole decode refuses outright, as \
+     it refuses an ASCII85Decode group past 2^32 (ISO 32000-2 §7.4.3), so there are no decoded \
+     bytes to restate it from, and writing the window's bytes as the stream is not built; a page's \
+     own content stream is answered where the page is photographed under as-if-printed (ADR 6405)";
+
 /// Why damage the log names in no stream object stops the conversion.
 const NOT_FOUND: &str = "this reader decoded some stream data of this file only in part \
      (syntax/stream-data-damaged, ISO 32000-2 §7.4), which ISO 19005 section 5.1 does not admit, \
@@ -849,7 +956,7 @@ mod tests {
         let Object::Stream(content) = &unlisted[0].1 else {
             panic!("object 4 is the page's content stream");
         };
-        assert!(first_damage(&document, content).is_some());
+        assert!(first_damage(&document, content, None).is_some());
     }
 
     /// A function whose data no stage decodes is told from one that decodes and from a stream

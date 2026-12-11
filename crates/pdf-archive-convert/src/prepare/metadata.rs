@@ -208,10 +208,11 @@ const REVISION_YEAR: &str = "2020";
 /// The encoding is the one a leading byte-order mark names, read in the order `pdf_model::xmp`'s
 /// reader reads it, so the text edited here is the text the validator judged. The mark is the
 /// stream's signature rather than a character of the packet, and UTF-8 needs none, so it is not
-/// carried; the header's `begin` attribute keeps its U+FEFF, which then signals UTF-8. Bytes no
-/// such mark leads, that do not decode as their mark says, or whose XML declaration names the
-/// encoding they were in, are returned as they are, and an editor's own refusal is what meets
-/// them.
+/// carried; the header's `begin` attribute keeps its U+FEFF, which then signals UTF-8. An XML
+/// declaration naming the encoding the mark names is respelled to name UTF-8 with the bytes, so it
+/// stays true of them (ADR 6407). Bytes no such mark leads, that do not decode as their mark says,
+/// or whose XML declaration names another encoding than their mark does, are returned as they are,
+/// and an editor's own refusal is what meets them.
 pub(crate) fn producers_packet(document: &Document, stream: &Stream) -> Option<Vec<u8>> {
     let bytes = document.decoded_stream_data(stream)?;
     Some(restated_in_utf8(&bytes).unwrap_or_else(|| bytes.to_vec()))
@@ -219,51 +220,65 @@ pub(crate) fn producers_packet(document: &Document, stream: &Stream) -> Option<V
 
 /// [`producers_packet`]'s restatement: a packet in UTF-16 or UTF-32, by its mark, as UTF-8 bytes,
 /// or `None` where no such mark leads, the code units do not decode, or the text opens with an XML
-/// declaration naming another encoding than UTF-8.
+/// declaration naming another encoding than the mark's or UTF-8.
+///
+/// XML 1.0 makes it a fatal error for a document to be in another encoding than the one its
+/// declaration names (its section 4.3.3), so the declaration describes the bytes: one naming the
+/// mark's encoding is respelled to name UTF-8 with them, and is true of the restated packet as it
+/// was of the producer's. The declaration is the document's prolog, which ISO 16684-1 section 7.1
+/// leaves outside the serialisation, so no property, value or character changes. One naming yet
+/// another encoding is false of the producer's bytes already, and respelling it would repair the
+/// packet rather than restate it. Encoding names compare without regard to case, as section 4.3.3
+/// says they do (ADR 6407).
 fn restated_in_utf8(bytes: &[u8]) -> Option<Vec<u8>> {
     // UTF-32's little-endian mark begins with UTF-16's, so the four-byte marks are asked first.
-    let text = match bytes {
-        [0xFF, 0xFE, 0x00, 0x00, rest @ ..] => utf32(rest, u32::from_le_bytes)?,
-        [0x00, 0x00, 0xFE, 0xFF, rest @ ..] => utf32(rest, u32::from_be_bytes)?,
-        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes)?,
-        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes)?,
+    let (mut text, marked) = match bytes {
+        [0xFF, 0xFE, 0x00, 0x00, rest @ ..] => (utf32(rest, u32::from_le_bytes)?, "UTF-32"),
+        [0x00, 0x00, 0xFE, 0xFF, rest @ ..] => (utf32(rest, u32::from_be_bytes)?, "UTF-32"),
+        [0xFF, 0xFE, rest @ ..] => (utf16(rest, u16::from_le_bytes)?, "UTF-16"),
+        [0xFE, 0xFF, rest @ ..] => (utf16(rest, u16::from_be_bytes)?, "UTF-16"),
         _ => return None,
     };
-    if declares_another_encoding(&text) {
-        return None;
+    if let Some(name) = declared_encoding(&text) {
+        let declared = text.get(name.clone())?;
+        if declared.eq_ignore_ascii_case(marked) {
+            text.replace_range(name, "UTF-8");
+        } else if !declared.eq_ignore_ascii_case("UTF-8") {
+            return None;
+        }
     }
     Some(text.into_bytes())
 }
 
-/// Whether `text` opens with an XML declaration whose encoding declaration names another encoding
-/// than UTF-8.
+/// Where the encoding declaration of the XML declaration `text` opens with names its encoding: the
+/// name's byte range, between its quotes.
 ///
-/// XML 1.0 puts the declaration first in a document and makes it a fatal error for a document to be
-/// in another encoding than the one its declaration names (its section 4.3.3), so a declaration
-/// naming UTF-16 is false of the same text in UTF-8, and the restatement would write a packet XML
-/// does not read. Encoding names compare without regard to case, as that section says they do.
-/// `<?xml-stylesheet` and the like are processing instructions rather than the declaration, which
-/// is why white space has to follow the target.
-fn declares_another_encoding(text: &str) -> bool {
-    let Some((declaration, _)) = text
-        .strip_prefix("<?xml")
-        .filter(|rest| rest.starts_with(|c: char| c.is_ascii_whitespace()))
-        .and_then(|rest| rest.split_once("?>"))
-    else {
-        return false;
-    };
-    let Some((_, after)) = declaration.split_once("encoding") else {
-        return false;
-    };
-    let Some(value) = after.trim_start().strip_prefix('=').map(str::trim_start) else {
-        return false;
-    };
-    let mut chars = value.chars();
-    let Some(quote) = chars.next().filter(|c| matches!(c, '"' | '\'')) else {
-        return false;
-    };
-    let name = chars.as_str().split(quote).next().unwrap_or_default();
-    !name.eq_ignore_ascii_case("UTF-8")
+/// XML 1.0 puts the declaration first in a document. `<?xml-stylesheet` and the like are
+/// processing instructions rather than the declaration, which is why white space has to follow
+/// the target.
+fn declared_encoding(text: &str) -> Option<std::ops::Range<usize>> {
+    let opening = "<?xml";
+    let (declaration, _) = text
+        .strip_prefix(opening)
+        .filter(|rest| rest.starts_with(|c: char| c.is_ascii_whitespace()))?
+        .split_once("?>")?;
+    let keyword = "encoding";
+    let after = declaration.find(keyword)?.checked_add(keyword.len())?;
+    let value = declaration
+        .get(after..)?
+        .trim_start()
+        .strip_prefix('=')?
+        .trim_start();
+    let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let name = value.get(1..)?.split(quote).next()?;
+    // `value` ends where the declaration does, so it starts its own length before that end; the
+    // name starts after its quote. Every sum is an index into `text`, so none of them overflows.
+    let start = opening
+        .len()
+        .checked_add(declaration.len())?
+        .checked_sub(value.len())?
+        .checked_add(1)?;
+    Some(start..start.checked_add(name.len())?)
 }
 
 /// UTF-16 code units in one byte order, surrogate pairs joined.
@@ -3345,8 +3360,9 @@ const ENCODING_REQUIREMENT: &str = "metadata/xmp-packets-encoded-as-utf-8";
 const PACKET_NOT_RESTATED: &str = "an XMP packet in this file is not UTF-8, which ISO 32000-2 \
      §14.3.2 as the working group's Issue #296 corrects it asks of all XMP metadata in a PDF/A-4 \
      file, and this conversion cannot restate it: no byte-order mark names its encoding, its \
-     bytes do not decode as the mark says, its XML declaration names the encoding it is in and \
-     would be false of the same text in UTF-8, or the finding names no metadata stream. A packet \
+     bytes do not decode as the mark says, its XML declaration names another encoding than the \
+     mark does, which XML 1.0 section 4.3.3 makes an error of the packet itself, or the finding \
+     names no metadata stream. A packet \
      this tree cannot read fails metadata/xmp-packets-well-formed as well, whose fresh packet, \
      with remedy = \"preserve\" keeping the original, answers both";
 

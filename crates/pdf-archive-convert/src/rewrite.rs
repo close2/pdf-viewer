@@ -1865,8 +1865,8 @@ impl Rewrite {
             }
             Self::PacketRestatedInUtf8 => {
                 "an XMP packet in UTF-16 or UTF-32 is restated in UTF-8, the encoding ISO 32000-2 \
-                 §14.3.2 asks for; every character, and so every property and value, stays as \
-                 written"
+                 §14.3.2 asks for, and an XML declaration naming its encoding names UTF-8 with it; \
+                 every character, and so every property and value, stays as written"
             }
             Self::NeedAppearancesCleared => {
                 "the interactive form dictionary's NeedAppearances goes, so no reader is asked to \

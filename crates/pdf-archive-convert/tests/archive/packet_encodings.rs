@@ -198,12 +198,52 @@ fn a_part_four_packet_in_utf_16_or_utf_32_is_restated_in_utf_8_though_nothing_el
 }
 
 #[test]
-fn a_packet_whose_xml_declaration_names_utf_16_is_refused_rather_than_restated() {
-    // XML 1.0 section 4.3.3 makes a document in another encoding than its declaration names a
-    // fatal error, so the same text in UTF-8 would carry a declaration false of it (ADR 6373).
+fn a_packet_whose_xml_declaration_names_its_encoding_is_restated_naming_utf_8() {
+    // XML 1.0 section 4.3.3 has an encoding declaration name the encoding a document is in, so
+    // the restatement respells the name with the bytes and the declaration stays true of them.
+    // The declaration is no part of the XMP data model, and every character of the packet's text
+    // is kept (ADR 6407).
+    let target = Target::Four(Flavour::Plain);
+    let row = "metadata/xmp-packets-encoded-as-utf-8";
+    for serialisation in Serialisation::ALL {
+        let family = match serialisation {
+            Serialisation::LittleEndianUtf16 | Serialisation::BigEndianUtf16 => "utf-16",
+            Serialisation::LittleEndianUtf32 | Serialisation::BigEndianUtf32 => "UTF-32",
+        };
+        let claim = identification(target);
+        let text = format!("<?xml version=\"1.0\" encoding='{family}' ?>{claim}");
+        let source = a_part_four_file_whose_packet_is(&serialisation.of(&text));
+        let (report, output) = to_part_four(&source);
+        assert_eq!(
+            decision(&report, row),
+            Decision::Mechanical(Rewrite::PacketRestatedInUtf8),
+            "{serialisation:?}"
+        );
+        let output = output.expect("the document converts");
+        let held = holds(&output, target);
+        assert_eq!(
+            held.verdict(),
+            Verdict::Conforms,
+            "{serialisation:?}: {}",
+            held.render()
+        );
+        let packet = document_packet(&output);
+        assert_eq!(
+            std::str::from_utf8(&packet),
+            Ok(format!("<?xml version=\"1.0\" encoding='UTF-8' ?>{claim}").as_str()),
+            "{serialisation:?}: the same text in UTF-8, its declaration naming UTF-8"
+        );
+    }
+}
+
+#[test]
+fn a_packet_whose_xml_declaration_names_another_encoding_than_its_mark_is_refused() {
+    // A UTF-16 mark leads bytes whose declaration names ISO-8859-1: XML 1.0 section 4.3.3 makes
+    // that a fatal error in the source already, so respelling the name would repair the packet
+    // rather than restate it (ADR 6407).
     let row = "metadata/xmp-packets-encoded-as-utf-8";
     let text = format!(
-        "<?xml version=\"1.0\" encoding=\"utf-16\"?>{}",
+        "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>{}",
         identification(Target::Four(Flavour::Plain))
     );
     let source = a_part_four_file_whose_packet_is(&Serialisation::BigEndianUtf16.of(&text));
