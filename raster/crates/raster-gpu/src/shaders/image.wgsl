@@ -57,6 +57,10 @@ struct Params {
     // transparent pixel, since the mask's group marks nothing out there. A size of
     // (0, 0) is an absent mask, and then this is 1 and admits everything.
     mask_outside: vec4f,
+    // What one texel of `image_tex` holds, in .x (`device::textures::ImageTexels`, ADR 6549):
+    // 1 for a grey level of an R8 texture, which stands for the opaque grey [g, g, g, 1];
+    // 0 for a premultiplied RGBA texel.
+    texels: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -241,6 +245,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         // Nearest: the texel whose square holds the point, no sampler arithmetic.
         let texel = vec2i(clamp(floor(st), vec2f(0.0), dims - vec2f(1.0)));
         sample = textureLoad(image_tex, texel, 0);
+    }
+    // A grey level is each colour channel of the opaque sample it stands for, and either
+    // sampler returns it exactly as it returns those channels of the four-byte texel.
+    if params.texels.x > 0.5 {
+        sample = vec4f(sample.rrr, 1.0);
     }
     // The texture is premultiplied at realisation (`device::textures::premultiplied`),
     // so the linear filter above never lends a transparent texel's colour to its

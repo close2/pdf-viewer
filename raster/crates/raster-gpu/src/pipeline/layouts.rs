@@ -243,7 +243,7 @@ fn bind_layouts(device: &wgpu::Device) -> BindLayouts {
         image: make(
             "raster image",
             &[
-                uniform_entry(0, 144, QUAD_UNIFORM),
+                uniform_entry(0, 160, QUAD_UNIFORM),
                 filterable_entry(1),
                 sampler_entry(2),
                 texture_entry(3),

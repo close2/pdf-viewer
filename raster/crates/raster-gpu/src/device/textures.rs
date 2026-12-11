@@ -123,6 +123,48 @@ pub(crate) struct PaintTexture {
     pub(crate) texture: wgpu::Texture,
     pub(crate) view: wgpu::TextureView,
     pub(crate) record: FillRecord,
+    /// What one texel holds, which the image lane reads it as.
+    pub(crate) texels: ImageTexels,
+}
+
+/// What one texel of an image's texture holds (ADR 6549).
+///
+/// **A grey image keeps its one byte a sample on the device**: an `R8Unorm` texture of its own
+/// levels, written out of the image's bytes where they lie, which `image.wgsl` reads as the
+/// opaque grey `[g, g, g, 1]` each level stands for — a quarter of the transfer and of the
+/// texture. Both samplers return a level exactly as they return each colour channel of the four
+/// bytes it stands for, since the three channels are that level and the alpha is whole.
+///
+/// **A coverage does not**: its four bytes are a paint whose alpha the coverage scales, and the
+/// linear filter interpolates whatever the texels hold, so a filtered coverage is not the
+/// filtered premultiplied paint its twin's texture gives — rounded per texel there and not here.
+/// It is expanded and premultiplied into an RGBA texture, in the copy the upload makes to
+/// premultiply in any case, and every reduction is four bytes a cell as the caller's is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ImageTexels {
+    /// Premultiplied RGBA8.
+    Rgba,
+    /// One grey level, opaque.
+    Grey,
+}
+
+impl ImageTexels {
+    /// The texels an image held in `layout` is uploaded as.
+    pub(crate) const fn of(layout: raster_scene::SampleLayout) -> Self {
+        match layout {
+            raster_scene::SampleLayout::Grey => Self::Grey,
+            raster_scene::SampleLayout::Rgba | raster_scene::SampleLayout::Coverage { .. } => {
+                Self::Rgba
+            }
+        }
+    }
+
+    const fn format(self) -> wgpu::TextureFormat {
+        match self {
+            Self::Rgba => wgpu::TextureFormat::Rgba8Unorm,
+            Self::Grey => wgpu::TextureFormat::R8Unorm,
+        }
+    }
 }
 
 /// Which [`FILL_SQUARE`] squares of a `width` × `height` grid hold their bytes.
@@ -199,13 +241,14 @@ impl FillRecord {
     }
 }
 
-/// An image's texture at the full size of its grid, with nothing written yet: what
-/// [`FillRecord::claim`] hands out is written by [`write_texels`].
+/// An image's texture at the full size of its grid, holding `texels`, with nothing written yet:
+/// what [`FillRecord::claim`] hands out is written by [`write_texels`].
 pub(super) fn paint_texture(
     gpu: &wgpu::Device,
     label: &str,
     width: u32,
     height: u32,
+    texels: ImageTexels,
 ) -> PaintTexture {
     let texture = gpu.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
@@ -217,7 +260,7 @@ pub(super) fn paint_texture(
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
+        format: texels.format(),
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
@@ -226,6 +269,7 @@ pub(super) fn paint_texture(
         texture,
         view,
         record: FillRecord::new(width, height),
+        texels,
     }
 }
 
@@ -268,6 +312,11 @@ pub(super) fn write_texels(
 /// bytes written. Where every sample of the rectangle is opaque, which premultiplying leaves
 /// unchanged, the rows are written out of the image's bytes where they lie; otherwise the
 /// rectangle is copied out and premultiplied in the copy.
+///
+/// Each layout as [`ImageTexels::of`] uploads it (ADR 6549): a grey image's levels are opaque by
+/// their layout's statement and go to its `R8` texture where they lie, one byte a texel; a
+/// coverage is expanded to the four bytes each sample stands for in the copy, and premultiplied
+/// there unless the whole rectangle came out opaque.
 #[expect(clippy::arithmetic_side_effects)] // `rect` lies inside the image's grid (its claim was
 // clamped into it), so every offset is below the length of bytes the image already holds
 pub(super) fn write_samples(
@@ -276,13 +325,35 @@ pub(super) fn write_samples(
     image: &raster_scene::ImageSpec,
     rect: TexelRect,
 ) -> u64 {
-    let line = (image.width as usize).saturating_mul(4);
-    let (left, right) = ((rect.x0 as usize) * 4, (rect.x1 as usize) * 4);
+    let bytes = image.layout.bytes_per_sample();
+    let line = (image.width as usize).saturating_mul(bytes);
+    let (left, right) = ((rect.x0 as usize) * bytes, (rect.x1 as usize) * bytes);
     let rows = || {
         (rect.y0 as usize..rect.y1 as usize)
             .filter_map(|y| image.data.get(y * line + left..y * line + right))
     };
     let written = (right - left).saturating_mul(rect.height() as usize) as u64;
+    match image.layout {
+        raster_scene::SampleLayout::Rgba => {}
+        raster_scene::SampleLayout::Grey => {
+            let first = (rect.y0 as usize) * line + left;
+            if let Some(data) = image.data.get(first..) {
+                write_texels(queue, texture, rect, data, image.width);
+            }
+            return written;
+        }
+        raster_scene::SampleLayout::Coverage { paint } => {
+            let mut copy: Vec<u8> = rows()
+                .flatten()
+                .flat_map(|&covered| raster_scene::SampleLayout::coverage_sample(paint, covered))
+                .collect();
+            if !opaque(&copy) {
+                premultiply_in_place(&mut copy);
+            }
+            write_texels(queue, texture, rect, &copy, rect.width().saturating_mul(4));
+            return copy.len() as u64;
+        }
+    }
     if rows().all(opaque) {
         let first = (rect.y0 as usize) * line + left;
         if let Some(data) = image.data.get(first..) {

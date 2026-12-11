@@ -18,6 +18,7 @@
 use raster_scene::{ImageId, MeshId, RampId};
 
 use super::Device;
+use super::textures::ImageTexels;
 use crate::compose::Region;
 use crate::encode::{ImageOp, PaintSource, ShadedOp};
 use crate::error::RenderError;
@@ -39,14 +40,15 @@ impl Device {
             Some((fx, fy)) => self.reduced_textures.get(&(op.image, fx, fy)),
             None => self.image_textures.get(&op.image),
         };
-        let Some(image_view) = looked_up.map(|texture| &texture.view) else {
+        let Some(texture) = looked_up else {
             return Err(RenderError::UnknownImage {
                 image: ImageId(op.image),
             });
         };
+        let image_view = &texture.view;
         let uniform = self.quad_uniform(
             "raster image params",
-            &image_params_bytes(op, region, mask.1),
+            &image_params_bytes(op, region, mask.1, texture.texels),
         );
         let layout = self.pipelines.image_layout();
         Ok(self.gpu.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -164,11 +166,16 @@ impl Device {
     }
 }
 
-/// The 144 bytes `image.wgsl`'s `Params` reads, in its order (ISO 32000-2 §8.9.5).
-#[expect(clippy::arithmetic_side_effects)] // fixed-layout offsets in a 144-byte array
+/// The 160 bytes `image.wgsl`'s `Params` reads, in its order (ISO 32000-2 §8.9.5).
+#[expect(clippy::arithmetic_side_effects)] // fixed-layout offsets in a 160-byte array
 #[expect(clippy::cast_precision_loss)] // target sizes are far below 2^24
-fn image_params_bytes(op: &ImageOp, region: Region, mask: MaskPlacement) -> [u8; 144] {
-    let mut bytes = [0_u8; 144];
+fn image_params_bytes(
+    op: &ImageOp,
+    region: Region,
+    mask: MaskPlacement,
+    texels: ImageTexels,
+) -> [u8; 160] {
+    let mut bytes = [0_u8; 160];
     let mut put = |at: usize, v: f32| bytes[at..at + 4].copy_from_slice(&v.to_le_bytes());
     for (i, v) in op.texel.iter().enumerate() {
         put(i * 4, *v); // texel0 then texel1.xy
@@ -203,6 +210,15 @@ fn image_params_bytes(op: &ImageOp, region: Region, mask: MaskPlacement) -> [u8;
     put(104, region.x as f32);
     put(108, region.y as f32);
     bytes[112..144].copy_from_slice(&mask.bytes());
+    // What one texel of the bound texture holds (`textures::ImageTexels`), which the shader expands.
+    bytes[144..148].copy_from_slice(
+        &(if texels == ImageTexels::Grey {
+            1.0_f32
+        } else {
+            0.0
+        })
+        .to_le_bytes(),
+    );
     bytes
 }
 
@@ -277,11 +293,11 @@ pub(crate) fn shading_params_bytes(
 /// Both lanes pack four numbers of different meanings into one `vec4f` — an inverse
 /// transform's last two coefficients beside a constant alpha and a filter flag — and a
 /// lane written into the wrong half of one of those is invisible to `wgpu`, whose
-/// validation sees 144 bytes either way.
+/// validation sees the struct's size either way.
 #[cfg(test)]
 mod tests {
     use super::{
-        ImageOp, MaskPlacement, PaintSource, Region, ShadedOp, image_params_bytes,
+        ImageOp, ImageTexels, MaskPlacement, PaintSource, Region, ShadedOp, image_params_bytes,
         shading_params_bytes,
     };
     use crate::encode::DrawStyle;
@@ -320,7 +336,7 @@ mod tests {
             style: DrawStyle::Over,
             mask: None,
         };
-        let bytes = image_params_bytes(&op, REGION, MASK);
+        let bytes = image_params_bytes(&op, REGION, MASK, ImageTexels::Grey);
         check(
             shaders::IMAGE,
             "Params",
@@ -338,6 +354,8 @@ mod tests {
                 ("origin", Lane::Vec2([71.0, 72.0])),
                 ("mask_rect", Lane::Vec4([61.0, 62.0, 63.0, 64.0])),
                 ("mask_outside", Lane::Vec4([0.75, 0.0, 0.0, 0.0])),
+                // An `R8` texture of grey levels, which the shader expands (ADR 6549).
+                ("texels", Lane::Vec4([1.0, 0.0, 0.0, 0.0])),
             ],
         );
     }

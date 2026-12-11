@@ -15,6 +15,7 @@
 //! thing that knows its placement. An uploaded image is placement-independent, which
 //! is what lets one upload serve every zoom level.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 /// How [`ImageSpec::data`] holds a sample — the caller's own `SampleLayout`, stated again here
@@ -45,6 +46,33 @@ impl SampleLayout {
             Self::Rgba => 4,
             Self::Grey | Self::Coverage { .. } => 1,
         }
+    }
+
+    /// The sample a [`SampleLayout::Grey`] byte stands for: its level in all three channels,
+    /// opaque — the caller's `grey_sample`, statement for statement.
+    #[must_use]
+    pub const fn grey_sample(level: u8) -> [u8; 4] {
+        [level, level, level, u8::MAX]
+    }
+
+    /// The sample a [`SampleLayout::Coverage`] byte stands for: `paint` with its alpha scaled by
+    /// `coverage / 255`, rounded to nearest, and transparent black where `coverage` is zero — the
+    /// caller's `coverage_sample`, statement for statement, whose comment has why a coverage of
+    /// zero is black rather than `paint` at no alpha.
+    #[must_use]
+    pub fn coverage_sample(paint: [u8; 4], coverage: u8) -> [u8; 4] {
+        if coverage == 0 {
+            return [0, 0, 0, 0];
+        }
+        let [red, green, blue, alpha] = paint;
+        // The caller's `round_div` of `alpha · coverage` by 255: at most 255 · 255 + 127 before
+        // the division, so the quotient is at most 255.
+        let scaled = u32::from(alpha)
+            .saturating_mul(u32::from(coverage))
+            .saturating_add(127)
+            .checked_div(255)
+            .unwrap_or(0);
+        [red, green, blue, u8::try_from(scaled).unwrap_or(u8::MAX)]
     }
 }
 
@@ -88,6 +116,28 @@ impl ImageSpec {
     #[must_use]
     pub fn byte_size(&self) -> u64 {
         self.data.len() as u64
+    }
+
+    /// The samples as four bytes each: borrowed where [`ImageSpec::layout`] holds them so, and
+    /// each one-byte sample expanded to the four it stands for otherwise — the caller's
+    /// `rgba_samples`, for a reader with no use for one byte a sample.
+    #[must_use]
+    pub fn rgba_samples(&self) -> Cow<'_, [u8]> {
+        match self.layout {
+            SampleLayout::Rgba => Cow::Borrowed(&self.data),
+            SampleLayout::Grey => Cow::Owned(
+                self.data
+                    .iter()
+                    .flat_map(|&level| SampleLayout::grey_sample(level))
+                    .collect(),
+            ),
+            SampleLayout::Coverage { paint } => Cow::Owned(
+                self.data
+                    .iter()
+                    .flat_map(|&covered| SampleLayout::coverage_sample(paint, covered))
+                    .collect(),
+            ),
+        }
     }
 }
 

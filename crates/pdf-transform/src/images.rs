@@ -95,6 +95,7 @@ use std::sync::Arc;
 
 use pdf_model::page_label::PageLabels;
 use pdf_model::{Page, Pages};
+use pdf_render::SampleLayout;
 use pdf_syntax::{Dictionary, Document, Lexer, Object, ObjectId, Stream, Token};
 use rayon::prelude::{IndexedParallelIterator, IntoParallelRefIterator, ParallelIterator};
 
@@ -549,13 +550,7 @@ fn write_as(
                     detail: format!("{name}: {detail}"),
                 });
             }
-            let raster = pdf_render::Raster {
-                width: image.width,
-                height: image.height,
-                format: pdf_render::RasterFormat::Rgba8,
-                data: image.data.to_vec(),
-            };
-            let encoded = crate::render::encode(&raster, format)
+            let encoded = crate::render::encode(&raster_of(&image), format)
                 .map_err(|error| sink_failed(std::io::Error::other(error)))?;
             (Arc::from(encoded), image.width, image.height)
         }
@@ -603,6 +598,68 @@ fn decode_image(
         pdf_render::Color::BLACK,
         &pdf_model::colour::Conversion::device(),
     )
+}
+
+/// A decoded image as the RGBA8 raster the file writers encode: its samples copied out as the
+/// four bytes each stands for, so a one-byte image is expanded in the copy the raster makes
+/// anyway (ADR 6453).
+fn raster_of(image: &pdf_render::Image) -> pdf_render::Raster {
+    pdf_render::Raster {
+        width: image.width,
+        height: image.height,
+        format: pdf_render::RasterFormat::Rgba8,
+        data: image.rgba_samples().into_owned(),
+    }
+}
+
+/// Each sample's first channel: a soft-mask image's opacity (§11.6.5.2).
+///
+/// Read in the layout the samples are held in (ADR 6453): a grey level is its own first channel,
+/// and a coverage's is that of the four bytes it stands for, its paint's red or zero.
+fn first_channel(image: &pdf_render::Image) -> Vec<u8> {
+    match image.layout {
+        SampleLayout::Rgba => image
+            .data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|px| px[0])
+            .collect(),
+        SampleLayout::Grey => image.data.to_vec(),
+        SampleLayout::Coverage { paint } => image
+            .data
+            .iter()
+            .map(|&covered| {
+                let [red, ..] = SampleLayout::coverage_sample(paint, covered);
+                red
+            })
+            .collect(),
+    }
+}
+
+/// Each sample's alpha: a stencil's opacity (§8.9.6.3).
+///
+/// Read in the layout the samples are held in (ADR 6453): a grey level is opaque, and a coverage's
+/// alpha is that of the four bytes it stands for, which under a faint paint is not its coverage.
+fn alpha_channel(image: &pdf_render::Image) -> Vec<u8> {
+    match image.layout {
+        SampleLayout::Rgba => image
+            .data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|px| px[3])
+            .collect(),
+        SampleLayout::Grey => vec![u8::MAX; image.data.len()],
+        SampleLayout::Coverage { paint } => image
+            .data
+            .iter()
+            .map(|&covered| {
+                let [_, _, _, alpha] = SampleLayout::coverage_sample(paint, covered);
+                alpha
+            })
+            .collect(),
+    }
 }
 
 /// The same stream stating no `/SMask` and no `/Mask`: the base image alone.
@@ -655,13 +712,7 @@ fn mask_of(document: &Document, found: &Found) -> Result<Option<MaskImage>, Stri
             decode_image(document, mask, &found.resources)
                 .map_err(|error| format!("the /SMask could not be decoded ({error})"))?;
         return Ok(Some(MaskImage {
-            opacity: image
-                .data
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|px| px[0])
-                .collect(),
+            opacity: first_channel(&image),
             width: image.width,
             height: image.height,
             shortfall,
@@ -677,13 +728,7 @@ fn mask_of(document: &Document, found: &Found) -> Result<Option<MaskImage>, Stri
             decode_image(document, stencil, &found.resources)
                 .map_err(|error| format!("the /Mask could not be decoded ({error})"))?;
         return Ok(Some(MaskImage {
-            opacity: image
-                .data
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|px| px[3])
-                .collect(),
+            opacity: alpha_channel(&image),
             width: image.width,
             height: image.height,
             shortfall,
@@ -1002,5 +1047,47 @@ impl Walk<'_> {
             stencil,
             masked: dict.get("SMask").is_some() || dict.get("Mask").is_some(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use pdf_render::{Image, SampleAlpha, SampleLayout};
+
+    /// An image held one byte a sample is written, and read as a mask, as its four-byte twin is
+    /// (ADR 6453): grey, and a coverage under a paint whose alpha is partial.
+    #[test]
+    fn a_one_byte_image_is_extracted_as_its_twin() {
+        for layout in [
+            SampleLayout::Grey,
+            SampleLayout::Coverage {
+                paint: [200, 30, 90, 180],
+            },
+        ] {
+            let one_byte = Image {
+                width: 3,
+                height: 2,
+                data: Arc::new(vec![0, 255, 7, 90, 128, 33]),
+                layout,
+                interpolate: false,
+                sample_alpha: SampleAlpha::Shape,
+            };
+            let twin = Image {
+                data: Arc::new(one_byte.rgba_samples().into_owned()),
+                layout: SampleLayout::Rgba,
+                ..one_byte.clone()
+            };
+            let extracted = |image: &Image| {
+                let raster = super::raster_of(image);
+                (
+                    (raster.width, raster.height, raster.data),
+                    super::first_channel(image),
+                    super::alpha_channel(image),
+                )
+            };
+            assert_eq!(extracted(&one_byte), extracted(&twin), "{layout:?}");
+        }
     }
 }

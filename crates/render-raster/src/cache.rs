@@ -40,13 +40,16 @@ use raster_scene::ResourceId;
 
 use crate::QuorraRasterError;
 
-/// What an uploaded image is keyed by: the source samples' address, the grid they are read on,
-/// and the reduction that stands between them and what was uploaded.
+/// What an uploaded image is keyed by: the source samples' address, the layout they are held
+/// in, the grid they are read on, and the reduction that stands between them and what was
+/// uploaded.
 ///
 /// **Every field of the upload is in the key, and that is the whole argument for it.**
-/// `raster_scene::ImageSpec` is a width, a height and the samples, so two images agree on every
-/// byte the device holds exactly when their samples are one allocation and their grids are one
-/// grid. The address alone was not enough (review 2475, R03; ADR 4401): ISO 32000-2 §8.9.5.1 makes
+/// `raster_scene::ImageSpec` is a width, a height, the samples and their layout, so two images
+/// agree on every byte the device holds exactly when their samples are one allocation read in
+/// one layout and their grids are one grid. The layout is not implied by the address: a
+/// stencil's coverage holds no colour of its own, so two stencils over the same bytes share
+/// their `Arc` and differ only in the paint the layout carries (ADR 6453, ADR 6549). The address alone was not enough (review 2475, R03; ADR 4401): ISO 32000-2 §8.9.5.1 makes
 /// `/Width` and `/Height` part of what an image is, and the confined host's display-list decoder
 /// interns samples by their contents, so a 2 × 3 and a 3 × 2 image over the same 24 bytes arrive
 /// sharing one `Arc` and were served one texture. The address cannot be recycled while the entry
@@ -62,6 +65,8 @@ use crate::QuorraRasterError;
 struct ImageKey {
     /// The source samples' address, kept unique by the entry's pin.
     samples: usize,
+    /// How each of those samples is held, and so the four bytes it stands for.
+    layout: raster_scene::SampleLayout,
     /// The source's grid, width then height, in samples.
     grid: (u32, u32),
     /// The area-averaging factors between the source and the upload.
@@ -309,22 +314,25 @@ impl ResourceCaches {
         );
     }
 
-    /// The upload of `data`, read on `grid` (width, height) and reduced by `factors`, if this
-    /// device already holds one.
+    /// The upload of `data` held in `layout`, read on `grid` (width, height) and reduced by
+    /// `factors`, if this device already holds one.
     ///
     /// `(1, 1)` asks for the samples themselves.
     pub(crate) fn image(
         &mut self,
-        data: &Arc<Vec<u8>>,
+        (data, layout): (&Arc<Vec<u8>>, raster_scene::SampleLayout),
         grid: (u32, u32),
         factors: (u32, u32),
     ) -> Option<raster_scene::ImageId> {
-        let entry = self.images.get_mut(&image_key(data, grid, factors))?;
+        let entry = self
+            .images
+            .get_mut(&image_key((data, layout), grid, factors))?;
         entry.last_used = self.frame;
         Some(entry.id)
     }
 
-    /// Keeps `id` as the upload of `data` read on `grid` and reduced by `factors`.
+    /// Keeps `id` as the upload of `data` held in `layout`, read on `grid` and reduced by
+    /// `factors`.
     ///
     /// **The pin is the source's samples even where the upload is the reduced grid's**, which
     /// is what the key demands: the key is the source's address, and an entry that did not
@@ -332,14 +340,14 @@ impl ResourceCaches {
     /// which does not care which bytes went to the device.
     pub(crate) fn store_image(
         &mut self,
-        data: &Arc<Vec<u8>>,
+        (data, layout): (&Arc<Vec<u8>>, raster_scene::SampleLayout),
         grid: (u32, u32),
         factors: (u32, u32),
         id: raster_scene::ImageId,
     ) {
         self.stored = self.stored.saturating_add(1);
         self.images.insert(
-            image_key(data, grid, factors),
+            image_key((data, layout), grid, factors),
             Entry {
                 pin: Arc::clone(data),
                 id,
@@ -563,10 +571,16 @@ fn key(pointer: *const u8) -> usize {
     pointer as usize
 }
 
-/// The samples' address, their grid, and the reduction between them and what was uploaded.
-fn image_key(data: &Arc<Vec<u8>>, grid: (u32, u32), factors: (u32, u32)) -> ImageKey {
+/// The samples' address, their layout, their grid, and the reduction between them and what was
+/// uploaded.
+fn image_key(
+    (data, layout): (&Arc<Vec<u8>>, raster_scene::SampleLayout),
+    grid: (u32, u32),
+    factors: (u32, u32),
+) -> ImageKey {
     ImageKey {
         samples: key(data.as_ptr()),
+        layout,
         grid,
         factors,
     }
@@ -578,6 +592,9 @@ mod entries {
 
     use pdf_render::{LineCap, LineJoin, Path, PathCommand, Point, Stroke};
     use raster_scene::{ImageId, OutlineId, ResourceId};
+
+    /// The layout of every four-byte image these entries hold.
+    const RGBA: raster_scene::SampleLayout = raster_scene::SampleLayout::Rgba;
 
     use super::{ResourceCaches, StrokeKey};
 
@@ -700,18 +717,24 @@ mod entries {
         let mut caches = ResourceCaches::new();
         let samples: Arc<Vec<u8>> = Arc::new(vec![0_u8; 64]);
         caches.begin_frame();
-        caches.store_image(&samples, (4, 4), (2, 2), ImageId(7));
-        caches.store_image(&samples, (4, 4), (3, 3), ImageId(9));
+        caches.store_image((&samples, RGBA), (4, 4), (2, 2), ImageId(7));
+        caches.store_image((&samples, RGBA), (4, 4), (3, 3), ImageId(9));
 
-        assert_eq!(caches.image(&samples, (4, 4), (2, 2)), Some(ImageId(7)));
-        assert_eq!(caches.image(&samples, (4, 4), (3, 3)), Some(ImageId(9)));
         assert_eq!(
-            caches.image(&samples, (4, 4), (1, 1)),
+            caches.image((&samples, RGBA), (4, 4), (2, 2)),
+            Some(ImageId(7))
+        );
+        assert_eq!(
+            caches.image((&samples, RGBA), (4, 4), (3, 3)),
+            Some(ImageId(9))
+        );
+        assert_eq!(
+            caches.image((&samples, RGBA), (4, 4), (1, 1)),
             None,
             "the whole image"
         );
         assert_eq!(
-            caches.image(&samples, (4, 4), (2, 3)),
+            caches.image((&samples, RGBA), (4, 4), (2, 3)),
             None,
             "a factor pair unasked"
         );
@@ -727,11 +750,55 @@ mod entries {
         let mut caches = ResourceCaches::new();
         let samples: Arc<Vec<u8>> = Arc::new(vec![0_u8; 24]);
         caches.begin_frame();
-        caches.store_image(&samples, (2, 3), (1, 1), ImageId(3));
-        assert_eq!(caches.image(&samples, (3, 2), (1, 1)), None, "another grid");
-        caches.store_image(&samples, (3, 2), (1, 1), ImageId(4));
-        assert_eq!(caches.image(&samples, (2, 3), (1, 1)), Some(ImageId(3)));
-        assert_eq!(caches.image(&samples, (3, 2), (1, 1)), Some(ImageId(4)));
+        caches.store_image((&samples, RGBA), (2, 3), (1, 1), ImageId(3));
+        assert_eq!(
+            caches.image((&samples, RGBA), (3, 2), (1, 1)),
+            None,
+            "another grid"
+        );
+        caches.store_image((&samples, RGBA), (3, 2), (1, 1), ImageId(4));
+        assert_eq!(
+            caches.image((&samples, RGBA), (2, 3), (1, 1)),
+            Some(ImageId(3))
+        );
+        assert_eq!(
+            caches.image((&samples, RGBA), (3, 2), (1, 1)),
+            Some(ImageId(4))
+        );
+    }
+
+    /// **One buffer read in two layouts is two entries** (ADR 6549): a stencil's coverage under
+    /// two paints shares its bytes and is two pictures, and neither answers for the other.
+    #[test]
+    fn one_buffer_in_two_layouts_is_two_entries() {
+        let mut caches = ResourceCaches::new();
+        let samples = Arc::new(vec![0_u8, 128, 255, 64]);
+        let red = raster_scene::SampleLayout::Coverage {
+            paint: [255, 0, 0, 255],
+        };
+        let blue = raster_scene::SampleLayout::Coverage {
+            paint: [0, 0, 255, 255],
+        };
+        caches.store_image((&samples, red), (2, 2), (1, 1), ImageId(5));
+        assert_eq!(
+            caches.image((&samples, blue), (2, 2), (1, 1)),
+            None,
+            "another paint"
+        );
+        assert_eq!(
+            caches.image((&samples, raster_scene::SampleLayout::Grey), (2, 2), (1, 1)),
+            None,
+            "another layout"
+        );
+        caches.store_image((&samples, blue), (2, 2), (1, 1), ImageId(6));
+        assert_eq!(
+            caches.image((&samples, red), (2, 2), (1, 1)),
+            Some(ImageId(5))
+        );
+        assert_eq!(
+            caches.image((&samples, blue), (2, 2), (1, 1)),
+            Some(ImageId(6))
+        );
     }
 
     /// An entry whose source has been dropped is released, and one still held is not.
@@ -745,8 +812,8 @@ mod entries {
         let held: Arc<Vec<u8>> = Arc::new(vec![1_u8; 64]);
         let dropped: Arc<Vec<u8>> = Arc::new(vec![2_u8; 64]);
         caches.begin_frame();
-        caches.store_image(&held, (4, 4), (2, 2), ImageId(1));
-        caches.store_image(&dropped, (4, 4), (2, 2), ImageId(2));
+        caches.store_image((&held, RGBA), (4, 4), (2, 2), ImageId(1));
+        caches.store_image((&dropped, RGBA), (4, 4), (2, 2), ImageId(2));
 
         // The display list's own reference goes, which is what a page turn does — and the
         // question is asked on the *next* frame, because an entry this frame used is kept
@@ -758,6 +825,9 @@ mod entries {
             caches.drop_unreachable(),
             vec![ResourceId::Image(ImageId(2))]
         );
-        assert_eq!(caches.image(&held, (4, 4), (2, 2)), Some(ImageId(1)));
+        assert_eq!(
+            caches.image((&held, RGBA), (4, 4), (2, 2)),
+            Some(ImageId(1))
+        );
     }
 }

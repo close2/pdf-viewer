@@ -55,11 +55,12 @@ pub(crate) fn texture(raster: &Raster) -> Result<gdk::MemoryTexture, PixelError>
 /// ISO 32000-2 §12.3.4's miniature, as a paintable.
 ///
 /// The same conversion over a different carrier, which is why it is here rather than in the panel
-/// that draws it: [`pdf_render::Image`] is the row-major straight-alpha RGBA8 a [`Raster`] is —
-/// `pdf_model::thumbnail` decodes a `/Thumb` "into the same RGBA raster every other image in this
-/// tree becomes" — so the two differ in where the pixels came from and in nothing GDK can see.
+/// that draws it: [`pdf_render::Image`] states the row-major straight-alpha RGBA8 a [`Raster`]
+/// is, and holds it one byte a sample where its layout says so — a grey miniature at a quarter of
+/// the bytes. GDK is handed four bytes a sample, so a one-byte miniature is expanded in the copy
+/// that crosses anyway, and a four-byte one is borrowed as before (ADR 6453).
 pub(crate) fn thumbnail(image: &Image) -> Result<gdk::MemoryTexture, PixelError> {
-    samples(image.width, image.height, &image.data)
+    samples(image.width, image.height, &image.rgba_samples())
 }
 
 /// Row-major RGBA8 with no row padding, as a texture, with GDK's own two limits checked.
@@ -91,4 +92,46 @@ fn samples(width: u32, height: u32, data: &[u8]) -> Result<gdk::MemoryTexture, P
         &bytes,
         stride,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use gtk4::gdk::prelude::TextureExtManual as _;
+    use pdf_render::{Image, SampleAlpha, SampleLayout};
+
+    /// A miniature held one byte a sample is the texture its four-byte twin is (ADR 6453): grey,
+    /// and a coverage under a paint whose alpha is partial, with a sample of 0 and one of 255.
+    #[test]
+    fn a_one_byte_miniature_is_the_texture_of_its_twin() {
+        for layout in [
+            SampleLayout::Grey,
+            SampleLayout::Coverage {
+                paint: [200, 30, 90, 180],
+            },
+        ] {
+            let one_byte = Image {
+                width: 3,
+                height: 2,
+                data: Arc::new(vec![0, 255, 7, 90, 128, 33]),
+                layout,
+                interpolate: false,
+                sample_alpha: SampleAlpha::Shape,
+            };
+            let twin = Image {
+                data: Arc::new(one_byte.rgba_samples().into_owned()),
+                layout: SampleLayout::Rgba,
+                ..one_byte.clone()
+            };
+            let pixels = |image: &Image| {
+                let texture = super::thumbnail(image)
+                    .unwrap_or_else(|error| panic!("{layout:?}: no texture: {error}"));
+                let mut bytes = vec![0; 3 * 2 * 4];
+                texture.download(&mut bytes, 3 * 4);
+                bytes
+            };
+            assert_eq!(pixels(&one_byte), pixels(&twin), "{layout:?}");
+        }
+    }
 }

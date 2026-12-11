@@ -326,6 +326,11 @@ impl Reciprocals {
 /// mean, rounded as `⌊(s + ⌊c/2⌋) ÷ c⌋`, is the premultiplied arithmetic's byte — which is
 /// also why the window may take the sums where the whole width would not: either path gives
 /// an opaque block that byte.
+///
+/// A grid held one byte a sample is read as the caller reads it (ADR 6453): a grey band is
+/// summed in one lane, its three colour sums that one sum and its alpha sum 255 a sample, which
+/// is the block its four-byte twin sums; a coverage band takes [`average_block`]'s general
+/// arithmetic, as a stencil's four-byte band did wherever one of its samples was unpainted.
 #[expect(clippy::arithmetic_side_effects)] // bounded by `SMALL_BLOCK` as the caller's is
 // (every sum under 2^20, every product under 2^52), and mirrored
 fn reduce_row(
@@ -336,7 +341,12 @@ fn reduce_row(
     sums: &mut Vec<u32>,
     row: &mut [u8],
 ) {
-    let line = (spec.width as usize) * 4;
+    let per_sample = match spec.layout {
+        raster_scene::SampleLayout::Rgba => 4,
+        raster_scene::SampleLayout::Grey => 1,
+        raster_scene::SampleLayout::Coverage { .. } => 0,
+    };
+    let line = (spec.width as usize) * per_sample;
     let (left, right) = spans
         .first()
         .zip(spans.last())
@@ -345,7 +355,8 @@ fn reduce_row(
     let window: Option<Vec<&[u8]>> = (y0..y1)
         .map(|y| {
             let start = (y as usize) * line;
-            spec.data.get(start + left * 4..start + right * 4)
+            spec.data
+                .get(start + left * per_sample..start + right * per_sample)
         })
         .collect();
     let band = if reciprocals.is_empty() || line == 0 || right <= left {
@@ -359,12 +370,12 @@ fn reduce_row(
         }
         return;
     };
-    if !band.iter().all(|row| opaque_band(row)) {
+    if per_sample == 4 && !band.iter().all(|row| opaque_band(row)) {
         translucent_row(&band, left, spans, y1 - y0, sums, row);
         return;
     }
     sums.clear();
-    sums.resize((right - left) * 4, 0);
+    sums.resize((right - left) * per_sample, 0);
     for source in band {
         for (sum, &byte) in sums.iter_mut().zip(source) {
             *sum += u32::from(byte);
@@ -373,16 +384,22 @@ fn reduce_row(
     let lines = y1 - y0;
     for (cell, &(x0, x1)) in row.as_chunks_mut::<4>().0.iter_mut().zip(spans) {
         let count = (x1 - x0) * lines;
-        let mut block = [0u32; 4];
         let columns = sums
-            .get((x0 as usize - left) * 4..(x1 as usize - left) * 4)
+            .get((x0 as usize - left) * per_sample..(x1 as usize - left) * per_sample)
             .unwrap_or_default();
-        for column in columns.as_chunks::<4>().0 {
-            block[0] += column[0];
-            block[1] += column[1];
-            block[2] += column[2];
-            block[3] += column[3];
-        }
+        let block = if per_sample == 1 {
+            let level = columns.iter().sum();
+            [level, level, level, 255 * count]
+        } else {
+            let mut block = [0u32; 4];
+            for column in columns.as_chunks::<4>().0 {
+                block[0] += column[0];
+                block[1] += column[1];
+                block[2] += column[2];
+                block[3] += column[3];
+            }
+            block
+        };
         match reciprocals.get(count) {
             Some(reciprocal) if count > 0 && block[3] == 255 * count => {
                 let mean = |sum: u32| {
@@ -493,20 +510,37 @@ fn average_block(spec: &ImageSpec, x0: u32, y0: u32, x1: u32, y1: u32) -> [u8; 4
     let mut colour = [0u64; 3];
     let mut alpha_sum = 0u64;
     let mut count = 0u64;
+    let mut add = |sample: [u8; 4]| {
+        let alpha = u64::from(sample[3]);
+        for (sum, component) in colour.iter_mut().zip(sample) {
+            *sum += u64::from(component) * alpha;
+        }
+        alpha_sum += alpha;
+        count += 1;
+    };
+    let bytes = spec.layout.bytes_per_sample();
     for y in y0..y1 {
         let row = (y as usize) * (spec.width as usize);
-        let from = (row + x0 as usize) * 4;
-        let to = (row + x1 as usize) * 4;
+        let from = (row + x0 as usize) * bytes;
+        let to = (row + x1 as usize) * bytes;
         let Some(span) = spec.data.get(from..to) else {
             continue;
         };
-        for sample in span.as_chunks::<4>().0 {
-            let alpha = u64::from(sample[3]);
-            for (sum, component) in colour.iter_mut().zip(sample) {
-                *sum += u64::from(*component) * alpha;
+        // A one-byte sample is read as the four bytes it stands for, so its block is the one its
+        // four-byte twin's would be, sample for sample.
+        match spec.layout {
+            raster_scene::SampleLayout::Rgba => {
+                span.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .for_each(|&sample| add(sample));
             }
-            alpha_sum += alpha;
-            count += 1;
+            raster_scene::SampleLayout::Grey => span
+                .iter()
+                .for_each(|&level| add(raster_scene::SampleLayout::grey_sample(level))),
+            raster_scene::SampleLayout::Coverage { paint } => span.iter().for_each(|&covered| {
+                add(raster_scene::SampleLayout::coverage_sample(paint, covered));
+            }),
         }
     }
     if count == 0 || alpha_sum == 0 {
@@ -785,6 +819,73 @@ mod tests {
                             "{columns:?} × {rows:?}, {threads} thread(s)"
                         );
                     }
+                }
+            }
+        }
+    }
+
+    /// **A grid held one byte a sample reduces to its four-byte twin's cells**, whole and in
+    /// windows, on one thread and on four (ADR 6453): grey, whose bands are summed in one lane,
+    /// and a coverage under a paint whose alpha is partial, whose blocks are averaged as the four
+    /// bytes each sample stands for — the caller's reading of both, statement for statement.
+    #[test]
+    fn a_one_byte_grid_reduces_as_its_twin() {
+        let (width, height) = (301_u32, 257_u32);
+        let held: Vec<u8> = (0..width * height)
+            .map(|index| match index {
+                0 => 0,
+                1 => u8::MAX,
+                _ => u8::try_from(index.wrapping_mul(2_654_435_761) >> 24).unwrap_or(0),
+            })
+            .collect();
+        for layout in [
+            raster_scene::SampleLayout::Grey,
+            raster_scene::SampleLayout::Coverage {
+                paint: [200, 30, 90, 180],
+            },
+        ] {
+            let one_byte = ImageSpec {
+                width,
+                height,
+                data: Arc::new(held.clone()),
+                layout,
+            };
+            let twin = spec(width, height, one_byte.rgba_samples().into_owned());
+            for placement in [
+                [100.0, 0.0, 0.0, 70.0, 0.0, 0.0],
+                [30.0, 0.0, 0.0, 26.0, 0.0, 0.0],
+                [150.0, 0.0, 0.0, 250.0, 0.0, 0.0],
+            ] {
+                let reduced = reduction(&twin, false, &placement).expect("a reduction");
+                assert_eq!(reduction(&one_byte, false, &placement), Some(reduced));
+                for threads in [1, 4] {
+                    assert_eq!(
+                        area_averaged(&one_byte, reduced, threads).data,
+                        area_averaged(&twin, reduced, threads).data,
+                        "{layout:?} under {placement:?} on {threads} thread(s)"
+                    );
+                }
+                let (w, h) = (reduced.width, reduced.height);
+                for (columns, rows) in [(1..w / 2, 2..h - 1), (w / 3..w, 0..h / 2)] {
+                    assert_eq!(
+                        area_averaged_cells(
+                            &one_byte,
+                            reduced,
+                            columns.clone(),
+                            rows.clone(),
+                            1,
+                            |_| ()
+                        ),
+                        area_averaged_cells(
+                            &twin,
+                            reduced,
+                            columns.clone(),
+                            rows.clone(),
+                            1,
+                            |_| ()
+                        ),
+                        "{layout:?} under {placement:?}, {columns:?} x {rows:?}"
+                    );
                 }
             }
         }

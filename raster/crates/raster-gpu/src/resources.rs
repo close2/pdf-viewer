@@ -635,7 +635,7 @@ impl ResourceStore {
     /// Validate an image against its own dimensions, price it, and store it.
     ///
     /// The one check is [`ImageSpec::is_consistent`]: no zero side, and a byte length
-    /// that is exactly `width × height × 4`. A disagreement is
+    /// that is exactly `width × height` times its layout's bytes a sample. A disagreement is
     /// [`ResourceProblem::ImageInconsistent`] carrying all three numbers, because a
     /// 60 000×60 000 claim over four bytes and four bytes claimed over a real buffer
     /// are different defects upstream. Bytes over the budget are

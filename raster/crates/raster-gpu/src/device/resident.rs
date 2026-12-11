@@ -22,7 +22,8 @@ use raster_scene::{
 use super::Device;
 use super::ramp::ramp_table;
 use super::textures::{
-    TexelRect, opaque, paint_texture, premultiply_in_place, write_samples, write_texels,
+    ImageTexels, TexelRect, opaque, paint_texture, premultiply_in_place, write_samples,
+    write_texels,
 };
 use crate::encode::{Encoded, ImageOp, Op};
 use crate::error::{DeviceError, RenderError};
@@ -213,7 +214,13 @@ impl Device {
         let mut bytes = 0_u64;
         let Some((fx, fy)) = op.reduced else {
             let texture = self.image_textures.entry(op.image).or_insert_with(|| {
-                paint_texture(&self.gpu, "raster image", spec.width, spec.height)
+                paint_texture(
+                    &self.gpu,
+                    "raster image",
+                    spec.width,
+                    spec.height,
+                    ImageTexels::of(spec.layout),
+                )
             });
             let sampled = TexelRect::sampled(&op.texel, op.dest, spec.width, spec.height);
             for rect in texture.record.claim(sampled) {
@@ -238,6 +245,7 @@ impl Device {
                     "raster reduced image",
                     reduced.width,
                     reduced.height,
+                    ImageTexels::Rgba,
                 )
             });
         let sampled = TexelRect::sampled(&op.texel, op.dest, reduced.width, reduced.height);
@@ -312,8 +320,11 @@ impl Device {
                 return Err(RenderError::UnknownMesh { mesh: MeshId(id) });
             };
             let spec = stored.spec.image.clone();
-            let pair = self.rgba_texture("raster mesh", spec.width, spec.height, &spec.data);
-            bytes = bytes.saturating_add(spec.data.len() as u64);
+            // A mesh's texture is straight RGBA8, so a raster held one byte a sample is expanded
+            // to the four bytes each stands for; a four-byte one is borrowed (ADR 6549).
+            let samples = spec.rgba_samples();
+            let pair = self.rgba_texture("raster mesh", spec.width, spec.height, &samples);
+            bytes = bytes.saturating_add(samples.len() as u64);
             self.mesh_textures.insert(id, pair);
         }
         Ok(bytes)

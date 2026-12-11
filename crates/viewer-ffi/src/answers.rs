@@ -120,7 +120,7 @@ impl Miniature {
     #[must_use]
     pub fn new(thumbnail: pdf_model::thumbnail::Thumbnail) -> Self {
         Self {
-            image: thumbnail.image,
+            image: four_bytes(thumbnail.image),
             permitted_colour_space: thumbnail.permitted_colour_space,
             permitted_subtype: thumbnail.permitted_subtype,
         }
@@ -157,6 +157,21 @@ impl Miniature {
         };
         room.copy_from_slice(data);
         Ok(data.len())
+    }
+}
+
+/// The miniature as the four bytes a sample [`Miniature::copy`] promises its caller: kept as it is
+/// where it is held so, and expanded once here otherwise — a grey miniature is held one byte a
+/// sample (ADR 6453) — so that [`Miniature::info`]'s count and the bytes copied are one answer.
+fn four_bytes(image: pdf_render::Image) -> pdf_render::Image {
+    if matches!(image.layout, pdf_render::SampleLayout::Rgba) {
+        return image;
+    }
+    let data = std::sync::Arc::new(image.rgba_samples().into_owned());
+    pdf_render::Image {
+        data,
+        layout: pdf_render::SampleLayout::Rgba,
+        ..image
     }
 }
 
@@ -1080,6 +1095,48 @@ fn push_folders(folder: &pdf_model::collection::Folder, depth: u32, into: &mut V
 #[cfg(test)]
 mod tests {
     use super::{Collection, Matches, Popups};
+
+    /// A miniature held one byte a sample is counted and copied as its four-byte twin is (ADR
+    /// 6453): the interface hands its caller RGBA8, whatever the decode held.
+    #[test]
+    fn a_one_byte_miniature_is_counted_and_copied_as_its_twin() {
+        use std::sync::Arc;
+
+        use pdf_render::{Image, SampleAlpha, SampleLayout};
+
+        for layout in [
+            SampleLayout::Grey,
+            SampleLayout::Coverage {
+                paint: [200, 30, 90, 180],
+            },
+        ] {
+            let one_byte = Image {
+                width: 3,
+                height: 2,
+                data: Arc::new(vec![0, 255, 7, 90, 128, 33]),
+                layout,
+                interpolate: false,
+                sample_alpha: SampleAlpha::Shape,
+            };
+            let twin = Image {
+                data: Arc::new(one_byte.rgba_samples().into_owned()),
+                layout: SampleLayout::Rgba,
+                ..one_byte.clone()
+            };
+            let handed = |image: &Image| {
+                let miniature = super::Miniature::new(pdf_model::thumbnail::Thumbnail {
+                    image: image.clone(),
+                    permitted_colour_space: true,
+                    permitted_subtype: true,
+                });
+                let info = miniature.info();
+                let mut copied = vec![0; 3 * 2 * 4];
+                let written = miniature.copy(&mut copied);
+                (info, written, copied)
+            };
+            assert_eq!(handed(&one_byte), handed(&twin), "{layout:?}");
+        }
+    }
     use crate::kinds::{ColumnTextKind, FolderTextKind, InitialKind, NoteKind};
     use crate::status::Status;
 

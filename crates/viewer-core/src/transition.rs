@@ -219,19 +219,23 @@ impl Faces {
 ///
 /// Two pages rasterised at different sizes cannot be compared, and every pixel is then a change.
 fn changes(carried: &Image, other: &Image, rectangular: bool) -> Image {
+    // Each picture as the four bytes a sample its layout states: borrowed where it is held so, as
+    // a page's raster is, and expanded otherwise (ADR 6453), so that a picture held one byte a
+    // sample is compared and carried as its twin is, and what flies is four bytes either way.
+    let (carried_samples, other_samples) = (carried.rgba_samples(), other.rgba_samples());
     let comparable = carried.width == other.width
         && carried.height == other.height
-        && carried.data.len() == other.data.len();
+        && carried_samples.len() == other_samples.len();
     let differs = |index: usize| {
         let at = index.saturating_mul(4);
         !comparable
-            || carried.data.get(at..at.saturating_add(4))
-                != other.data.get(at..at.saturating_add(4))
+            || carried_samples.get(at..at.saturating_add(4))
+                != other_samples.get(at..at.saturating_add(4))
     };
     let width = (carried.width as usize).max(1);
-    let mut data = vec![0_u8; carried.data.len()];
+    let mut data = vec![0_u8; carried_samples.len()];
     let bounds = if rectangular {
-        (0..carried.data.len() / 4)
+        (0..carried_samples.len() / 4)
             .filter(|index| differs(*index))
             .fold(
                 None,
@@ -245,8 +249,7 @@ fn changes(carried: &Image, other: &Image, rectangular: bool) -> Image {
     } else {
         None
     };
-    for (index, (pixel, out)) in carried
-        .data
+    for (index, (pixel, out)) in carried_samples
         .as_chunks::<4>()
         .0
         .iter()
@@ -1161,6 +1164,50 @@ mod tests {
     };
     use pdf_model::navigation::{Dimension, Direction, Motion, Style, Transition};
     use pdf_render::{Image, Point, Rasterizer, Rect, TargetSpec, Transform};
+
+    /// What differs between two pages held one byte a sample is what differs between their
+    /// four-byte twins, and flies as the same four bytes (ADR 6453): grey, and a coverage under a
+    /// paint whose alpha is partial, as their exact shape and as `/B`'s opaque rectangle.
+    #[test]
+    fn one_byte_pictures_change_as_their_twins_do() {
+        use std::sync::Arc;
+
+        use pdf_render::{SampleAlpha, SampleLayout};
+
+        for layout in [
+            SampleLayout::Grey,
+            SampleLayout::Coverage {
+                paint: [200, 30, 90, 180],
+            },
+        ] {
+            let held = |data: Vec<u8>| Image {
+                width: 4,
+                height: 3,
+                data: Arc::new(data),
+                layout,
+                interpolate: false,
+                sample_alpha: SampleAlpha::Shape,
+            };
+            let twin = |image: &Image| Image {
+                data: Arc::new(image.rgba_samples().into_owned()),
+                layout: SampleLayout::Rgba,
+                ..image.clone()
+            };
+            let before = held((0..12).map(|index| index * 21).collect());
+            let after = held(
+                (0..12)
+                    .map(|index| if index == 5 { 7 } else { index * 21 })
+                    .collect(),
+            );
+            for rectangular in [false, true] {
+                assert_eq!(
+                    super::changes(&after, &before, rectangular),
+                    super::changes(&twin(&after), &twin(&before), rectangular),
+                    "{layout:?}, rectangular {rectangular}"
+                );
+            }
+        }
+    }
 
     /// The viewport every test here shapes a frame in: 200 wide, 100 tall, at the origin.
     fn viewport() -> Rect {

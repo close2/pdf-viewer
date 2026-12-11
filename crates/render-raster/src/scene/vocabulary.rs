@@ -158,13 +158,83 @@ pub(crate) fn segments(path: &Path) -> Vec<raster_scene::Segment> {
         .collect()
 }
 
-/// A display-list image as raster's upload spec — the same layout (straight-alpha
-/// RGBA8, top row first, no padding), so the `Arc` is shared, not copied.
+/// A display-list image as raster's upload spec — the same samples (straight-alpha RGBA8, top
+/// row first, no padding) held in the same layout, so the `Arc` is shared, not copied, and a
+/// one-byte image reaches the device at one byte a sample (ADR 6549).
 pub(super) fn spec(image: &Image) -> raster_scene::ImageSpec {
     raster_scene::ImageSpec {
         width: image.width,
         height: image.height,
         data: Arc::clone(&image.data),
-        layout: raster_scene::SampleLayout::Rgba,
+        layout: layout(image.layout),
+    }
+}
+
+/// The caller's layout as raster states it: the same three, each standing for the same four
+/// bytes a sample (`pdf_render::SampleLayout`'s statements, which raster's mirror).
+fn layout(layout: pdf_render::SampleLayout) -> raster_scene::SampleLayout {
+    match layout {
+        pdf_render::SampleLayout::Rgba => raster_scene::SampleLayout::Rgba,
+        pdf_render::SampleLayout::Grey => raster_scene::SampleLayout::Grey,
+        pdf_render::SampleLayout::Coverage { paint } => {
+            raster_scene::SampleLayout::Coverage { paint }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use pdf_render::{Image, SampleAlpha, SampleLayout};
+
+    /// **An image crosses to raster as the same four bytes a sample** (ADR 6549): raster's
+    /// statement of each one-byte layout is the caller's at every level and every coverage, under
+    /// paints opaque, faint and wholly transparent, and the spec of an image in each layout
+    /// expands to the samples the image does.
+    #[test]
+    fn a_layout_crosses_as_the_same_four_bytes_a_sample() {
+        for level in 0..=u8::MAX {
+            assert_eq!(
+                raster_scene::SampleLayout::grey_sample(level),
+                SampleLayout::grey_sample(level)
+            );
+        }
+        let paints = [
+            [200, 30, 90, 180],
+            [0, 0, 0, 255],
+            [255, 255, 255, 1],
+            [9, 8, 7, 0],
+        ];
+        for paint in paints {
+            for coverage in 0..=u8::MAX {
+                assert_eq!(
+                    raster_scene::SampleLayout::coverage_sample(paint, coverage),
+                    SampleLayout::coverage_sample(paint, coverage),
+                    "{paint:?} at a coverage of {coverage}"
+                );
+            }
+        }
+        let held = Arc::new(vec![0_u8, 255, 7, 90, 128, 33]);
+        for (layout, data) in [
+            (SampleLayout::Grey, Arc::clone(&held)),
+            (
+                SampleLayout::Coverage { paint: paints[0] },
+                Arc::clone(&held),
+            ),
+            (SampleLayout::Rgba, Arc::new(vec![17; 24])),
+        ] {
+            let image = Image {
+                width: 3,
+                height: 2,
+                data,
+                layout,
+                interpolate: false,
+                sample_alpha: SampleAlpha::Shape,
+            };
+            let spec = super::spec(&image);
+            assert!(spec.is_consistent(), "{layout:?}");
+            assert_eq!(spec.rgba_samples(), image.rgba_samples(), "{layout:?}");
+        }
     }
 }

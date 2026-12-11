@@ -987,25 +987,11 @@ pub(crate) fn fill_radial(
     Ok(true)
 }
 
-/// `image` as a `tiny-skia` pixmap: those are premultiplied and `Image` is straight alpha, the same
-/// boundary conversion `CpuRasterizer::draw_image` makes. `None` for an image of no pixels.
+/// `image` as a `tiny-skia` pixmap: the boundary conversion `CpuRasterizer::draw_image` makes,
+/// and so the same function, which reads the layout the samples are held in (ADR 6453). `None`
+/// for an image of no pixels.
 fn premultiplied(image: &pdf_render::Image) -> Option<tiny_skia::Pixmap> {
-    let mut samples = tiny_skia::Pixmap::new(image.width, image.height)?;
-    for (target, source) in samples
-        .pixels_mut()
-        .iter_mut()
-        .zip(image.data.as_chunks::<4>().0)
-    {
-        let alpha = source[3];
-        *target = tiny_skia::PremultipliedColorU8::from_rgba(
-            crate::compose::premultiply(source[0], alpha),
-            crate::compose::premultiply(source[1], alpha),
-            crate::compose::premultiply(source[2], alpha),
-            alpha,
-        )
-        .unwrap_or(tiny_skia::PremultipliedColorU8::TRANSPARENT);
-    }
-    Some(samples)
+    crate::image::premultiplied_pixmap(image)
 }
 
 /// Draws a device-resolution raster through a shape, at whole device pixels.
@@ -1075,6 +1061,43 @@ fn fill_with_raster(
 #[cfg(test)]
 mod tests {
     use pdf_render::{Color, Ramp, Stop};
+
+    /// A raster held one byte a sample is the pixmap its four-byte twin is (ADR 6453): grey, and a
+    /// coverage under a paint whose alpha is partial, with a sample of 0 and one of 255.
+    #[test]
+    fn a_one_byte_raster_is_the_pixmap_of_its_twin() {
+        use std::sync::Arc;
+
+        use pdf_render::{Image, SampleAlpha, SampleLayout};
+
+        for layout in [
+            SampleLayout::Grey,
+            SampleLayout::Coverage {
+                paint: [200, 30, 90, 180],
+            },
+        ] {
+            let one_byte = Image {
+                width: 3,
+                height: 2,
+                data: Arc::new(vec![0, 255, 7, 90, 128, 33]),
+                layout,
+                interpolate: false,
+                sample_alpha: SampleAlpha::Shape,
+            };
+            let twin = Image {
+                data: Arc::new(one_byte.rgba_samples().into_owned()),
+                layout: SampleLayout::Rgba,
+                ..one_byte.clone()
+            };
+            let pixmap = |image: &Image| {
+                super::premultiplied(image)
+                    .expect("six pixels")
+                    .data()
+                    .to_vec()
+            };
+            assert_eq!(pixmap(&one_byte), pixmap(&twin), "{layout:?}");
+        }
+    }
 
     use super::{RampCells, nearest_level};
 

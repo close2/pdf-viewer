@@ -134,20 +134,7 @@ impl Host {
     pub(crate) fn page_row(&self, index: usize) -> QtPage {
         let entry = viewer_host::page_entry(&self.state.viewer, index);
         self.ask_machine(&entry.label);
-        match entry.thumbnail {
-            Some(image) => QtPage {
-                label: entry.label,
-                width: image.width,
-                height: image.height,
-                pixels: image.data.to_vec(),
-            },
-            None => QtPage {
-                label: entry.label,
-                width: 0,
-                height: 0,
-                pixels: Vec::new(),
-            },
-        }
+        qt_page(entry.label, entry.thumbnail.as_ref())
     }
 
     /// How many of §12.3.4's miniatures the panel may keep, from the one place that decides it.
@@ -171,20 +158,10 @@ impl Host {
     /// that states no §12.3.4 `/Thumb` on its first page — which is most files, and is a document
     /// being quiet rather than a failure (ADR 1251).
     pub(crate) fn attachment_preview(&self, name: &str) -> QtPage {
-        match viewer_host::panel::attachment_preview(&self.state.viewer, name) {
-            Some(image) => QtPage {
-                label: String::new(),
-                width: image.width,
-                height: image.height,
-                pixels: image.data.to_vec(),
-            },
-            None => QtPage {
-                label: String::new(),
-                width: 0,
-                height: 0,
-                pixels: Vec::new(),
-            },
-        }
+        qt_page(
+            String::new(),
+            viewer_host::panel::attachment_preview(&self.state.viewer, name).as_ref(),
+        )
     }
 
     /// Where §12.3.6's `FreeForm` puts one file's thumbnail, from the one place all three windows
@@ -352,6 +329,29 @@ pub(super) fn pages_panel_index() -> u8 {
 }
 
 /// One level of the tree and everything under it.
+/// One of the panel's miniatures as the bridge carries it, or the empty row a page or file that
+/// states none is.
+///
+/// Four bytes a sample, the layout the C++ side builds its `QImage` from. The picture is copied
+/// out whatever its layout (see [`Host::page_row`]), and a one-byte image is expanded in that
+/// copy rather than beside it (ADR 6453).
+fn qt_page(label: String, image: Option<&pdf_render::Image>) -> QtPage {
+    match image {
+        Some(image) => QtPage {
+            label,
+            width: image.width,
+            height: image.height,
+            pixels: image.rgba_samples().into_owned(),
+        },
+        None => QtPage {
+            label,
+            width: 0,
+            height: 0,
+            pixels: Vec::new(),
+        },
+    }
+}
+
 fn push_rows(rows: &[PanelRow], depth: u32, into: &mut Vec<Flat>) {
     // `PanelRow::languages` — §14.9.2.1's language of an outline entry or a layer name — do not
     // cross: Qt's item views give a row's accessible interface no locale a model can set, and a
@@ -402,5 +402,43 @@ fn push_rows(rows: &[PanelRow], depth: u32, into: &mut Vec<Flat>) {
             action: row.action.clone(),
         });
         push_rows(&row.children, depth.saturating_add(1), into);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use pdf_render::{Image, SampleAlpha, SampleLayout};
+
+    /// A miniature held one byte a sample crosses the bridge as its four-byte twin does (ADR
+    /// 6453): grey, and a coverage under a paint whose alpha is partial.
+    #[test]
+    fn a_one_byte_miniature_crosses_as_its_twin() {
+        for layout in [
+            SampleLayout::Grey,
+            SampleLayout::Coverage {
+                paint: [200, 30, 90, 180],
+            },
+        ] {
+            let one_byte = Image {
+                width: 3,
+                height: 2,
+                data: Arc::new(vec![0, 255, 7, 90, 128, 33]),
+                layout,
+                interpolate: false,
+                sample_alpha: SampleAlpha::Shape,
+            };
+            let twin = Image {
+                data: Arc::new(one_byte.rgba_samples().into_owned()),
+                layout: SampleLayout::Rgba,
+                ..one_byte.clone()
+            };
+            let crossed = |image: &Image| {
+                let page = super::qt_page(String::new(), Some(image));
+                (page.width, page.height, page.pixels)
+            };
+            assert_eq!(crossed(&one_byte), crossed(&twin), "{layout:?}");
+        }
     }
 }
