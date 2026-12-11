@@ -6369,6 +6369,125 @@ mod tests {
         assert_eq!(found(&defaulted, super::device_rgb_under_part_four), 0);
     }
 
+    /// A one-page document whose page carries one 3D annotation and adds `page` to its own
+    /// entries; object 5 is the annotation's 3D stream, naming `space` as its `ColorSpace`, object 6
+    /// a PDF/A output intent whose destination profile is object 7 — listed in the catalog where
+    /// `intent` — and `more` are objects 7 and up.
+    fn three_d_artwork_in(space: &str, intent: bool, page: &str, more: &[&str]) -> Document {
+        let catalog = if intent { "/OutputIntents [6 0 R]" } else { "" };
+        let mut bodies = vec![
+            format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << >> \
+                 /Annots [4 0 R] {page} >>"
+            ),
+            "<< /Type /Annot /Subtype /3D /Rect [0 0 10 10] /3DD 5 0 R >>".to_owned(),
+            format!(
+                "<< /Type /3D /Subtype /U3D /ColorSpace {space} /Length 1 >> stream\nx\nendstream"
+            ),
+            "<< /Type /OutputIntent /S /GTS_PDFA1 /DestOutputProfile 7 0 R >>".to_owned(),
+        ];
+        bodies.extend(more.iter().map(|body| (*body).to_owned()));
+        let borrowed: Vec<&str> = bodies.iter().map(String::as_str).collect();
+        document_of(&borrowed)
+    }
+
+    /// ISO 19005-4 section 6.2.4.2's last requirement binds a space that is used, and its Annex
+    /// B.2.3 has 3D artwork specified in the space the stream's `ColorSpace` entry names: an
+    /// `ICCBased` one there is judged beside the page's output intent and the page group's
+    /// blending space, as a space the page's content selects is (ADR 6525).
+    #[test]
+    fn a_three_d_streams_icc_based_space_is_a_use_the_duplicate_row_judges() {
+        let cmyk = "<< /N 4 /Length 4 >> stream\nabcd\nendstream";
+        let rule = super::no_icc_space_duplicating_a_current_profile;
+        let intent = three_d_artwork_in("[/ICCBased 7 0 R]", true, "", &[cmyk]);
+        assert!(intent.catalog().is_ok());
+        assert_eq!(found(&intent, rule), 1, "the output intent's own profile");
+        let group = "/Group << /S /Transparency /CS [/ICCBased 7 0 R] >>";
+        let blending = three_d_artwork_in("[/ICCBased 7 0 R]", false, group, &[cmyk]);
+        assert_eq!(
+            found(&blending, rule),
+            1,
+            "the page group's blending profile"
+        );
+        let other = three_d_artwork_in(
+            "[/ICCBased 8 0 R]",
+            true,
+            "",
+            &[cmyk, "<< /N 4 /Length 4 >> stream\nefgh\nendstream"],
+        );
+        assert_eq!(found(&other, rule), 0, "a profile of other bytes");
+        assert_eq!(
+            found(
+                &intent,
+                super::separation_alternates_duplicating_a_current_profile
+            ),
+            0,
+            "reached directly, so section 6.2.4.4's row has nothing of it"
+        );
+    }
+
+    /// ISO 32000-2 Table 311's two other values are device-independent: a `CalRGB` array or an
+    /// RGB-based `ICCBased` one is no use of `DeviceRGB`, so the page wants no licence for it under
+    /// ISO 19005-4 section 6.2.4.3 or section 6.2.3, where the name `DeviceRGB` does. The
+    /// `ICCBased` one is an ICC selection on the annotation's page, at the stream's entry.
+    #[test]
+    fn a_three_d_streams_cal_rgb_or_icc_based_space_wants_no_device_licence() {
+        let rgb = "<< /N 3 /Length 4 >> stream\nabcd\nendstream";
+        let calibrated = "[/CalRGB << /WhitePoint [1 1 1] >>]";
+        for space in [calibrated, "[/ICCBased 7 0 R]"] {
+            let document = three_d_artwork_in(space, false, "", &[rgb]);
+            assert_eq!(
+                found(&document, super::device_rgb_under_part_four),
+                0,
+                "{space}"
+            );
+            assert_eq!(
+                found(
+                    &document,
+                    super::a_device_dependent_page_carries_an_output_intent
+                ),
+                0,
+                "{space}"
+            );
+        }
+        let device = three_d_artwork_in("/DeviceRGB", false, "", &[rgb]);
+        assert_eq!(found(&device, super::device_rgb_under_part_four), 1);
+        let icc = three_d_artwork_in("[/ICCBased 7 0 R]", false, "", &[rgb]);
+        let survey = crate::survey::Survey::of(&icc);
+        let [selection] = survey.icc_selections() else {
+            panic!("one selection: {:?}", survey.icc_selections());
+        };
+        assert_eq!(selection.page, 0);
+        assert_eq!(selection.place.object, Some(ObjectId::new(5, 0)));
+        assert_eq!(
+            selection.profile.family,
+            Some(crate::survey::DeviceFamily::Rgb)
+        );
+        assert!(
+            crate::survey::Survey::of(&three_d_artwork_in(calibrated, false, "", &[rgb]))
+                .icc_selections()
+                .is_empty()
+        );
+    }
+
+    /// The profile rows of ISO 19005-4 section 6.2.4.2 read every `ICCBased` array the file
+    /// states rather than the selections, so a 3D stream's profile is held to ISO 32000-2 §8.6.5.5
+    /// as a page's is, with no selection needed.
+    #[test]
+    fn a_three_d_streams_profile_is_held_to_the_profile_rows() {
+        let not_a_profile = "<< /N 3 /Length 4 >> stream\nabcd\nendstream";
+        let document = three_d_artwork_in("[/ICCBased 7 0 R]", false, "", &[not_a_profile]);
+        assert_eq!(
+            found(
+                &document,
+                super::icc_profiles_carry_the_tags_their_version_requires
+            ),
+            1
+        );
+    }
+
     /// ISO 19005-2 section 6.2.4.3's first sentence, and ISO 19005-4's, disagree by one licence —
     /// so one file is a failure under part 2 and a pass under part 4.
     #[test]

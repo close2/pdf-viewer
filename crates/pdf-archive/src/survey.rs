@@ -621,6 +621,10 @@ pub struct IccProfile {
 /// whole difference between the corpus's `6-2-4-2-t03-fail-a` and its `t03-pass-b`: the same
 /// profile sits in the same resource dictionary in both, and only one of them names it from
 /// content.
+///
+/// A 3D stream's `ColorSpace` entry is such a site as well, on the page its annotation is on (ADR
+/// 6525). Only ISO 32000-2 defines that entry, and no ISO 19005-2 row reads these selections, so
+/// a selection carries no part of its own as a [`DeviceColour`] does.
 #[derive(Debug, Clone)]
 pub struct IccSelection {
     /// The zero-based index of the page whose content selected it.

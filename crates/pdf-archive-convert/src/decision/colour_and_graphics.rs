@@ -584,6 +584,9 @@ pub(super) const REMEDIES: &[Remedy] = &[
     // ISO 19005-4 section 6.2.4.2's last requirement, and section 6.2.4.4 sending it to an
     // alternate space: an `ICCBased` array whose profile is the one in force at every use is
     // written `DeviceCMYK`, and `super::super::duplicate_profiles` names each refusal (`doc/adr/2098`).
+    // A 3D stream's `ColorSpace` is one of those uses (ADR 6525), and the same substitution answers
+    // it: ISO 32000-2 Table 311 admits neither a CMYK profile there nor `DeviceCMYK`, so the file
+    // breaks that table before and after alike, and the artwork is not drawn here, its appearance is.
     Remedy {
         requirement: "graphics/no-icc-space-duplicating-the-output-intent-profile",
         answer: Answer::Stated(

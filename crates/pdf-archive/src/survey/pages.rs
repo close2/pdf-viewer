@@ -10,8 +10,9 @@ use pdf_syntax::Object;
 use pdf_syntax::ObjectId;
 
 use super::{
-    Blending, DefaultSpace, DeviceColour, DeviceFamily, GroupSpace, MAX_OBSERVATIONS, Observation,
-    OpenedStream, Origin, Route, SpaceKind, State, Walk, below_one, blends, classify, icc_profile,
+    Blending, DefaultSpace, DeviceColour, DeviceFamily, GroupSpace, IccProfile, IccSelection,
+    MAX_OBSERVATIONS, Observation, OpenedStream, Origin, Route, SpaceKind, State, Walk, below_one,
+    blends, classify, icc_entry, icc_profile,
 };
 
 /// What a finding says selected `DeviceRGB` where a 3D stream's `ColorSpace` entry did.
@@ -191,21 +192,31 @@ impl Walk<'_> {
         }
     }
 
-    /// A 3D annotation's artwork, where its 3D stream names `DeviceRGB` as the space its colour
-    /// values are in: a device colour used on the page the annotation is on.
+    /// A 3D annotation's artwork, where its 3D stream names the space its colour values are in: a
+    /// colour space used on the page the annotation is on.
     ///
     /// ISO 32000-2 Table 311 makes the stream's `ColorSpace` entry "The RGB colour space in which
-    /// the 3D artwork's colour values are encoded", and erratum #18, which ISO approved, adds to the
-    /// entry that where the name is `DeviceRGB` and the page on which the annotation referencing the
-    /// stream is used has a `DefaultRGB`, that default space is used, by §8.6.5.6. So the name is a
-    /// use of `DeviceRGB` on that page, remapped as the page's own content is, and the default is
-    /// read from the page's resources (ADR 6486). The blending space is the page group's, the one
-    /// the annotations' appearance streams are walked under.
+    /// the 3D artwork's colour values are encoded", and admits three values for it: the name
+    /// `DeviceRGB`, a `CalRGB` array, or an RGB-based `ICCBased` array. ISO 19005-4's Annex B.2.3
+    /// has the artwork specified in whichever space the entry names, so each is a use on that page,
+    /// judged by the rows that judge the page's own content (ADRs 6486 and 6525):
     ///
-    /// The stream is the annotation's `3DD` or, through a 3D reference dictionary, that
-    /// dictionary's own `3DD` (Tables 309 and 314). A `CalRGB` or `ICCBased` space the entry names
-    /// instead is not recorded, because this record is of device spaces; an entry that states no
-    /// space leaves the choice to a processor, and names none.
+    /// - **`DeviceRGB`** is a device colour. Erratum #18 to the same table, which ISO approved, has
+    ///   the page on which the annotation referencing the stream is used remap it through its
+    ///   `DefaultRGB`, by §8.6.5.6, so the default is read from the page's resources as the page
+    ///   content's is.
+    /// - **An `ICCBased` array** is an ICC selection, whatever family its profile is of, beside the
+    ///   page's output intent and the page group's blending profile: it is what ISO 19005-4 section
+    ///   6.2.4.2's sentence on a used space binds. A profile Table 311 would not admit there is
+    ///   still the space the artwork is specified in.
+    /// - **A `CalRGB` array** is device-independent, and no row restricts one, so nothing is
+    ///   recorded for it.
+    ///
+    /// The blending space is the page group's, the one the annotations' appearance streams are
+    /// walked under. The stream is the annotation's `3DD` or, through a 3D reference dictionary,
+    /// that dictionary's own `3DD` (Tables 309 and 314). An entry that states no space leaves the
+    /// choice to a processor and names none, and a value Table 311 does not admit — another device
+    /// space's name, say — names nothing this survey records.
     fn three_d_artwork(
         &mut self,
         annotation: &Dictionary,
@@ -236,7 +247,19 @@ impl Walk<'_> {
         let Object::Stream(stream) = document.resolve(&artwork) else {
             return;
         };
-        if !is(&document.get_key(&stream.dict, "ColorSpace"), b"DeviceRGB") {
+        let mut place = Where::object(id).named("ColorSpace");
+        place.page = Some(index);
+        let space = document.get_key(&stream.dict, "ColorSpace");
+        if let Object::Array(items) = &space {
+            let named = items.first().map(|first| document.resolve(first));
+            if named.is_some_and(|first| is(&first, b"ICCBased"))
+                && let Some(profile) = icc_entry(document, items.get(1))
+            {
+                self.three_d_icc(profile, place, index, blending);
+            }
+            return;
+        }
+        if !is(&space, b"DeviceRGB") {
             return;
         }
         let default =
@@ -251,8 +274,6 @@ impl Walk<'_> {
         )) {
             return;
         }
-        let mut place = Where::object(id).named("ColorSpace");
-        place.page = Some(index);
         self.survey.colours.push(DeviceColour {
             family: DeviceFamily::Rgb,
             page: index,
@@ -262,6 +283,35 @@ impl Walk<'_> {
             default,
             blending: blending.kind,
             only_in_iso_32000_2: true,
+        });
+    }
+
+    /// A 3D stream's `ICCBased` space, recorded as the selection a page's content makes of one:
+    /// on the annotation's page, reached directly, beside the page group's blending profile.
+    fn three_d_icc(
+        &mut self,
+        profile: IccProfile,
+        place: Where,
+        index: usize,
+        blending: &Blending,
+    ) {
+        let blending_id = blending.profile.as_ref().and_then(|blending| blending.id);
+        if !self.first_time(Observation::Icc(
+            index,
+            THREE_D_ARTWORK,
+            Route::Direct,
+            profile.id,
+            blending_id,
+        )) {
+            return;
+        }
+        self.survey.icc.push(IccSelection {
+            page: index,
+            place,
+            what: THREE_D_ARTWORK,
+            via: Route::Direct,
+            profile,
+            blending: blending.profile.clone(),
         });
     }
 
