@@ -26,7 +26,7 @@ how-a-document-becomes-pdfa.md	Stage 2	crates/pdf-archive-convert/src/recovered.
 how-a-document-becomes-pdfa.md	Stage 2	crates/pdf-archive-convert/src/relocated_by_default.rs	15498734fcb2948e
 how-a-document-becomes-pdfa.md	Stage 2	crates/pdf-archive-convert/src/remedies.rs	20b758d54d64e853
 how-a-document-becomes-pdfa.md	Stage 2	crates/pdf-archive-convert/src/report.rs	b01dd1554ce6d557
-how-a-document-becomes-pdfa.md	Stage 2	crates/pdf-archive/src/examination.rs	9f80bb8161847149
+how-a-document-becomes-pdfa.md	Stage 2	crates/pdf-archive/src/examination.rs	c5cecaa8d3f2c64b
 how-a-document-becomes-pdfa.md	Stage 2	crates/pdf-archive/src/lib.rs	6ca1af998944a192
 how-a-document-becomes-pdfa.md	Stage 2	crates/pdf-archive/src/report.rs	2d6ac36f844043fe
 how-a-document-becomes-pdfa.md	Stage 2	crates/pdf-archive/src/table.rs	2d33ba7a247f65c8

@@ -639,12 +639,13 @@ own edition instead (the section above).
   checks over the data model and the single `rdf:RDF` element, two naming held sentences
   `pdf_model::xmp` cannot see, and one keeping what the preview does not reach. `crates/pdf-archive/src/table/metadata.rs`'s module comment has the split and the reason
   the data-model row binds part 2 alone.
-- **The encoding of an XMP packet is nobody's rule.** Section 7.1 names UTF-8, UTF-16 and UTF-32,
-  puts the choice between them beyond its own scope, and leaves it to whichever standard embeds
-  the packet — and neither ISO 19005 part nor ISO 32000-2 §14.3.2 states one. That decides the
-  corpus witness `6-7-2-1-t01-fail-e`, whose expectation is that a packet not encoded as UTF-8
-  fails; `crates/pdf-archive/tests/corpus.rs` carries the ruling and names the three documents
-  read.
+- **The encoding of an XMP packet is the embedding standard's rule.** Section 7.1 names UTF-8,
+  UTF-16 and UTF-32, puts the choice between them beyond its own scope, and leaves it to whichever
+  standard embeds the packet. No ISO 19005 part states one; ISO 32000-2 §14.3.2 does, as the
+  working group's Issue #296 corrects it, and under ADR 3581 that corrected text is the standard
+  part 4 embeds a packet in. So the corpus witness `6-7-2-1-t01-fail-e`, whose expectation is that
+  a packet not encoded as UTF-8 fails part 4, is right; `crates/pdf-archive/tests/corpus.rs`
+  carries the ruling, and ADR 6326 the row it owes.
 - **A comparison of `xml:lang` values is case-insensitive** (section 6.4, by way of IETF RFC
   3066), so a packet writing `X-Default` has the title `pdf_model::xmp` finds.
 - The three permitted encodings are section 7.1's, which `pdf_model::xmp` cites.

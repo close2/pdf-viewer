@@ -169,13 +169,24 @@ impl<'a> Examination<'a> {
     pub fn read_whole(&self) {
         self.read_whole.get_or_init(|| {
             let _ = self.objects();
-            let _ = self.survey();
+            let lexed = self.survey().lexed();
             let unlisted = self.unlisted();
             // Every stream decoded once, and what the hexadecimal walk lexes kept for it, so
             // that walk decodes none of them a second time (ADR 6085).
+            //
+            // **Less the content streams the survey read whole** (ADR 6325). Its reader hands a
+            // part over only where it read to the end and raised no issue, so the decode that
+            // fed it found no damage and no refusal; whichever route that decode took, it read
+            // the chain through `stated_chain` as a whole decode does, so a second decode would
+            // log nothing it did not. A part read with damage is never handed over and is
+            // decoded here, because a window's pump logs nothing of `pdf_syntax`'s damage
+            // classes. And the walk takes such a part's lexing without its data, where the
+            // survey stepped over no inline image.
             let wanted = crate::table::file_structure::syntax_stream_ids(self);
             let mut kept = BTreeMap::new();
-            let every = self.objects().iter().chain(&unlisted);
+            let every = self.objects().iter().chain(&unlisted).filter(|(id, _)| {
+                crate::table::file_structure::lexed_whole(lexed.get(id)).is_none()
+            });
             crate::repairs::decode_every_stream(self.document, every, |id, stream, data| {
                 if wanted.contains(&id)
                     || crate::table::file_structure::states_object_stream(stream)

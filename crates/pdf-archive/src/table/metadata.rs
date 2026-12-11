@@ -66,9 +66,12 @@
 //! **One thing the preview withdraws rather than adds.** The old row's reason named an encoding —
 //! that a UTF-16 packet might not be XMP at all. Section 7.1 says the opposite: it names UTF-8,
 //! UTF-16 and UTF-32, puts the choice between them beyond that standard's scope, and leaves it to
-//! whichever standard embeds the packet. Neither ISO 19005 part states one and neither does
-//! ISO 32000-2 §14.3.2, so there is no such rule to check and the corpus witness built on it
-//! (`6-7-2-1-t01-fail-e`) is ruled against in `tests/corpus.rs`.
+//! whichever standard embeds the packet. Neither ISO 19005 part states one. ISO 32000-2 §14.3.2
+//! does, as the working group's Issue #296 corrects it — all XMP metadata in PDF encoded as UTF-8
+//! — and under ADR 3581 that is the standard part 4 embeds a packet in, so it is a requirement of
+//! its own rather than this row's: owed at part 4, with the converter's answer to it (ADR 6326),
+//! and the corpus witness built on it (`6-7-2-1-t01-fail-e`) is ruled the corpus's in
+//! `tests/corpus.rs`.
 //!
 //! **And the two parts do not ask the same thing of a packet**, which is why the data-model row
 //! is part 2's alone. Part 2 asks for two things — conformance to the XMP specification, and
@@ -227,7 +230,8 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
              one. **The encoding this reason used \
              to name is not part of it**: section 7.1 puts the choice between UTF-8, UTF-16 and \
              UTF-32 beyond that standard's own scope and leaves it to whichever standard embeds \
-             the packet, and neither ISO 19005 part nor ISO 32000-2 states one",
+             the packet, which for part 4 is ISO 32000-2 §14.3.2 as its Issue #296 corrects it: \
+             a requirement of its own (ADR 6326)",
         ),
     },
     Requirement {

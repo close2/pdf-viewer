@@ -262,30 +262,22 @@ static ADJUDICATED: &[(&str, Ruling, &str)] = &[
          describes; the value here was never the subject of the test.",
     ),
     // ISO 19005-4 section 6.7.2.1, the witness that asks which standard states the encoding of an
-    // XMP packet. Neither part 4 nor ISO 32000-2 §14.3.2 names one, and the standard the two
-    // defer to declines the subject itself: ISO 16684-1 section 7.1 names UTF-8, UTF-16 and
-    // UTF-32 and puts the choice between them beyond its scope.
+    // XMP packet: ISO 32000-2 §14.3.2, as its agreed erratum corrects it, which is the standard
+    // (ADR 3581). The row that holds a file to it is owed, with the converter's answer to it.
     (
         "veraPDF test suite 6-7-2-1-t01-fail-e.pdf",
-        Ruling::SpecAgainstTheCorpus,
+        Ruling::SpecAgainstUs,
         "a metadata stream whose packet is UTF-16 with a byte-order mark, expected to fail \
-         ISO 19005-4 section 6.7.2.1 because it is not UTF-8. **Three documents were read and \
-         none of them states that rule.** ISO 16684-1 section 7.1 names UTF-8, UTF-16 and UTF-32 \
-         as the encodings serialised XMP may use, puts the choice between them beyond its own \
-         scope, and says an embedding or usage standard may specify one — so the standard part 4 \
-         defers to has declined the subject and pointed at whoever embeds the packet. The \
-         embedding standard here is ISO 32000-2, whose §14.3.2 sends the grammar of a metadata \
-         stream to ISO 16684-1 and states no encoding; its §7.9.2.2 does constrain an encoding, \
-         but its subject is the text string type, which is a string object and not a stream's \
-         contents. And ISO 19005-4 section 6.7.2.1 states none either: what it says about \
-         encoding is that the encoding *attribute* of a packet header shall not be used, which \
-         is a rule about the header rather than about the bytes and is checked under \
-         `metadata/xmp-packet-header-attributes`. Two further facts point the same way and \
-         neither is the reason: the deprecated attribute was how a packet used to declare \
-         UTF-16, so a ban on the attribute is not a ban on the encoding; and `pdf_model::xmp` \
-         decodes all three because section 7.1 names all three. Where a later round finds the \
-         sentence — an ISO 19005 part this project does not hold, or a document outside ISO — \
-         this row is the place to overturn.",
+         ISO 19005-4 section 6.7.2.1 because it is not UTF-8. **The corpus is right.** ISO \
+         16684-1 section 7.1 names UTF-8, UTF-16 and UTF-32 and leaves the choice to whichever \
+         standard embeds the packet; part 4 holds every metadata stream to what ISO 32000-2 \
+         §14.3.2 makes one; and §14.3.2, as Issue #296 of the working group's errata corrects \
+         it, says all XMP metadata in PDF shall be encoded as UTF-8 (held in \
+         `doc/errata/site/docs/32000-2-2020/clause14.md`, recorded by ADR 1004). Under ADR \
+         3581 that corrected sentence is the standard. Parts 2 and 3 embed the packet in ISO \
+         32000-1:2008, whose 14.3.2 states no encoding, so the requirement is part 4's alone. \
+         The row is owed, and it lands with the converter's answer to it, because the \
+         converter's census fails on a row it has no answer for (ADR 6326).",
     ),
     (
         "veraPDF test suite 6-2-4-3-t02-fail-a.pdf",

@@ -2286,6 +2286,8 @@ pub(crate) struct HexadecimalSpan {
 /// so decoding the object streams and content streams again here ran their filters a second time:
 /// 4.1 G of 60.8 G instructions over the thirty dearest files at PDF/A-4. The whole read now keeps
 /// those decodes and this takes them; the walk itself, and when it reads the log, are unchanged.
+/// A content stream the survey lexed whole is decoded by neither, its lexing being this walk's
+/// answer (ADR 6325).
 pub(crate) fn hexadecimal_spans(exam: &Examination<'_>) -> Vec<HexadecimalSpan> {
     let document = exam.document;
     let mut out = Vec::new();
@@ -2349,20 +2351,19 @@ pub(crate) fn hexadecimal_spans(exam: &Examination<'_>) -> Vec<HexadecimalSpan> 
             let Some(stream) = resolved.as_stream() else {
                 continue;
             };
-            let Some(data) = (item.as_reference().and_then(&mut held))
-                .or_else(|| document.decoded_stream_data(stream))
-            else {
-                continue;
-            };
-            let resources = document
-                .get_key(&page.dict, "Resources")
-                .as_dict()
-                .cloned()
-                .unwrap_or_default();
             record_content_span(
                 document,
-                &data,
-                &resources,
+                || {
+                    (item.as_reference().and_then(&mut held))
+                        .or_else(|| document.decoded_stream_data(stream))
+                },
+                || {
+                    document
+                        .get_key(&page.dict, "Resources")
+                        .as_dict()
+                        .cloned()
+                        .unwrap_or_default()
+                },
                 item.as_reference().and_then(|id| surveyed.get(&id)),
                 Where::page(index),
                 &mut out,
@@ -2382,23 +2383,21 @@ pub(crate) fn hexadecimal_spans(exam: &Examination<'_>) -> Vec<HexadecimalSpan> 
         let Some(stream) = object.as_stream() else {
             continue;
         };
-        let Some(data) = held(id).or_else(|| document.decoded_stream_data(stream)) else {
-            continue;
-        };
-        let resources = document
-            .get_key(&stream.dict, "Resources")
-            .as_dict()
-            .cloned()
-            .or_else(|| {
-                exam.pages()
-                    .get(opened.page)
-                    .and_then(|page| document.get_key(&page.dict, "Resources").as_dict().cloned())
-            })
-            .unwrap_or_default();
         record_content_span(
             document,
-            &data,
-            &resources,
+            || held(id).or_else(|| document.decoded_stream_data(stream)),
+            || {
+                document
+                    .get_key(&stream.dict, "Resources")
+                    .as_dict()
+                    .cloned()
+                    .or_else(|| {
+                        exam.pages().get(opened.page).and_then(|page| {
+                            document.get_key(&page.dict, "Resources").as_dict().cloned()
+                        })
+                    })
+                    .unwrap_or_default()
+            },
             surveyed.get(&id),
             opened.place.clone(),
             &mut out,
@@ -2500,31 +2499,53 @@ pub(crate) fn states_object_stream(stream: &Stream) -> bool {
 /// its reader found over these same bytes, and it is this walk's answer wherever each inline image
 /// it stepped over ends where this walk's own scan, under these resources, ends it — the one
 /// place the two readings can part. A stream where one does not is lexed here.
+///
+/// **So the data and the resources are fetched only where they are read** (ADR 6325): a stream
+/// the survey lexed whole and stepped over nothing in is answered from its lexing alone, and
+/// [`Examination::read_whole`] leaves its decode out for the same reason, so it is decoded once,
+/// by the survey's reader.
 fn record_content_span(
     document: &Document,
-    data: &[u8],
-    resources: &Dictionary,
+    data: impl FnOnce() -> Option<std::sync::Arc<[u8]>>,
+    resources: impl FnOnce() -> Dictionary,
     surveyed: Option<&PartLexing>,
     place: Where,
     out: &mut Vec<HexadecimalSpan>,
 ) {
+    if let Some(lexing) = lexed_whole(surveyed) {
+        record_strings(out, place, lexing.hexadecimal);
+        return;
+    }
+    let Some(data) = data() else {
+        return;
+    };
+    let resources = resources();
     if let Some(lexing) = surveyed
         && lexing.stepped_over.iter().all(|&(from, to)| {
-            pdf_model::inline_image::scan(document, data, from, resources, true).resume == to
+            pdf_model::inline_image::scan(document, &data, from, &resources, true).resume == to
         })
     {
         record_strings(out, place, lexing.hexadecimal);
         return;
     }
-    let mut lexer = Lexer::new(data);
+    let mut lexer = Lexer::new(&data);
     while let Some(token) = lexer.next_token() {
         if matches!(token, Token::Keyword(b"BI")) {
             let scan =
-                pdf_model::inline_image::scan(document, data, lexer.position(), resources, true);
+                pdf_model::inline_image::scan(document, &data, lexer.position(), &resources, true);
             lexer.seek(scan.resume);
         }
     }
     record_span(out, place, &lexer);
+}
+
+/// What the content survey kept of a stream, where it read the stream whole and stepped over no
+/// inline image in it: the streams whose lexing answers the hexadecimal walk without their data,
+/// and which the whole read therefore does not decode (ADR 6325).
+///
+/// One predicate for both, so that the whole read never leaves out a decode the walk then needs.
+pub(crate) fn lexed_whole(surveyed: Option<&PartLexing>) -> Option<&PartLexing> {
+    surveyed.filter(|lexing| lexing.stepped_over.is_empty())
 }
 
 /// Keeps a span, but only where its lexer read a hexadecimal string worth reporting.
@@ -3285,7 +3306,7 @@ fn inline_image_filters(exam: &Examination<'_>, findings: &mut Findings) {
 
 #[cfg(test)]
 mod tests {
-    use pdf_syntax::{Dictionary, Document, Name, Object};
+    use pdf_syntax::{Dictionary, Document, Name, Object, ObjectId};
 
     use crate::Examination;
     use crate::finding::Findings;
@@ -3828,19 +3849,9 @@ mod tests {
         );
     }
 
-    /// The hexadecimal walk reads a stream's data from the decode the whole read already makes for
-    /// the reader's log, rather than decoding it again (ADR 6085).
-    ///
-    /// The content stream is past the decoded memo's budget, which is the case that costs: a memo
-    /// keeps no decode that large, so a second reader of the data is a second run of its filters,
-    /// counted as a second miss.
-    #[test]
-    fn the_hexadecimal_walk_decodes_no_stream_the_whole_read_decoded() {
+    /// A one-page document whose `/Contents` is one `/FlateDecode` stream holding `encoded`.
+    fn flate_page(encoded: &[u8]) -> Document {
         use std::fmt::Write as _;
-        let budget = Document::empty().decoded_streams().budget;
-        let content = "<414> Tj\n".repeat(budget / 9 + 1);
-        let encoded = pdf_syntax::serialize::flate_encode(content.as_bytes(), 6)
-            .unwrap_or_else(|| panic!("a text the encoder refused"));
         let mut file = b"%PDF-1.7\n".to_vec();
         let mut offsets = Vec::new();
         for body in [
@@ -3856,7 +3867,7 @@ mod tests {
             let number = offsets.len();
             file.extend_from_slice(format!("{number} 0 obj\n{body}").as_bytes());
             if number == 4 {
-                file.extend_from_slice(&encoded);
+                file.extend_from_slice(encoded);
                 file.extend_from_slice(b"\nendstream");
             }
             file.extend_from_slice(b"\nendobj\n");
@@ -3871,22 +3882,130 @@ mod tests {
             "trailer << /Size 5 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n"
         );
         file.extend_from_slice(tail.as_bytes());
-        let document = Document::open(file).unwrap_or_else(|_| Document::empty());
+        Document::open(file).unwrap_or_else(|_| Document::empty())
+    }
 
-        let exam = Examination::new(&document, Target::Two(crate::target::Level::B));
+    /// `content` under `/FlateDecode`.
+    fn flate(content: &str) -> Vec<u8> {
+        pdf_syntax::serialize::flate_encode(content.as_bytes(), 6)
+            .unwrap_or_else(|| panic!("a text the encoder refused"))
+    }
+
+    /// How many decodes the whole read and the hexadecimal walk run between them once the survey
+    /// has read the page, as the memo's misses count them, and whether the walk counted a string
+    /// with an odd number of digits.
+    fn decodes_after_the_survey(document: &Document) -> (u64, bool) {
+        let exam = Examination::new(document, Target::Two(crate::target::Level::B));
         let _ = exam.objects();
         let _ = exam.survey();
         let before = document.decoded_streams().misses;
         exam.read_whole();
         let spans = exam.hexadecimal_spans();
-        assert_eq!(
+        (
             document.decoded_streams().misses.saturating_sub(before),
-            1,
-            "the one stream is decoded once"
+            spans.iter().any(|span| span.strings.completed > 0),
+        )
+    }
+
+    /// A content stream the survey read whole is decoded by neither the whole read nor the
+    /// hexadecimal walk (ADR 6325), and one it stepped over an inline image in is decoded once,
+    /// by the whole read, whose data the walk takes rather than decoding it again (ADR 6085).
+    ///
+    /// The content stream is past the decoded memo's budget, which is the case that costs: a memo
+    /// keeps no decode that large, so every reader of the data after the survey's window is a run
+    /// of its filters, counted as a miss.
+    #[test]
+    fn a_stream_the_survey_read_whole_is_decoded_by_neither_the_whole_read_nor_the_walk() {
+        let budget = Document::empty().decoded_streams().budget;
+        let strings = "<414> Tj\n".repeat(budget / 9 + 1);
+
+        let (decodes, counted) = decodes_after_the_survey(&flate_page(&flate(&strings)));
+        assert_eq!(decodes, 0, "the survey's window is the one decode");
+        assert!(
+            counted,
+            "the stream's odd strings were counted from the survey's lexing"
+        );
+
+        let imaged = format!("BI /W 1 /H 1 /BPC 8 /CS /G ID x EI\n{strings}");
+        let (decodes, counted) = decodes_after_the_survey(&flate_page(&flate(&imaged)));
+        assert_eq!(
+            decodes, 1,
+            "the whole read decodes it, and the walk takes that decode"
         );
         assert!(
-            spans.iter().any(|span| span.strings.completed > 0),
+            counted,
             "the stream's odd strings were counted from that decode"
+        );
+    }
+
+    /// What the whole read's decode of a page's part adds to the reader's log, where the survey's
+    /// window has already read it (ADR 6325).
+    ///
+    /// The window's pump logs none of `pdf_syntax`'s damage classes: its reader leaves a damaged
+    /// part to the decoder, and the pump is not one that logs. So the two logs differ for a damaged
+    /// part, and the whole read must still decode one; the survey hands none over, which is what
+    /// keeps it in the whole read. A part read clean is handed over, and its whole decode logs
+    /// nothing.
+    #[test]
+    fn a_damaged_part_the_survey_read_is_decoded_again_for_the_log_and_a_clean_one_is_not() {
+        let damaged_class = pdf_syntax::repair::STREAM_DATA_DAMAGED.name;
+        let logged = |document: &Document| {
+            document
+                .repairs()
+                .iter()
+                .any(|repair| repair.class.name == damaged_class)
+        };
+        let encoded = flate(&"0 0 5 5 re S\n".repeat(4000));
+        let damaged = encoded
+            .get(..encoded.len() / 2)
+            .unwrap_or_else(|| panic!("half of an encoding is within it"));
+
+        let window_alone = flate_page(damaged);
+        let exam = Examination::new(&window_alone, Target::Four(crate::target::Flavour::Plain));
+        let _ = exam.objects();
+        assert!(
+            exam.survey().lexed().is_empty(),
+            "a part read with damage is not handed over"
+        );
+        assert!(
+            !logged(&window_alone),
+            "the window's reading logs nothing of the damage"
+        );
+        exam.read_whole();
+        assert!(logged(&window_alone), "the whole read's decode logs it");
+
+        let whole_alone = flate_page(damaged);
+        let part = whole_alone.get(ObjectId::new(4, 0));
+        let stream = part
+            .as_stream()
+            .unwrap_or_else(|| panic!("object 4 is the page's part"));
+        let _ = whole_alone.decoded_stream_data_reported(stream);
+        assert!(
+            logged(&whole_alone),
+            "a whole decode logs the damage itself"
+        );
+
+        let clean = flate_page(&encoded);
+        let exam = Examination::new(&clean, Target::Four(crate::target::Flavour::Plain));
+        let _ = exam.objects();
+        assert_eq!(
+            exam.survey().lexed().len(),
+            1,
+            "a part read clean is handed over"
+        );
+        let log = |document: &Document| {
+            document
+                .repairs()
+                .iter()
+                .map(|repair| (repair.class.name, repair.at))
+                .collect::<Vec<_>>()
+        };
+        let surveyed = log(&clean);
+        exam.read_whole();
+        assert_eq!(
+            log(&clean),
+            surveyed,
+            "and the whole read adds nothing to the log"
         );
     }
 
