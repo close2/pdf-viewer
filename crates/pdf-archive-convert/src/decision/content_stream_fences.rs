@@ -63,7 +63,7 @@ pub(super) const CONDITIONAL: &[(&str, Conditional)] = &[(
 /// what a profile that authorised nothing meets.
 pub(super) fn run_written_as_drawn(authorised: Authorisations, prepared: &Prepared) -> Decision {
     if !authorised.grants(Loss::ContentAsDrawn) {
-        return Decision::Refused(Because::TheFence(CONTENT_STREAM_IS_THE_PRODUCERS));
+        return Decision::Refused(Because::TheFence(RUN_NOT_GRANTED));
     }
     match &prepared.as_drawn {
         Ok(drawn) if drawn.answers_every_operator => {
@@ -182,12 +182,28 @@ const ACTUAL_TEXT_IS_ON_THE_PAGE: &str = "an ActualText entry covers a span of a
 const CONTENT_STREAM_IS_THE_PRODUCERS: &str = "this requirement is failed by bytes inside a \
      content stream, which this verb carries from the source byte for byte. Meeting it means \
      editing the producer's page, and ADR 0816's fence is where that stops — \
-     doc/pdf-a-conversion-limits.md section 5.2. The two exceptions are closed: doc/questions/A50's list \
-     of operator spellings the standard itself documents as equivalent, applied only where a \
-     deprecation rule names one, and doc/questions/A978's inline image /I written false under the \
-     loss image-smoothing — and this is neither. A profile granting page-as-image photographs the \
+     doc/pdf-a-conversion-limits.md section 5.2, whose list of exceptions is closed: \
+     doc/questions/A50's operator spellings, applied only where a deprecation rule names one; the \
+     final hexadecimal digit §7.3.4.3 assumes (doc/adr/1176); doc/questions/A978's inline image /I \
+     written false under the loss image-smoothing; an integer past the bound written as the real \
+     of the same value (doc/adr/3533); and, under the loss content-as-drawn, the number this \
+     reader draws written in place of a run that is no number (doc/adr/2638) — and none of them \
+     answers these bytes. A profile granting page-as-image photographs the \
      page at PDF/A-2b and PDF/A-4, which leaves the stream out of the output (doc/questions/A1176); \
      PDF/A-2u and PDF/A-2a keep this refusal, because a photograph's page has no text";
+
+/// Why an operator the base standard does not define stays where nothing granted the loss its one
+/// write takes: whether the operators are runs is surveyed only for a conversion that may write
+/// them, so the sentence names the write by its condition.
+const RUN_NOT_GRANTED: &str = "a content stream of this file holds an operator ISO 32000-2 does \
+     not define, and the stream crosses this verb byte for byte: meeting the requirement means \
+     editing the producer's page, which ADR 0816's fence stops — doc/pdf-a-conversion-limits.md \
+     section 5.2. Where every such operator is a run this reader draws as a number, --authorise \
+     content-as-drawn, or a profile granting it, writes that number in its place (doc/adr/2638); \
+     nothing here granted that loss, so whether these operators are such runs was not asked. A \
+     profile granting page-as-image photographs the page at PDF/A-2b and PDF/A-4, which leaves \
+     the stream out of the output (doc/questions/A1176); PDF/A-2u and PDF/A-2a keep this refusal, \
+     because a photograph's page has no text";
 
 /// Why an unrecognised `ri` operand is not restated, where an `/RI` entry's answer differs.
 const RENDERING_INTENT_OPERAND: &str = "the rendering intent operator's operand names an intent \
@@ -195,8 +211,9 @@ const RENDERING_INTENT_OPERAND: &str = "the rendering intent operator's operand 
      RelativeColorimetric — so the answer is known, and the operand is inside a content stream \
      this verb carries byte for byte, which is ADR 0816's fence. The same name in a graphics \
      state's RI entry or an image dictionary's Intent entry is not refused for this reason: that \
-     is an object, and doc/pdf-a-conversion-limits.md's own answer for it is a rewrite nobody \
-     has built. A profile granting content-as-drawn writes the operand as RelativeColorimetric \
+     is an object, which this converter restates as RelativeColorimetric with nobody's \
+     authorisation, naming the rewrite rendering-intent in its report. A profile granting \
+     content-as-drawn writes the operand as RelativeColorimetric \
      where the page draws the same, and one granting page-as-image photographs the page at \
      PDF/A-2b and PDF/A-4 (doc/questions/A1176)";
 

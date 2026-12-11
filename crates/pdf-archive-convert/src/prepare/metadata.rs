@@ -412,6 +412,7 @@ pub(super) fn prepare_properties(
     let mut restated = Vec::new();
     let mut unordered = Vec::new();
     let mut dates = Vec::new();
+    let mut pdf_dates = Vec::new();
     let mut spellings = Vec::new();
     let mut unwrapped = Vec::new();
     let mut replaced: usize = 0;
@@ -474,11 +475,20 @@ pub(super) fn prepare_properties(
             // A date whose difference from UTC alone is written in basic format beside an
             // extended date and time is the same instant with a colon between the difference's
             // hours and minutes (ADR 4717); an integer written `8.0`, or a truth value written
-            // `false`, names one of its type's values in another spelling (ADR 6077).
+            // `false`, names one of its type's values in another spelling (ADR 6077); a date in
+            // §7.9.4's grammar names the instant that clause defines, written in ISO 8601 (ADR 6341).
             let zone = pdf_archive::iso_8601::zone_in_the_expressions_format;
             if let Some(candidate) = simple_value_restated(&bytes, &property.name, zone, catalog)? {
                 bytes = candidate;
                 dates.push(property);
+            } else if let Some(candidate) = simple_value_restated(
+                &bytes,
+                &property.name,
+                same_value::date_in_the_pdf_grammar,
+                catalog,
+            )? {
+                bytes = candidate;
+                pdf_dates.push(property);
             } else if let Some(candidate) = simple_value_restated(
                 &bytes,
                 &property.name,
@@ -514,6 +524,7 @@ pub(super) fn prepare_properties(
         restated,
         unordered,
         dates,
+        pdf_dates,
         spellings,
         unwrapped,
         replaced,

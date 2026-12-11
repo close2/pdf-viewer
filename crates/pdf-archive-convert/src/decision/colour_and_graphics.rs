@@ -804,16 +804,6 @@ pub(super) const SHAPES: &[(&str, &[Shape])] = &[
 /// This family's rows of [`super::REFUSED_BY_NAME`].
 pub(super) const REFUSED_BY_NAME: &[(&str, Because)] = &[
     // ISO 19005-2 section 6.4.2, ISO 19005-4 section 6.4.2.
-    // ISO 19005-2 section 6.2.3, ISO 19005-4 section 6.2.3: the destination profile the file
-    // already holds.
-    (
-        "graphics/destination-profile-carries-the-tags-its-class-requires",
-        Because::NotBuiltYet(DESTINATION_PROFILE_NOT_REPLACED),
-    ),
-    (
-        "graphics/destination-profile-states-a-correct-profile-id",
-        Because::NotBuiltYet(DESTINATION_PROFILE_NOT_REPLACED),
-    ),
     // ISO 19005-2 section 6.2.8.3, ISO 19005-4 section 6.2.7.3: section 4.10's table. The two
     // rows whose field is in the JP2 wrapper are `REMEDIES`' now — a colour specification box can
     // be removed where it cannot be written — and what stays here is the three whose subject is
@@ -845,15 +835,6 @@ pub(super) const REFUSED_BY_NAME: &[(&str, Because)] = &[
         Because::NotBuiltYet(REFERENCE_XOBJECT_NOT_PROXIED),
     ),
 ];
-
-/// Why the destination profile a file already holds is not replaced.
-const DESTINATION_PROFILE_NOT_REPLACED: &str = "the destination profile this file's own output \
-     intent carries is not one ISO 19005 admits: the wrong device class or colour space, missing \
-     the tags the ICC edition its header names requires, or stating a profile identifier that is \
-     not the digest of its own bytes. An ICC profile is opaque data — this converter can write a \
-     profile it has, sRGB or the one --output-intent-profile supplies, but replacing the profile \
-     a document already holds changes what every device colour in the file means, which is \
-     doc/adr/0927's statement rather than a repair. That replacement path is not built";
 
 /// Why a `/DestOutputProfileRef` is not removed.
 /// What removing an output intent's profile reference asserts (`doc/adr/2083`).
@@ -945,8 +926,9 @@ const JPEG2000_SAMPLES_NOT_RE_ENCODED: &str = "doc/pdf-a-conversion-limits.md se
 const JPEG2000_BASELINE_NOT_REACHED: &str = "ITU-T T.801 M.9.2 defines the JPX baseline and \
      each way out of it is the samples' own. Where the image dictionary states a ColorSpace the \
      samples are already in its domain, and `remedy = \"preserve\"` at this site, which the \
-     as-if-printed, as-shown, only-metadata-loss, no-data-loss and state-every-loss profiles \
-     give, keeps them: a bare codestream is given the JP2 file structure with its bytes kept \
+     as-if-printed, as-shown, keep-everything, only-metadata-loss, no-data-loss and \
+     state-every-loss profiles give, keeps them: a bare codestream is given the JP2 file \
+     structure with its bytes kept \
      (doc/adr/2695), and any other shape is transcoded to FlateDecode in that space at a cost in \
      size, with this program's decoder's output kept as the picture (doc/adr/1400, \
      doc/adr/2694). Where the dictionary states none, a colour specification off M.9.2.4's list is \
@@ -1022,9 +1004,11 @@ const REFERENCE_XOBJECT_NOT_PROXIED: &str = "doc/pdf-a-conversion-limits.md sect
      proxy — what a processor draws when the referenced content is not available, and what one \
      that does not implement Ref draws unconditionally. An archived file is exactly the case \
      where the target will not be available, so dropping the Ref entry and keeping the proxy \
-     writes down what the file was going to show. It is an Ask rather than a mechanical rewrite, \
+     writes down what the file was going to show. It is asked for rather than made by default, \
      because a reader that could have reached the imported content now sees the placeholder \
-     instead, and neither half is built";
+     instead: a configuration answering this site with remedy = \"preserve\", as the \
+     keep-everything, no-data-loss and state-every-loss profiles do, drops the Ref entry and keeps \
+     the proxy, and the report names every file and page that was named (doc/adr/1285)";
 
 /// ISO 19005 section 6.2.4.3's `DeviceRGB` sentence: the `/DefaultRGB` where the preparation could
 /// build one, which it does only where the profile in hand cannot answer the clause and something

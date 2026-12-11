@@ -337,6 +337,14 @@ pub enum Rewrite {
     /// its spelling is outside the grammar. `pdf_archive::iso_8601::zone_in_the_expressions_format`
     /// adds the colon and nothing else, and nothing is lost (ADR 4717).
     DateZoneInOneFormat,
+    /// A metadata date written in ISO 32000-2 §7.9.4's grammar, `D:` and its fields, is written
+    /// as the same instant in ISO 8601, the form the XMP Specification gives a `Date`.
+    ///
+    /// ISO 19005-2 section 6.6.2.3.1. §7.9.4 defines what the text names, its omitted fields
+    /// included, and `pdf_model::xmp::spelled_date` writes that instant as it does for the
+    /// information dictionary's dates, so nothing is lost; text that is not §7.9.4's date keeps
+    /// the removal (`super::prepare::same_value`, ADR 6341).
+    DateFromThePdfGrammar,
     /// A metadata integer written as a decimal numeral whose fraction is all zeros, or a truth
     /// value written as `True` or `False` in other letter case, is written in its type's spelling.
     ///
@@ -1609,6 +1617,10 @@ impl Rewrite {
                  beside an extended-format date and time, is stated with that difference in \
                  extended format, which is the same instant"
             }
+            Self::DateFromThePdfGrammar => {
+                "a metadata date written in the date grammar of ISO 32000-2 §7.9.4 is written as \
+                 the same instant in ISO 8601, the form its schema defines"
+            }
             Self::ValueInItsTypesSpelling => {
                 "a metadata integer written with a fraction of zeros, or a truth value written in \
                  other letter case, is written in its type's own spelling, which is the same value"
@@ -2198,6 +2210,7 @@ impl Rewrite {
             Self::OneItemArrayOrdered => "one-item-array-ordered",
             Self::OneItemArrayUnordered => "one-item-array-unordered",
             Self::DateZoneInOneFormat => "date-zone-in-one-format",
+            Self::DateFromThePdfGrammar => "date-from-the-pdf-grammar",
             Self::ValueInItsTypesSpelling => "value-in-its-types-spelling",
             Self::OneItemArrayAsItsItem => "one-item-array-as-its-item",
             Self::FreshMetadataPacket => "fresh-metadata-packet",
@@ -2386,6 +2399,7 @@ pub(super) fn convert(
     if (wanted.contains(&Rewrite::OneItemArrayOrdered)
         || wanted.contains(&Rewrite::OneItemArrayUnordered)
         || wanted.contains(&Rewrite::DateZoneInOneFormat)
+        || wanted.contains(&Rewrite::DateFromThePdfGrammar)
         || wanted.contains(&Rewrite::ValueInItsTypesSpelling)
         || wanted.contains(&Rewrite::OneItemArrayAsItsItem)
         || wanted.contains(&Rewrite::PropertyOutsideItsSchema))
@@ -2399,6 +2413,9 @@ pub(super) fn convert(
         }
         if !cleaned.dates.is_empty() {
             applied.insert(Rewrite::DateZoneInOneFormat, cleaned.dates.len());
+        }
+        if !cleaned.pdf_dates.is_empty() {
+            applied.insert(Rewrite::DateFromThePdfGrammar, cleaned.pdf_dates.len());
         }
         if !cleaned.spellings.is_empty() {
             applied.insert(Rewrite::ValueInItsTypesSpelling, cleaned.spellings.len());
@@ -4503,6 +4520,7 @@ impl Rewriter<'_> {
             || self.wants(Rewrite::OneItemArrayOrdered)
             || self.wants(Rewrite::OneItemArrayUnordered)
             || self.wants(Rewrite::DateZoneInOneFormat)
+            || self.wants(Rewrite::DateFromThePdfGrammar)
             || self.wants(Rewrite::ValueInItsTypesSpelling)
             || self.wants(Rewrite::OneItemArrayAsItsItem)
             || self.wants(Rewrite::ExtensionContainerDiscarded)

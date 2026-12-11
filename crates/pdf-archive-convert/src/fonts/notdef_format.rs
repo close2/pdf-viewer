@@ -26,14 +26,16 @@ const IN_TYPE_1: &str = "this file shows a character code that reaches the .notd
 /// Why the rows stay refused where a font they name embeds an OpenType program.
 const IN_OPENTYPE: &str = "this file shows a character code that reaches the .notdef glyph of an \
      embedded OpenType program (a FontFile3 stream of subtype OpenType), and this conversion gives \
-     such a code a glyph of its own only in a TrueType, simple CFF or CID-keyed CFF program, and \
-     only where every font the requirement names has one: it does not extend an OpenType program";
+     such a code a glyph of its own only in a TrueType, simple CFF or CID-keyed CFF program, or a \
+     Type 1 program under a Type1 font that names it as a stream, and only where every font the \
+     requirement names has one: it does not extend an OpenType program";
 
 /// Why the rows stay refused where a font they name embeds no program.
 const NOT_EMBEDDED: &str = "this file shows a character code that reaches the .notdef glyph of a \
      font that embeds no program, and this conversion gives such a code a glyph of its own only in \
-     a TrueType, simple CFF or CID-keyed CFF program the file embeds, and only where every font the \
-     requirement names has one";
+     a TrueType, simple CFF or CID-keyed CFF program the file embeds, or a Type 1 program under a \
+     Type1 font that names it as a stream, and only where every font the requirement names has \
+     one";
 
 /// Whether the restatement extends the program `dict`'s font embeds: a TrueType program under a
 /// `TrueType` or `CIDFontType2` font, a simple CFF or Type 1 program under a `Type1` font, or a
@@ -113,6 +115,20 @@ mod tests {
     use pdf_syntax::object::ObjectId;
 
     use super::*;
+
+    #[test]
+    fn every_sentence_lists_every_program_the_restatement_extends() {
+        for sentence in [IN_TYPE_1, IN_OPENTYPE, NOT_EMBEDDED] {
+            for program in [
+                "TrueType",
+                "simple CFF",
+                "CID-keyed CFF",
+                "Type 1 program under a Type1 font",
+            ] {
+                assert!(sentence.contains(program), "{program}: {sentence}");
+            }
+        }
+    }
 
     /// A file with no cross-reference table, which the reader recovers by scanning: objects 3 to 7
     /// are fonts whose descriptors name each of Table 124's keys this module tells apart.

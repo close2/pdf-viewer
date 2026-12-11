@@ -637,7 +637,14 @@ const IN_CONTENT_BY_CLASS: &[(&str, &str, &str)] = &[
          without it only where the profile grants content-as-drawn and this reader draws the page \
          the same (ADR 3735), and here one of those does not hold"
     ),
-    in_content!("syntax/integer-past-i64", "ISO 32000-2 §7.3.3"),
+    in_content_because!(
+        "syntax/integer-past-i64",
+        "ISO 32000-2 §7.3.3",
+        "such an integer is written as the real of the same value, a period after its last digit, \
+         only as a direct operand of an operator whose operands are numbers, in a stream no other \
+         content repair writes, and only where every value of the document past ISO 19005's bounds \
+         is such an operand (ADR 3533), and here one of those does not hold"
+    ),
     in_content_because!(
         "syntax/number-with-an-exponent",
         "ISO 32000-2 §7.3.3",
@@ -766,6 +773,16 @@ const NOT_FOUND: &str = "this reader decoded some stream data of this file only 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_integer_past_its_bound_names_the_write_that_answers_it_elsewhere() {
+        let (_, _, sentence) = IN_CONTENT_BY_CLASS
+            .iter()
+            .find(|(name, _, _)| *name == WRITTEN_OUT_AS_REALS)
+            .expect("the class has a sentence");
+        assert!(sentence.contains("ADR 3533"), "{sentence}");
+        assert!(!sentence.contains("correcting it would edit"), "{sentence}");
+    }
 
     /// zlib data of `0 0 m 10 10 l S` whose Adler-32 is wrong: decoded whole, damaged at its check.
     const CHECK_VALUE_WRONG: [u8; 20] = [

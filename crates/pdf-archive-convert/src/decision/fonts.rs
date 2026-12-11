@@ -435,19 +435,18 @@ pub(super) const REFUSED_BY_NAME: &[(&str, Because)] = &[
 /// The mapping is fixed by a program the file carries, so the ways out are editing the content
 /// stream to stop showing the code, which takes a mark off the page, or giving the program a glyph
 /// for it. A copy of the program's own `.notdef` outline draws what this reader drew and invents
-/// nothing, and `fonts::notdef_glyph` writes one into a TrueType program, simple (`doc/adr/2543`)
-/// or under a `CIDFontType2` (`doc/adr/2556`); this is the sentence for every program it does not
-/// reach.
+/// nothing, and the restatement writes one into every program `fonts::notdef_format::extends`
+/// names (`doc/adr/2543`, `doc/adr/2556`, `doc/adr/2601`); this is the sentence for every program
+/// it does not reach.
 pub(crate) const THE_GLYPH_IS_NOT_IN_THE_PROGRAM: &str = "this file shows a character code whose glyph its \
      own embedded font program does not define, so the code reaches the .notdef glyph — which \
      ISO 19005-2 section 6.2.11.8 and ISO 19005-4 section 6.2.10.9 forbid a text-showing \
      operator to reference in any rendering mode. The file carries the program, so the mapping \
-     is the producer's and fixed. For a TrueType program this conversion gives such a code a \
-     glyph of its own copied from the program's .notdef glyph, so the page draws what it drew — \
-     through a restated cmap for a simple font, and through a CIDToGIDMap restated as a stream \
-     for a CIDFontType2; the program here is another kind — a CFF or Type 1 program, whose \
-     charstrings this version does not write — or a TrueType program this conversion could not \
-     extend and prove. Where the font is *not* \
+     is the producer's and fixed. For a TrueType, simple CFF or CID-keyed CFF program, or a Type \
+     1 program under a Type1 font that names it as a stream, this conversion gives such a code a \
+     glyph of its own copied from the program's .notdef glyph, so the page draws what it drew; \
+     the program here is of another kind, or one this conversion could not extend and prove. \
+     Where the font is *not* \
      embedded this is not a refusal at all, because doc/pdf-a-conversion-limits.md section 4.9 \
      then builds the program and chooses what each code maps to; supplying the intended font \
      with --font moves this document into that case";
@@ -458,7 +457,12 @@ const A_CMAP_IS_THE_ENCODING: &str = "a CMap is what maps a composite font's cha
      writing the encoding its producer did not — every code would then select whatever this \
      program chose, which is doc/questions/A48's forbidden half. The same holds of an embedded \
      CMap that builds on one the base standard does not predefine: what it builds on is not here \
-     to be carried, and inventing it invents the mapping";
+     to be carried, and inventing it invents the mapping. A CMap the font names without embedding \
+     it, under a name Adobe publishes one under, is the exception: a configuration answering \
+     fonts/cmap-embedded-or-predefined with remedy = \"preserve\" and source = \"shipped-cmaps\" \
+     embeds that published program byte for byte where it builds on nothing off the list and \
+     describes the font's own character collection, which is the mapping the name already meant \
+     (doc/adr/1286)";
 
 /// Why a `CMap` stream and its program disagreeing about `/WMode` is not settled by default.
 ///
@@ -509,4 +513,30 @@ pub(super) fn embedded_faces(
         };
     }
     losing(losses, Rewrite::SubstituteFontProgram, authorised)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{A_CMAP_IS_THE_ENCODING, THE_GLYPH_IS_NOT_IN_THE_PROGRAM};
+
+    #[test]
+    fn the_notdef_refusal_lists_the_programs_a_glyph_is_written_into() {
+        for program in [
+            "TrueType",
+            "simple CFF",
+            "CID-keyed CFF",
+            "Type 1 program under a Type1 font",
+        ] {
+            assert!(
+                THE_GLYPH_IS_NOT_IN_THE_PROGRAM.contains(program),
+                "{program}"
+            );
+        }
+        assert!(!THE_GLYPH_IS_NOT_IN_THE_PROGRAM.contains("does not write"));
+    }
+
+    #[test]
+    fn the_cmap_refusal_names_the_published_programs_answer() {
+        assert!(A_CMAP_IS_THE_ENCODING.contains("source = \"shipped-cmaps\""));
+    }
 }

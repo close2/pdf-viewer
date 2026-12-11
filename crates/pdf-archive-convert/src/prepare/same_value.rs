@@ -36,6 +36,21 @@ pub(super) fn in_its_types_spelling(text: &str) -> Option<String> {
     Some(format!("{before}{restated}{after}"))
 }
 
+/// `D:20221116191452+01'00` as the same instant in ISO 8601: a date written in ISO 32000-2
+/// §7.9.4's grammar where the schema defines an XMP `Date`. The clause's `D:` prefix names the
+/// grammar and the clause states the default of every field it leaves out, so the text names one
+/// instant, which `pdf_model::xmp::spelled_date` writes as the information dictionary's dates are
+/// written (ADR 6341). Text after `D:` that the grammar does not read is not offered.
+pub(super) fn date_in_the_pdf_grammar(text: &str) -> Option<String> {
+    let value = text.trim();
+    let date = pdf_syntax::Date::parse(value)?;
+    let restated = pdf_model::xmp::spelled_date(&date);
+    let from_value = text.trim_start();
+    let before = text.strip_suffix(from_value)?;
+    let after = from_value.strip_prefix(value)?;
+    Some(format!("{before}{restated}{after}"))
+}
+
 /// `8.0` as `8`: a signed decimal numeral with digits on both sides of one point and only zeros
 /// after it, without the point and the zeros; the sign is the producer's and stays.
 fn integer_without_its_zero_fraction(value: &str) -> Option<String> {
@@ -57,7 +72,20 @@ fn truth_value(value: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::in_its_types_spelling;
+    use super::{date_in_the_pdf_grammar, in_its_types_spelling};
+
+    #[test]
+    fn a_date_in_the_pdf_grammar_is_written_as_the_same_instant_and_nothing_else_is() {
+        let written = date_in_the_pdf_grammar(" D:20221116191452+01'00\n").expect("§7.9.4's date");
+        assert!(written.starts_with(" 2022-11-16T19:14:52"), "{written}");
+        assert!(
+            written.ends_with('\n') && !written.contains("D:"),
+            "{written}"
+        );
+        for text in ["D:2022-11-16", "2022-11-16T19:14:52", "D:", "Date: D:2022"] {
+            assert_eq!(date_in_the_pdf_grammar(text), None, "{text}");
+        }
+    }
 
     #[test]
     fn a_numeral_whose_fraction_is_zero_is_written_as_its_integer() {

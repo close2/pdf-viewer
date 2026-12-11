@@ -1236,7 +1236,8 @@ fn met_by_the_replacement(decided: &mut [Decided], prepared: &Prepared) {
 /// [`Rewrite::OneItemArrayOrdered`] where an array was restated as ordered,
 /// [`Rewrite::OneItemArrayUnordered`] where one was restated only as unordered,
 /// [`Rewrite::OneItemArrayAsItsItem`] where one was restated only as its item,
-/// [`Rewrite::DateZoneInOneFormat`] where a date was and no array, and
+/// [`Rewrite::DateZoneInOneFormat`] where a date was and no array,
+/// [`Rewrite::DateFromThePdfGrammar`] where only a date in §7.9.4's grammar was (ADR 6341), and
 /// [`Rewrite::ValueInItsTypesSpelling`] where only spellings were; the report lists every
 /// property restated, whichever way.
 fn met_by_the_restatement(decided: &mut [Decided], prepared: &Prepared) {
@@ -1254,6 +1255,8 @@ fn met_by_the_restatement(decided: &mut [Decided], prepared: &Prepared) {
         Rewrite::OneItemArrayAsItsItem
     } else if !cleaned.dates.is_empty() {
         Rewrite::DateZoneInOneFormat
+    } else if !cleaned.pdf_dates.is_empty() {
+        Rewrite::DateFromThePdfGrammar
     } else {
         Rewrite::ValueInItsTypesSpelling
     };
@@ -2328,6 +2331,7 @@ fn apply_the_decisions(
         || wanted.contains(&Rewrite::OneItemArrayOrdered)
         || wanted.contains(&Rewrite::OneItemArrayUnordered)
         || wanted.contains(&Rewrite::DateZoneInOneFormat)
+        || wanted.contains(&Rewrite::DateFromThePdfGrammar)
         || wanted.contains(&Rewrite::ValueInItsTypesSpelling)
         || wanted.contains(&Rewrite::OneItemArrayAsItsItem))
         && let Ok(cleaned) = &prepared.properties
@@ -2337,6 +2341,7 @@ fn apply_the_decisions(
             .iter()
             .chain(&cleaned.unordered)
             .chain(&cleaned.dates)
+            .chain(&cleaned.pdf_dates)
             .chain(&cleaned.spellings)
             .chain(&cleaned.unwrapped)
             .cloned()

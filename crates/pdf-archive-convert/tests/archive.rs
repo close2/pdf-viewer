@@ -2297,6 +2297,73 @@ fn an_integer_with_a_zero_fraction_and_a_truth_value_in_other_case_are_restated_
 /// have no single value to become, and text where the schema defines an array (`dc:creator`) is
 /// the inverse shape, which would state a count the producer never wrote: all three keep the
 /// removal.
+/// ISO 19005-2 section 6.6.2.3.1 and ISO 32000-2 §7.9.4: an XMP date written in the PDF's own
+/// date grammar names the instant §7.9.4 defines, so the converter writes that instant in ISO 8601,
+/// as it writes the information dictionary's dates, and nobody's authorisation is needed. Text
+/// that is not §7.9.4's date (ADR 6341) keeps the removal.
+#[test]
+fn a_date_in_the_pdf_grammar_is_restated_in_iso_8601_and_nothing_is_lost() {
+    let packet = |created: &str| {
+        let mut packet = String::new();
+        packet.push_str("<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n");
+        packet.push_str("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n");
+        packet.push_str("<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n");
+        packet.push_str("<rdf:Description rdf:about=\"\" ");
+        packet.push_str("xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" ");
+        packet.push_str("xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\">\n");
+        packet
+            .push_str("<pdfaid:part>2</pdfaid:part>\n<pdfaid:conformance>B</pdfaid:conformance>\n");
+        packet.push_str("<xmp:CreateDate>");
+        packet.push_str(created);
+        packet.push_str("</xmp:CreateDate>\n");
+        packet.push_str("</rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>");
+        Conforming {
+            metadata: Packet::Stated(packet),
+            ..Conforming::part_two()
+        }
+        .build()
+    };
+    let target = Target::Two(Level::B);
+    let row = "metadata/properties-use-known-schemas";
+
+    let (report, output) = convert(
+        &packet("D:20221116191452+01'00"),
+        target,
+        Authorisations::default(),
+    );
+    assert_eq!(
+        decision(&report, row),
+        Decision::Mechanical(Rewrite::DateFromThePdfGrammar)
+    );
+    let output = output.expect("nothing is lost, so it converts unauthorised");
+    assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
+    // For veraPDF, the second reader of every archive fixture's output.
+    if let Some(directory) = std::env::var_os("PDF_ARCHIVE_ARTIFACTS") {
+        let path = std::path::Path::new(&directory).join("date-from-the-pdf-grammar.pdf");
+        std::fs::write(path, &output).expect("the artifact is written");
+    }
+    let written = String::from_utf8_lossy(&output);
+    assert!(
+        written.contains("2022-11-16T19:14:52"),
+        "the instant, in ISO 8601"
+    );
+    assert!(
+        !written.contains("D:20221116191452"),
+        "and not in the PDF's grammar"
+    );
+    let conversion = conversion(&report);
+    assert!(conversion.removed.is_empty(), "no property went");
+    assert_eq!(conversion.restated_properties.len(), 1);
+
+    // A `D:` that §7.9.4's grammar does not read names no instant, and keeps the removal.
+    let (report, output) = convert(&packet("D:2022-11-16"), target, Authorisations::default());
+    assert!(output.is_none());
+    assert!(matches!(
+        decision(&report, row),
+        Decision::Unauthorised { .. }
+    ));
+}
+
 #[test]
 fn a_version_stated_as_an_array_of_one_is_restated_as_its_item_and_nothing_is_lost() {
     let packet = |version: &str, creator: &str| {
@@ -19773,6 +19840,8 @@ fn the_report_names_the_writings_its_licence_did_not_judge() {
 }
 #[path = "archive/packet_encodings.rs"]
 mod packet_encodings;
+#[path = "archive/refusal_sentences.rs"]
+mod refusal_sentences;
 #[path = "archive/relocated_by_default.rs"]
 mod relocated_by_default;
 #[path = "archive/reset_of_no_form.rs"]

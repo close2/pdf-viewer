@@ -279,6 +279,7 @@ impl Rewriter<'_> {
             || self.wants(Rewrite::OneItemArrayOrdered)
             || self.wants(Rewrite::OneItemArrayUnordered)
             || self.wants(Rewrite::DateZoneInOneFormat)
+            || self.wants(Rewrite::DateFromThePdfGrammar)
             || self.wants(Rewrite::ValueInItsTypesSpelling)
             || self.wants(Rewrite::OneItemArrayAsItsItem))
             && let Some(packet) = self.cleaned.and_then(|cleaned| cleaned.packets.get(&id))

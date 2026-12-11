@@ -251,6 +251,9 @@ pub(super) struct Cleaned {
     /// Every date restated with its difference from UTC in the format of the rest of its
     /// expression rather than removed ([`Rewrite::DateZoneInOneFormat`]), for the report.
     pub(super) dates: Vec<MisusedProperty>,
+    /// Every date written in §7.9.4's grammar, restated as the same instant in ISO 8601 rather
+    /// than removed ([`Rewrite::DateFromThePdfGrammar`]), for the report.
+    pub(super) pdf_dates: Vec<MisusedProperty>,
     /// Every integer or truth value restated in its type's spelling rather than removed
     /// ([`Rewrite::ValueInItsTypesSpelling`]), for the report.
     pub(super) spellings: Vec<MisusedProperty>,
@@ -277,6 +280,7 @@ impl Cleaned {
             && !(self.restated.is_empty()
                 && self.unordered.is_empty()
                 && self.dates.is_empty()
+                && self.pdf_dates.is_empty()
                 && self.spellings.is_empty()
                 && self.unwrapped.is_empty())
     }
@@ -2195,6 +2199,7 @@ impl Prepared {
             | Rewrite::OneItemArrayOrdered
             | Rewrite::OneItemArrayUnordered
             | Rewrite::DateZoneInOneFormat
+            | Rewrite::DateFromThePdfGrammar
             | Rewrite::ValueInItsTypesSpelling
             | Rewrite::OneItemArrayAsItsItem => self.properties.as_ref().err().copied(),
             Rewrite::FreshMetadataPacket => self.fresh.as_ref().err().copied(),

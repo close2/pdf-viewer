@@ -439,5 +439,6 @@ const FOUR_F_NEEDS_AN_EMBEDDED_FILE: &str = "ISO 19005-4 Annex A.2 makes an Embe
 const THREE_DIMENSIONAL_FORMAT: &str = "ISO 19005-4 Annex B.2.2 admits a 3D stream whose Subtype \
      is U3D or PRC, and this document's is neither. Translating 3D artwork between formats is a \
      media engine rather than a rendering question, and CLAUDE.md excludes ISO 32000-2 clause 13 \
-     by name. Removing the annotation would reach plain PDF/A-4 at the cost of the artwork, and \
-     this converter does not yet offer that loss";
+     by name. Removing the annotation reaches plain PDF/A-4 at the cost of the artwork: asked for \
+     PDF/A-4 with --authorise forbidden-annotation, this converter removes it and the report \
+     names it";

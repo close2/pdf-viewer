@@ -271,4 +271,6 @@ pub(super) const NOT_RESOLVED: &str = "a stream in this file states F, which put
      parts forbid the key, so no other target helps. `--resolve-external-data` reads the file a \
      stream names when that name is a plain file name beside the document itself, which is the \
      only resolution this program performs; a name that is a URL, or that reaches out of the \
-     document's own directory, is refused by that rule rather than fetched";
+     document's own directory, is not fetched by this program. A configuration answering \
+     file-structure/no-external-stream-data with remedy = \"preserve\" and a tool you declare \
+     hands this conversion the bytes that tool fetched (doc/adr/1209)";

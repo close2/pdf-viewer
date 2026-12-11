@@ -175,6 +175,7 @@ pub(super) fn bearing(rewrite: Rewrite, photographed: bool) -> Option<Unshown> {
         | Rewrite::OneItemArrayOrdered
         | Rewrite::OneItemArrayUnordered
         | Rewrite::DateZoneInOneFormat
+        | Rewrite::DateFromThePdfGrammar
         | Rewrite::ValueInItsTypesSpelling
         | Rewrite::OneItemArrayAsItsItem
         | Rewrite::MetadataStreamType

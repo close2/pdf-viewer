@@ -1376,10 +1376,11 @@ const WANTS_A_PDF: &str = "the requirement it answers is that the embedded file 
      expects = \"application/pdf\"";
 
 /// Why `on-failure` at a built `derive` site takes only `stop` this version.
-const ONLY_STOP_ON_FAILURE: &str = "the only on-failure this version carries out is `stop`. \
-     Dropping an attachment is a rewrite of the embedded-file name tree that nobody has written, \
-     and offering it here would be selling a permanent hole in somebody's archive to get past an \
-     afternoon of ours (doc/pdf-a-mitigations.md section 0.2)";
+const ONLY_STOP_ON_FAILURE: &str = "the only on-failure this version carries out at a derive \
+     is `stop`. The attachment's removal is built — --authorise embedded-file takes it for every \
+     attachment the requirement names, and a preserve by appended page takes it, with on-failure \
+     = \"discard\", for the one attachment no page can carry (doc/adr/2536) — but a derive whose \
+     tool fails does not fall back to it in this version";
 
 /// Why `on-failure` at a `preserve` by appended page takes only `stop` this version.
 const ONLY_STOP_WHEN_A_PAGE_CANNOT_BE_COMPOSED: &str = "the only on-failure this version carries \
@@ -3716,6 +3717,18 @@ mod tests {
     use pdf_archive::{Flavour, Level};
 
     const TWO_B: Target = Target::Two(Level::B);
+
+    #[test]
+    fn the_sentences_about_attachments_and_outside_data_name_the_answers_that_exist() {
+        // A derive whose tool fails does not fall back to the removal, but the removal is built.
+        assert!(ONLY_STOP_ON_FAILURE.contains("--authorise embedded-file"));
+        assert!(!ONLY_STOP_ON_FAILURE.contains("nobody has written"));
+        // The external-data refusal names the site whose `preserve` takes a declared tool's bytes.
+        for site in FETCHABLE {
+            assert!(crate::external::NOT_RESOLVED.contains(site), "{site}");
+        }
+        assert!(crate::external::NOT_RESOLVED.contains("remedy = \"preserve\""));
+    }
 
     #[test]
     fn every_requirement_that_splits_into_shapes_is_listed_with_both_halves() {
