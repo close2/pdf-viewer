@@ -140,6 +140,10 @@ use pdf_font::stated::{
     undefined_cmap, unlisted_differences, unusable_to_unicode_values, use_cmap, write_modes,
 };
 pub use pdf_font::stated::{cmap_is_predefined, owes_a_cid_to_gid_map};
+// One reading of a Type 3 font's encoding, `/Differences` over its base as ISO 32000-2 §9.6.4's
+// step a) and §9.6.5.3 read it, for this validator, the converter and ISO 14289's checks alike
+// (ADR 6560).
+pub use pdf_font::shown::type3_encoding;
 use pdf_font::tounicode::{Mapping, SourceCode, ToUnicode};
 use pdf_model::structure::ParentTree;
 use pdf_syntax::{Dictionary, Document, Lexer, Name, Object, ObjectId, Token, text_string};
@@ -1521,6 +1525,8 @@ fn cmap_embedded_or_predefined(exam: &Examination<'_>, findings: &mut Findings) 
 /// **What it checks is the dictionary's `/UseCMap`, not the program's `usecmap` operator.** A
 /// `CMap` program can name its parent in its own syntax, and reading that would mean parsing the
 /// program — see `fonts/embedded-cmap-states-its-own-write-mode` for why this crate does not.
+/// A `/UseCMap` stream is the `CMap` its `/CMapName` identifies ([`use_cmap`], ISO 32000-2
+/// §9.7.5.4 a)), so a stream carrying a predefined `CMap` under its name is one the clause lists.
 ///
 /// The predefined `CMap`s are ISO 32000-2 §9.7.5.2's.
 fn cmap_uses_only_predefined_cmaps(exam: &Examination<'_>, findings: &mut Findings) {
@@ -2790,70 +2796,6 @@ const GLYPH_PROCEDURE_TOKENS: usize = 64;
 fn font_matrix_scale(document: &Document, font: &Dictionary) -> Option<f64> {
     let matrix = document.get_key(font, "FontMatrix");
     document.resolve(matrix.as_array()?.first()?).as_number()
-}
-
-/// The glyph name each code of a Type 3 font's `/Encoding` selects, in code order.
-///
-/// ISO 32000-2 §9.6.4's step a) is the lookup a processor runs:
-///
-/// > a) Look up the character code in the font's Encoding entry, as described in 9.6.5,
-/// > "Character encoding" to obtain a glyph name.
-///
-/// §9.6.5.1 lets the entry be a predefined encoding's name or a dictionary, and Table 112 makes a
-/// dictionary's `/BaseEncoding` the encoding its `/Differences` amend: the array's codes replace
-/// the base's, and the base names every other code. Table 110's sentence that the array "shall
-/// specify the complete character encoding for this font" binds the file, not the lookup, and a
-/// Type 3 font has no default base to fall back on (§9.6.5.3), so a code neither names selects
-/// nothing. `pdf-model`'s `type3.rs` draws a Type 3 glyph by the same lookup, and ADR 6560 is the
-/// reading. A base named outside Table 112's three selects nothing, as it draws nothing there.
-///
-/// **Public because two crates must read this array the same way.** This validator judges
-/// ISO 19005-2 section 6.2.11.7.2's second exemption by these names, and `pdf-transform`'s
-/// converter derives a `/ToUnicode` `CMap` from the same ones; a second reading of the array
-/// somewhere else could exempt a font here and derive nothing there, or the reverse. There is
-/// no `LoadedFont` to ask instead — §9.6.4 makes a Type 3 glyph a `/CharProcs` content stream
-/// rather than a font program, so `pdf_font` refuses to load one.
-pub fn type3_encoding(document: &Document, font: &Dictionary) -> Vec<(i64, String)> {
-    let mut table = BTreeMap::new();
-    let encoding = document.get_key(font, "Encoding");
-    let base = match encoding.as_dict() {
-        Some(dictionary) => document.get_key(dictionary, "BaseEncoding"),
-        None => encoding.clone(),
-    };
-    if let Some(base) = base
-        .as_name()
-        .map(Name::as_bytes)
-        .filter(|name| pdf_font::PERMITTED_ENCODING_NAMES.contains(name))
-        .and_then(pdf_font::encoding::BaseEncoding::by_name)
-    {
-        for code in 0..=u8::MAX {
-            let name = base.glyph_name(code);
-            if !name.is_empty() {
-                table.insert(i64::from(code), name.to_owned());
-            }
-        }
-    }
-    let Some(encoding) = encoding.as_dict() else {
-        return table.into_iter().collect();
-    };
-    let differences = document.get_key(encoding, "Differences");
-    let Some(items) = differences.as_array() else {
-        return table.into_iter().collect();
-    };
-    let mut code = 0_i64;
-    for item in items {
-        match document.resolve(item) {
-            Object::Integer(next) => code = next,
-            Object::Name(name) => {
-                if let Some(name) = named(Some(&name)) {
-                    table.insert(code, name);
-                }
-                code = code.saturating_add(1);
-            }
-            _ => {}
-        }
-    }
-    table.into_iter().collect()
 }
 
 /// The `w_x` operand of a glyph procedure's `d0` or `d1`, with which of the two it was.

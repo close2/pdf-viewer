@@ -63,6 +63,40 @@ fn use_cmap_names_only_a_predefined_cmap() {
     assert_eq!(use_cmap(&document, &cmap), UseCMap::Permitted);
 }
 
+/// What [`use_cmap`] makes of a `CMap` whose program builds on `parent` with `usecmap` and whose
+/// `/UseCMap` is the stream carrying `parent`, that stream's dictionary naming it as `/CMapName`
+/// (or naming nothing, for `None`).
+fn building_on_a_stream_named(parent: Option<&str>) -> UseCMap {
+    let usecmap = parent.map_or_else(String::new, |name| format!("/{name} usecmap"));
+    let named = parent.map_or_else(String::new, |name| format!("/CMapName /{name} "));
+    let child = format!(
+        "1 0 obj\n<< /Type /CMap /CMapName /Adobe-Korea1-2 /UseCMap 2 0 R /Length {} >>\n\
+         stream\n{usecmap}\nendstream\nendobj",
+        usecmap.len()
+    );
+    let parent =
+        format!("2 0 obj\n<< /Type /CMap {named}/Length 0 >>\nstream\n\nendstream\nendobj");
+    let (document, cmap) = document_of(&[child.as_bytes(), parent.as_bytes()]);
+    use_cmap(&document, &cmap)
+}
+
+/// The TWG's `A025-pdfa2-pass-a` and `A025-pdfa2-fail-a` in miniature. ISO 32000-2 §9.7.5.4 a)
+/// makes the `/UseCMap` entry identify the `CMap` the program's `usecmap` names, and Table 118's
+/// `/CMapName` is the name of the `CMap` a stream carries, so a stream named `KSCms-UHC-H` is that
+/// predefined `CMap` (Table 116) and one named `Adobe-Custom-1`, or naming nothing, is not.
+#[test]
+fn a_use_cmap_stream_is_the_cmap_its_name_identifies() {
+    assert_eq!(
+        building_on_a_stream_named(Some("KSCms-UHC-H")),
+        UseCMap::Permitted
+    );
+    assert_eq!(
+        building_on_a_stream_named(Some("Adobe-Custom-1")),
+        UseCMap::Embedded
+    );
+    assert_eq!(building_on_a_stream_named(None), UseCMap::Embedded);
+}
+
 #[test]
 fn an_embedded_cmap_whose_dictionary_and_program_state_different_write_modes() {
     let (document, _) = document_of(&[

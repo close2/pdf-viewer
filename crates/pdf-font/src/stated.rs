@@ -309,17 +309,31 @@ pub fn undefined_cmap(document: &Document, font: &Dictionary) -> Option<String> 
 /// What an embedded `CMap`'s `/UseCMap` builds on (ISO 32000-2 §9.7.5.3, Table 118).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UseCMap {
-    /// No `/UseCMap`, or one naming a predefined `CMap`: what the clauses permit.
+    /// No `/UseCMap`, one naming a predefined `CMap`, or a stream carrying a predefined `CMap`
+    /// under its name: what the clauses permit.
     Permitted,
     /// A name outside [`PREDEFINED_CMAPS`].
     Unpredefined(String),
-    /// Another embedded `CMap` stream, or anything else that is not a predefined name.
+    /// A stream whose `/CMapName` names no predefined `CMap`, which is another embedded `CMap`,
+    /// or anything else that is neither a name nor a stream.
     Embedded,
 }
 
 /// What the embedded `CMap` whose dictionary is `cmap` builds on, as ISO 19005-2 section 6.2.11.3.3
 /// and ISO 14289-1 section 7.21.3.3 read it: "A CMap shall not reference any other CMap except
 /// those listed in" the base standard's table of predefined ones.
+///
+/// **A stream is the `CMap` its name identifies.** Table 118 lets the entry be "a stream containing
+/// a CMap", and ISO 32000-2 §9.7.5.4 a) makes the entry identify the `CMap` the program builds on —
+///
+/// > If the embedded CMap file contains a usecmap reference, the CMap indicated there shall
+/// > also be identified by the UseCMap entry in the CMap stream dictionary.
+///
+/// — while the same table gives a stream's `/CMapName` as "The name of the CMap". A stream whose
+/// name is in [`PREDEFINED_CMAPS`] therefore carries that predefined `CMap`, and building on it
+/// references only a `CMap` the clauses list; TechNote 0010's resolution of A025 limits the
+/// `usecmap` operator to the predefined `CMaps`, which is the same reading. A stream naming any
+/// other `CMap`, or none, is an embedded `CMap` built on another.
 #[must_use]
 pub fn use_cmap(document: &Document, cmap: &Dictionary) -> UseCMap {
     match document.get_key(cmap, "UseCMap") {
@@ -327,6 +341,10 @@ pub fn use_cmap(document: &Document, cmap: &Dictionary) -> UseCMap {
         Object::Name(name) => match name_text(&Object::Name(name)) {
             Some(name) if !cmap_is_predefined(&name) => UseCMap::Unpredefined(name),
             _ => UseCMap::Permitted,
+        },
+        Object::Stream(stream) => match name_text(&document.get_key(&stream.dict, "CMapName")) {
+            Some(name) if cmap_is_predefined(&name) => UseCMap::Permitted,
+            _ => UseCMap::Embedded,
         },
         _ => UseCMap::Embedded,
     }

@@ -11,12 +11,13 @@
 //! program held twice would drift, and a validator that said a font met one standard's width rule
 //! and failed the same sentence in the other's would be wrong once.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pdf_syntax::lexer::{Lexer, Token};
-use pdf_syntax::{Dictionary, Document, Object, ObjectId};
+use pdf_syntax::{Dictionary, Document, Name, Object, ObjectId};
 
-use crate::encoding::{self, SymbolicEncoding};
+use crate::encoding::{self, BaseEncoding, SymbolicEncoding};
+use crate::glyph_names::PERMITTED_ENCODING_NAMES;
 use crate::stated::{carries_a_program, descendant, descriptor, subtype};
 use crate::{Code, LoadedFont, NOTDEF_GLYPH};
 
@@ -362,8 +363,9 @@ pub fn present_under_a_map_stream(map: &[u8], glyphs: &[u16]) -> Vec<u16> {
         .collect()
 }
 
-/// The codes a Type 3 font's `/Encoding` `/Differences` sends to `.notdef` (ISO 32000-2 §9.6.4:
-/// a Type 3 font has no program and no glyph 0, and is asked by name).
+/// The codes a Type 3 font's encoding sends to `.notdef` (ISO 32000-2 §9.6.4: a Type 3 font has
+/// no program and no glyph 0, and is asked by name). Only `/Differences` can name one: a base
+/// encoding leaves a code it does not name unencoded ([`BaseEncoding::glyph_name`]).
 #[must_use]
 pub fn type3_notdef_codes(document: &Document, font: &Dictionary) -> BTreeSet<i64> {
     type3_encoding(document, font)
@@ -373,30 +375,68 @@ pub fn type3_notdef_codes(document: &Document, font: &Dictionary) -> BTreeSet<i6
         .collect()
 }
 
-/// A Type 3 font's `/Encoding` `/Differences`, each code with the glyph name it states.
+/// The glyph name each code of a Type 3 font's encoding selects, in code order.
+///
+/// ISO 32000-2 §9.6.4's step a) is the lookup a processor runs:
+///
+/// > a) Look up the character code in the font's Encoding entry, as described in 9.6.5,
+/// > "Character encoding" to obtain a glyph name.
+///
+/// §9.6.5.1 lets the entry be a predefined encoding's name or a dictionary, and Table 112 makes a
+/// dictionary's `/BaseEncoding` the encoding its `/Differences` amend: the array's codes replace
+/// the base's, and the base names every other code. Table 110's sentence that the array "shall
+/// specify the complete character encoding for this font" binds the file, not the lookup, and a
+/// Type 3 font has no default base to fall back on (§9.6.5.3), so a code neither names selects
+/// nothing. `pdf-model`'s `type3.rs` draws a Type 3 glyph by the same lookup, and ADR 6560 is the
+/// reading. A base named outside Table 112's three selects nothing, as it draws nothing there.
+///
+/// **One reading for every crate that asks.** `pdf_archive` judges a Type 3 font's glyph and
+/// width rows by these names, `pdf-archive-convert` derives a `/ToUnicode` `CMap` and Type 3
+/// widths from them, and [`unlisted_glyph_name`] and [`type3_notdef_codes`] answer ISO 19005-2
+/// section 6.2.11.7.2's second exemption and ISO 14289-1's `.notdef` and `/ToUnicode` checks from
+/// them; a second reading of the array could exempt a font in one place and derive nothing in
+/// another. There is no [`LoadedFont`] to ask instead: §9.6.4 makes a Type 3 glyph a `/CharProcs`
+/// content stream rather than a font program, so this crate refuses to load one.
 #[must_use]
 pub fn type3_encoding(document: &Document, font: &Dictionary) -> Vec<(i64, String)> {
-    let mut out = Vec::new();
+    let mut table = BTreeMap::new();
     let encoding = document.get_key(font, "Encoding");
+    let base = match encoding.as_dict() {
+        Some(dictionary) => document.get_key(dictionary, "BaseEncoding"),
+        None => encoding.clone(),
+    };
+    if let Some(base) = base
+        .as_name()
+        .map(Name::as_bytes)
+        .filter(|name| PERMITTED_ENCODING_NAMES.contains(name))
+        .and_then(BaseEncoding::by_name)
+    {
+        for code in 0..=u8::MAX {
+            let name = base.glyph_name(code);
+            if !name.is_empty() {
+                table.insert(i64::from(code), name.to_owned());
+            }
+        }
+    }
     let Some(encoding) = encoding.as_dict() else {
-        return out;
+        return table.into_iter().collect();
     };
     let differences = document.get_key(encoding, "Differences");
     let Some(items) = differences.as_array() else {
-        return out;
+        return table.into_iter().collect();
     };
     let mut code = 0_i64;
     for item in items {
         match document.resolve(item) {
             Object::Integer(next) => code = next,
             Object::Name(name) => {
-                out.push((code, String::from_utf8_lossy(name.as_bytes()).into_owned()));
+                table.insert(code, String::from_utf8_lossy(name.as_bytes()).into_owned());
                 code = code.saturating_add(1);
             }
             _ => {}
         }
     }
-    out
+    table.into_iter().collect()
 }
 
 #[cfg(test)]
@@ -530,8 +570,8 @@ pub fn name_in_either_list(name: &str) -> bool {
 /// glyph names of the glyphs referenced are all contained in the Adobe Glyph List or the set of
 /// named characters in the Symbol font" ruled out. `None` where it stands or cannot be settled.
 ///
-/// A Type 3 font's names are its `/Differences` (ISO 32000-2 §9.6.4 requires its `/Encoding` to
-/// state the whole encoding); a Type 1 font's are the program's selected glyph names
+/// A Type 3 font's names are the ones its encoding selects, `/Differences` over the base
+/// ([`type3_encoding`], by ISO 32000-2 §9.6.4's first step); a Type 1 font's are the program's selected glyph names
 /// ([`LoadedFont::selected_glyph_name`]). The name is asked for rather than what §9.10.2 made of
 /// the code: that clause ends by permitting a processor to choose a character where its methods
 /// fail, and this crate takes the permission, so a code named `integraldisplay` reads as a
@@ -547,8 +587,7 @@ pub fn unlisted_glyph_name<'a>(
     shown: impl IntoIterator<Item = &'a [u8]>,
 ) -> Option<String> {
     if subtype(document, font).as_deref() == Some("Type3") {
-        let names: std::collections::BTreeMap<i64, String> =
-            type3_encoding(document, font).into_iter().collect();
+        let names: BTreeMap<i64, String> = type3_encoding(document, font).into_iter().collect();
         return shown.into_iter().flatten().find_map(|byte| {
             names
                 .get(&i64::from(*byte))
@@ -601,6 +640,65 @@ mod cmap_tests {
                 admitted,
                 "{subtables:?} symbolic {symbolic} under {wording:?}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod type3_tests {
+    use std::collections::BTreeMap;
+
+    use pdf_syntax::{Dictionary, Document};
+
+    use super::{name_in_either_list, type3_encoding};
+    use crate::encoding::BaseEncoding;
+    use crate::fixture::document_of;
+    use crate::glyph_names::PERMITTED_ENCODING_NAMES;
+
+    /// A Type 3 font whose `/Encoding` is `encoding`.
+    fn type3_font(encoding: &str) -> (Document, Dictionary) {
+        let font = format!(
+            "1 0 obj\n<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] \
+             /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << >> /Encoding {encoding} >>\nendobj"
+        );
+        document_of(&[font.as_bytes()])
+    }
+
+    /// ISO 32000-2 §9.6.4's step a) looks a code up in the font's `/Encoding` as §9.6.5 describes
+    /// it, and Table 112 makes `/Differences` amend `/BaseEncoding`: over `WinAnsiEncoding`,
+    /// Annex D's table names codes 65 and 68 `A` and `D`, and the array replaces 66 and 67. With
+    /// no base, a code the array leaves alone selects nothing (§9.6.5.3).
+    #[test]
+    fn a_type3_code_its_base_encoding_names_is_read_through_the_base() {
+        let (document, font) =
+            type3_font("<< /BaseEncoding /WinAnsiEncoding /Differences [66 /beta /gamma] >>");
+        let names: BTreeMap<i64, String> = type3_encoding(&document, &font).into_iter().collect();
+        assert_eq!(names.get(&65).map(String::as_str), Some("A"));
+        assert_eq!(names.get(&66).map(String::as_str), Some("beta"));
+        assert_eq!(names.get(&67).map(String::as_str), Some("gamma"));
+        assert_eq!(names.get(&68).map(String::as_str), Some("D"));
+        let (document, font) = type3_font("<< /Differences [66 /beta] >>");
+        assert_eq!(type3_encoding(&document, &font), [(66, "beta".to_owned())]);
+    }
+
+    /// Why reading a code through its base moves no verdict of [`super::unlisted_glyph_name`]:
+    /// every name the three bases Table 112 permits give a code (Annex D's tables) is a row of
+    /// the Adobe Glyph List or a named character of the Symbol font, so only a `/Differences`
+    /// name can rule ISO 19005-2 section 6.2.11.7.2's second exemption out. A planted name
+    /// outside both lists is named, so the sweep is not clean by construction.
+    #[test]
+    fn every_name_a_permitted_base_gives_a_code_is_in_either_list() {
+        assert!(!name_in_either_list("B.swash"));
+        for name in PERMITTED_ENCODING_NAMES {
+            let base = BaseEncoding::by_name(name).expect("each permitted name has a table");
+            let named: Vec<&str> = (0..=u8::MAX)
+                .map(|code| base.glyph_name(code))
+                .filter(|glyph| !glyph.is_empty())
+                .collect();
+            assert!(!named.is_empty(), "{base:?} names no code");
+            for glyph in named {
+                assert!(name_in_either_list(glyph), "{base:?} names {glyph}");
+            }
         }
     }
 }
