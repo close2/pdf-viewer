@@ -14,7 +14,8 @@
 use std::fmt::Write as _;
 
 use pdf_media_worker::mp4::{
-    AccessUnit, MAX_ACCESS_UNITS, MAX_BOXES, OBJECT_TYPE_MPEG4_AUDIO, SoundTrack, sound_track,
+    AccessUnit, MAX_ACCESS_UNITS, MAX_BOXES, Mp4Error, OBJECT_TYPE_MPEG4_AUDIO, SoundTrack,
+    sound_track,
 };
 
 /// A box: a 32-bit size, the type, the payload (4.2).
@@ -194,7 +195,7 @@ fn file(spec: &Spec) -> Vec<u8> {
     file_with_tracks(spec, &[])
 }
 
-fn read(spec: &Spec) -> Result<SoundTrack, String> {
+fn read(spec: &Spec) -> Result<SoundTrack, Mp4Error> {
     sound_track(&file(spec))
 }
 
@@ -379,7 +380,7 @@ fn a_large_size_and_a_size_of_zero_are_box_lengths() {
 }
 
 fn declined(spec: &Spec, words_in_sentence: &str) {
-    let sentence = read(spec).expect_err("the file is declined");
+    let sentence = read(spec).expect_err("the file is declined").to_string();
     assert!(
         sentence.contains(words_in_sentence),
         "{sentence:?} does not say {words_in_sentence:?}"
@@ -391,6 +392,7 @@ fn a_file_without_one_movie_is_declined() {
     assert!(
         sound_track(&bx(*b"mdat", &[0; 8]))
             .unwrap_err()
+            .to_string()
             .contains("no movie box")
     );
     let once = file(&Spec::default());
@@ -398,6 +400,7 @@ fn a_file_without_one_movie_is_declined() {
     assert!(
         sound_track(&[once, movie].concat())
             .unwrap_err()
+            .to_string()
             .contains("two movie boxes")
     );
 }
@@ -605,7 +608,12 @@ fn a_box_larger_than_what_holds_it_is_declined() {
         .expect("moov")
         - 4;
     bytes[movie..movie + 4].copy_from_slice(&u32::MAX.to_be_bytes());
-    assert!(sound_track(&bytes).unwrap_err().contains("moov box of"));
+    assert!(
+        sound_track(&bytes)
+            .unwrap_err()
+            .to_string()
+            .contains("moov box of")
+    );
 }
 
 #[test]
@@ -615,6 +623,7 @@ fn a_walk_past_its_box_budget_is_declined() {
     assert!(
         sound_track(&bytes)
             .unwrap_err()
+            .to_string()
             .contains("boxes this reader walks")
     );
 }

@@ -879,13 +879,25 @@ pub(crate) fn flag(document: &Document, descriptor: &Dictionary, mask: u32) -> b
 /// The descriptor's `/Flags` word, every bit clear where the entry is absent or is not the
 /// unsigned 32-bit integer ISO 32000-2 §9.8.2 requires — `flag`'s reading, for a reader outside
 /// this crate that tests the bits itself.
+///
+/// Table 120 requires the entry of every font descriptor, so both readings are the file's
+/// departure, logged as `FLAGS_UNUSABLE`. The log places it at the entry where the file writes
+/// that as an indirect object and otherwise at the whole file: this reader is handed the
+/// descriptor's dictionary, not the reference that named it.
 #[must_use]
 pub fn descriptor_flags(document: &Document, descriptor: &Dictionary) -> u32 {
-    document
+    let word = document
         .get_key(descriptor, "Flags")
         .as_integer()
-        .and_then(|flags| u32::try_from(flags).ok())
-        .unwrap_or(0)
+        .and_then(|flags| u32::try_from(flags).ok());
+    word.unwrap_or_else(|| {
+        crate::repair::noted(
+            document,
+            &crate::repair::FLAGS_UNUSABLE,
+            crate::repair::site(descriptor, "Flags"),
+        );
+        0
+    })
 }
 
 pub(crate) fn missing_width(document: &Document, descriptor: Option<&Dictionary>) -> f32 {
@@ -1052,17 +1064,36 @@ pub fn measured_extent(ascent: f32, descent: f32) -> Option<(f32, f32)> {
 /// `ascent > descent` — an ordering rather than a plausibility — and it accepted three shapes a
 /// scanned page's OCR layer routinely states, each of which puts a selection highlight where the
 /// text is not (ADR 0216).
+///
+/// A stated pair read as the em box is logged as `DESCRIPTOR_EXTENT_IMPLAUSIBLE`, which a
+/// validator maps to no requirement: the band is this reader's, and the extent places no mark
+/// (ADR 6445).
 pub(crate) fn vertical_extent(document: &Document, descriptor: Option<&Dictionary>) -> (f32, f32) {
+    /// §9.2.2's nominal line: 1 above the baseline and 0 below.
+    const EM_BOX: (f32, f32) = (1.0, 0.0);
+    let Some(descriptor) = descriptor else {
+        return EM_BOX;
+    };
     let entry = |key: &str| {
-        descriptor
-            .map(|descriptor| document.get_key(descriptor, key))
-            .and_then(|value| value.as_number())
+        document
+            .get_key(descriptor, key)
+            .as_number()
             .map(narrow)
             .filter(|value| value.is_finite())
     };
     match (entry("Ascent"), entry("Descent")) {
-        (Some(ascent), Some(descent)) => measured_extent(ascent, descent).unwrap_or((1.0, 0.0)),
-        _ => (1.0, 0.0),
+        (Some(ascent), Some(descent)) => measured_extent(ascent, descent).unwrap_or_else(|| {
+            crate::repair::noted(
+                document,
+                &crate::repair::DESCRIPTOR_EXTENT_IMPLAUSIBLE,
+                crate::repair::site(descriptor, "Ascent"),
+            );
+            EM_BOX
+        }),
+        // An entry absent or of another type is read as the em box without a class. Table 120
+        // requires both except of a Type 3 font, so outside one the absence is the file's; ADR
+        // 6445 says why it is not logged here.
+        _ => EM_BOX,
     }
 }
 
@@ -1092,21 +1123,34 @@ pub(crate) struct Vertical {
 
 impl Vertical {
     /// Reads `/DW2` and `/W2` from a `CIDFont` dictionary.
+    ///
+    /// Table 115 states `/DW2` as "\[a]n array of two numbers": another shape is logged as
+    /// `DW2_MALFORMED`, and read as its first two elements where both are numbers.
     pub(crate) fn read(document: &Document, descendant: &Dictionary) -> Self {
-        let default = document
-            .get_key(descendant, "DW2")
-            .as_array()
-            .and_then(|items| {
-                let read = |at: usize| {
-                    items
-                        .get(at)
-                        .map(|item| document.resolve(item))
-                        .and_then(|item| item.as_number())
-                        .map(narrow)
-                };
-                Some([read(0)?, read(1)?])
-            })
-            .unwrap_or([880.0, -1000.0]);
+        /// Table 115's default for an absent `/DW2`.
+        const DEFAULT: [f32; 2] = [880.0, -1000.0];
+        let stated = document.get_key(descendant, "DW2");
+        let default = if matches!(stated, Object::Null) {
+            DEFAULT
+        } else {
+            let items = stated.as_array();
+            let number = |at: usize| {
+                items
+                    .and_then(|items| items.get(at))
+                    .map(|item| document.resolve(item))
+                    .and_then(|item| item.as_number())
+                    .map(narrow)
+            };
+            let read = number(0).zip(number(1)).map(|(v, w1)| [v, w1]);
+            if read.is_none() || items.is_some_and(|items| items.len() != 2) {
+                crate::repair::noted(
+                    document,
+                    &crate::repair::DW2_MALFORMED,
+                    crate::repair::site(descendant, "DW2"),
+                );
+            }
+            read.unwrap_or(DEFAULT)
+        };
 
         Self {
             default,
@@ -1321,6 +1365,34 @@ mod flag_tests {
             "a word wider than 32 bits with bit 3 set is not one either"
         );
         assert!(!symbolic("4.0"), "a real is not an integer");
+    }
+
+    /// Table 120 requires `/Flags` and §9.8.2 states its type, so a descriptor that omits the
+    /// word, or states one that is not an unsigned 32-bit integer, is read as every flag clear and
+    /// logged at the entry's place — here the whole file, the descriptor being a direct one. A
+    /// word in range is the file's own, and logs nothing.
+    #[test]
+    fn a_word_absent_or_out_of_range_is_logged() {
+        let unusable = &[("font/flags-unusable", pdf_syntax::Site::WholeFile)][..];
+        for (flags, logged) in [
+            ("/Flags 32", &[][..]),
+            ("", unusable),
+            ("/Flags -4", unusable),
+            ("/Flags 4.0", unusable),
+        ] {
+            let (document, dict) = font_dictionary(&format!("/FontDescriptor << {flags} >>"));
+            let descriptor = document.get_key(&dict, "FontDescriptor");
+            let descriptor = descriptor
+                .as_dict()
+                .expect("the fixture states a descriptor");
+            assert!(!flag(&document, descriptor, SYMBOLIC), "{flags:?}");
+            let said: Vec<_> = document
+                .repairs()
+                .iter()
+                .map(|repair| (repair.class.name, repair.at))
+                .collect();
+            assert_eq!(said, logged, "{flags:?}");
+        }
     }
 }
 
@@ -1889,6 +1961,73 @@ mod measured_extent_tests {
         assert_eq!(measured_extent(891.0, 216.0), Some((0.891, -0.216)));
         // The repair is not a licence: the band still applies to what it produces.
         assert_eq!(measured_extent(100.0, 50.0), None, "still a sliver");
+    }
+
+    /// A stated pair that could measure no face is read as the em box and logged, a measured pair
+    /// is the file's own, and a font with no descriptor states nothing to depart from.
+    #[test]
+    fn a_pair_read_as_the_em_box_is_logged() {
+        let extent = |descriptor: &str| {
+            let (document, dict) = crate::fixture::font_dictionary(descriptor);
+            let descriptor = document.get_key(&dict, "FontDescriptor");
+            let extent = super::vertical_extent(&document, descriptor.as_dict());
+            let said: Vec<_> = document
+                .repairs()
+                .iter()
+                .map(|repair| (repair.class.name, repair.at))
+                .collect();
+            (extent, said)
+        };
+        assert_eq!(
+            extent("/FontDescriptor << /Ascent 8 /Descent -2 >>"),
+            (
+                (1.0, 0.0),
+                vec![(
+                    "font/descriptor-extent-implausible",
+                    pdf_syntax::Site::WholeFile
+                )]
+            ),
+            "bug868745.pdf's pair"
+        );
+        assert_eq!(
+            extent("/FontDescriptor << /Ascent 718 /Descent -207 >>"),
+            ((0.718, -0.207), vec![])
+        );
+        assert_eq!(extent(""), ((1.0, 0.0), vec![]), "no descriptor");
+    }
+}
+
+/// Table 115's `/DW2`: "An array of two numbers", whose absence is the table's own default.
+#[cfg(test)]
+mod vertical_default_tests {
+    use crate::fixture::font_dictionary;
+
+    use super::Vertical;
+
+    /// What `/DW2` reads as, and the classes reading it logged, by name and place.
+    fn read(entry: &str) -> ([f32; 2], Vec<(&'static str, pdf_syntax::Site)>) {
+        let (document, dict) = font_dictionary(entry);
+        let vertical = Vertical::read(&document, &dict);
+        let said = document
+            .repairs()
+            .iter()
+            .map(|repair| (repair.class.name, repair.at))
+            .collect();
+        (vertical.default, said)
+    }
+
+    /// An absent entry is Table 115's default and no repair; one of the stated shape is read as
+    /// written; any other shape is logged, read as its first two elements where both are numbers
+    /// and as the default where they are not.
+    #[test]
+    fn a_dw2_not_of_two_numbers_is_logged() {
+        let malformed = vec![("font/dw2-malformed", pdf_syntax::Site::WholeFile)];
+        assert_eq!(read(""), ([880.0, -1000.0], vec![]));
+        assert_eq!(read("/DW2 [900 -1100]"), ([900.0, -1100.0], vec![]));
+        assert_eq!(read("/DW2 [900]"), ([880.0, -1000.0], malformed.clone()));
+        assert_eq!(read("/DW2 /Wide"), ([880.0, -1000.0], malformed.clone()));
+        assert_eq!(read("/DW2 [900 /X]"), ([880.0, -1000.0], malformed.clone()));
+        assert_eq!(read("/DW2 [900 -1100 5]"), ([900.0, -1100.0], malformed));
     }
 }
 

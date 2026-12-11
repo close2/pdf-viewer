@@ -407,6 +407,11 @@ pub(crate) struct FirstScan {
 /// How many restart markers a frame whose header at `y_at` states its grid can hold: one for each
 /// of its MCUs, with an MCU never smaller than one 8 x 8 block (T.81 A.2), and a `Y` of zero —
 /// T.81 B.2.5's `DNL` — read as the most lines [`MAX_PIXELS`] admits at that width.
+///
+/// **A grid past [`MAX_PIXELS`] has room for none** (ADR 6446). The decode refuses such a frame
+/// (`within_bounds`), so a marker recorded for it is never read, and the room the header states —
+/// 8192 x 8192 MCUs for a 65535 x 65535 frame, 24 bytes each — would be paid before that refusal.
+/// Every frame with room is one the decode admits, whose MCUs are about `MAX_PIXELS / 64`.
 fn restart_room(data: &[u8], y_at: Option<usize>) -> usize {
     let field = |at: usize| -> Option<u64> {
         Some(u64::from(u16::from_be_bytes([
@@ -424,6 +429,9 @@ fn restart_room(data: &[u8], y_at: Option<usize>) -> usize {
     } else {
         lines
     };
+    if width.saturating_mul(lines) > MAX_PIXELS {
+        return 0;
+    }
     let mcus = width.div_ceil(8).saturating_mul(lines.div_ceil(8));
     // not a repair: a count past the address space is no bound this walk can reach.
     usize::try_from(mcus).unwrap_or(usize::MAX)

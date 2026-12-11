@@ -17,8 +17,8 @@ use crate::video::{MAX_GROUP_BYTES, MAX_PICTURE_PIXELS, Picture, REORDER_FRAMES}
 use crate::wire::{
     FRAME_INTERLACED, FRAME_PICTURES, FRAME_REFUSED, FRAME_VIDEO_MOVIE, FRAME_VIDEO_TRACK,
     MAX_UNITS_PER_RUN, MAX_VIDEO_UNIT_BYTES, PICTURE_HEADER_BYTES, RunEnd, VideoRun, VideoTrack,
-    decode_picture, decode_run_end, decode_video_track, encode_movie_request, encode_video_run,
-    picture_bytes, sentence,
+    WireError, decode_picture, decode_run_end, decode_video_track, encode_movie_request,
+    encode_video_run, picture_bytes, sentence,
 };
 
 /// The slots of a video worker's ring: enough that the worker decodes the next picture while the
@@ -362,7 +362,7 @@ impl MediaWorker {
         match self.exchange(FRAME_VIDEO_MOVIE, &encode_movie_request(total, movie))? {
             (FRAME_VIDEO_TRACK, bytes) => decode_video_track(&bytes, total).map_err(|wrong| {
                 self.distrust();
-                MediaError::Refused(wrong)
+                MediaError::Refused(wrong.to_string())
             }),
             (FRAME_INTERLACED, bytes) => Err(MediaError::Interlaced(sentence(&bytes))),
             (FRAME_REFUSED, bytes) => Err(MediaError::Refused(sentence(&bytes))),
@@ -449,7 +449,7 @@ impl MediaWorker {
             }
             Err(Failed::Distrusted(wrong)) => {
                 self.distrust();
-                Err(MediaError::Refused(wrong))
+                Err(MediaError::Refused(wrong.to_string()))
             }
             Err(Failed::Said(error)) => Err(error),
         }
@@ -497,7 +497,7 @@ enum Failed {
     /// The stream broke or spent its budget.
     Stream(StreamError),
     /// The worker sent what no run could hold.
-    Distrusted(String),
+    Distrusted(WireError),
     /// The worker said why it stopped, and stays.
     Said(MediaError),
 }

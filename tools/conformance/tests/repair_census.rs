@@ -32,11 +32,11 @@
 //! test fails naming each line that is not, so a new default arrives with its class or its marker.
 //!
 //! `pdf-colour` entered the population with its sites unread (ADR 6397), and so did the code after
-//! a test item in three files of the other crates, which the census had not read (ADR 6399). `HELD`
-//! holds each of those files at the count of sites not yet answered — a file above its count fails
-//! (a new default arrived silent), one below it fails until the count is lowered with the change
-//! that answered them — and may name no other file. It is deleted when its last count falls to
-//! zero, as the first table was.
+//! a test item in files of the other crates (`REVEALED`), which the census had not read (ADR
+//! 6399). `HELD` holds each of those files at the count of sites not yet answered — a file above
+//! its count fails (a new default arrived silent), one below it fails until the count is lowered
+//! with the change that answered them — and may name no other file. It is deleted when its last
+//! count falls to zero, as the first table was.
 //!
 //! # What it cannot see
 //!
@@ -73,16 +73,11 @@ const CENSUSED: [&str; 5] = [
 
 /// The files of the first three crates whose code after a top-level test item the census first read
 /// with sites not yet answered (ADR 6399): with `pdf-colour`'s, the only files `HELD` may name.
-const REVEALED: [&str; 3] = [
-    "pdf-font/src/cff.rs",
-    "pdf-font/src/metrics.rs",
-    "pdf-model/src/variable_text.rs",
-];
+const REVEALED: [&str; 2] = ["pdf-font/src/cff.rs", "pdf-model/src/variable_text.rs"];
 
 /// The sites not yet answered, by path under `crates/` (ADR 6397, ADR 6399): each file is held at
 /// its count until a reading round marks or classes its sites, and lowers the count with the
-/// change. `metrics.rs`'s four were read as repairs, and stay counted until their classes are
-/// logged.
+/// change.
 const HELD: &[(&str, usize)] = &[
     ("pdf-colour/src/black_generation.rs", 8),
     ("pdf-colour/src/colour.rs", 2),
@@ -112,7 +107,6 @@ const HELD: &[(&str, usize)] = &[
     ("pdf-colour/src/shading.rs", 10),
     ("pdf-colour/src/transfer.rs", 3),
     ("pdf-font/src/cff.rs", 81),
-    ("pdf-font/src/metrics.rs", 4),
     ("pdf-model/src/variable_text.rs", 33),
 ];
 

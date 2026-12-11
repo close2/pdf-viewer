@@ -131,6 +131,33 @@ pub const MAX_UNIT_BYTES: usize = MAX_RUN_BYTES - 1 - 4 - 4;
 /// well inside [`crate::PROCESSOR_BUDGET`] in a debug build (ADR 3381).
 pub const MAX_UNITS_PER_RUN: usize = 32;
 
+/// Why a message of the media wire does not decode: the kind a caller can act on, and the
+/// sentence the refusal says (ADR 6447).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum WireError {
+    /// A message of a version this side does not read.
+    #[error("{0}")]
+    Version(String),
+    /// A message with no bytes.
+    #[error("{0}")]
+    Empty(String),
+    /// A message that ends before a field its layout states.
+    #[error("{0}")]
+    Truncated(&'static str),
+    /// A message whose length is not one its layout gives.
+    #[error("{0}")]
+    WrongLength(String),
+    /// A count or a size past a bound this wire keeps.
+    #[error("{0}")]
+    PastABound(String),
+    /// A tag, flag or encoding byte the layout gives no meaning.
+    #[error("{0}")]
+    UnknownValue(String),
+    /// Fields that contradict each other, the request, or the file the host holds.
+    #[error("{0}")]
+    Inconsistent(String),
+}
+
 /// A box request's bytes: the version, `total`, `at`, then `header` — at most
 /// [`crate::mp4::TOP_HEADER_BYTES`] of the file from `at`.
 #[must_use]
@@ -147,22 +174,26 @@ pub fn encode_box_request(total: u64, at: u64, header: &[u8]) -> Vec<u8> {
 ///
 /// # Errors
 ///
-/// The sentence for another version, a request cut short, or a header past
+/// [`WireError`] for another version, a request cut short, or a header past
 /// [`crate::mp4::TOP_HEADER_BYTES`].
-pub fn decode_box_request(payload: &[u8]) -> Result<(u64, u64, &[u8]), String> {
+pub fn decode_box_request(payload: &[u8]) -> Result<(u64, u64, &[u8]), WireError> {
     let rest = versioned(payload, "box request")?;
     let Some((total, rest)) = rest.split_first_chunk::<8>() else {
-        return Err("a box request cut short before its length".to_owned());
+        return Err(WireError::Truncated(
+            "a box request cut short before its length",
+        ));
     };
     let Some((at, header)) = rest.split_first_chunk::<8>() else {
-        return Err("a box request cut short before its place".to_owned());
+        return Err(WireError::Truncated(
+            "a box request cut short before its place",
+        ));
     };
     if header.len() > crate::mp4::TOP_HEADER_BYTES {
-        return Err(format!(
+        return Err(WireError::PastABound(format!(
             "a box header of {} bytes, past the {} one is read from",
             header.len(),
             crate::mp4::TOP_HEADER_BYTES
-        ));
+        )));
     }
     Ok((u64::from_le_bytes(*total), u64::from_le_bytes(*at), header))
 }
@@ -184,25 +215,25 @@ pub fn encode_boxed(found: &crate::mp4::TopBox) -> Vec<u8> {
 ///
 /// # Errors
 ///
-/// The sentence the host refuses the reply with.
-pub fn decode_boxed(payload: &[u8], at: u64, total: u64) -> Result<crate::mp4::TopBox, String> {
+/// [`WireError`], the refusal the host makes of the reply.
+pub fn decode_boxed(payload: &[u8], at: u64, total: u64) -> Result<crate::mp4::TopBox, WireError> {
     let rest = versioned(payload, "box reply")?;
     let (Some((kind, rest)), true) = (rest.split_first_chunk::<4>(), rest.len() == BOXED_BYTES - 1)
     else {
-        return Err(format!(
+        return Err(WireError::WrongLength(format!(
             "a box reply of {} bytes, where one is {BOXED_BYTES}",
             payload.len()
-        ));
+        )));
     };
     let (start, end) = rest.split_at(8);
     let start = u64::from_le_bytes(start.try_into().unwrap_or_default());
     let end = u64::from_le_bytes(end.try_into().unwrap_or_default());
     let header_ends = at.checked_add(8);
     if header_ends.is_none_or(|least| start < least) || end < start || end > total {
-        return Err(format!(
+        return Err(WireError::Inconsistent(format!(
             "a box reply placing a box at {at} with its payload at {start} and its end at {end}, \
              in a file of {total}"
-        ));
+        )));
     }
     Ok(crate::mp4::TopBox {
         kind: *kind,
@@ -225,20 +256,22 @@ pub fn encode_movie_request(total: u64, movie: &[u8]) -> Vec<u8> {
 ///
 /// # Errors
 ///
-/// The sentence for another version, a request cut short, or a movie past [`MAX_MOVIE_BYTES`] or
+/// [`WireError`] for another version, a request cut short, or a movie past [`MAX_MOVIE_BYTES`] or
 /// longer than the file.
-pub fn decode_movie_request(payload: &[u8]) -> Result<(u64, &[u8]), String> {
+pub fn decode_movie_request(payload: &[u8]) -> Result<(u64, &[u8]), WireError> {
     let rest = versioned(payload, "movie request")?;
     let Some((total, movie)) = rest.split_first_chunk::<8>() else {
-        return Err("a movie request cut short before its length".to_owned());
+        return Err(WireError::Truncated(
+            "a movie request cut short before its length",
+        ));
     };
     let total = u64::from_le_bytes(*total);
     if movie.len() > MAX_MOVIE_BYTES || u64::try_from(movie.len()).map_or(true, |len| len > total) {
-        return Err(format!(
+        return Err(WireError::PastABound(format!(
             "a movie of {} bytes, past the {MAX_MOVIE_BYTES} one request carries or the {total} \
              the file holds",
             movie.len()
-        ));
+        )));
     }
     Ok((total, movie))
 }
@@ -297,13 +330,13 @@ pub fn encode_track(track: &Track) -> Vec<u8> {
 ///
 /// # Errors
 ///
-/// The sentence the host refuses the reply with.
-pub fn decode_track(payload: &[u8], total: u64) -> Result<Track, String> {
+/// [`WireError`], the refusal the host makes of the reply.
+pub fn decode_track(payload: &[u8], total: u64) -> Result<Track, WireError> {
     let wrong = || {
-        format!(
+        WireError::WrongLength(format!(
             "a track reply of {} bytes that its counts do not fit",
             payload.len()
-        )
+        ))
     };
     let mut fields = Little(versioned(payload, "track reply")?);
     let time_scale = fields.u32().ok_or_else(wrong)?;
@@ -314,10 +347,10 @@ pub fn decode_track(payload: &[u8], total: u64) -> Result<Track, String> {
     let note = fields.take(note_len).ok_or_else(wrong)?;
     let count = usize::try_from(fields.u32().ok_or_else(wrong)?).unwrap_or(usize::MAX);
     if time_scale == 0 || count > crate::mp4::MAX_ACCESS_UNITS || note_len > MAX_SENTENCE_BYTES {
-        return Err(format!(
+        return Err(WireError::Inconsistent(format!(
             "a track reply of time scale {time_scale}, {count} access units and a note of \
              {note_len} bytes"
-        ));
+        )));
     }
     let (entries, remainder) = fields.0.as_chunks::<12>();
     if !remainder.is_empty() || entries.len() != count {
@@ -332,10 +365,10 @@ pub fn decode_track(payload: &[u8], total: u64) -> Result<Track, String> {
             .checked_add(u64::from(size))
             .is_some_and(|end| end <= total);
         if !inside || usize::try_from(size).map_or(true, |size| size > MAX_UNIT_BYTES) {
-            return Err(format!(
+            return Err(WireError::Inconsistent(format!(
                 "a track reply placing an access unit of {size} bytes at {offset}, in a file of \
                  {total} and runs of {MAX_UNIT_BYTES}"
-            ));
+            )));
         }
         units.push((offset, size));
     }
@@ -371,36 +404,36 @@ pub fn encode_units(units: &[&[u8]]) -> Vec<u8> {
 ///
 /// # Errors
 ///
-/// The sentence for another version, more than [`MAX_UNITS_PER_RUN`] units, or sizes that do not
+/// [`WireError`] for another version, more than [`MAX_UNITS_PER_RUN`] units, or sizes that do not
 /// add up to the bytes that follow them.
-pub fn decode_units(payload: &[u8]) -> Result<Vec<&[u8]>, String> {
+pub fn decode_units(payload: &[u8]) -> Result<Vec<&[u8]>, WireError> {
     let mut fields = Little(versioned(payload, "run request")?);
-    let count = fields
-        .u32()
-        .ok_or_else(|| "a run request cut short before its count".to_owned())?;
+    let count = fields.u32().ok_or(WireError::Truncated(
+        "a run request cut short before its count",
+    ))?;
     let count = usize::try_from(count).unwrap_or(usize::MAX);
     if count > MAX_UNITS_PER_RUN {
-        return Err(format!(
+        return Err(WireError::PastABound(format!(
             "a run of {count} access units, past the {MAX_UNITS_PER_RUN} one carries"
-        ));
+        )));
     }
     let mut sizes = Vec::with_capacity(count);
     for _ in 0..count {
         let size = fields
             .u32()
-            .ok_or_else(|| "a run request cut short in its sizes".to_owned())?;
+            .ok_or(WireError::Truncated("a run request cut short in its sizes"))?;
         sizes.push(usize::try_from(size).unwrap_or(usize::MAX));
     }
     let mut units = Vec::with_capacity(count);
     for size in sizes {
-        units.push(
-            fields
-                .take(size)
-                .ok_or_else(|| "a run whose sizes pass the bytes it carries".to_owned())?,
-        );
+        units.push(fields.take(size).ok_or_else(|| {
+            WireError::Inconsistent("a run whose sizes pass the bytes it carries".to_owned())
+        })?);
     }
     if !fields.0.is_empty() {
-        return Err("a run that carries bytes past its units' sizes".to_owned());
+        return Err(WireError::Inconsistent(
+            "a run that carries bytes past its units' sizes".to_owned(),
+        ));
     }
     Ok(units)
 }
@@ -428,9 +461,9 @@ pub fn encode_pcm(pcm: &crate::aac::Pcm) -> Vec<u8> {
 ///
 /// # Errors
 ///
-/// The sentence the host refuses the reply with.
-pub fn decode_pcm(payload: &[u8], units: usize) -> Result<crate::aac::Pcm, String> {
-    let wrong = || format!("a run reply of {} bytes", payload.len());
+/// [`WireError`], the refusal the host makes of the reply.
+pub fn decode_pcm(payload: &[u8], units: usize) -> Result<crate::aac::Pcm, WireError> {
+    let wrong = || WireError::WrongLength(format!("a run reply of {} bytes", payload.len()));
     let mut fields = Little(versioned(payload, "run reply")?);
     let rate = fields.u32().ok_or_else(wrong)?;
     let channels = fields.u16().ok_or_else(wrong)?;
@@ -451,11 +484,11 @@ pub fn decode_pcm(payload: &[u8], units: usize) -> Result<crate::aac::Pcm, Strin
         && (words.is_empty() || (channels != 0 && rate != 0));
     let counted = usize::try_from(concealed).is_ok_and(|concealed| concealed <= units);
     if !remainder.is_empty() || !(whole || words.is_empty()) || !formatted || !counted {
-        return Err(format!(
+        return Err(WireError::Inconsistent(format!(
             "a run reply of {} samples in {channels} channel(s) at {rate} Hz with {concealed} \
              concealed, for a run of {units} access units",
             words.len()
-        ));
+        )));
     }
     Ok(crate::aac::Pcm {
         rate,
@@ -467,13 +500,13 @@ pub fn decode_pcm(payload: &[u8], units: usize) -> Result<crate::aac::Pcm, Strin
 }
 
 /// `payload` after its version byte, which must be [`VERSION`].
-fn versioned<'a>(payload: &'a [u8], what: &str) -> Result<&'a [u8], String> {
+fn versioned<'a>(payload: &'a [u8], what: &str) -> Result<&'a [u8], WireError> {
     match payload.split_first() {
-        None => Err(format!("an empty {what}")),
+        None => Err(WireError::Empty(format!("an empty {what}"))),
         Some((&VERSION, rest)) => Ok(rest),
-        Some((version, _)) => Err(format!(
+        Some((version, _)) => Err(WireError::Version(format!(
             "a {what} of version {version}, and this side reads version {VERSION}"
-        )),
+        ))),
     }
 }
 
@@ -525,33 +558,35 @@ pub fn encode_request(format: &SoundFormat, run: &[u8]) -> Vec<u8> {
 ///
 /// # Errors
 ///
-/// The sentence a worker refuses with: another version, a header cut short, an encoding byte no
+/// [`WireError`], the refusal a worker makes: another version, a header cut short, an encoding byte no
 /// encoding has, or a run past [`MAX_RUN_BYTES`].
-pub fn decode_request(payload: &[u8]) -> Result<(SoundFormat, &[u8]), String> {
+pub fn decode_request(payload: &[u8]) -> Result<(SoundFormat, &[u8]), WireError> {
     let Some((header, run)) = payload.split_at_checked(REQUEST_HEADER_BYTES) else {
-        return Err(format!(
+        return Err(WireError::WrongLength(format!(
             "a request of {} bytes is shorter than its {REQUEST_HEADER_BYTES}-byte header",
             payload.len()
-        ));
+        )));
     };
     let [version, r0, r1, r2, r3, c0, c1, bits, encoding] = *header else {
-        return Err("a request header of the wrong length".to_owned());
+        return Err(WireError::WrongLength(
+            "a request header of the wrong length".to_owned(),
+        ));
     };
     if version != VERSION {
-        return Err(format!(
+        return Err(WireError::Version(format!(
             "a request of version {version}, and this worker reads version {VERSION}"
-        ));
+        )));
     }
     let Some(encoding) = Encoding::from_code(encoding) else {
-        return Err(format!(
+        return Err(WireError::UnknownValue(format!(
             "an encoding byte {encoding} that names no encoding"
-        ));
+        )));
     };
     if run.len() > MAX_RUN_BYTES {
-        return Err(format!(
+        return Err(WireError::PastABound(format!(
             "a run of {} bytes is past the {MAX_RUN_BYTES} one request carries",
             run.len()
-        ));
+        )));
     }
     let format = SoundFormat {
         rate: u32::from_le_bytes([r0, r1, r2, r3]),
@@ -597,22 +632,26 @@ pub struct LayoutRequest<'a> {
 ///
 /// # Errors
 ///
-/// The sentence a worker refuses with: another version, a header cut short, a format no decoder
+/// [`WireError`], the refusal a worker makes: another version, a header cut short, a format no decoder
 /// reads, a window past [`MAX_RUN_BYTES`] or past the length the file claims.
-pub fn decode_layout_request(payload: &[u8]) -> Result<LayoutRequest<'_>, String> {
+pub fn decode_layout_request(payload: &[u8]) -> Result<LayoutRequest<'_>, WireError> {
     let Some((&version, rest)) = payload.split_first() else {
-        return Err("an empty layout request".to_owned());
+        return Err(WireError::Empty("an empty layout request".to_owned()));
     };
     if version != VERSION {
-        return Err(format!(
+        return Err(WireError::Version(format!(
             "a request of version {version}, and this worker reads version {VERSION}"
-        ));
+        )));
     }
     let Some((total, rest)) = rest.split_first_chunk::<8>() else {
-        return Err("a layout request cut short before its length".to_owned());
+        return Err(WireError::Truncated(
+            "a layout request cut short before its length",
+        ));
     };
     let Some((at, rest)) = rest.split_first_chunk::<8>() else {
-        return Err("a layout request cut short before its offset".to_owned());
+        return Err(WireError::Truncated(
+            "a layout request cut short before its offset",
+        ));
     };
     let (total, at) = (u64::from_le_bytes(*total), u64::from_le_bytes(*at));
     let (described, window) = decode_described(rest)?;
@@ -620,11 +659,11 @@ pub fn decode_layout_request(payload: &[u8]) -> Result<LayoutRequest<'_>, String
         .ok()
         .and_then(|len| at.checked_add(len));
     if window.len() > MAX_RUN_BYTES || end.is_none_or(|end| end > total) {
-        return Err(format!(
+        return Err(WireError::PastABound(format!(
             "a window of {} bytes at {at} is past the {MAX_RUN_BYTES} one request carries or \
              the {total} the file holds",
             window.len()
-        ));
+        )));
     }
     Ok(LayoutRequest {
         total,
@@ -651,9 +690,9 @@ fn encode_described(bytes: &mut Vec<u8>, described: Option<&Described>) {
 }
 
 /// A carried format read back, and the bytes after it.
-fn decode_described(payload: &[u8]) -> Result<(Option<Described>, &[u8]), String> {
+fn decode_described(payload: &[u8]) -> Result<(Option<Described>, &[u8]), WireError> {
     let Some((fields, rest)) = payload.split_first_chunk::<DESCRIBED_BYTES>() else {
-        return Err("a carried format cut short".to_owned());
+        return Err(WireError::Truncated("a carried format cut short"));
     };
     let [
         present,
@@ -676,7 +715,7 @@ fn decode_described(payload: &[u8]) -> Result<(Option<Described>, &[u8]), String
             let header = [VERSION, r0, r1, r2, r3, c0, c1, bits, encoding];
             let (format, _) = decode_request(&header)?;
             if let Some(refusal) = format.refusal() {
-                return Err(refusal);
+                return Err(WireError::Inconsistent(refusal));
             }
             let channel_mask = u32::from_le_bytes([m0, m1, m2, m3]);
             Ok((
@@ -687,9 +726,9 @@ fn decode_described(payload: &[u8]) -> Result<(Option<Described>, &[u8]), String
                 rest,
             ))
         }
-        other => Err(format!(
+        other => Err(WireError::UnknownValue(format!(
             "a carried format marked {other}, where one is 0 or 1"
-        )),
+        ))),
     }
 }
 
@@ -713,27 +752,29 @@ pub fn encode_found(found: &Found) -> (u8, Vec<u8>) {
 ///
 /// # Errors
 ///
-/// The sentence the host refuses the reply with.
-pub fn decode_onward(payload: &[u8], at: u64, total: u64) -> Result<Found, String> {
+/// [`WireError`], the refusal the host makes of the reply.
+pub fn decode_onward(payload: &[u8], at: u64, total: u64) -> Result<Found, WireError> {
     let Some((&version, rest)) = payload.split_first() else {
-        return Err("an empty onward reply".to_owned());
+        return Err(WireError::Empty("an empty onward reply".to_owned()));
     };
     if version != VERSION || payload.len() != ONWARD_BYTES {
-        return Err(format!(
+        return Err(WireError::WrongLength(format!(
             "an onward reply of {} bytes and version {version}, where one is {ONWARD_BYTES} \
              bytes of version {VERSION}",
             payload.len()
-        ));
+        )));
     }
     let Some((next, rest)) = rest.split_first_chunk::<8>() else {
-        return Err("an onward reply cut short before its offset".to_owned());
+        return Err(WireError::Truncated(
+            "an onward reply cut short before its offset",
+        ));
     };
     let next = u64::from_le_bytes(*next);
     if next <= at || next >= total {
-        return Err(format!(
+        return Err(WireError::Inconsistent(format!(
             "an onward reply naming {next}, which is not past the window at {at} and inside the \
              {total} bytes the file holds"
-        ));
+        )));
     }
     let (described, _) = decode_described(rest)?;
     Ok(Found::Onward {
@@ -757,33 +798,39 @@ pub fn encode_placed(layout: &Layout) -> Vec<u8> {
 ///
 /// # Errors
 ///
-/// The sentence the host refuses the reply with.
-pub fn decode_placed(payload: &[u8], total: u64) -> Result<Layout, String> {
+/// [`WireError`], the refusal the host makes of the reply.
+pub fn decode_placed(payload: &[u8], total: u64) -> Result<Layout, WireError> {
     let Some((format, offsets)) = payload.split_at_checked(REQUEST_HEADER_BYTES) else {
-        return Err("a layout reply cut short before its format".to_owned());
+        return Err(WireError::Truncated(
+            "a layout reply cut short before its format",
+        ));
     };
     let (format, _) = decode_request(format)?;
     let Some((offset, rest)) = offsets.split_first_chunk::<8>() else {
-        return Err("a layout reply cut short before its offset".to_owned());
+        return Err(WireError::Truncated(
+            "a layout reply cut short before its offset",
+        ));
     };
     let Some((length, mask)) = rest.split_first_chunk::<8>() else {
-        return Err("a layout reply cut short before its length".to_owned());
+        return Err(WireError::Truncated(
+            "a layout reply cut short before its length",
+        ));
     };
     let Ok(mask) = <[u8; 4]>::try_from(mask) else {
-        return Err(format!(
+        return Err(WireError::WrongLength(format!(
             "a layout reply of {} bytes, where one is {PLACED_BYTES}",
             payload.len()
-        ));
+        )));
     };
     let offset = u64::from_le_bytes(*offset);
     let length = u64::from_le_bytes(*length);
     if offset.checked_add(length).is_none_or(|end| end > total) {
-        return Err(format!(
+        return Err(WireError::Inconsistent(format!(
             "a layout reply placing {length} bytes at {offset}, past the {total} the file holds"
-        ));
+        )));
     }
     if let Some(refusal) = format.refusal() {
-        return Err(refusal);
+        return Err(WireError::Inconsistent(refusal));
     }
     Ok(Layout {
         described: Described {
@@ -813,33 +860,33 @@ pub fn encode_samples(decoded: &Decoded) -> Vec<u8> {
 ///
 /// # Errors
 ///
-/// The sentence the host refuses the reply with: another version, or a count of samples other than
+/// [`WireError`], the refusal the host makes of the reply: another version, or a count of samples other than
 /// the one the request's bytes hold.
 pub fn decode_samples(
     payload: &[u8],
     format: &SoundFormat,
     run_len: usize,
-) -> Result<Decoded, String> {
+) -> Result<Decoded, WireError> {
     let (expected, expected_unframed) = sample_counts(format, run_len);
     let Some((&version, rest)) = payload.split_first() else {
-        return Err("an empty reply".to_owned());
+        return Err(WireError::Empty("an empty reply".to_owned()));
     };
     if version != VERSION {
-        return Err(format!(
+        return Err(WireError::Version(format!(
             "a reply of version {version}, and this host reads version {VERSION}"
-        ));
+        )));
     }
     let Some((unframed, samples)) = rest.split_first_chunk::<8>() else {
-        return Err("a reply cut short before its count".to_owned());
+        return Err(WireError::Truncated("a reply cut short before its count"));
     };
     let unframed = u64::from_le_bytes(*unframed);
     let (words, remainder) = samples.as_chunks::<4>();
     if !remainder.is_empty() || words.len() as u64 != expected || unframed != expected_unframed {
-        return Err(format!(
+        return Err(WireError::Inconsistent(format!(
             "a reply of {} sample bytes and {unframed} unframed, where the request holds {expected} \
              samples and {expected_unframed} unframed",
             samples.len()
-        ));
+        )));
     }
     Ok(Decoded {
         samples: words.iter().map(|word| i32::from_le_bytes(*word)).collect(),
@@ -970,33 +1017,37 @@ pub fn encode_video_track(track: &VideoTrack) -> Vec<u8> {
 ///
 /// # Errors
 ///
-/// The sentence the host refuses the reply with.
-pub fn decode_video_track(payload: &[u8], total: u64) -> Result<VideoTrack, String> {
+/// [`WireError`], the refusal the host makes of the reply.
+pub fn decode_video_track(payload: &[u8], total: u64) -> Result<VideoTrack, WireError> {
     let mut fields = Little(versioned(payload, "video track reply")?);
-    let cut = || "a video track reply cut short".to_owned();
+    let cut = || WireError::Truncated("a video track reply cut short");
     let width = fields.u16().ok_or_else(cut)?;
     let height = fields.u16().ok_or_else(cut)?;
     let time_scale = fields.u32().ok_or_else(cut)?;
     let count = usize::try_from(fields.u32().ok_or_else(cut)?).unwrap_or(usize::MAX);
     if width == 0 || height == 0 {
-        return Err(format!("a video track of {width} by {height}"));
+        return Err(WireError::Inconsistent(format!(
+            "a video track of {width} by {height}"
+        )));
     }
     if usize::from(width).saturating_mul(usize::from(height)) > crate::video::MAX_PICTURE_PIXELS {
-        return Err(format!(
+        return Err(WireError::PastABound(format!(
             "a video track of {width} by {height}, past the {} samples a picture may hold",
             crate::video::MAX_PICTURE_PIXELS
-        ));
+        )));
     }
     if time_scale == 0 {
-        return Err("a video track whose time scale is 0".to_owned());
+        return Err(WireError::Inconsistent(
+            "a video track whose time scale is 0".to_owned(),
+        ));
     }
     if count > crate::mp4::MAX_ACCESS_UNITS
         || fields.0.len() < count.saturating_mul(VIDEO_UNIT_BYTES)
     {
-        return Err(format!(
+        return Err(WireError::WrongLength(format!(
             "a video track reply of {} bytes that its count of {count} does not fit",
             payload.len()
-        ));
+        )));
     }
     let mut units = Vec::with_capacity(count);
     let mut composition_offsets = Vec::with_capacity(count);
@@ -1011,27 +1062,27 @@ pub fn decode_video_track(payload: &[u8], total: u64) -> Result<VideoTrack, Stri
                 .checked_add(u64::from(size))
                 .is_none_or(|end| end > total)
         {
-            return Err(format!(
+            return Err(WireError::Inconsistent(format!(
                 "an access unit of {size} bytes at {offset}, which a file of {total} bytes or a \
                  run does not hold"
-            ));
+            )));
         }
         units.push((offset, size, duration));
         composition_offsets.push(i64::from_le_bytes(fields.array().ok_or_else(cut)?));
         sync.push(match fields.u8().ok_or_else(cut)? {
             0 => false,
             1 => true,
-            other => return Err(format!("a sync flag of {other}")),
+            other => return Err(WireError::UnknownValue(format!("a sync flag of {other}"))),
         });
     }
     let movie_time_scale = Some(fields.u32().ok_or_else(cut)?).filter(|scale| *scale != 0);
     let edit_count = usize::try_from(fields.u32().ok_or_else(cut)?).unwrap_or(usize::MAX);
     if edit_count > crate::mp4::MAX_EDITS || fields.0.len() != edit_count.saturating_mul(EDIT_BYTES)
     {
-        return Err(format!(
+        return Err(WireError::WrongLength(format!(
             "a video track reply whose {edit_count} edits its {} last bytes do not fit",
             fields.0.len()
-        ));
+        )));
     }
     let mut edits = Vec::with_capacity(edit_count);
     for _ in 0..edit_count {
@@ -1108,12 +1159,12 @@ pub fn encode_video_run(run: VideoRun, units: &[&[u8]]) -> Vec<u8> {
 ///
 /// # Errors
 ///
-/// As [`decode_units`], and a flag no build writes.
-pub fn decode_video_run(payload: &[u8]) -> Result<(VideoRun, Vec<&[u8]>), String> {
+/// [`WireError`], as [`decode_units`] and for a flag no build writes.
+pub fn decode_video_run(payload: &[u8]) -> Result<(VideoRun, Vec<&[u8]>), WireError> {
     let rest = versioned(payload, "video run request")?;
-    let (&flag, units) = rest
-        .split_first()
-        .ok_or_else(|| "a video run request cut short before its flag".to_owned())?;
+    let (&flag, units) = rest.split_first().ok_or(WireError::Truncated(
+        "a video run request cut short before its flag",
+    ))?;
     let (run, units) = match flag {
         0 => (VideoRun::Forward { last: false }, units),
         1 => (VideoRun::Forward { last: true }, units),
@@ -1123,19 +1174,23 @@ pub fn decode_video_run(payload: &[u8]) -> Result<(VideoRun, Vec<&[u8]>), String
                 units.get(4..8).and_then(|bytes| bytes.try_into().ok()),
                 units.get(8..),
             ) else {
-                return Err("a backward video run request cut short in its places".to_owned());
+                return Err(WireError::Truncated(
+                    "a backward video run request cut short in its places",
+                ));
             };
             let (from, to) = (u32::from_le_bytes(from), u32::from_le_bytes(to));
             if from >= to {
-                return Err(format!(
+                return Err(WireError::Inconsistent(format!(
                     "a backward video run request holding places {from} to {to}, which is none"
-                ));
+                )));
             }
             let ends = flag == 3;
             (VideoRun::Backward { ends, from, to }, units)
         }
         other => {
-            return Err(format!("a video run request whose flag is {other}"));
+            return Err(WireError::UnknownValue(format!(
+                "a video run request whose flag is {other}"
+            )));
         }
     };
     Ok((run, decode_units(units)?))
@@ -1203,14 +1258,14 @@ pub fn encode_picture_into(slot: &mut [u8], picture: &crate::video::Picture) -> 
 ///
 /// # Errors
 ///
-/// The sentence the host refuses the item with.
+/// [`WireError`], the refusal the host makes of the item.
 pub fn decode_picture(
     item: &[u8],
     width: usize,
     height: usize,
-) -> Result<crate::video::Picture, String> {
+) -> Result<crate::video::Picture, WireError> {
     let mut fields = Little(versioned(item, "picture")?);
-    let cut = || "a picture cut short".to_owned();
+    let cut = || WireError::Truncated("a picture cut short");
     let pictured_width = usize::try_from(fields.u32().ok_or_else(cut)?).unwrap_or(usize::MAX);
     let pictured_height = usize::try_from(fields.u32().ok_or_else(cut)?).unwrap_or(usize::MAX);
     if pictured_width == 0
@@ -1218,9 +1273,9 @@ pub fn decode_picture(
         || pictured_width > width
         || pictured_height > height
     {
-        return Err(format!(
+        return Err(WireError::Inconsistent(format!(
             "a picture of {pictured_width} by {pictured_height} from a track of {width} by {height}"
-        ));
+        )));
     }
     let codes = fields.take(5).ok_or_else(cut)?;
     let &[
@@ -1234,7 +1289,9 @@ pub fn decode_picture(
         return Err(cut());
     };
     if full_range > 1 {
-        return Err(format!("a picture whose full-range flag is {full_range}"));
+        return Err(WireError::UnknownValue(format!(
+            "a picture whose full-range flag is {full_range}"
+        )));
     }
     let signal = crate::video::Signal {
         full_range: full_range == 1,
@@ -1244,10 +1301,10 @@ pub fn decode_picture(
         chroma_sample_loc_type: siting,
     };
     if item.len() != picture_bytes(pictured_width, pictured_height) {
-        return Err(format!(
+        return Err(WireError::WrongLength(format!(
             "a picture of {pictured_width} by {pictured_height} in {} bytes",
             item.len()
-        ));
+        )));
     }
     let luma = pictured_width.saturating_mul(pictured_height);
     let chroma = pictured_width
@@ -1302,16 +1359,16 @@ pub const MAX_RUN_END_SENTENCE_BYTES: usize = 4000;
 ///
 /// # Errors
 ///
-/// The sentence for an empty closing or a status no build writes.
-pub fn decode_run_end(closing: &[u8]) -> Result<RunEnd, String> {
+/// [`WireError`] for an empty closing or a status no build writes.
+pub fn decode_run_end(closing: &[u8]) -> Result<RunEnd, WireError> {
     match closing.split_first() {
         Some((0, [])) => Ok(RunEnd::Decoded),
         Some((1, text)) => Ok(RunEnd::Interlaced(sentence(text))),
         Some((2, text)) => Ok(RunEnd::Refused(sentence(text))),
-        _ => Err(format!(
+        _ => Err(WireError::WrongLength(format!(
             "a video run's closing of {} bytes that no build writes",
             closing.len()
-        )),
+        ))),
     }
 }
 

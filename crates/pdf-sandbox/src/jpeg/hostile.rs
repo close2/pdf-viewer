@@ -75,6 +75,41 @@ fn restart_markers_past_the_frames_intervals_are_not_recorded() {
     assert!(scan.restarts_overflow);
 }
 
+/// **2387 Y05: the room is the grid the decode admits, not the grid the header states.** A
+/// 65535 x 65535 frame states 8192 x 8192 MCUs, room for 67 million markers at 24 bytes each,
+/// and is past [`super::MAX_PIXELS`], which refuses it before a marker is read. The walk records
+/// none of the markers in its scan and says they overflowed, so the frame is offered whole and
+/// refused there.
+///
+/// Calibrated per trap 13: with the room the header's MCU count, every marker is recorded.
+#[test]
+fn restart_markers_of_a_frame_past_the_pixel_bound_are_not_recorded() {
+    let entropy: Vec<u8> = (0..100_000u32)
+        .zip((0xD0..=0xD7u8).cycle())
+        .flat_map(|(_, code)| [0xFF, code])
+        .collect();
+    let data = codestream(65535, 65535, Some(1), &entropy);
+    let scan = super::first_scan(&data).expect("the codestream has a scan");
+    assert_eq!(recorded(&scan), 0);
+    assert!(scan.restarts_overflow);
+}
+
+/// The room's edge is [`super::MAX_PIXELS`] itself: a 16384 x 16384 frame is exactly the bound
+/// and keeps one marker for each of its 2048 x 2048 MCUs (T.81 A.2, B.2.4.4); one line more is
+/// past it and has room for none.
+#[test]
+fn the_restart_room_ends_at_the_pixel_bound() {
+    let room = |width: u16, lines: u16| {
+        let data = header(width, lines, Some(1));
+        let scan = super::first_scan(&data).expect("the codestream has a scan");
+        super::restart_room(&data, scan.y_at)
+    };
+    assert_eq!(16_384 * 16_384, super::MAX_PIXELS);
+    assert_eq!(room(16_384, 16_384), 2048 * 2048);
+    assert_eq!(room(16_384, 16_385), 0);
+    assert_eq!(room(8, 8), 1);
+}
+
 /// **2313 S06 does not reproduce, and this is its input.** A codestream with two `SOF0` segments,
 /// 1 x 1 then 65535 x 65535, a `DRI` and an `SOS`: the band layout reads the second frame header,
 /// but `zune-jpeg` refuses a second start-of-frame marker at its header ("Two Start of Frame

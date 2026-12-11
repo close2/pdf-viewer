@@ -19,9 +19,9 @@ use crate::wire::{
     FRAME_BOX, FRAME_BOXED, FRAME_DECODE, FRAME_LAYOUT, FRAME_MOVIE, FRAME_ONWARD, FRAME_PCM,
     FRAME_PLACED, FRAME_REFUSED, FRAME_SAMPLES, FRAME_TRACK, FRAME_UNITS, IDENTITY,
     MAX_MOVIE_BYTES, MAX_REQUEST_BYTES, MAX_RUN_BYTES, MAX_SAMPLES_PER_REQUEST, MAX_UNITS_PER_RUN,
-    Track, decode_boxed, decode_onward, decode_pcm, decode_placed, decode_samples, decode_track,
-    encode_box_request, encode_layout_request, encode_movie_request, encode_request, encode_units,
-    sentence,
+    Track, WireError, decode_boxed, decode_onward, decode_pcm, decode_placed, decode_samples,
+    decode_track, encode_box_request, encode_layout_request, encode_movie_request, encode_request,
+    encode_units, sentence,
 };
 
 mod video;
@@ -413,15 +413,15 @@ impl MediaWorker {
                 (FRAME_PLACED, bytes) => decode_placed(&bytes, total).map(Found::Placed),
                 (FRAME_ONWARD, bytes) => decode_onward(&bytes, at, total),
                 (FRAME_REFUSED, bytes) => return Err(MediaError::Refused(sentence(&bytes))),
-                (kind, _) => Err(format!(
+                (kind, _) => Err(WireError::UnknownValue(format!(
                     "a reply of kind {kind}, which no layout request is answered with"
-                )),
+                ))),
             }
             .map_err(|wrong| {
                 // A worker that places the samples outside the file, or walks backwards, is not
                 // believed again.
                 self.distrust();
-                MediaError::Refused(wrong)
+                MediaError::Refused(wrong.to_string())
             })?;
             match found {
                 Found::Placed(placed) => {
@@ -496,7 +496,7 @@ impl MediaWorker {
         let track = match self.exchange(FRAME_MOVIE, &encode_movie_request(total, movie))? {
             (FRAME_TRACK, bytes) => decode_track(&bytes, total).map_err(|wrong| {
                 self.distrust();
-                MediaError::Refused(wrong)
+                MediaError::Refused(wrong.to_string())
             })?,
             (FRAME_REFUSED, bytes) => return Err(MediaError::Refused(sentence(&bytes))),
             (kind, _) => {
@@ -529,7 +529,7 @@ impl MediaWorker {
             let found = match self.exchange(FRAME_BOX, &encode_box_request(total, at, header))? {
                 (FRAME_BOXED, bytes) => decode_boxed(&bytes, at, total).map_err(|wrong| {
                     self.distrust();
-                    MediaError::Refused(wrong)
+                    MediaError::Refused(wrong.to_string())
                 })?,
                 (FRAME_REFUSED, bytes) => return Err(MediaError::Refused(sentence(&bytes))),
                 (kind, _) => {
@@ -610,7 +610,7 @@ impl MediaWorker {
             let pcm = match self.exchange(FRAME_UNITS, &encode_units(&run))? {
                 (FRAME_PCM, bytes) => decode_pcm(&bytes, run.len()).map_err(|wrong| {
                     self.distrust();
-                    MediaError::Refused(wrong)
+                    MediaError::Refused(wrong.to_string())
                 })?,
                 (FRAME_REFUSED, bytes) => return Err(MediaError::Refused(sentence(&bytes))),
                 (kind, _) => {
@@ -736,7 +736,7 @@ impl MediaWorker {
             (FRAME_SAMPLES, bytes) => decode_samples(&bytes, &format, run.len()).map_err(|wrong| {
                 // A worker that answers what its request cannot hold is not believed again.
                 self.distrust();
-                MediaError::Refused(wrong)
+                MediaError::Refused(wrong.to_string())
             }),
             (FRAME_REFUSED, bytes) => Err(MediaError::Refused(sentence(&bytes))),
             (kind, _) => {

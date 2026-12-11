@@ -335,6 +335,19 @@ pub static MAPPING: &[Mapped] = &[
     // part states a rule for it.
     base("font/wmode-unusable"),
     base("font/descriptor-style-unusable"),
+    // A descriptor's `/Flags` absent or no unsigned 32-bit integer, read as every flag clear, and a
+    // vertical CIDFont's `/DW2` of another shape than two numbers: the file's departures, and no
+    // row of this part states a rule for either (ADR 6445).
+    base("font/flags-unusable"),
+    base("font/dw2-malformed"),
+    // A stated `/Ascent` and `/Descent` read as the em box where a line's height is asked: the band
+    // that judges the pair is the reader's, not a number the base standard prints, and the extent
+    // places no mark (ADR 6445).
+    no_row(
+        "font/descriptor-extent-implausible",
+        "a band this reader judges a stated extent by, which a measured face may fall outside, \
+         and the extent it replaces places no mark",
+    ),
     no_row("font/to-unicode-past-a-bound", A_BOUND_OF_THIS_READER),
     // A /UseCMap chain that names a map already in it describes no map §9.10.3 can build.
     base("font/to-unicode-use-cmap-cycle"),

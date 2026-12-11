@@ -38,6 +38,60 @@ pub const MAX_RATE: u32 = 2 * 0x00FF_FFFF;
 /// host's check on what a worker answers, not a choice of which streams play.
 pub const MAX_CHANNELS: u16 = 128;
 
+/// Why an AAC session does not start, or a run of access units does not decode (ADR 6447).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AacError {
+    /// A track of an object type other than ISO/IEC 14496-3 audio.
+    #[error(
+        "a sound track of object type 0x{0:02x}, where this player decodes ISO/IEC 14496-3 audio \
+         (0x{mpeg4:02x})",
+        mpeg4 = OBJECT_TYPE_MPEG4_AUDIO
+    )]
+    ObjectType(u8),
+    /// A track with no `AudioSpecificConfig`.
+    #[error("a sound track with no AudioSpecificConfig, which an AAC decoder starts from")]
+    NoConfiguration,
+    /// An `AudioSpecificConfig` the decoder does not read: the decoder's own words.
+    #[error("an AudioSpecificConfig the decoder does not read: {0}")]
+    ConfigurationUnread(String),
+    /// An `AudioSpecificConfig` the decoder reads and does not run: the decoder's own words.
+    #[error("an AudioSpecificConfig the decoder does not run: {0}")]
+    ConfigurationNotRun(String),
+    /// An access unit that decodes to a channel count or rate this player does not hold.
+    #[error(
+        "an access unit that decodes to {channels} channel(s) at {rate} Hz, where this player \
+         holds 1 to {max} channels",
+        max = MAX_CHANNELS
+    )]
+    ChannelsOrRate {
+        /// The unit's samples a second a channel.
+        rate: u32,
+        /// The unit's channels.
+        channels: u16,
+    },
+    /// A stream whose output changes after its first access unit.
+    #[error(
+        "a stream whose output changes from {} Hz and {} channel(s) to {} Hz and {} channel(s) \
+         after its first access unit",
+        .first.0, .first.1, .then.0, .then.1
+    )]
+    FormatChanged {
+        /// The rate and channels of the first access unit.
+        first: (u32, u16),
+        /// The rate and channels of the access unit that differs.
+        then: (u32, u16),
+    },
+    /// An access unit that decodes past `MAX_FRAMES_PER_UNIT` samples a channel.
+    #[error(
+        "an access unit that decodes to {0} samples a channel, past the {max} one holds",
+        max = MAX_FRAMES_PER_UNIT
+    )]
+    UnitTooLong(usize),
+    /// A run of access units that decodes past the samples one reply carries.
+    #[error("a run of access units that decodes past the {0} samples one reply carries")]
+    PastTheReply(usize),
+}
+
 /// One run's samples, as the worker answers them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pcm {
@@ -82,30 +136,23 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// The sentence for an object type other than ISO/IEC 14496-3 audio, a missing configuration,
-    /// or one the decoder does not run.
-    pub fn new(object_type: u8, config: &[u8]) -> Result<Self, String> {
+    /// [`AacError`] for an object type other than ISO/IEC 14496-3 audio, a missing configuration,
+    /// or one the decoder does not read or does not run.
+    pub fn new(object_type: u8, config: &[u8]) -> Result<Self, AacError> {
         if object_type != OBJECT_TYPE_MPEG4_AUDIO {
-            return Err(format!(
-                "a sound track of object type 0x{object_type:02x}, where this player decodes \
-                 ISO/IEC 14496-3 audio (0x{OBJECT_TYPE_MPEG4_AUDIO:02x})"
-            ));
+            return Err(AacError::ObjectType(object_type));
         }
         if config.is_empty() {
-            return Err(
-                "a sound track with no AudioSpecificConfig, which an AAC decoder starts from"
-                    .to_owned(),
-            );
+            return Err(AacError::NoConfiguration);
         }
-        let stream = rusty_aac::config::parse(config).map_err(|error| {
-            format!("an AudioSpecificConfig the decoder does not read: {error}")
-        })?;
+        let stream = rusty_aac::config::parse(config)
+            .map_err(|error| AacError::ConfigurationUnread(error.to_string()))?;
         let frames = stream
             .frame_length
             .saturating_mul(if stream.sbr { 2 } else { 1 });
         let layout = layout(&stream);
         let decoder = Decoder::with_stream_config(stream)
-            .map_err(|error| format!("an AudioSpecificConfig the decoder does not run: {error}"))?;
+            .map_err(|error| AacError::ConfigurationNotRun(error.to_string()))?;
         Ok(Self {
             decoder,
             output: None,
@@ -119,10 +166,10 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// The sentence for output past `max_samples`, an access unit that decodes past
+    /// [`AacError`] for output past `max_samples`, an access unit that decodes past
     /// [`MAX_FRAMES_PER_UNIT`] or [`MAX_CHANNELS`], or a stream whose rate or channels change after
     /// its first access unit — the host holds one format a clip.
-    pub fn decode(&mut self, units: &[&[u8]], max_samples: usize) -> Result<Pcm, String> {
+    pub fn decode(&mut self, units: &[&[u8]], max_samples: usize) -> Result<Pcm, AacError> {
         let mut samples = Vec::new();
         let mut concealed = 0u32;
         for unit in units {
@@ -139,28 +186,23 @@ impl Session {
             };
             let format = (audio.sample_rate, audio.channels);
             if format.1 == 0 || format.1 > MAX_CHANNELS || format.0 == 0 {
-                return Err(format!(
-                    "an access unit that decodes to {} channel(s) at {} Hz, where this player \
-                     holds 1 to {MAX_CHANNELS} channels",
-                    format.1, format.0
-                ));
+                return Err(AacError::ChannelsOrRate {
+                    rate: format.0,
+                    channels: format.1,
+                });
             }
             match self.output {
                 Some(first) if first != format => {
-                    return Err(format!(
-                        "a stream whose output changes from {} Hz and {} channel(s) to {} Hz and \
-                         {} channel(s) after its first access unit",
-                        first.0, first.1, format.0, format.1
-                    ));
+                    return Err(AacError::FormatChanged {
+                        first,
+                        then: format,
+                    });
                 }
                 _ => self.output = Some(format),
             }
             let frames = audio.frames();
             if frames > MAX_FRAMES_PER_UNIT {
-                return Err(format!(
-                    "an access unit that decodes to {frames} samples a channel, past the \
-                     {MAX_FRAMES_PER_UNIT} one holds"
-                ));
+                return Err(AacError::UnitTooLong(frames));
             }
             self.last_frames = frames;
             bounded(samples.len(), audio.samples.len(), max_samples)?;
@@ -211,11 +253,9 @@ fn speakers(layout: u64, channels: u16) -> u32 {
 }
 
 /// Refuses `adding` samples to `held` past `max`.
-fn bounded(held: usize, adding: usize, max: usize) -> Result<(), String> {
+fn bounded(held: usize, adding: usize, max: usize) -> Result<(), AacError> {
     if held.saturating_add(adding) > max {
-        return Err(format!(
-            "a run of access units that decodes past the {max} samples one reply carries"
-        ));
+        return Err(AacError::PastTheReply(max));
     }
     Ok(())
 }

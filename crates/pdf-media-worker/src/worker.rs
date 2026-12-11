@@ -126,7 +126,7 @@ impl Worker {
         };
         match kind {
             FRAME_LAYOUT => {
-                let request = decode_layout_request(&payload)?;
+                let request = decode_layout_request(&payload).map_err(|error| error.to_string())?;
                 Ok(encode_found(&wave::layout(
                     request.window,
                     request.at,
@@ -135,17 +135,23 @@ impl Worker {
                 )?))
             }
             FRAME_BOX => {
-                let (total, at, header) = decode_box_request(&payload)?;
+                let (total, at, header) =
+                    decode_box_request(&payload).map_err(|error| error.to_string())?;
                 Ok((
                     FRAME_BOXED,
-                    encode_boxed(&mp4::top_level_box(header, at, total)?),
+                    encode_boxed(
+                        &mp4::top_level_box(header, at, total)
+                            .map_err(|error| error.to_string())?,
+                    ),
                 ))
             }
             FRAME_MOVIE => {
                 // A new clip ends the last: its decoder goes whether or not this one starts.
                 self.session = None;
-                let (total, movie) = decode_movie_request(&payload)?;
-                let track = mp4::movie_sound_track(movie, total)?;
+                let (total, movie) =
+                    decode_movie_request(&payload).map_err(|error| error.to_string())?;
+                let track =
+                    mp4::movie_sound_track(movie, total).map_err(|error| error.to_string())?;
                 if let Some(unit) = track.access_units.iter().find(|unit| {
                     usize::try_from(unit.size).map_or(true, |size| size > MAX_UNIT_BYTES)
                 }) {
@@ -154,7 +160,8 @@ impl Worker {
                         unit.size
                     ));
                 }
-                let session = aac::Session::new(track.object_type, &track.decoder_config)?;
+                let session = aac::Session::new(track.object_type, &track.decoder_config)
+                    .map_err(|error| error.to_string())?;
                 let reply = encode_track(&Track {
                     time_scale: track.time_scale,
                     presentation: mp4::presentation(&track),
@@ -171,20 +178,23 @@ impl Worker {
                 self.video = None;
                 self.parameters = None;
                 self.group = None;
-                let (total, movie) = decode_movie_request(&payload)?;
+                let (total, movie) =
+                    decode_movie_request(&payload).map_err(|error| error.to_string())?;
                 self.video_movie(movie, total)
             }
             FRAME_UNITS => {
-                let units = decode_units(&payload)?;
+                let units = decode_units(&payload).map_err(|error| error.to_string())?;
                 let session = self
                     .session
                     .as_mut()
                     .ok_or_else(|| "a run of access units before any clip's movie".to_owned())?;
-                let pcm = session.decode(&units, MAX_SAMPLES_PER_REQUEST)?;
+                let pcm = session
+                    .decode(&units, MAX_SAMPLES_PER_REQUEST)
+                    .map_err(|error| error.to_string())?;
                 Ok((FRAME_PCM, encode_pcm(&pcm)))
             }
             _ => {
-                let (format, run) = decode_request(&payload)?;
+                let (format, run) = decode_request(&payload).map_err(|error| error.to_string())?;
                 let decoded = sound::decode(&format, run, MAX_SAMPLES_PER_REQUEST)?;
                 Ok((FRAME_SAMPLES, encode_samples(&decoded)))
             }
@@ -196,7 +206,7 @@ impl Worker {
     /// Reads a movie's video track and starts its H.264 session: the track's reply, or the
     /// interlaced stream's hand-off, which is a reply of its own so the host can say it by name.
     fn video_movie(&mut self, movie: &[u8], total: u64) -> Result<(u8, Vec<u8>), String> {
-        let track = mp4::movie_video_track(movie, total)?;
+        let track = mp4::movie_video_track(movie, total).map_err(|error| error.to_string())?;
         if let Some(unit) = track.access_units.iter().find(|unit| {
             usize::try_from(unit.size).map_or(true, |size| size > MAX_VIDEO_UNIT_BYTES)
         }) {
@@ -294,7 +304,7 @@ impl Worker {
     ) -> Result<Option<RunEnd>, std::io::Error> {
         let (run, units) = match decode_video_run(request) {
             Ok(run) => run,
-            Err(sentence) => return Ok(Some(RunEnd::Refused(sentence))),
+            Err(wrong) => return Ok(Some(RunEnd::Refused(wrong.to_string()))),
         };
         if self.ring.is_none() || self.parameters.is_none() {
             return Ok(Some(RunEnd::Refused(

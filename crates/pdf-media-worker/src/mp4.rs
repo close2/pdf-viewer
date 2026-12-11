@@ -102,6 +102,37 @@ pub const MAX_DECODER_CONFIG_BYTES: usize = 4096;
 /// an MP4 file.
 pub const OBJECT_TYPE_MPEG4_AUDIO: u8 = 0x40;
 
+/// Why an MP4 file's boxes do not read as a track this worker plays (ADR 6447).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Mp4Error {
+    /// A box, or one of its fields, that ends before its fields do.
+    #[error("{what} that ends before its fields do")]
+    Truncated {
+        /// The box or field.
+        what: &'static str,
+    },
+    /// A box with no child box it must hold.
+    #[error("a {parent} box with no {child} box")]
+    Missing {
+        /// The child box's type.
+        child: &'static str,
+        /// The parent box's type.
+        parent: &'static str,
+    },
+    /// A box placed where none can be: ending before its header, past the file or its parent.
+    #[error("{0}")]
+    Misplaced(String),
+    /// A count or a size past a bound this reader keeps.
+    #[error("{0}")]
+    PastABound(String),
+    /// A box version, a sample entry, a codec or a form this worker does not read.
+    #[error("{0}")]
+    Unsupported(String),
+    /// Fields that contradict each other or what the file holds.
+    #[error("{0}")]
+    Inconsistent(String),
+}
+
 /// One access unit: a sample, in 14496-12's word, which for AAC is one raw data block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AccessUnit {
@@ -140,21 +171,24 @@ pub struct SoundTrack {
 ///
 /// # Errors
 ///
-/// The sentence the worker refuses with: a file that is not one this reader reads, a track it
+/// [`Mp4Error`], the worker's refusal, for a file that is not one this reader reads, a track it
 /// declines, or a table that disagrees with itself or with the file (the module's list).
-pub fn sound_track(file: &[u8]) -> Result<SoundTrack, String> {
+pub fn sound_track(file: &[u8]) -> Result<SoundTrack, Mp4Error> {
     let mut budget = Budget::default();
     let mut movie = None;
     for found in Boxes::new(file, &mut budget) {
         let found = found?;
         if &found.kind == b"moov" {
             if movie.is_some() {
-                return Err("the file holds two movie boxes (moov), and has one".to_owned());
+                return Err(Mp4Error::Inconsistent(
+                    "the file holds two movie boxes (moov), and has one".to_owned(),
+                ));
             }
             movie = Some(found.payload);
         }
     }
-    let movie = movie.ok_or_else(|| "the file holds no movie box (moov)".to_owned())?;
+    let movie = movie
+        .ok_or_else(|| Mp4Error::Inconsistent("the file holds no movie box (moov)".to_owned()))?;
     let file_len = u64::try_from(file.len()).unwrap_or(u64::MAX);
     read_movie(movie, file_len, &mut budget)
 }
@@ -166,23 +200,23 @@ pub fn sound_track(file: &[u8]) -> Result<SoundTrack, String> {
 /// # Errors
 ///
 /// As [`sound_track`].
-pub fn movie_sound_track(movie: &[u8], file_len: u64) -> Result<SoundTrack, String> {
+pub fn movie_sound_track(movie: &[u8], file_len: u64) -> Result<SoundTrack, Mp4Error> {
     read_movie(movie, file_len, &mut Budget::default())
 }
 
 /// [`movie_sound_track`] under a walk's budget already begun.
-fn read_movie(movie: &[u8], file_len: u64, budget: &mut Budget) -> Result<SoundTrack, String> {
+fn read_movie(movie: &[u8], file_len: u64, budget: &mut Budget) -> Result<SoundTrack, Mp4Error> {
     let mut tracks = Vec::new();
     let mut movie_time_scale = None;
     for found in Boxes::new(movie, budget) {
         let found = found?;
         match &found.kind {
             b"mvex" => {
-                return Err(
+                return Err(Mp4Error::Unsupported(
                     "the file is fragmented (mvex), and this reader reads only a movie's own \
                      sample tables"
                         .to_owned(),
-                );
+                ));
             }
             b"mvhd" => movie_time_scale = Some(movie_header_time_scale(found.payload)?),
             b"trak" => tracks.push(found.payload),
@@ -201,7 +235,9 @@ fn read_movie(movie: &[u8], file_len: u64, budget: &mut Budget) -> Result<SoundT
             return Ok(read);
         }
     }
-    Err("the file holds no enabled sound track".to_owned())
+    Err(Mp4Error::Inconsistent(
+        "the file holds no enabled sound track".to_owned(),
+    ))
 }
 
 /// A file's video track: the H.264 parameter sets its decoder starts from, how its samples frame
@@ -247,10 +283,10 @@ pub const MAX_PARAMETER_SET_BYTES: usize = 64 << 10;
 ///
 /// # Errors
 ///
-/// The sentence the worker refuses with: no enabled video track, a sample entry of another coding,
+/// [`Mp4Error`], the worker's refusal, for no enabled video track, a sample entry of another coding,
 /// an `avcC` record that is not version 1 or does not hold what it counts, or a sample table that
 /// disagrees with itself or with the file (the module's list).
-pub fn movie_video_track(movie: &[u8], file_len: u64) -> Result<VideoTrack, String> {
+pub fn movie_video_track(movie: &[u8], file_len: u64) -> Result<VideoTrack, Mp4Error> {
     let budget = &mut Budget::default();
     let mut tracks = Vec::new();
     let mut movie_time_scale = None;
@@ -258,11 +294,11 @@ pub fn movie_video_track(movie: &[u8], file_len: u64) -> Result<VideoTrack, Stri
         let found = found?;
         match &found.kind {
             b"mvex" => {
-                return Err(
+                return Err(Mp4Error::Unsupported(
                     "the file is fragmented (mvex), and this reader reads only a movie's own \
                      sample tables"
                         .to_owned(),
-                );
+                ));
             }
             b"mvhd" => movie_time_scale = Some(movie_header_time_scale(found.payload)?),
             b"trak" => tracks.push(found.payload),
@@ -303,19 +339,21 @@ pub fn movie_video_track(movie: &[u8], file_len: u64) -> Result<VideoTrack, Stri
             });
         }
     }
-    Err("the file holds no enabled video track".to_owned())
+    Err(Mp4Error::Inconsistent(
+        "the file holds no enabled video track".to_owned(),
+    ))
 }
 
 /// Reads `ctts` (14496-12, 8.6.1.3) for a track of `count` samples: a 32-bit entry count, then
 /// each entry's sample count and offset — "the offsets are expressed as unsigned numbers" in
 /// version 0, and "the offsets are signed" in version 1 — expanded to one offset a sample. A table
 /// that covers other than every sample disagrees with the track and is refused.
-fn composition_offsets(table: &[u8], count: usize) -> Result<Vec<i64>, String> {
+fn composition_offsets(table: &[u8], count: usize) -> Result<Vec<i64>, Mp4Error> {
     let (version, _, _) = full(table).ok_or_else(|| truncated("ctts"))?;
     if version > 1 {
-        return Err(format!(
+        return Err(Mp4Error::Unsupported(format!(
             "a composition offset box (ctts) of version {version}"
-        ));
+        )));
     }
     let entries = Entries::new(table, 8, "ctts")?;
     let mut offsets = Vec::with_capacity(count);
@@ -330,17 +368,17 @@ fn composition_offsets(table: &[u8], count: usize) -> Result<Vec<i64>, String> {
         };
         let samples = usize::try_from(samples).unwrap_or(usize::MAX);
         if samples > count.saturating_sub(offsets.len()) {
-            return Err(format!(
+            return Err(Mp4Error::Inconsistent(format!(
                 "a composition offset box (ctts) covering more than the track's {count} samples"
-            ));
+            )));
         }
         offsets.resize(offsets.len().saturating_add(samples), offset);
     }
     if offsets.len() != count {
-        return Err(format!(
+        return Err(Mp4Error::Inconsistent(format!(
             "a composition offset box (ctts) covering {} of the track's {count} samples",
             offsets.len()
-        ));
+        )));
     }
     Ok(offsets)
 }
@@ -348,7 +386,7 @@ fn composition_offsets(table: &[u8], count: usize) -> Result<Vec<i64>, String> {
 /// Reads `stss` (14496-12, 8.6.2) for a track of `count` samples: a 32-bit entry count, then each
 /// sync sample's number, "arranged in strictly increasing order of sample number" and counted from
 /// 1 as every sample number of the sample tables is; answered as indices from 0.
-fn sync_samples(table: &[u8], count: usize) -> Result<Vec<u32>, String> {
+fn sync_samples(table: &[u8], count: usize) -> Result<Vec<u32>, Mp4Error> {
     let entries = Entries::new(table, 4, "stss")?;
     let mut sync = Vec::with_capacity(entries.count);
     for entry in 0..entries.count {
@@ -358,10 +396,10 @@ fn sync_samples(table: &[u8], count: usize) -> Result<Vec<u32>, String> {
                 && sync.last().is_none_or(|last| index > last)
         });
         let Some(index) = index else {
-            return Err(format!(
+            return Err(Mp4Error::Inconsistent(format!(
                 "a sync sample box (stss) naming sample {number}, which is not after the one \
                  before it among the track's {count} samples"
-            ));
+            )));
         };
         sync.push(index);
     }
@@ -385,20 +423,25 @@ const VISUAL_SAMPLE_ENTRY_FIELDS: usize = 78;
 
 /// Reads `stsd`'s first entry, which must be an `avc1` or `avc3` visual sample entry holding an
 /// `avcC` record.
-fn video_description(descriptions: &[u8], budget: &mut Budget) -> Result<VideoDescription, String> {
+fn video_description(
+    descriptions: &[u8],
+    budget: &mut Budget,
+) -> Result<VideoDescription, Mp4Error> {
     let (_, _, mut fields) = full(descriptions).ok_or_else(|| truncated("stsd"))?;
     let count = fields.u32().ok_or_else(|| truncated("stsd"))?;
     if count == 0 {
-        return Err("a sample description box (stsd) with no entry".to_owned());
+        return Err(Mp4Error::Inconsistent(
+            "a sample description box (stsd) with no entry".to_owned(),
+        ));
     }
     let entry = Boxes::new(fields.rest, budget)
         .next()
         .ok_or_else(|| truncated("stsd"))??;
     if &entry.kind != b"avc1" && &entry.kind != b"avc3" {
-        return Err(format!(
+        return Err(Mp4Error::Unsupported(format!(
             "a video track coded as {}, where this reader reads H.264 (avc1, avc3)",
             four(entry.kind)
-        ));
+        )));
     }
     let mut fields = Fields {
         rest: entry.payload,
@@ -429,22 +472,22 @@ fn video_description(descriptions: &[u8], budget: &mut Budget) -> Result<VideoDe
 /// 16-bit length and its NAL unit, then a byte's count of picture parameter sets, each as long. The
 /// high profiles' fields that may follow are not needed: the decoder reads chroma format and bit
 /// depth from the sequence parameter set itself. ISO/IEC 14496-15 is not held; the layout is cited.
-fn avc_configuration(record: &[u8]) -> Result<(u8, Vec<Vec<u8>>), String> {
+fn avc_configuration(record: &[u8]) -> Result<(u8, Vec<Vec<u8>>), Mp4Error> {
     let mut fields = Fields { rest: record };
     let version = fields.u8().ok_or_else(|| truncated("avcC"))?;
     if version != 1 {
-        return Err(format!(
+        return Err(Mp4Error::Unsupported(format!(
             "an AVC configuration record (avcC) of version {version}, where this reader reads 1"
-        ));
+        )));
     }
     fields.skip(3).ok_or_else(|| truncated("avcC"))?;
     let length_size = (fields.u8().ok_or_else(|| truncated("avcC"))? & 0x03).saturating_add(1);
     if length_size == 3 {
-        return Err(
+        return Err(Mp4Error::Unsupported(
             "an AVC configuration record (avcC) whose NAL lengths are 3 bytes, which \
                     ISO/IEC 14496-15 does not allow"
                 .to_owned(),
-        );
+        ));
     }
     let mut parameter_sets = Vec::new();
     let mut held = 0usize;
@@ -460,10 +503,10 @@ fn avc_configuration(record: &[u8]) -> Result<(u8, Vec<Vec<u8>>), String> {
             let unit = fields.take(length).ok_or_else(|| truncated("avcC"))?;
             held = held.saturating_add(length);
             if held > MAX_PARAMETER_SET_BYTES {
-                return Err(format!(
+                return Err(Mp4Error::PastABound(format!(
                     "an AVC configuration record (avcC) of more than {MAX_PARAMETER_SET_BYTES} \
                      bytes of parameter sets"
-                ));
+                )));
             }
             parameter_sets.push(unit.to_vec());
         }
@@ -473,12 +516,16 @@ fn avc_configuration(record: &[u8]) -> Result<(u8, Vec<Vec<u8>>), String> {
 
 /// `mvhd`'s time scale (14496-12, 8.2.2): 32-bit creation and modification times in version 0 and
 /// 64-bit in version 1 come before it.
-fn movie_header_time_scale(header: &[u8]) -> Result<u32, String> {
+fn movie_header_time_scale(header: &[u8]) -> Result<u32, Mp4Error> {
     let (version, _, mut fields) = full(header).ok_or_else(|| truncated("mvhd"))?;
     let times = match version {
         0 => 8,
         1 => 16,
-        _ => return Err(format!("a movie header (mvhd) of version {version}")),
+        _ => {
+            return Err(Mp4Error::Unsupported(format!(
+                "a movie header (mvhd) of version {version}"
+            )));
+        }
     };
     fields.skip(times).ok_or_else(|| truncated("mvhd"))?;
     fields.u32().ok_or_else(|| truncated("mvhd"))
@@ -504,19 +551,23 @@ pub struct Edit {
 
 /// Reads `elst` (14496-12, 8.6.6): a 32-bit entry count, then each entry's segment duration and
 /// media time — 32 bits in version 0, 64 in version 1 — and its 16.16 rate.
-fn edit_list(list: &[u8]) -> Result<Vec<Edit>, String> {
+fn edit_list(list: &[u8]) -> Result<Vec<Edit>, Mp4Error> {
     let (version, _, fields) = full(list).ok_or_else(|| truncated("elst"))?;
     let width = match version {
         0 => 12,
         1 => 20,
-        _ => return Err(format!("an edit list (elst) of version {version}")),
+        _ => {
+            return Err(Mp4Error::Unsupported(format!(
+                "an edit list (elst) of version {version}"
+            )));
+        }
     };
     let table = Entries::new(list, width, "elst")?;
     if table.count > MAX_EDITS {
-        return Err(format!(
+        return Err(Mp4Error::PastABound(format!(
             "an edit list (elst) of {} entries, past the {MAX_EDITS} this reader reads",
             table.count
-        ));
+        )));
     }
     let mut fields = Fields {
         rest: fields.rest.get(4..).ok_or_else(|| truncated("elst"))?,
@@ -680,8 +731,8 @@ pub struct TopBox {
 ///
 /// # Errors
 ///
-/// The sentence for a header cut short, or a box that ends before its header or past the file.
-pub fn top_level_box(header: &[u8], at: u64, total: u64) -> Result<TopBox, String> {
+/// [`Mp4Error`] for a header cut short, or a box that ends before its header or past the file.
+pub fn top_level_box(header: &[u8], at: u64, total: u64) -> Result<TopBox, Mp4Error> {
     let mut fields = Fields { rest: header };
     let (Some(size), Some(kind)) = (fields.u32(), fields.array::<4>()) else {
         return Err(truncated("a box header"));
@@ -697,11 +748,11 @@ pub fn top_level_box(header: &[u8], at: u64, total: u64) -> Result<TopBox, Strin
     }
     let end = at.checked_add(size).filter(|end| *end <= total);
     let Some(end) = end.filter(|_| size >= header_len) else {
-        return Err(format!(
+        return Err(Mp4Error::Misplaced(format!(
             "a {} box of {size} bytes at {at}, where {} remain",
             four(kind),
             total.saturating_sub(at)
-        ));
+        )));
     };
     Ok(TopBox {
         kind,
@@ -714,7 +765,7 @@ pub fn top_level_box(header: &[u8], at: u64, total: u64) -> Result<TopBox, Strin
 fn enabled_sound_media<'a>(
     track: &'a [u8],
     budget: &mut Budget,
-) -> Result<Option<&'a [u8]>, String> {
+) -> Result<Option<&'a [u8]>, Mp4Error> {
     enabled_media(track, *b"soun", budget)
 }
 
@@ -724,7 +775,7 @@ fn enabled_media<'a>(
     track: &'a [u8],
     handler: [u8; 4],
     budget: &mut Budget,
-) -> Result<Option<&'a [u8]>, String> {
+) -> Result<Option<&'a [u8]>, Mp4Error> {
     let header = child(track, *b"tkhd", budget)?.ok_or_else(|| missing("tkhd", "trak"))?;
     let (_, flags, _) = full(header).ok_or_else(|| truncated("tkhd"))?;
     if flags & TRACK_ENABLED == 0 {
@@ -744,7 +795,7 @@ const TRACK_ENABLED: u32 = 0x00_0001;
 const SELF_CONTAINED: u32 = 0x00_0001;
 
 /// Reads a sound track's `mdia` payload into its table.
-fn read_track(media: &[u8], file_len: u64, budget: &mut Budget) -> Result<SoundTrack, String> {
+fn read_track(media: &[u8], file_len: u64, budget: &mut Budget) -> Result<SoundTrack, Mp4Error> {
     let tables = Tables::read(media, budget)?;
     let description = sample_description(tables.descriptions, budget)?;
     tables.data_is_here(description.data_reference, budget)?;
@@ -771,7 +822,7 @@ struct Tables<'a> {
 }
 
 impl<'a> Tables<'a> {
-    fn read(media: &'a [u8], budget: &mut Budget) -> Result<Self, String> {
+    fn read(media: &'a [u8], budget: &mut Budget) -> Result<Self, Mp4Error> {
         let time_scale = media_time_scale(
             child(media, *b"mdhd", budget)?.ok_or_else(|| missing("mdhd", "mdia"))?,
         )?;
@@ -788,13 +839,17 @@ impl<'a> Tables<'a> {
     }
 
     /// Refuses a description whose data reference names media data outside this file.
-    fn data_is_here(&self, data_reference: u16, budget: &mut Budget) -> Result<(), String> {
+    fn data_is_here(&self, data_reference: u16, budget: &mut Budget) -> Result<(), Mp4Error> {
         let data = child(self.info, *b"dinf", budget)?.ok_or_else(|| missing("dinf", "minf"))?;
         let references = child(data, *b"dref", budget)?.ok_or_else(|| missing("dref", "dinf"))?;
         data_is_here(references, data_reference, budget)
     }
 
-    fn access_units(&self, file_len: u64, budget: &mut Budget) -> Result<Vec<AccessUnit>, String> {
+    fn access_units(
+        &self,
+        file_len: u64,
+        budget: &mut Budget,
+    ) -> Result<Vec<AccessUnit>, Mp4Error> {
         let table = self.table;
         let sizes = match child(table, *b"stsz", budget)? {
             Some(sizes) => Sizes::from_stsz(sizes, file_len)?,
@@ -825,16 +880,22 @@ impl<'a> Tables<'a> {
 }
 
 /// `mdhd`'s time scale (14496-12, 8.4.2), which must be a number of units per second.
-fn media_time_scale(header: &[u8]) -> Result<u32, String> {
+fn media_time_scale(header: &[u8]) -> Result<u32, Mp4Error> {
     let (version, _, mut fields) = full(header).ok_or_else(|| truncated("mdhd"))?;
     let times = match version {
         0 => 8,
         1 => 16,
-        _ => return Err(format!("a media header (mdhd) of version {version}")),
+        _ => {
+            return Err(Mp4Error::Unsupported(format!(
+                "a media header (mdhd) of version {version}"
+            )));
+        }
     };
     fields.skip(times).ok_or_else(|| truncated("mdhd"))?;
     match fields.u32() {
-        Some(0) => Err("a media header (mdhd) whose time scale is 0".to_owned()),
+        Some(0) => Err(Mp4Error::Inconsistent(
+            "a media header (mdhd) whose time scale is 0".to_owned(),
+        )),
         Some(scale) => Ok(scale),
         None => Err(truncated("mdhd")),
     }
@@ -853,20 +914,22 @@ struct Description {
 const AUDIO_SAMPLE_ENTRY_FIELDS: usize = 28;
 
 /// Reads `stsd`'s first entry, which must be an `mp4a` audio sample entry of version 0.
-fn sample_description(descriptions: &[u8], budget: &mut Budget) -> Result<Description, String> {
+fn sample_description(descriptions: &[u8], budget: &mut Budget) -> Result<Description, Mp4Error> {
     let (_, _, mut fields) = full(descriptions).ok_or_else(|| truncated("stsd"))?;
     let count = fields.u32().ok_or_else(|| truncated("stsd"))?;
     if count == 0 {
-        return Err("a sample description box (stsd) with no entry".to_owned());
+        return Err(Mp4Error::Inconsistent(
+            "a sample description box (stsd) with no entry".to_owned(),
+        ));
     }
     let entry = Boxes::new(fields.rest, budget)
         .next()
         .ok_or_else(|| truncated("stsd"))??;
     if &entry.kind != b"mp4a" {
-        return Err(format!(
+        return Err(Mp4Error::Unsupported(format!(
             "a sound track coded as {}, where this reader reads MPEG-4 audio (mp4a)",
             four(entry.kind)
-        ));
+        )));
     }
     let mut fields = Fields {
         rest: entry.payload,
@@ -875,9 +938,9 @@ fn sample_description(descriptions: &[u8], budget: &mut Budget) -> Result<Descri
     let data_reference = fields.u16().ok_or_else(|| truncated("mp4a"))?;
     let version = fields.u16().ok_or_else(|| truncated("mp4a"))?;
     if version != 0 {
-        return Err(format!(
+        return Err(Mp4Error::Unsupported(format!(
             "an audio sample entry of version {version}, where this reader reads version 0"
-        ));
+        )));
     }
     fields.skip(6).ok_or_else(|| truncated("mp4a"))?;
     let channels = fields.u16().ok_or_else(|| truncated("mp4a"))?;
@@ -908,7 +971,7 @@ const DECODER_SPECIFIC_INFO: u8 = 5;
 const AUDIO_STREAM: u8 = 5;
 
 /// Reads `esds`: the object type and the decoder-specific bytes (14496-14, 5.6; 14496-1, 7.2.6).
-fn elementary_stream(descriptor: &[u8]) -> Result<(u8, Vec<u8>), String> {
+fn elementary_stream(descriptor: &[u8]) -> Result<(u8, Vec<u8>), Mp4Error> {
     let (_, _, fields) = full(descriptor).ok_or_else(|| truncated("esds"))?;
     let mut stream = tagged(fields, ES_DESCRIPTOR)?;
     stream.skip(2).ok_or_else(|| truncated("ES_Descriptor"))?;
@@ -934,9 +997,9 @@ fn elementary_stream(descriptor: &[u8]) -> Result<(u8, Vec<u8>), String> {
         .ok_or_else(|| truncated("DecoderConfigDescriptor"))?
         >> 2;
     if stream_type != AUDIO_STREAM {
-        return Err(format!(
+        return Err(Mp4Error::Unsupported(format!(
             "a sound track whose elementary stream is of type {stream_type}, not audio"
-        ));
+        )));
     }
     config
         .skip(11)
@@ -946,11 +1009,11 @@ fn elementary_stream(descriptor: &[u8]) -> Result<(u8, Vec<u8>), String> {
     }
     let specific = tagged(config, DECODER_SPECIFIC_INFO)?;
     if specific.rest.len() > MAX_DECODER_CONFIG_BYTES {
-        return Err(format!(
+        return Err(Mp4Error::PastABound(format!(
             "a decoder configuration of {} bytes, past the {MAX_DECODER_CONFIG_BYTES} this reader \
              carries",
             specific.rest.len()
-        ));
+        )));
     }
     Ok((object_type, specific.rest.to_vec()))
 }
@@ -959,7 +1022,7 @@ fn elementary_stream(descriptor: &[u8]) -> Result<(u8, Vec<u8>), String> {
 ///
 /// A descriptor's length is an expandable size (14496-1, 8.3.3): up to four bytes of seven bits,
 /// each but the last with its high bit set. A length past what holds the descriptor is declined.
-fn tagged(mut fields: Fields<'_>, tag: u8) -> Result<Fields<'_>, String> {
+fn tagged(mut fields: Fields<'_>, tag: u8) -> Result<Fields<'_>, Mp4Error> {
     let name = match tag {
         ES_DESCRIPTOR => "ES_Descriptor",
         DECODER_CONFIG_DESCRIPTOR => "DecoderConfigDescriptor",
@@ -967,9 +1030,9 @@ fn tagged(mut fields: Fields<'_>, tag: u8) -> Result<Fields<'_>, String> {
     };
     let found = fields.u8().ok_or_else(|| truncated(name))?;
     if found != tag {
-        return Err(format!(
+        return Err(Mp4Error::Inconsistent(format!(
             "a descriptor of tag {found} where the {name} (tag {tag}) belongs"
-        ));
+        )));
     }
     let mut length = 0usize;
     for _ in 0..4 {
@@ -980,22 +1043,30 @@ fn tagged(mut fields: Fields<'_>, tag: u8) -> Result<Fields<'_>, String> {
             return Ok(Fields { rest });
         }
     }
-    Err(format!("a {name} whose length runs past four bytes"))
+    Err(Mp4Error::Unsupported(format!(
+        "a {name} whose length runs past four bytes"
+    )))
 }
 
 /// Checks that `dref`'s entry `index` (from 1) says the media data is in this file.
-fn data_is_here(references: &[u8], index: u16, budget: &mut Budget) -> Result<(), String> {
+fn data_is_here(references: &[u8], index: u16, budget: &mut Budget) -> Result<(), Mp4Error> {
     let (_, _, mut fields) = full(references).ok_or_else(|| truncated("dref"))?;
     fields.skip(4).ok_or_else(|| truncated("dref"))?;
-    let wanted = usize::from(index)
-        .checked_sub(1)
-        .ok_or_else(|| "a sample entry whose data reference index is 0".to_owned())?;
+    let wanted = usize::from(index).checked_sub(1).ok_or_else(|| {
+        Mp4Error::Inconsistent("a sample entry whose data reference index is 0".to_owned())
+    })?;
     let entry = Boxes::new(fields.rest, budget)
         .nth(wanted)
-        .ok_or_else(|| format!("a data reference index of {index} that dref does not hold"))??;
+        .ok_or_else(|| {
+            Mp4Error::Inconsistent(format!(
+                "a data reference index of {index} that dref does not hold"
+            ))
+        })??;
     let (_, flags, _) = full(entry.payload).ok_or_else(|| truncated("dref"))?;
     if flags & SELF_CONTAINED == 0 {
-        return Err("a sound track whose media data is in another file".to_owned());
+        return Err(Mp4Error::Unsupported(
+            "a sound track whose media data is in another file".to_owned(),
+        ));
     }
     Ok(())
 }
@@ -1015,7 +1086,7 @@ enum Sizes<'a> {
 
 impl<'a> Sizes<'a> {
     /// Reads `stsz` (14496-12, 8.7.3.2).
-    fn from_stsz(payload: &'a [u8], file_len: u64) -> Result<Self, String> {
+    fn from_stsz(payload: &'a [u8], file_len: u64) -> Result<Self, Mp4Error> {
         let (_, _, mut fields) = full(payload).ok_or_else(|| truncated("stsz"))?;
         let size = fields.u32().ok_or_else(|| truncated("stsz"))?;
         let count = to_count(fields.u32().ok_or_else(|| truncated("stsz"))?)?;
@@ -1026,36 +1097,41 @@ impl<'a> Sizes<'a> {
         // samples would take rather than by the box.
         let room = file_len.checked_div(u64::from(size)).unwrap_or(0);
         if u64::try_from(count).unwrap_or(u64::MAX) > room {
-            return Err(format!(
+            return Err(Mp4Error::Inconsistent(format!(
                 "{count} samples of {size} bytes each, past the file's {file_len} bytes"
-            ));
+            )));
         }
         Ok(Sizes::Constant { size, count })
     }
 
     /// Reads `stz2` (14496-12, 8.7.3.3).
-    fn from_stz2(payload: &'a [u8]) -> Result<Self, String> {
+    fn from_stz2(payload: &'a [u8]) -> Result<Self, Mp4Error> {
         let (_, _, mut fields) = full(payload).ok_or_else(|| truncated("stz2"))?;
         fields.skip(3).ok_or_else(|| truncated("stz2"))?;
         let field_bits = fields.u8().ok_or_else(|| truncated("stz2"))?;
         if !matches!(field_bits, 4 | 8 | 16) {
-            return Err(format!(
+            return Err(Mp4Error::Unsupported(format!(
                 "a compact sample size box (stz2) with fields of {field_bits} bits, where 4, 8 \
                  and 16 are defined"
-            ));
+            )));
         }
         let count = to_count(fields.u32().ok_or_else(|| truncated("stz2"))?)?;
         Self::each(fields.rest, field_bits, count, "stz2")
     }
 
     /// A table of `count` sizes of `field_bits` each, checked against the bytes that hold it.
-    fn each(table: &'a [u8], field_bits: u8, count: usize, name: &str) -> Result<Self, String> {
+    fn each(
+        table: &'a [u8],
+        field_bits: u8,
+        count: usize,
+        name: &'static str,
+    ) -> Result<Self, Mp4Error> {
         let bits = count.checked_mul(usize::from(field_bits));
         if bits.is_none_or(|bits| bits.div_ceil(8) > table.len()) {
-            return Err(format!(
+            return Err(Mp4Error::Inconsistent(format!(
                 "a {name} box that states {count} sizes and holds {} bytes",
                 table.len()
-            ));
+            )));
         }
         Ok(Sizes::Each {
             table,
@@ -1105,17 +1181,17 @@ struct Entries<'a> {
 }
 
 impl<'a> Entries<'a> {
-    fn new(payload: &'a [u8], width: usize, name: &str) -> Result<Self, String> {
+    fn new(payload: &'a [u8], width: usize, name: &'static str) -> Result<Self, Mp4Error> {
         let (_, _, mut fields) = full(payload).ok_or_else(|| truncated(name))?;
         let count = to_count(fields.u32().ok_or_else(|| truncated(name))?)?;
         if count
             .checked_mul(width)
             .is_none_or(|bytes| bytes > fields.rest.len())
         {
-            return Err(format!(
+            return Err(Mp4Error::Inconsistent(format!(
                 "a {name} box that states {count} entries and holds {} bytes",
                 fields.rest.len()
-            ));
+            )));
         }
         Ok(Entries {
             table: fields.rest,
@@ -1149,12 +1225,12 @@ fn access_units(
     runs: &Entries<'_>,
     offsets: &Entries<'_>,
     file_len: u64,
-) -> Result<Vec<AccessUnit>, String> {
+) -> Result<Vec<AccessUnit>, Mp4Error> {
     let count = sizes.count();
     if count > MAX_ACCESS_UNITS {
-        return Err(format!(
+        return Err(Mp4Error::PastABound(format!(
             "{count} access units, past the {MAX_ACCESS_UNITS} this reader reads"
-        ));
+        )));
     }
     let mut durations = Durations::new(times);
     let mut units = Vec::with_capacity(count);
@@ -1166,10 +1242,10 @@ fn access_units(
             return Err(truncated("stsc"));
         };
         if description != 1 {
-            return Err(format!(
+            return Err(Mp4Error::Unsupported(format!(
                 "samples that name sample description {description}, where this reader reads \
                  the first"
-            ));
+            )));
         }
         // Chunks are numbered from 1, and each run lasts until the next run's first chunk, so the
         // runs must begin at 1 and increase; the last lasts to the last chunk.
@@ -1180,10 +1256,10 @@ fn access_units(
             first > previous
         };
         if !increases {
-            return Err(
+            return Err(Mp4Error::Inconsistent(
                 "a sample-to-chunk run (stsc) that does not begin at chunk 1 and increase"
                     .to_owned(),
-            );
+            ));
         }
         previous = first;
         let following = run.saturating_add(1);
@@ -1196,10 +1272,10 @@ fn access_units(
             offsets.count
         };
         if first > offsets.count || end > offsets.count {
-            return Err(format!(
+            return Err(Mp4Error::Inconsistent(format!(
                 "a sample-to-chunk run (stsc) past the {} chunks the offsets name",
                 offsets.count
-            ));
+            )));
         }
         // `first` is at least 1: the first run's is 1 and the rest increase.
         for index in first.saturating_sub(1)..end {
@@ -1208,21 +1284,23 @@ fn access_units(
                 .ok_or_else(|| truncated("chunk offsets"))?;
             for _ in 0..per_chunk {
                 if units.len() == count {
-                    return Err(format!(
+                    return Err(Mp4Error::Inconsistent(format!(
                         "chunks that hold more samples than the {count} the sizes count"
-                    ));
+                    )));
                 }
                 let size = sizes.get(units.len()).ok_or_else(|| truncated("sizes"))?;
                 let duration = durations.next().ok_or_else(|| {
-                    format!("durations (stts) for fewer samples than the {count} the sizes count")
+                    Mp4Error::Inconsistent(format!(
+                        "durations (stts) for fewer samples than the {count} the sizes count"
+                    ))
                 })?;
                 let unit_end = at
                     .checked_add(u64::from(size))
                     .filter(|end| *end <= file_len);
                 let Some(unit_end) = unit_end else {
-                    return Err(format!(
+                    return Err(Mp4Error::Inconsistent(format!(
                         "an access unit at {at} of {size} bytes, past the file's {file_len}"
-                    ));
+                    )));
                 };
                 units.push(AccessUnit {
                     offset: at,
@@ -1234,15 +1312,15 @@ fn access_units(
         }
     }
     if units.len() != count {
-        return Err(format!(
+        return Err(Mp4Error::Inconsistent(format!(
             "chunks that hold {} samples where the sizes count {count}",
             units.len()
-        ));
+        )));
     }
     if durations.next().is_some() {
-        return Err(format!(
+        return Err(Mp4Error::Inconsistent(format!(
             "durations (stts) for more samples than the {count} the sizes count"
-        ));
+        )));
     }
     Ok(units)
 }
@@ -1286,11 +1364,11 @@ impl Iterator for Durations<'_, '_> {
 
 /// A table's 32-bit entry count as a `usize`, declined past [`MAX_ACCESS_UNITS`] times eight —
 /// beyond any table a track this reader reads can need, and a bound on every product taken of it.
-fn to_count(count: u32) -> Result<usize, String> {
+fn to_count(count: u32) -> Result<usize, Mp4Error> {
     usize::try_from(count)
         .ok()
         .filter(|count| *count <= MAX_ACCESS_UNITS * 8)
-        .ok_or_else(|| format!("a table of {count} entries"))
+        .ok_or_else(|| Mp4Error::PastABound(format!("a table of {count} entries")))
 }
 
 /// One box: its type and its payload.
@@ -1317,7 +1395,7 @@ impl<'a, 'b> Boxes<'a, 'b> {
 }
 
 impl<'a> Iterator for Boxes<'a, '_> {
-    type Item = Result<Found<'a>, String>;
+    type Item = Result<Found<'a>, Mp4Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.rest.is_empty() || self.failed {
@@ -1338,7 +1416,7 @@ impl<'a> Iterator for Boxes<'a, '_> {
 }
 
 /// The box at the start of `bytes`, and what follows it (14496-12, 4.2).
-fn split_box(bytes: &[u8]) -> Result<(Found<'_>, &[u8]), String> {
+fn split_box(bytes: &[u8]) -> Result<(Found<'_>, &[u8]), Mp4Error> {
     let mut header = Fields { rest: bytes };
     let (Some(size), Some(kind)) = (header.u32(), header.array::<4>()) else {
         return Err(truncated("a box header"));
@@ -1355,11 +1433,11 @@ fn split_box(bytes: &[u8]) -> Result<(Found<'_>, &[u8]), String> {
         header_len = header_len.saturating_add(16);
     }
     if size < header_len || size > bytes.len() {
-        return Err(format!(
+        return Err(Mp4Error::Misplaced(format!(
             "a {} box of {size} bytes where {} remain",
             four(kind),
             bytes.len()
-        ));
+        )));
     }
     let payload = &bytes[header_len..size];
     Ok((Found { kind, payload }, &bytes[size..]))
@@ -1370,7 +1448,7 @@ fn child<'a>(
     parent: &'a [u8],
     kind: [u8; 4],
     budget: &mut Budget,
-) -> Result<Option<&'a [u8]>, String> {
+) -> Result<Option<&'a [u8]>, Mp4Error> {
     for found in Boxes::new(parent, budget) {
         let found = found?;
         if found.kind == kind {
@@ -1406,12 +1484,14 @@ fn four(kind: [u8; 4]) -> String {
         .collect()
 }
 
-fn truncated(what: &str) -> String {
-    format!("{what} that ends before its fields do")
+/// A box or field that ends before its fields do.
+fn truncated(what: &'static str) -> Mp4Error {
+    Mp4Error::Truncated { what }
 }
 
-fn missing(what: &str, parent: &str) -> String {
-    format!("a {parent} box with no {what} box")
+/// A `parent` box with no `child` box it must hold.
+fn missing(child: &'static str, parent: &'static str) -> Mp4Error {
+    Mp4Error::Missing { child, parent }
 }
 
 /// The walk's count of boxes visited.
@@ -1421,10 +1501,12 @@ struct Budget {
 }
 
 impl Budget {
-    fn visit(&mut self) -> Result<(), String> {
+    fn visit(&mut self) -> Result<(), Mp4Error> {
         self.visited = self.visited.saturating_add(1);
         if self.visited > MAX_BOXES {
-            return Err(format!("more than the {MAX_BOXES} boxes this reader walks"));
+            return Err(Mp4Error::PastABound(format!(
+                "more than the {MAX_BOXES} boxes this reader walks"
+            )));
         }
         Ok(())
     }

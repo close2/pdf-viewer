@@ -147,6 +147,20 @@ classes! {
         "a /FontWeight outside 1 to 1000, a /FontStretch Table 120 does not name, or a /Style \
          that is no dictionary or whose /Panose is no string of twelve bytes, was read as absent \
          where a substitute face was chosen";
+    /// A font descriptor's `/Flags` that is absent, which Table 120 does not permit, or that is
+    /// not the unsigned 32-bit integer §9.8.2 states.
+    FLAGS_UNUSABLE = "font/flags-unusable", "ISO 32000-2 §9.8.2",
+        "a font descriptor's /Flags that is absent or is not an unsigned 32-bit integer was read \
+         as a word with every flag clear";
+    /// A font descriptor's `/Ascent` and `/Descent` that state no line a face could measure
+    /// (`crate::measured_extent`), where a line's height is asked of them.
+    DESCRIPTOR_EXTENT_IMPLAUSIBLE = "font/descriptor-extent-implausible", "ISO 32000-2 §9.8.1",
+        "a font descriptor's /Ascent and /Descent stating no line a face could measure were read \
+         as the em box, 1 above the baseline and 0 below";
+    /// A `CIDFont`'s `/DW2` that is not the array of two numbers Table 115 states.
+    DW2_MALFORMED = "font/dw2-malformed", "ISO 32000-2 §9.7.4.1",
+        "a /DW2 that is not an array of two numbers was read as its first two elements where both \
+         are numbers, and otherwise as Table 115's default [880 -1000]";
     /// An embedded `CMap`'s `/WMode` of another type, or neither 0 nor 1: the stream
     /// dictionary's entry, or the `/WMode` the `CMap` file itself defines.
     WMODE_UNUSABLE = "font/wmode-unusable", "ISO 32000-2 §9.7.5.3",
