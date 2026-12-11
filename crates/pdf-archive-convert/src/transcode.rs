@@ -625,7 +625,7 @@ fn written_as_jpeg_2000(
     };
     let depth = samples.depths.iter().copied().max().unwrap_or(1);
     let field = pdf_sandbox::Raster::field_bytes(samples.precision);
-    let planes: Vec<Vec<u32>> = (0..samples.components)
+    let planes: Vec<Vec<u64>> = (0..samples.components)
         .map(|index| channel(&samples.colour, index, samples.components, field))
         .collect();
     let opacity = samples
@@ -754,7 +754,7 @@ fn reads_back_as(
 /// One channel of interleaved samples as integers: `count` channels to a pixel, each in a
 /// big-endian field of `field` bytes, which is how the decoder delivers them
 /// ([`JpxSamples::colour`]).
-fn channel(data: &[u8], index: usize, count: usize, field: usize) -> Vec<u32> {
+fn channel(data: &[u8], index: usize, count: usize, field: usize) -> Vec<u64> {
     let pixel = count.saturating_mul(field);
     let from = index.saturating_mul(field);
     data.chunks_exact(pixel.max(1))
@@ -762,7 +762,7 @@ fn channel(data: &[u8], index: usize, count: usize, field: usize) -> Vec<u32> {
         .map(|bytes| {
             bytes
                 .iter()
-                .fold(0u32, |value, byte| (value << 8) | u32::from(*byte))
+                .fold(0u64, |value, byte| (value << 8) | u64::from(*byte))
         })
         .collect()
 }

@@ -5326,41 +5326,83 @@ fn a_jpx_image_whose_components_disagree_on_a_depth_keeps_every_integer() {
     }
 }
 
-/// A `JPXDecode` component deeper than the decoder reads exactly refuses the page by name (ADRs
-/// 1371, 2470).
+/// A 32-bit and a 38-bit `JPXDecode` component are read exactly, cleared, and written back as
+/// JPEG 2000, and a 38-bit component's cleared samples are 1 (ADR 6165, the owner's
+/// `doc/questions/A2246`).
 ///
 /// §7.4.9 lets a component be "between 1 to 38 inclusive" bits, and Table 87 lets every other
 /// filter's sample be at most sixteen: "[t]he value shall be 1 , 2 , 4 , 8 , or (from PDF 1.5)
-/// 16". A deeper component goes back as JPEG 2000, as far as this tree's decoder reads its
-/// integers exactly — 24 bits, an `f32`'s. [`JPX_TWELVE_BIT_RAMP`] with its `Ssiz` byte (offset
-/// 42) stating twenty-five bits is refused before any sample is decoded.
+/// 16". So the integers go back as JPEG 2000, read by the decoder's exact path past an `f32`'s 24
+/// bits. ISO/IEC 15444-1 E-2 gives a coefficient at most 37 magnitude bits, and a 38-bit 0's
+/// coefficient after G.1.2's shift is −2^37, which has no code: the region's 38-bit samples read
+/// back as 1, 2^−38 of the range from 0, the report says so, and every other sample reads back as
+/// the integer it was. The fixture's 38-bit plane holds no 0, because no codestream can.
 #[test]
-fn a_jpx_component_deeper_than_the_decoder_reads_exactly_refuses_the_page() {
+fn a_32_and_a_38_bit_jpx_component_are_cleared_exactly_and_written_back() {
     pdf_sandbox::set_isolation(pdf_sandbox::Isolation::InProcess);
-    let mut codestream = JPX_TWELVE_BIT_RAMP.to_vec();
-    assert_eq!(
-        codestream[42], 0x0b,
-        "the fixture's Ssiz: twelve bits, unsigned"
-    );
-    codestream[42] = 0x18;
-    let bytes = jpx_page("", &codestream);
-    let (report, _out) = redact(&bytes);
-    let refused = report
-        .refused
-        .iter()
-        .find(|declined| declined.page == Some(1))
-        .expect("the page is refused");
-    assert!(
-        refused.detail.contains("25 bits")
-            && refused.detail.contains("Table 87")
-            && refused.detail.contains("exactly to 24 bits"),
-        "the refusal names the depth, the clause and the decoder's bound: {}",
-        refused.detail
-    );
+    for (depth, cleared) in [(32u8, 0u64), (38, 1)] {
+        let plane: Vec<u64> = deep_samples(depth, 64, u64::from(depth))
+            .into_iter()
+            .map(|value| value.max(cleared))
+            .collect();
+        let source = pdf_jpx_write::jp2(
+            (8, 8),
+            pdf_jpx_write::Colour::Greyscale,
+            &[pdf_jpx_write::Plane {
+                depth,
+                samples: &plane,
+            }],
+            None,
+        )
+        .expect("the fixture's plane fits");
+        let mut image = format!(
+            "<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray \
+             /Filter /JPXDecode /Length {} >>\nstream\n",
+            source.len()
+        )
+        .into_bytes();
+        image.extend_from_slice(&source);
+        image.extend_from_slice(b"\nendstream");
+        let bytes = masked_page(image, b"null".to_vec());
+
+        let (report, out) = redact(&bytes);
+        assert!(
+            report.refused.is_empty(),
+            "{depth} bits cleared: {:?}",
+            report.refused
+        );
+        assert!(!contains(&out, &source), "the original codestream is gone");
+        let raster = read_back_deep(&out);
+        assert_eq!(raster.depth_of(0), depth, "the component keeps its depth");
+        for row in 0..8usize {
+            for col in 0..8usize {
+                let want = if col < 4 {
+                    cleared
+                } else {
+                    plane[row * 8 + col]
+                };
+                assert_eq!(
+                    raster.sample(row * 8 + col),
+                    Some(want),
+                    "{depth} bits, row {row} column {col}"
+                );
+            }
+        }
+        let said = report
+            .departures
+            .iter()
+            .any(|departure| departure.detail.contains("cleared to 1 rather than 0"));
+        assert_eq!(
+            said,
+            depth == 38,
+            "the report says a 38-bit region was cleared to 1, and only then: {:?}",
+            report.departures
+        );
+    }
 }
 
 /// `count` integers below 2^`depth` from a fixed xorshift sequence, the two extremes first.
-fn deep_samples(depth: u8, count: usize, seed: u64) -> Vec<u32> {
+fn deep_samples(depth: u8, count: usize, seed: u64) -> Vec<u64> {
     let mask = (1u64 << depth) - 1;
     let mut state = seed | 1;
     (0..count)
@@ -5368,12 +5410,11 @@ fn deep_samples(depth: u8, count: usize, seed: u64) -> Vec<u32> {
             state ^= state << 13;
             state ^= state >> 7;
             state ^= state << 17;
-            let value = match index {
+            match index {
                 0 => 0,
                 1 => mask,
                 _ => state & mask,
-            };
-            u32::try_from(value).expect("masked below 2^24")
+            }
         })
         .collect()
 }
@@ -5416,7 +5457,7 @@ fn read_back_deep(bytes: &[u8]) -> pdf_sandbox::Raster {
 fn a_jpx_image_deeper_than_sixteen_bits_is_written_back_as_jpeg_2000() {
     pdf_sandbox::set_isolation(pdf_sandbox::Isolation::InProcess);
     let depths = [20u8, 18, 24];
-    let planes: Vec<Vec<u32>> = depths
+    let planes: Vec<Vec<u64>> = depths
         .iter()
         .zip(7u64..)
         .map(|(depth, seed)| deep_samples(*depth, 64, seed))
@@ -8251,7 +8292,7 @@ fn jpx_masked_page(source: &[u8], space: &str) -> Vec<u8> {
 
 /// Every integer of `raster` against `planes` (interleaved channels), the left four columns
 /// being the cleared region and so zero.
-fn assert_region_cleared_and_rest_kept(raster: &pdf_sandbox::Raster, planes: &[Vec<u32>]) {
+fn assert_region_cleared_and_rest_kept(raster: &pdf_sandbox::Raster, planes: &[Vec<u64>]) {
     for row in 0..8usize {
         for col in 0..8usize {
             for (channel, plane) in planes.iter().enumerate() {
@@ -8277,7 +8318,7 @@ fn assert_region_cleared_and_rest_kept(raster: &pdf_sandbox::Raster, planes: &[V
 fn a_four_component_deep_jpx_image_is_written_back_as_a_jpx_file() {
     pdf_sandbox::set_isolation(pdf_sandbox::Isolation::InProcess);
     let depths = [18u8, 20, 16, 24];
-    let planes: Vec<Vec<u32>> = depths
+    let planes: Vec<Vec<u64>> = depths
         .iter()
         .zip(31u64..)
         .map(|(depth, seed)| deep_samples(*depth, 64, seed))
@@ -8380,7 +8421,7 @@ fn a_signed_jpx_component_keeps_its_sign_statement_through_a_redaction() {
     assert_region_cleared_and_rest_kept(&read_back_deep(&out), &grey);
 
     let depths = [20u8, 20, 20];
-    let planes: Vec<Vec<u32>> = depths
+    let planes: Vec<Vec<u64>> = depths
         .iter()
         .zip(43u64..)
         .map(|(depth, seed)| deep_samples(*depth, 64, seed))
@@ -8472,7 +8513,7 @@ fn a_premultiplied_deep_jpx_image_reads_back_through_the_image_reader() {
     let integer = |data: &[u8], at: usize| {
         data[at * field..(at + 1) * field]
             .iter()
-            .fold(0u32, |value, byte| (value << 8) | u32::from(*byte))
+            .fold(0u64, |value, byte| (value << 8) | u64::from(*byte))
     };
     for at in 0..64usize {
         let (want_grey, want_alpha) = if at % 8 < 4 {
@@ -8495,7 +8536,7 @@ fn a_premultiplied_deep_jpx_image_reads_back_through_the_image_reader() {
 #[test]
 fn a_shallow_two_component_raw_codestream_is_cleared_under_flate() {
     pdf_sandbox::set_isolation(pdf_sandbox::Isolation::InProcess);
-    let planes: Vec<Vec<u32>> = (0..2).map(|seed| deep_samples(8, 64, 61 + seed)).collect();
+    let planes: Vec<Vec<u64>> = (0..2).map(|seed| deep_samples(8, 64, 61 + seed)).collect();
     let codestream = pdf_jpx_write::codestream(
         8,
         8,

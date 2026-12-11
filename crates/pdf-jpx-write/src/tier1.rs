@@ -30,7 +30,7 @@ struct Block {
     /// Columns of every state array: the block's and the two border columns.
     stride: usize,
     /// Each coefficient's magnitude, at its index in the bordered grid.
-    magnitude: Vec<u32>,
+    magnitude: Vec<u64>,
     /// Whether the coefficient is negative.
     negative: Vec<bool>,
     /// D.2's significance state.
@@ -46,9 +46,9 @@ struct Block {
 #[expect(
     clippy::arithmetic_side_effects,
     reason = "a code-block is at most 64 × 64 (A.6.1), so the bordered indices and the pass \
-              count, at most 3 × 32 − 2, are small"
+              count, at most 3 × 38 − 2, are small"
 )]
-pub(crate) fn encode_block(coefficients: &[i32], width: usize, height: usize) -> CodedBlock {
+pub(crate) fn encode_block(coefficients: &[i64], width: usize, height: usize) -> CodedBlock {
     let mut block = Block::new(coefficients, width, height);
     let largest = block.magnitude.iter().copied().max().unwrap_or(0);
     let planes = largest.bit_width();
@@ -80,7 +80,7 @@ impl Block {
         clippy::arithmetic_side_effects,
         reason = "the block is at most 64 × 64, so every bordered index is small"
     )]
-    fn new(coefficients: &[i32], width: usize, height: usize) -> Self {
+    fn new(coefficients: &[i64], width: usize, height: usize) -> Self {
         let stride = width + 2;
         let cells = stride * (height + 2);
         let mut magnitude = vec![0; cells];

@@ -1,6 +1,7 @@
 # 6165 — A reversible JPEG 2000 component is read exactly by a patch to the owner's fork
 
-Session 2745. Status: **accepted; stage 1 built outside the tree, stages 2 to 4 staged**.
+Session 2745. Status: **accepted; stages 1 to 3 built — stage 2 the owner's push (A2246), stage 3 ADR
+6581 — and stage 4 staged**.
 Context: the owner's A668 (3) (end §12.5.6.23's deep `JPXDecode` refusal), ADR 2470 (the writer,
 and the decoder's `f32` as the bound), ADR 6069 (the remaining cost named), ADR 2102 and A514 (the
 fork `close2/hayro` and its patches), ADR 1714 (one source for the three codecs), ADR 1371.

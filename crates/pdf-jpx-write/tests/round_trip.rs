@@ -23,21 +23,23 @@ const GRID: (u32, u32) = (71, 67);
 
 /// `count` samples below 2^`depth`: zero and the largest every seventh, a long run of zeros so
 /// D.3.4's run-length branch is taken, and a xorshift sequence otherwise.
-fn samples(depth: u8, count: usize, seed: u64) -> Vec<u32> {
+fn samples(depth: u8, count: usize, seed: u64) -> Vec<u64> {
     let mask = (1u64 << depth) - 1;
+    // The least integer the depth codes: 0, and 1 at 38 bits, whose 0 E-2 gives no code
+    // (`a_depth_past_table_a11_a_sample_past_its_depth_and_a_38_bit_zero_are_refused`).
+    let least = u64::from(depth == MAX_DEPTH);
     let mut state = seed | 1;
     (0..count)
         .map(|index| {
             state ^= state << 13;
             state ^= state >> 7;
             state ^= state << 17;
-            let value = match index % 7 {
-                _ if (300..900).contains(&index) => 0,
-                0 => 0,
+            match index % 7 {
+                _ if (300..900).contains(&index) => least,
+                0 => least,
                 1 => mask,
-                _ => state & mask,
-            };
-            u32::try_from(value).expect("masked below 2^24")
+                _ => (state & mask).max(least),
+            }
         })
         .collect()
 }
@@ -57,7 +59,7 @@ fn decode(file: &[u8]) -> Raster {
 }
 
 /// Writes `planes` and reads every sample back.
-fn round_trip(colour: Colour, planes: &[Vec<u32>], depths: &[u8], opacity: Option<Opacity>) {
+fn round_trip(colour: Colour, planes: &[Vec<u64>], depths: &[u8], opacity: Option<Opacity>) {
     let colours = colour.channels();
     let all: Vec<Plane<'_>> = planes
         .iter()
@@ -106,7 +108,7 @@ fn every_depth_reads_back_exactly() {
     for depth in 1..=MAX_DEPTH {
         let grey = vec![samples(depth, count, u64::from(depth))];
         round_trip(Colour::Greyscale, &grey, &[depth], None);
-        let rgb: Vec<Vec<u32>> = (0..3)
+        let rgb: Vec<Vec<u64>> = (0..3)
             .map(|c| samples(depth, count, u64::from(depth) * 31 + c))
             .collect();
         round_trip(Colour::Srgb, &rgb, &[depth; 3], None);
@@ -119,7 +121,7 @@ fn every_depth_reads_back_exactly() {
 fn mixed_depths_and_opacity_read_back_exactly() {
     let count = usize::try_from(GRID.0 * GRID.1).expect("small");
     let depths = [20u8, 12, 24, 17];
-    let planes: Vec<Vec<u32>> = depths
+    let planes: Vec<Vec<u64>> = depths
         .iter()
         .zip(1u64..)
         .map(|(depth, seed)| samples(*depth, count, seed))
@@ -149,7 +151,7 @@ fn the_smallest_and_the_emptiest_grids_read_back() {
     )
     .expect("one sample");
     assert_eq!(decode(&one).sample(0), Some(0x5_A5A5));
-    let zeros = vec![0u32; 70 * 9];
+    let zeros = vec![0u64; 70 * 9];
     let blank = jp2(
         (70, 9),
         Colour::Greyscale,
@@ -166,22 +168,55 @@ fn the_smallest_and_the_emptiest_grids_read_back() {
 
 /// What the writer cannot prove it writes exactly is refused by name.
 #[test]
-fn a_depth_past_the_proof_and_a_sample_past_its_depth_are_refused() {
-    let samples = [0u32; 4];
+fn a_depth_past_table_a11_a_sample_past_its_depth_and_a_38_bit_zero_are_refused() {
+    let samples = [0u64; 4];
     assert_eq!(
         jp2(
             (2, 2),
             Colour::Greyscale,
             &[Plane {
-                depth: 25,
+                depth: 39,
                 samples: &samples
             }],
             None
         ),
         Err(Error::Depth {
             plane: 0,
-            depth: 25
+            depth: 39
         })
+    );
+    // ISO/IEC 15444-1 E-2: `Mb = G + εb − 1` is at most 7 + 31 − 1 = 37 magnitude bits, and the
+    // 38-bit integer 0's coefficient after G.1.2's shift is −2^37, which needs 38.
+    let deepest = (1u64 << 38) - 1;
+    assert_eq!(
+        jp2(
+            (2, 2),
+            Colour::Greyscale,
+            &[Plane {
+                depth: 38,
+                samples: &[1, deepest, 1 << 37, 0]
+            }],
+            None
+        ),
+        Err(Error::Uncodable {
+            plane: 0,
+            index: 3,
+            depth: 38
+        })
+    );
+    // Every other 38-bit integer is codable: `every_depth_reads_back_exactly` reads 1 and
+    // 2^38 − 1 back at 38 bits.
+    assert!(
+        jp2(
+            (2, 2),
+            Colour::Greyscale,
+            &[Plane {
+                depth: 38,
+                samples: &[1, deepest, 1 << 37, 2]
+            }],
+            None
+        )
+        .is_ok()
     );
     assert_eq!(
         jp2(
@@ -214,7 +249,7 @@ fn a_depth_past_the_proof_and_a_sample_past_its_depth_are_refused() {
 }
 
 /// `count` samples of a plane per depth, for a file of `depths.len()` planes.
-fn planes_of(depths: &[u8], seed: u64) -> Vec<Vec<u32>> {
+fn planes_of(depths: &[u8], seed: u64) -> Vec<Vec<u64>> {
     let count = usize::try_from(GRID.0 * GRID.1).expect("small");
     depths
         .iter()
@@ -224,7 +259,7 @@ fn planes_of(depths: &[u8], seed: u64) -> Vec<Vec<u32>> {
 }
 
 /// Every sample of `planes`, interleaved by pixel, equals the decode's.
-fn assert_reads_back(raster: &Raster, planes: &[Vec<u32>], depths: &[u8]) {
+fn assert_reads_back(raster: &Raster, planes: &[Vec<u64>], depths: &[u8]) {
     assert_eq!((raster.width, raster.height), GRID);
     assert_eq!(raster.channels(), planes.len());
     for (channel, depth) in depths.iter().enumerate() {
@@ -383,7 +418,7 @@ fn a_signed_component_differs_from_an_unsigned_one_in_its_sign_bits_alone() {
 /// space does not have are refused by name.
 #[test]
 fn a_file_the_standard_cannot_hold_is_refused() {
-    let samples = [0u32; 4];
+    let samples = [0u64; 4];
     let plane = Plane {
         depth: 8,
         samples: &samples,

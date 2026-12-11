@@ -3,12 +3,13 @@
 //! The first bytes choose the grid (each side 1 to 64), the colour space (JP2's two, enumerated
 //! CMYK, or a vendor colour specification box over one to four channels, which makes the file a
 //! JPX file), the opacity channel, which channels state a sign bit, and each channel's depth
-//! (1 to 24); the rest are samples, three bytes each masked to the
+//! (1 to 38); the rest are samples, five bytes each masked to the
 //! channel's depth, repeated where the input runs short. Two properties are under test, beyond
 //! never panicking:
 //!
 //! - **The writer takes every valid input.** A plane at its own depth on its own grid is never
-//!   refused.
+//!   refused, but for the one integer E-2 gives no code: 0 at 38 bits
+//!   (`pdf_jpx_write::Error::Uncodable`).
 //! - **The round trip is exact, signs included.** The tree's own decoder, `pdf-sandbox`, asked as a writer asks
 //!   it, reads back every channel at its own depth and every sample as written, and the codestream
 //!   states each sign bit as it was given — which is the
@@ -66,10 +67,10 @@ fuzz_target!(|data: &[u8]| {
         .collect();
     let count = usize::try_from(width.saturating_mul(height)).unwrap_or(0);
     let mut fed = samples.iter().copied().cycle();
-    let planes: Vec<Vec<u32>> = depths
+    let planes: Vec<Vec<u64>> = depths
         .iter()
         .map(|depth| {
-            let mask = (1u32 << depth).saturating_sub(1);
+            let mask = (1u64 << depth).saturating_sub(1);
             (0..count)
                 .map(|_| {
                     if samples.is_empty() {
@@ -77,11 +78,15 @@ fuzz_target!(|data: &[u8]| {
                     }
                     let bytes = [
                         0,
+                        0,
+                        0,
+                        fed.next().unwrap_or(0),
+                        fed.next().unwrap_or(0),
                         fed.next().unwrap_or(0),
                         fed.next().unwrap_or(0),
                         fed.next().unwrap_or(0),
                     ];
-                    u32::from_be_bytes(bytes) & mask
+                    u64::from_be_bytes(bytes) & mask
                 })
                 .collect()
         })
@@ -105,6 +110,12 @@ fuzz_target!(|data: &[u8]| {
         &signed,
     ) {
         Ok(file) => file,
+        Err(pdf_jpx_write::Error::Uncodable { plane, index, .. })
+            if depths.get(plane) == Some(&MAX_DEPTH)
+                && planes.get(plane).and_then(|samples| samples.get(index)) == Some(&0) =>
+        {
+            return;
+        }
         Err(error) => panic!("a valid input was refused: {error}"),
     };
     let request = Request::JpxWhole {

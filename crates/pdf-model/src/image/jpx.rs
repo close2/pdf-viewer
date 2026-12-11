@@ -547,7 +547,11 @@ fn colour_key_in_the_rasters_domain<'a>(
     raster: &pdf_sandbox::Raster,
 ) -> KeyedSamples<'a> {
     match colour_key {
-        Some(ranges) if ranges.iter().any(|(_, high)| *high > raster.max_sample()) => {
+        Some(ranges)
+            if ranges
+                .iter()
+                .any(|(_, high)| u64::from(*high) > raster.max_sample()) =>
+        {
             KeyedSamples {
                 ranges: None,
                 shortfall: Some(format!(
@@ -632,8 +636,7 @@ fn jpx_stencil(
             let at = pixel.saturating_mul(channels);
             u8::from(raster.sample(at).is_some_and(|value| {
                 if use_opacity && premultiplied {
-                    u64::from(value).saturating_mul(u64::from(highest))
-                        > u64::from(midpoint).saturating_mul(u64::from(opacity_of(pixel)))
+                    value.saturating_mul(highest) > midpoint.saturating_mul(opacity_of(pixel))
                 } else {
                     value > midpoint
                 }
@@ -770,7 +773,8 @@ fn jpx_samples_to_rgba(
         // taken before the map below, because that is what turns a sample into a colour.
         if colour_key.is_some_and(|ranges| {
             ranges.iter().enumerate().all(|(component, (low, high))| {
-                sample(component).is_some_and(|raw| raw >= *low && raw <= *high)
+                sample(component)
+                    .is_some_and(|raw| raw >= u64::from(*low) && raw <= u64::from(*high))
             })
         }) {
             continue;
@@ -788,8 +792,10 @@ fn jpx_samples_to_rgba(
             JpxReading::Mapped(decode) => {
                 for (component, slot) in values.iter_mut().enumerate() {
                     // not a repair: a sample index into a raster this reader decoded, not a value
-                    // the file states.
-                    *slot = decode.value(component, sample(component).unwrap_or(0) as usize);
+                    // the file states; past `usize` it saturates rather than wrapping, which no
+                    // 38-bit sample reaches on a 64-bit `usize`.
+                    let raw = usize::try_from(sample(component).unwrap_or(0)).unwrap_or(usize::MAX);
+                    *slot = decode.value(component, raw);
                 }
             }
             // PIMA 7667's own equations take the integers to the encoding's components; §7.4.9
@@ -798,7 +804,7 @@ fn jpx_samples_to_rgba(
             JpxReading::Extended(extended) => {
                 // not a repair: a sample index into a raster this reader decoded, not a value the
                 // file states.
-                let codes = [0, 1, 2].map(|component| sample(component).unwrap_or(0));
+                let codes = [0, 1, 2].map(|component| pima_code(sample(component).unwrap_or(0)));
                 for (slot, component) in values.iter_mut().zip(extended.components(codes)) {
                     *slot = component;
                 }
@@ -860,7 +866,7 @@ enum JpxReading {
 /// An opacity has no `/Decode` entry to carry it into the raster's eight bits the way
 /// §8.9.5.2's map carries a colour component, so the one linear map the domain admits is
 /// applied here: 0 stays 0 and `highest` becomes 255.
-fn scaled_to_byte(raw: u32, highest: u32) -> u8 {
+fn scaled_to_byte(raw: u64, highest: u64) -> u8 {
     if highest == 0 {
         return 255;
     }
@@ -940,9 +946,20 @@ fn every_pixel_within_srgb(raster: &pdf_sandbox::Raster, extended: ExtendedSrgb)
         let codes =
             // not a repair: a sample index into a raster this reader decoded, not a value the file
             // states.
-            [0, 1, 2].map(|component| raster.sample(base.saturating_add(component)).unwrap_or(0));
+            [0, 1, 2].map(|component| {
+                pima_code(raster.sample(base.saturating_add(component)).unwrap_or(0))
+            });
         extended.within_srgb(codes)
     })
+}
+
+/// A sample as the code PIMA 7667's equations take. Its encodings are sixteen bits at most, so a
+/// sample past `u32` is no code of theirs, and `u32::MAX` lies outside every encoding's range:
+/// [`ExtendedSrgb::within_srgb`] answers no for it rather than for a code cut to fit.
+fn pima_code(sample: u64) -> u32 {
+    // not a repair: PIMA 7667's encodings are sixteen bits at most, so `u32::MAX` is a code
+    // outside every one of them, and `within_srgb` answers no for it.
+    u32::try_from(sample).unwrap_or(u32::MAX)
 }
 
 /// A writer's whole-resolution raster of `data`, its stated size held to the dictionary's.

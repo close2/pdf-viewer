@@ -54,9 +54,12 @@ use std::fmt;
 
 pub use around::{around, is_bare_codestream};
 
-/// The deepest component this writer takes: the depth whose every integer the tree's decoder
-/// reads back exactly, an `f32`'s 24 significant bits.
-pub const MAX_DEPTH: u8 = 24;
+/// The deepest component this writer takes: ISO/IEC 15444-1 Table A.11's 38 bits, which the
+/// tree's decoder reads back exactly through its exact path (ADR 6165).
+///
+/// At 38 bits one integer has no code: E-2 gives a coefficient at most 37 magnitude bits, and the
+/// integer 0's coefficient after G.1.2's shift is −2^37 ([`Error::Uncodable`]).
+pub const MAX_DEPTH: u8 = 38;
 
 /// The most components a codestream states: A.5.1's `Csiz` is at most 16 384.
 pub const MAX_COMPONENTS: usize = 16_384;
@@ -67,7 +70,7 @@ pub struct Plane<'a> {
     /// Bits per sample, 1 to [`MAX_DEPTH`].
     pub depth: u8,
     /// Width × height unsigned integers, each below 2^`depth`.
-    pub samples: &'a [u32],
+    pub samples: &'a [u64],
 }
 
 /// The colour space a JP2 file's colour specification box enumerates (ISO/IEC 15444-1
@@ -266,6 +269,16 @@ pub enum Error {
     /// Colour channels of different depths (each listed), which ISO 19005-2 section 6.2.8.3 and
     /// ISO 19005-4 section 6.2.7.3 do not admit in JPEG 2000 data.
     ColourDepths(Vec<u8>),
+    /// A sample whose coefficient E-2 gives no code: at 38 bits the integer 0, whose coefficient
+    /// after G.1.2's shift is −2^37, where `Mb` is at most 37 magnitude bits ([`MAX_DEPTH`]).
+    Uncodable {
+        /// The component.
+        plane: usize,
+        /// The sample's index.
+        index: usize,
+        /// The component's depth.
+        depth: u8,
+    },
     /// A sample at or above 2^depth.
     Sample {
         /// The component.
@@ -273,7 +286,7 @@ pub enum Error {
         /// The sample's index.
         index: usize,
         /// Its value.
-        value: u32,
+        value: u64,
     },
 }
 
@@ -335,6 +348,16 @@ impl fmt::Display for Error {
                 f,
                 "sample {index} of component {plane} is {value}, past its depth"
             ),
+            Self::Uncodable {
+                plane,
+                index,
+                depth,
+            } => write!(
+                f,
+                "sample {index} of the {depth}-bit component {plane} is 0, whose coefficient \
+                 -2^{} has no code: ISO/IEC 15444-1 E-2 gives at most 37 magnitude bits",
+                depth.saturating_sub(1)
+            ),
         }
     }
 }
@@ -371,7 +394,7 @@ fn validate(width: u32, height: u32, planes: &[Plane<'_>], signed: &[bool]) -> R
                 found: plane.samples.len(),
             });
         }
-        let limit = 1u32 << plane.depth;
+        let limit = 1u64 << plane.depth;
         if let Some((at, value)) = plane
             .samples
             .iter()
@@ -382,6 +405,22 @@ fn validate(width: u32, height: u32, planes: &[Plane<'_>], signed: &[bool]) -> R
                 plane: index,
                 index: at,
                 value: *value,
+            });
+        }
+    }
+    // The integer 0's coefficient is −2^(depth − 1), the one whose magnitude needs `depth` bits;
+    // every other integer's needs fewer.
+    let most =
+        codestream::magnitude_bits(planes.iter().map(|plane| plane.depth).max().unwrap_or(1));
+    for (index, plane) in planes.iter().enumerate() {
+        if plane.depth <= most {
+            continue;
+        }
+        if let Some(at) = plane.samples.iter().position(|value| *value == 0) {
+            return Err(Error::Uncodable {
+                plane: index,
+                index: at,
+                depth: plane.depth,
             });
         }
     }

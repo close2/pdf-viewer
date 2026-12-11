@@ -27,6 +27,27 @@ const PRECINCT: usize = 1 << 15;
 /// E.1.1.1's guard bits, stated in `Sqcd`.
 const GUARD_BITS: u8 = 2;
 
+/// `Sqcd`'s guard bits and `SPqcd`'s exponent for a codestream whose deepest component is `deepest`
+/// bits, at zero decomposition levels (A.6.4).
+///
+/// E-2 gives a sub-band `Mb = G + εb − 1` magnitude bits. ISO/IEC 15444-1 Table A.29's exponent
+/// `εb` is five bits, at most 31, and ISO/IEC 15444-1 Table A.28's guard bits three, at most 7, so
+/// past 31 bits the guard bits carry the rest, and `Mb` is at most 37.
+pub(crate) fn guard_and_exponent(deepest: u8) -> (u8, u8) {
+    let exponent = deepest.min(31);
+    let guard = GUARD_BITS
+        .saturating_add(deepest.saturating_sub(exponent))
+        .min(7);
+    (guard, exponent)
+}
+
+/// The magnitude bits E-2 gives every coefficient of a codestream whose deepest component is
+/// `deepest` bits: one more than the depth to 36 bits, and 37 from there.
+pub(crate) fn magnitude_bits(deepest: u8) -> u8 {
+    let (guard, exponent) = guard_and_exponent(deepest);
+    guard.saturating_add(exponent).saturating_sub(1)
+}
+
 /// Appends a marker segment: its code, its length (which counts itself), and its parameters
 /// (A.1.4).
 #[expect(
@@ -46,7 +67,7 @@ fn segment(out: &mut Vec<u8>, marker: u8, parameters: &[u8]) {
     clippy::arithmetic_side_effects,
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
-    reason = "a sample is validated below 2^24, so it is an `i32` unchanged; the component \
+    reason = "a sample is validated below 2^38, so it is an `i64` unchanged; the component \
               count is validated to fit `Csiz` and the depth to fit `Ssiz` and `εb`; the \
               tile-part length is stated as 0 where it would pass 2^32 − 1"
 )]
@@ -76,16 +97,17 @@ pub(crate) fn write(width: u32, height: u32, planes: &[Plane<'_>], signed: &[boo
     // COD, A.6.1: Scod 0; LRCP, one layer, no MCT; zero levels, 64 × 64 code-blocks, style 0,
     // the 5-3 reversible filter.
     segment(&mut out, 0x52, &[0, 0, 0, 1, 0, 0, 4, 4, 0, 1]);
-    // QCD, A.6.4: no quantisation, two guard bits, and the one band's exponent.
+    // QCD, A.6.4: no quantisation, the guard bits, and the one band's exponent.
     let deepest = planes.iter().map(|plane| plane.depth).max().unwrap_or(1);
-    segment(&mut out, 0x5C, &[GUARD_BITS << 5, deepest << 3]);
-    let most = u32::from(GUARD_BITS) + u32::from(deepest) - 1;
+    let (guard, exponent) = guard_and_exponent(deepest);
+    segment(&mut out, 0x5C, &[guard << 5, exponent << 3]);
+    let most = u32::from(magnitude_bits(deepest));
 
     let mut body = Vec::new();
     let (width_us, height_us) = (width as usize, height as usize);
     // B.12.1.1's LRCP order: one layer, one resolution, then component, then precinct.
     for plane in planes {
-        let shift = 1i32 << (plane.depth - 1);
+        let shift = 1i64 << (plane.depth - 1);
         for precinct_top in (0..height_us).step_by(PRECINCT) {
             for precinct_left in (0..width_us).step_by(PRECINCT) {
                 let precinct_bottom = height_us.min(precinct_top + PRECINCT);
@@ -99,9 +121,9 @@ pub(crate) fn write(width: u32, height: u32, planes: &[Plane<'_>], signed: &[boo
                         let mut coefficients = Vec::with_capacity((bottom - top) * (right - left));
                         for row in top..bottom {
                             for col in left..right {
-                                // Validated below 2^depth, and depth is at most 24, so the
-                                // sample fits an `i32` and the shift cannot overflow it.
-                                let sample = plane.samples[row * width_us + col] as i32;
+                                // Validated below 2^depth, and depth is at most 38, so the
+                                // sample fits an `i64` and the shift cannot overflow it.
+                                let sample = plane.samples[row * width_us + col] as i64;
                                 coefficients.push(sample - shift);
                             }
                         }

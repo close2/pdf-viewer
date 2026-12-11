@@ -62,11 +62,11 @@ fn planned(text: &str, target: Target) -> ArchivePlan {
 /// A 4×1 eight-bit codestream of `pdf_jpx_write`'s, one plane per entry of `depths`, with no box
 /// around it.
 fn bare(depths: &[u8]) -> Vec<u8> {
-    let planes: Vec<Vec<u32>> = depths
+    let planes: Vec<Vec<u64>> = depths
         .iter()
-        .zip(1u32..)
+        .zip(1u64..)
         .map(|(depth, seed)| {
-            let top = (1u32 << depth).saturating_sub(1);
+            let top = (1u64 << depth).saturating_sub(1);
             vec![0, top, seed.min(top), top / 2]
         })
         .collect();

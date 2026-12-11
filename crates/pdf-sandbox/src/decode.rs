@@ -1149,7 +1149,7 @@ fn jpx_under(data: &[u8], indices: bool, budget: JpxBudget) -> Result<Raster, St
         data,
     } = match budget {
         JpxBudget::StepDown => jpx_samples(&decoded),
-        JpxBudget::Whole(_) => jpx_own_integers(&decoded)?,
+        JpxBudget::Whole(_) => jpx_own_integers(&image, &decoded)?,
     };
     Ok(Raster {
         width,
@@ -1218,18 +1218,27 @@ struct Integers {
 /// however bits per sample shall be between 1 to 38 inclusive". [`jpx_samples`]'s eight-bit
 /// stretch is a drawing's answer to the first half — each channel scaled to one domain — and a
 /// writer cannot take it, because a stretched integer is not the one the codestream states.
-/// So every channel keeps its own integers, in a field of one byte where the widest is eight
-/// bits or fewer, two to sixteen and three to [`crate::MAX_PRECISION`]
-/// ([`crate::Raster::field_bytes`]), and the depths travel beside them where they differ. A
-/// field past sixteen bits is a `JPXDecode` writer's alone (ADR 2470): Table 87 gives every
-/// other filter's samples at most sixteen.
+/// So every channel keeps its own integers, in the field [`crate::Raster::field_bytes`] sizes for
+/// the widest — one byte to eight bits, then two, three, four, and five to
+/// [`crate::MAX_PRECISION`] — and the depths travel beside them where they differ. A field past
+/// sixteen bits is a `JPXDecode` writer's alone (ADR 2470): Table 87 gives every other filter's
+/// samples at most sixteen.
+///
+/// Where every channel is [`FLOAT_EXACT_BITS`] or fewer, the drawing decode's samples rounded are
+/// the codestream's integers, and they are taken. A deeper channel is decoded again by the
+/// decoder's exact path, `Image::decode_exact`, which carries a reversible component in `i64`
+/// through E-6 to E-8, F.3's 5-3 filter, G.2's reversible transform and G.1.2's shift, to Table
+/// A.11's 38 bits (ADR 6165).
 ///
 /// # Errors
 ///
-/// A channel deeper than [`crate::MAX_PRECISION`]: the decoder carries a sample in an `f32`,
-/// whose integers are exact to 2^24 and no further, so a deeper channel's integers are not the
-/// codestream's and there is nothing exact to carry.
-fn jpx_own_integers(decoded: &hayro_jpeg2000::DecodedImage<'_>) -> Result<Integers, String> {
+/// A channel past [`FLOAT_EXACT_BITS`] that the exact path does not read — quantised or under the
+/// 9-7 filter, whose integers no decode states exactly — or a channel outside 1 to
+/// [`crate::MAX_PRECISION`].
+fn jpx_own_integers(
+    image: &hayro_jpeg2000::Image<'_>,
+    decoded: &hayro_jpeg2000::DecodedImage<'_>,
+) -> Result<Integers, String> {
     let components = decoded.components();
     let depths: Vec<u8> = components
         .iter()
@@ -1240,18 +1249,75 @@ fn jpx_own_integers(decoded: &hayro_jpeg2000::DecodedImage<'_>) -> Result<Intege
         .find(|depth| !(1..=crate::MAX_PRECISION).contains(*depth))
     {
         return Err(format!(
-            "JPX: a channel of {wide} bits, whose integers this decoder does not carry exactly: \
-             it computes in f32, whose integers are exact to 2^24"
+            "JPX: a channel of {wide} bits, outside ISO/IEC 15444-1 Table A.11's 1 to 38"
         ));
     }
     let precision = depths.iter().copied().max().unwrap_or(8);
     let uniform = depths.iter().all(|depth| *depth == precision);
     let width = Raster::field_bytes(precision);
+    let data = if precision <= FLOAT_EXACT_BITS {
+        interleaved(components, width)
+    } else {
+        exact_interleaved(image, &depths, width)?
+    };
     Ok(Integers {
         precision,
         depths: if uniform { Vec::new() } else { depths },
-        data: interleaved(components, width),
+        data,
     })
+}
+
+/// The deepest channel whose integers the decoder's drawing path carries exactly: it computes in
+/// `f32`, whose integers are exact to 2^24 and no further (ADR 2470).
+const FLOAT_EXACT_BITS: u8 = 24;
+
+/// A reversible image's channels read by the decoder's exact path and interleaved, `width` bytes a
+/// sample, big-endian, for a channel deeper than [`FLOAT_EXACT_BITS`] (ADR 6165).
+///
+/// `depths` are the drawing decode's, which the exact decode answers in the same order (both order
+/// by the channel definition box), and they are held to it.
+fn exact_interleaved(
+    image: &hayro_jpeg2000::Image<'_>,
+    depths: &[u8],
+    width: usize,
+) -> Result<Vec<u8>, String> {
+    let mut context = hayro_jpeg2000::DecoderContext::default();
+    let components = image.decode_exact(&mut context).map_err(|error| {
+        format!(
+            "JPX: a channel past {FLOAT_EXACT_BITS} bits, whose integers only the exact decode \
+             carries, and it answered: {error}"
+        )
+    })?;
+    let exact: Vec<u8> = components
+        .iter()
+        .map(hayro_jpeg2000::ExactComponent::bit_depth)
+        .collect();
+    if exact != depths {
+        return Err(format!(
+            "JPX: the exact decode answered channels of {exact:?} bits where the image's are \
+             {depths:?}"
+        ));
+    }
+    let samples = components.first().map_or(0, |first| first.samples().len());
+    let mut data = Vec::with_capacity(
+        samples
+            .saturating_mul(components.len())
+            .saturating_mul(width),
+    );
+    for sample in 0..samples {
+        for component in &components {
+            // `2^depth − 1` in `u64`: the depth is at most 38, so the shift is in range.
+            let highest = (1u64 << u32::from(component.bit_depth())).saturating_sub(1);
+            let raw = component.samples().get(sample).copied().unwrap_or(0);
+            // Held into the channel's own domain as the drawing path holds its samples
+            // (`interleaved`): G.1.2's shift puts a codestream's integers there, and a sample
+            // outside it was reconstructed past what the codestream states.
+            let value = u64::try_from(raw).unwrap_or(0).min(highest);
+            let bytes = value.to_be_bytes();
+            data.extend_from_slice(&bytes[bytes.len().saturating_sub(width)..]);
+        }
+    }
+    Ok(data)
 }
 
 /// Each channel's samples rounded to its own integers and interleaved, `width` bytes a sample,

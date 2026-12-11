@@ -1097,13 +1097,14 @@ const CONTRADICTED_NEGATIVE_LINE_WIDTH: [&str; 1] = ["issue19633.pdf page 1"];
 ///
 /// # What every renderer agrees about, and where they part
 ///
-/// All five agree at both ends — white at `c` = 0, and (0, 174, 239) within a level at
-/// `c` = 1. They differ *only in the interior*, which is the signature of an interpolation
-/// rather than of a formula. Ours is exactly the multilinear interpolation of ADR 0009's
-/// sixteen corners: at `c` = 0.5 the red channel is 127, which is 255 × (1 − c), and green
-/// is 214, which is 255 − c × (255 − 173). `poppler` agrees with us to **one level over the
-/// whole page**; `mupdf`, `ghostscript` and `hayro` agree with each other to under one and
-/// sit 9 to 10 levels away from us on average and 80 at the worst pixel.
+/// The four references agree at both ends — white at `c` = 0, and (0, 174, 239) within a level
+/// at `c` = 1 — and differ *only in the interior*, which is the signature of an interpolation
+/// rather than of a formula. Ours is white at `c` = 0 and the shipped press's process cyan,
+/// (0, 159, 228), at `c` = 1, because it is exactly the multilinear interpolation of the sixteen
+/// corners `CMYK_CORNERS` holds, that press evaluated at them (ADR 6517): at the middle column's
+/// centre, `c` = 0.5025, the red channel is 127, which is 255 × (1 − c), and green is 207, which
+/// is 255 − c × (255 − 159). `poppler` is the same interpolation over ADR 0009's swatch, which is
+/// its own table, and `mupdf`, `ghostscript` and `hayro` agree with each other to under one.
 ///
 /// # Their agreement is one profile seen twice, and this tree's own evaluator proves it
 ///
@@ -1136,21 +1137,24 @@ const CONTRADICTED_NEGATIVE_LINE_WIDTH: [&str; 1] = ["issue19633.pdf page 1"];
 /// **So this group is not §10.4.2.5 against the references, and no renderer here uses that
 /// formula** — on `transparent.pdf` it would draw the bottle black, below. Every one of the five
 /// is on §10.3's route, and §10.3.2's NOTE, quoted further down, is what licenses the *source*
-/// assumption each makes: ours ADR 0009's process-ink corners, theirs a press profile —
+/// assumption each makes: ours the press this program ships, evaluated at the sixteen ink corners
+/// (ADR 6517), `poppler`'s ADR 0009's process-ink swatch, theirs a press profile —
 /// `default_cmyk.icc` is somebody else's choice of press. Adopting it because it would move five
-/// pages into agreement is curve-fitting with a licence attached. ADRs 0009 and 0042 argue the sixteen corners, and
-/// the measurement that supports them is corpus-wide rather than four pages: §10.4.2.5's
-/// formula, tried, moved the gate from 802 agreeing to 800.
+/// pages into agreement is curve-fitting with a licence attached. ADRs 0009 and 0042 argue the
+/// sixteen corners and ADR 6517 where their values come from, and the measurement that supports
+/// the corners over the formula is corpus-wide rather than four pages: §10.4.2.5's formula,
+/// tried, moved the gate from 802 agreeing to 800.
 ///
 /// What would change this is a *document* asking for a profile — a `/DefaultCMYK`
 /// (§8.6.5.6) or an output intent's `/DestOutputProfile` (§14.11.5), both of which outrank
 /// the table and both of which are already honoured. None of these four files has one, and two
 /// things since built leave that true: the profile ADR 1153 ships is the archival converter's
-/// CMYK output intent, written into a converted file and changing no rendering, and ADR 1253's
-/// black point compensation acts on the ICC route, which a document that names no press never
-/// reaches. Re-sampled over the oracle's own panels by ADR 1378's run,
-/// `postscript_type4_many_outputs.pdf` at device (100, 25) and `transparent.pdf`'s bottle are
-/// still exactly the figures the two sections below give, for all five renderers.
+/// CMYK output intent, from which ADR 6517 takes the table's sixteen values without making it a
+/// route any page is drawn through, and ADR 1253's black point compensation acts on the ICC
+/// route, which a document that names no press never reaches. In the two sections below,
+/// `postscript_type4_many_outputs.pdf` at device (100, 25) and `transparent.pdf`'s bottle are the
+/// shipped corners interpolated and checked against our raster (ADR 6581), beside the four
+/// references' figures as ADR 1378's run sampled them over the oracle's own panels.
 ///
 /// # A fourth document, from the unexplained list
 ///
@@ -1161,14 +1165,16 @@ const CONTRADICTED_NEGATIVE_LINE_WIDTH: [&str; 1] = ["issue19633.pdf page 1"];
 ///
 /// | | R | G | B |
 /// |---|---|---|---|
-/// | ours | 28 | 32 | 40 |
-/// | `poppler` | **28** | **32** | **40** |
+/// | ours | 27 | 30 | 37 |
+/// | `poppler` | 28 | 32 | 40 |
 /// | `mupdf` | 25 | 34 | 45 |
 /// | `ghostscript` | 25 | 35 | 46 |
 /// | `hayro` | 26 | 33 | 45 |
 ///
-/// Byte-identical to `poppler` and five levels from the pair the gate votes with, which is
-/// this group's shape exactly. And §10.4.2.5's crude approximation is what it is *not*:
+/// Ours is the shipped corners interpolated at the operands, (27.48, 30.06, 36.76), and
+/// `poppler`'s the same interpolation over ADR 0009's swatch, (27.99, 32.43, 40.18): one to three
+/// levels from each other and two to nine from the pair the gate votes with, which is this
+/// group's shape exactly. And §10.4.2.5's crude approximation is what it is *not*:
 /// `1 − min(1, 0.82 + 0.67)` is 0 in every channel, so the formula draws the bottle black and
 /// **not one of the five renderers does** — every one of them is on §10.3's ICC route, and
 /// what they disagree about is which profile.
@@ -1184,12 +1190,14 @@ const CONTRADICTED_NEGATIVE_LINE_WIDTH: [&str; 1] = ["issue19633.pdf page 1"];
 /// above:
 ///
 /// ```text
-///   ours (127, 214, 247)   poppler (128, 214, 247)
+///   ours (127, 207, 241)   poppler (128, 214, 247)
 ///   mupdf (109, 207, 246)  ghostscript (108, 207, 246)  hayro (109, 206, 246)
 /// ```
 ///
-/// 127 is 255 × (1 − c) and 214 is 255 − c × (255 − 173) to the level, so the paragraph above
-/// reproduces exactly, and the three-against-two split is a profile rather than a formula. It is
+/// Ours is the shipped corners at the pixel's centre, `c` = 0.5025 — 127 is 255 × (1 − c), 207 is
+/// 255 − c × (255 − 159) and 241 is 255 − c × (255 − 228), each to the level — and `poppler`'s is
+/// the same interpolation over ADR 0009's swatch, so the split is three readings of a press
+/// rather than a formula. It is
 /// checked rather than assumed because this group's argument is the one most often mistaken for
 /// a page to fix.
 ///
@@ -1217,8 +1225,10 @@ const CONTRADICTED_NEGATIVE_LINE_WIDTH: [&str; 1] = ["issue19633.pdf page 1"];
 ///   axis.
 ///
 /// **The first thing the forms buy is a sentence with no renderer in it at all.** Multilinear
-/// interpolation of ADR 0009's sixteen ink corners, applied to the closed-form CMYK and compared
-/// with our own raster, is **within one level of 255 at all 125 sample points**. Ours is that
+/// interpolation of the sixteen ink corners `CMYK_CORNERS` held then, ADR 0009's swatch, applied
+/// to the closed-form CMYK and compared with our own raster, is **within one level of 255 at all
+/// 125 sample points** (the table below is that swatch's; ADR 6581 leaves it to be taken again
+/// on the shipped press). Ours is that
 /// arithmetic, and whatever the rest of this note says about anybody else, nothing here is a
 /// question about our shading.
 ///
@@ -1894,7 +1904,8 @@ const CONTRADICTED_MASK_QUANTISATION: [&str; 0] = [];
 /// cover. **Two of the four fail: the worst tile and the differing fraction.**
 ///
 /// Three renders of the same page, each taking one mechanism out, compared with
-/// `examples/compare_rasters` at the gate's own 72 dpi. Both variants are §7.5.6 incremental
+/// `examples/compare_rasters` at the gate's own 72 dpi, on ADR 0009's swatch corners (ADR 6581
+/// leaves them to be taken again on the shipped press). Both variants are §7.5.6 incremental
 /// updates on the file itself, so nothing but the named entries moves:
 ///
 /// ```text
@@ -1956,20 +1967,22 @@ const CONTRADICTED_MASK_QUANTISATION: [&str; 0] = [];
 ///
 /// ```text
 ///                 0 0 0 0.150 k    0 0 0 0.890 k
-///   ours          (222, 221, 222)  ( 59,  56,  57)
+///   ours          (221, 221, 221)  ( 53,  52,  51)
 ///   poppler       (222, 221, 222)  ( 59,  56,  57)
 ///   mupdf         (219, 220, 222)  ( 66,  66,  68)
 ///   ghostscript   (220, 221, 222)  ( 67,  67,  68)
 ///   hayro         (220, 221, 223)  ( 66,  64,  66)
 /// ```
 ///
-/// Ours is `colour::device_cmyk::CMYK_CORNERS` written out — `(1 − k)·(255, 255, 255) + k·(35, 31, 32)` is
-/// (222.0, 221.4, 221.6) and (59.2, 55.6, 56.5) — and `poppler` is on it byte for byte, which
-/// is [`CONTRADICTED_DEVICE_CMYK_CONVERSION`]'s two camps arriving on a page whose only
+/// Ours is `colour::device_cmyk::CMYK_CORNERS` written out — `(1 − k)·(255, 255, 255) +
+/// k·(28, 27, 26)`, the shipped press's process black (ADR 6517), is (220.95, 220.80, 220.65)
+/// and (52.97, 52.08, 51.19) — and `poppler`'s is the same line to ADR 0009's `(35, 31, 32)`,
+/// which is [`CONTRADICTED_DEVICE_CMYK_CONVERSION`]'s camps arriving on a page whose only
 /// colours are `k`. **Why it lands on this bound and on no other is
-/// `raster_compare::JUST_NOTICEABLE`, which is 4**: the pale difference is 2 to 3 levels and is
-/// counted as noise, the dark one is 7 to 11 and is not, so every dark glyph pixel on a page
-/// that is nothing but dark glyphs enters the differing fraction. What those same pixels are
+/// `raster_compare::JUST_NOTICEABLE`, which is 4**: against `mupdf`, `ghostscript` and `hayro`
+/// the pale difference is 0 to 2 levels and is counted as noise, the dark one is 12 to 17 and is
+/// not, so every dark glyph pixel on a page that is nothing but dark glyphs enters the
+/// differing fraction. What those same pixels are
 /// worth to the *other* metrics is the ladder's second row: 0.90 of 255 against a mean bounded
 /// at 5.00, a worst tile of 4.59 against 40.00, and 0.996 against 0.900. A metric that counts
 /// pixels and a metric that averages them do not see the same mechanism.
@@ -3101,9 +3114,9 @@ const CONTRADICTED_SYMBOLIC_FONT_FLAGS: [&str; 0] = [];
 /// /usr/share/ghostscript/Resource/Font/NimbusSans-Italic*, a 120 927-byte Type 1 program in its
 /// own `Resource` tree, reached because `Fontmap.GS` maps `/Arial,Italic` to `/Arial-ItalicMT`
 /// and nothing maps that. `fc-match Helvetica:italic` on this machine answers
-/// `/usr/share/fonts/gsfonts/NimbusSans-Italic.otf`, 95 244 bytes, which is where `poppler` goes
-/// once it has taken `Arial` for the base-14 Helvetica. `mupdf`'s route was not asked and does not
-/// need to be: whatever it reads, the raster says it is this design.
+/// `/usr/share/fonts/opentype/urw-base35/NimbusSans-Italic.otf`, 95 244 bytes, which is where
+/// `poppler` goes once it has taken `Arial` for the base-14 Helvetica. `mupdf`'s route was not
+/// asked and does not need to be: whatever it reads, the raster says it is this design.
 /// **The two files that were named are not the same file** — different formats, different lengths,
 /// different digests — so no dependency graph, digest comparison or `desc` tag finds this, which
 /// is trap 9's *sixth* bullet exactly: implementations agree because each independently went and
@@ -3128,11 +3141,13 @@ const CONTRADICTED_SYMBOLIC_FONT_FLAGS: [&str; 0] = [];
 /// # A twelfth, and it is the *first* page this group has where the references are **two**
 /// foundries rather than one
 ///
-/// **It agrees on the references [`READ_AGAINST`] names, and is not on the list** (ADR 4273): its
-/// convicting pair is `mupdf` and `ghostscript`, which are 16.01 apart on the worst tile at 72
-/// dpi with the gate's arguments, and our worst tile is inside the bound the gate sets from them.
-/// What follows is the reading for a run in which it is contradicted again, and the mechanism is
-/// unchanged.
+/// **It is on the list on this machine's fonts** (ADR 6581). `poppler` asks fontconfig for the
+/// document's own name, and fontconfig answers `LiberationSans-Italic.ttf` for `Arial:italic` —
+/// the design ours is drawn in — so the consensus is `mupdf` and `ghostscript` alone and holds
+/// our worst tile, 45.46, to 40.00. Asked again with the reference cache off and a
+/// `FONTCONFIG_FILE` that rejects Liberation's files, fontconfig answers URW's
+/// `NimbusSans-Italic.otf`, `poppler` joins the pair's design and the page agrees, with ours the
+/// same in both runs: the verdict is the face this machine hands `poppler`.
 ///
 /// **`ICC.1-2022-05.pdf` page 1** arrived in the pool without a pixel moving: `doc/*.pdf` is
 /// gitignored and the gate walks it for page one of every specification this project holds
@@ -3154,8 +3169,8 @@ const CONTRADICTED_SYMBOLIC_FONT_FLAGS: [&str; 0] = [];
 /// artefacts at the page's own scale):
 ///
 /// ```text
-///   ours          21.906      Liberation Sans, compiled in (data/standard-fonts)
-///   poppler       21.878      fc-match Arial:italic → Arimo-Italic, the same design
+///   ours          21.944      Liberation Sans, compiled in (data/standard-fonts)
+///   poppler       21.881      fc-match Arial:italic → LiberationSans-Italic, the same design
 ///   mupdf         22.994      URW NimbusSans, compiled in
 ///   ghostscript   23.037      URW NimbusSans, and it says so
 ///   hayro         23.160
@@ -3163,9 +3178,9 @@ const CONTRADICTED_SYMBOLIC_FONT_FLAGS: [&str; 0] = [];
 ///
 /// `ghostscript` without `-q` names its own: *Loading font Arial-ItalicMT (or substitute) from
 /// /usr/share/ghostscript/Resource/Font/NimbusSans-Italic*, with `ArialMT` and `Arial-BoldMT`
-/// going the same way. `fc-match Arial:italic` on this machine answers `Arimo-Italic.ttf`, which
-/// is the Liberation design under its Chrome OS name — so `poppler`, asking fontconfig for the
-/// document's own name, lands where we already are. **The metrics are the same and the weight is
+/// going the same way. `fc-match Arial:italic` on this machine answers
+/// `LiberationSans-Italic.ttf` — so `poppler`, asking fontconfig for the document's own name,
+/// lands where we already are. **The metrics are the same and the weight is
 /// not**, which is what a metric-compatible clone means: at 8× (`render_at` against
 /// `pdftoppm -cropbox -r 576`, `mutool draw -r 576`, `gs -dUseCropBox -r576`) the wordmark's ink
 /// spans **3839 device columns for us and for `poppler` against 3844 and 3843** for the two URW
@@ -3197,7 +3212,8 @@ const CONTRADICTED_SYMBOLIC_FONT_FLAGS: [&str; 0] = [];
 /// this value shall be ignored and defined to be missing by a PDF reader". So this reader draws no
 /// page 1, and the page is [`NO_RENDER_NO_PAGE_IN_THE_TREE`]'s (ADR 5933, `doc/questions/A2196`).
 /// The closed form above stays the group's account of Foxit's ZapfDingbats against the machine's.
-const CONTRADICTED_SUBSTITUTED_FONT: [&str; 8] = [
+const CONTRADICTED_SUBSTITUTED_FONT: [&str; 9] = [
+    "ICC.1-2022-05.pdf page 1",
     "bug847420.pdf page 1",
     "bug850854.pdf page 1",
     "issue7580.pdf page 1",
@@ -4747,7 +4763,7 @@ const NOT_COMPARABLE_THE_OBJECT_TWO_REFERENCES_THREW_AWAY: [&str; 1] =
 /// 400 × 400 page, so a black fill is `255 ÷ 16` = **15.9375 of 255**, and 15.9375 is what the
 /// panel measures. `poppler`, `ghostscript`, `hayro` and this tree return white.
 ///
-/// # Three pages this machine's references leave with one reading (ADR 4310)
+/// # Two pages this machine's references leave with one reading (ADR 4310)
 ///
 /// Each is here on the references [`READ_AGAINST`] names, with this tree flat and one voting
 /// reference drawing:
@@ -4758,17 +4774,18 @@ const NOT_COMPARABLE_THE_OBJECT_TWO_REFERENCES_THREW_AWAY: [&str; 1] =
 ///   nothing to draw from; `mupdf` synthesises one, 239 pixels at ink 1.21 of 255, and `poppler`
 ///   (*Missing 'Tf' operator in field's DA string*), `ghostscript` and `hayro` return white. The
 ///   page is on `corpus.rs`'s incomplete list.
-/// - **`issue20453.pdf` page 1** — §9.7.5.2's Identity-H over a non-embedded `/Arial`, where no
-///   file names the glyphs; `ghostscript` substitutes a face and draws 1175 pixels, `poppler` and
-///   `mupdf` warn and return white, as this tree does and reports.
-const NOT_COMPARABLE_A_MARK_ONE_REFERENCE_DRAWS: [&str; 8] = [
+///
+/// `issue20453.pdf` page 1 — §9.7.5.2's Identity-H over a non-embedded `/Arial`, where no file
+/// names the glyphs — has a second reading on this machine and is
+/// [`AMBIGUOUS_ON_A_PAGE_WE_REPORT`]'s (ADR 6581): `poppler` draws its codes as glyph indices
+/// into the Liberation Sans fontconfig hands it, beside `ghostscript`'s substitute.
+const NOT_COMPARABLE_A_MARK_ONE_REFERENCE_DRAWS: [&str; 7] = [
     "checkbox_no_appearance.pdf page 1",
     "issue17333.pdf page 1",
     "issue18042.pdf page 1",
     "issue18042.pdf page 2",
     "issue18042.pdf page 3",
     "issue18042.pdf page 4",
-    "issue20453.pdf page 1",
     "text_field_own_canvas_calc.pdf page 3",
 ];
 
@@ -4878,7 +4895,8 @@ const JUDGED_WITHOUT_A_THIRD_READING: [&str; 6] = [
 /// and a rule holding us to each set in turn would condemn the implementations whose agreement is
 /// the evidence it runs on.
 ///
-/// The four, each with the note that holds its reading and the bound it used to fail:
+/// The five, each with the note that holds its reading and, for the first four, the bound it
+/// used to fail:
 ///
 /// - **`colorkeymask.pdf page 1`** — [`CONTRADICTED_IMAGE_SAMPLE_AT_THE_PIXEL_CENTRE`], which
 ///   failed on the **worst tile** and nothing else, 5.03 against 5.00. The sharpest of the four
@@ -4908,6 +4926,13 @@ const JUDGED_WITHOUT_A_THIRD_READING: [&str; 6] = [
 ///   set that used to decide it is a stray acute accent 32 device columns to the left of the line,
 ///   which its note recorded before any of this. The cap-height measurement is the page's
 ///   diagnosis and it is unchanged: Liberation Sans at 0.6875 em against `NimbusSans` at 0.729167.
+/// - **`issue9534_reduced.pdf page 1`** — [`AMBIGUOUS_DEVICE_CMYK_CONVERSION`], whose third
+///   section holds its reading (ADR 6581). It divides because the shipped press puts our process
+///   black where it is (ADR 6517): with ADR 0009's swatch planted back into `CMYK_CORNERS` and
+///   nothing else changed, it agrees. Like `issue11403_reduced`'s, the
+///   division is of *width*: counting channels more than four levels apart (a plain count rather
+///   than the gate's measure), ours is 9.28% to 10.30% from each voting reference and the three
+///   are 4.56% to 6.92% from each other. The control above was not taken on this page.
 ///
 /// **`issue19633.pdf page 1` is the page that shows the rule discriminating** and is deliberately
 /// not here: it carries two maximal consensuses as well, and both of them reject us, so it stays
@@ -4921,11 +4946,12 @@ const JUDGED_WITHOUT_A_THIRD_READING: [&str; 6] = [
 /// the wider pair's widens it. [`CONTRADICTED_NEGATIVE_LINE_WIDTH`] carries the table. It is the
 /// same rule as this list's — a verdict is what every set reaches — read for *how far outside*
 /// rather than for *which way*, and it is why that ranking takes the mildest set's number.
-const AMBIGUOUS_DIVIDED_CONSENSUS: [&str; 4] = [
+const AMBIGUOUS_DIVIDED_CONSENSUS: [&str; 5] = [
     "colorkeymask.pdf page 1",
     "colors.pdf page 1",
     "colors.pdf page 2",
     "issue11403_reduced.pdf page 1",
+    "issue9534_reduced.pdf page 1",
 ];
 /// Every page fewer than two references produced a comparable picture of, in one list.
 fn not_comparable_expected() -> Vec<&'static str> {
@@ -5532,8 +5558,9 @@ const AMBIGUOUS_IMAGE_REDUCTION: [&str; 19] = [
 /// destination profile is "beyond the scope of this document", and its NOTE names
 /// "assumptions made by the PDF processor software" as one way to make it. So there is no
 /// number a renderer can be *checked against* here, and four renderers assuming four presses
-/// is the specification working as written rather than anybody being wrong. `colour.rs`'s
-/// `CMYK_CORNERS` is this tree's assumption, argued and measured there; §10.4.2.5's formula
+/// is the specification working as written rather than anybody being wrong. `pdf_colour`'s
+/// `CMYK_CORNERS` is this tree's assumption, the press it ships evaluated at the sixteen corners
+/// (ADR 6517); §10.4.2.5's formula
 /// was tried against the whole oracle and is worse, which is what §10.4.2.1 says to expect.
 ///
 /// That is the whole answer, and the pairwise numbers below only corroborate it. Mean
@@ -5576,32 +5603,50 @@ const AMBIGUOUS_IMAGE_REDUCTION: [&str; 19] = [
 ///
 /// ```text
 ///            the 1              the 2
-/// ours       (35, 31, 32)       (38, 40, 108)
+/// ours       (28, 27, 26)       (32, 38, 98)
 /// poppler    (35, 31, 32)       (38, 40, 108)
 /// mupdf      (34, 31, 31)       (40, 37, 111)
 /// ```
 ///
-/// **Ours and `poppler` are byte-identical on both** and `mupdf` is two to three levels away on
-/// each channel, which is this group's subject: §10.4.2.1 ranks §10.3's ICC route above
-/// §10.4.2.5's formula, §10.3.1 puts the destination profile "beyond the scope of this document",
+/// Ours is `CMYK_CORNERS` interpolated at the two operands — the shipped press's process black,
+/// and the four corners with `c` and `m` at one weighted by `y` and `k` (ADR 6517) — and our
+/// 2304-dpi raster holds exactly those two colours. **`poppler` is the same interpolation over
+/// ADR 0009's swatch, which is its own table, and `mupdf` is two to three levels from it on each
+/// channel**; ours is one to thirteen from each, which is this group's subject: §10.4.2.1 ranks
+/// §10.3's ICC route above §10.4.2.5's formula, §10.3.1 puts the destination profile
+/// "beyond the scope of this document",
 /// and a renderer's answer is its own assumption about a press.
 ///
-/// The ink ladder says the same thing and separates the colour from the edges:
+/// The ink ladder — 255 less the mean Rec. 709 luma, ours through `examples/render_at` — says the
+/// same thing and separates the colour from the edges:
 ///
 /// ```text
 ///              72 dpi   288 dpi   576 dpi   1152 dpi   2304 dpi
 /// poppler     28.7324   28.4165   28.3613    28.3280    28.3097
 /// mupdf       28.4492   28.4290   28.4263    28.4243    28.4233
-/// ours        28.2459   28.2788   28.2808    28.2878    28.2880
+/// ours        28.8101   28.8120   28.8125    28.8125    28.8126
 /// ```
 ///
 /// **Ours is flat from 4× onwards** — an area-exact rasteriser has nothing left to converge — and
-/// `poppler` descends steadily towards it, its excess halving with each doubling exactly as
-/// §10.7.4's "paint any pixel the shape intersects" predicts. `mupdf` is flat too, 0.135 *above*,
-/// and a flat offset is not a scan-conversion difference at all: the difference image against it
-/// is the *interiors* of both glyphs at 2 to 6 levels, not their outlines. Two renderers agreeing
-/// on the geometry to the byte while a third is uniformly darker is a colour result wearing an
-/// ink measurement's clothes.
+/// `poppler` descends steadily towards a limit of its own, its excess halving with each doubling
+/// exactly as §10.7.4's "paint any pixel the shape intersects" predicts. `mupdf` is flat too,
+/// 0.389 *below* ours, and a flat offset is not a scan-conversion difference at all: it is the
+/// glyphs' interiors, one to thirteen levels apart in the table above. Three limits at three
+/// heights over one geometry are three colours — `poppler`'s swatch, `mupdf`'s profile and the
+/// press this program ships — wearing an ink measurement's clothes.
+///
+/// # A third, where the corners are the whole of the movement (ADR 6581)
+///
+/// `issue9534_reduced.pdf` page 1 is one line of an embedded serif set in `0 0 0 1 k`, so the
+/// only colour on it is `CMYK_CORNERS`' process black: (28, 27, 26) on the shipped press (ADR
+/// 6517), four to seven levels from the (35, 31, 32) `poppler`'s own table holds and four to six
+/// from the (34, 31, 31) `mupdf` draws above. That step is past `raster_compare::JUST_NOTICEABLE`
+/// on every glyph pixel, so the page divides — `mupdf` and `ghostscript` agree with us, `poppler`
+/// and `mupdf` contradict us — and with ADR 0009's swatch planted back into the table and nothing
+/// else changed, a filtered run finds it agreeing. §10.3.1's destination profile is beyond the
+/// standard, as above, and the page is held for that reason rather than moved toward either.
+/// Its two sets disagreeing about us is what names it in [`AMBIGUOUS_DIVIDED_CONSENSUS`] rather
+/// than in this array; the reading is this one.
 ///
 const AMBIGUOUS_DEVICE_CMYK_CONVERSION: [&str; 2] = [
     "cmykjpeg.pdf page 1",
@@ -6637,7 +6682,17 @@ const AMBIGUOUS_SUB_PIXEL_LINE_WORK: [&str; 10] = [
 /// pair is closer than that one. `hayro` is the fifth answer and the picture names it — its ink
 /// box is four rows taller and four rows higher than everybody's, because it draws an accented
 /// glyph where the other four draw the hyphen.
-const AMBIGUOUS_SUBSTITUTED_FACE: [&str; 8] = [
+///
+/// # `issue2840.pdf`, where the two references that draw hold two designs (ADR 6581)
+///
+/// One line of Cyrillic in a non-embedded `Arial,Bold`: a Type 2 CIDFont under `Identity-H` with
+/// a `/ToUnicode`, the second way §9.7.4.2 above allows. `ghostscript` and `hayro` return white,
+/// so `poppler` and `mupdf` are the vote — `mupdf` draws URW's Nimbus Sans Bold, fontconfig hands
+/// `poppler` Liberation Sans Bold for the name — and the two part. With the reference cache off
+/// and a `FONTCONFIG_FILE` that rejects Liberation's files, `poppler` draws Nimbus Sans Bold,
+/// joins `mupdf`, and the page agrees: which reading the vote has is which faces this machine
+/// holds.
+const AMBIGUOUS_SUBSTITUTED_FACE: [&str; 9] = [
     "issue9084.pdf page 1",
     "XiaoBiaoSong.pdf page 1",
     "issue13343.pdf page 2",
@@ -6646,6 +6701,7 @@ const AMBIGUOUS_SUBSTITUTED_FACE: [&str; 8] = [
     "bug1671312_ArialNarrow.pdf page 1",
     "issue5244.pdf page 1",
     "issue9291.pdf page 1",
+    "issue2840.pdf page 1",
 ];
 
 /// Ambiguous, and the reason is a JPEG 2000 decoder that is measurably wrong.
@@ -11562,6 +11618,15 @@ const AMBIGUOUS_MARKUP_APPEARANCES_AND_OPEN_POPUPS: [&str; 1] = ["issue14438.pdf
 /// PDFium's Foxit faces compiled in (ADR 0133) and the three C references read URW's off this
 /// machine. Five renderers, four sets of outlines, one clause that requires none of them.
 ///
+/// # `PDFBOX-5792-240045.pdf` page 6, which is here on this machine's fonts (ADR 6581)
+///
+/// Its one font is a non-embedded `TimesNewRomanPSMT`. `mupdf` and `ghostscript` draw URW's
+/// Nimbus Roman for it, `poppler` draws the Liberation face fontconfig hands it, and no two of
+/// the three then agree closely enough to form a consensus. With the reference cache off and a
+/// `FONTCONFIG_FILE` that rejects Liberation's files, `poppler` draws Nimbus Roman as well and the
+/// page agrees; ours is compiled in (ADR 0133) and the same in both runs. §9.5 NOTE 5's
+/// environment, below, is this machine's font directory.
+///
 /// # What the specification determines
 ///
 /// `doc/todo/00`'s second and third shapes, on two halves of the population. **Where the fonts are
@@ -11579,7 +11644,7 @@ const AMBIGUOUS_MARKUP_APPEARANCES_AND_OPEN_POPUPS: [&str; 1] = ["issue14438.pdf
 /// so there is no artwork to be right about, and the ladders say what the choice costs rather than
 /// who is wrong. Neither half is a defect and neither is a licence: what holds these pages is this
 /// list, and a page that stops being ambiguous fails the build.
-const AMBIGUOUS_TEXT_AT_DOCUMENT_SIZE: [&str; 58] = [
+const AMBIGUOUS_TEXT_AT_DOCUMENT_SIZE: [&str; 59] = [
     "pdfbox/cweb.pdf page 10",
     "pdfbox/cweb.pdf page 11",
     "pdfbox/cweb.pdf page 12",
@@ -11622,6 +11687,7 @@ const AMBIGUOUS_TEXT_AT_DOCUMENT_SIZE: [&str; 58] = [
     "pdfbox/PDFBOX-5792-240045.pdf page 3",
     "pdfbox/PDFBOX-5792-240045.pdf page 4",
     "pdfbox/PDFBOX-5792-240045.pdf page 5",
+    "pdfbox/PDFBOX-5792-240045.pdf page 6",
     "pdfbox/PDFBOX-5809-509329.pdf page 1",
     "pdfbox/PDFBOX-5809-509329.pdf page 2",
     "pdfbox/PDFBOX-5811-362972.pdf page 1",
@@ -11713,9 +11779,18 @@ const AMBIGUOUS_PAGE_PLACED_A_ROW_APART: [&str; 4] = [
 /// rather than copying it. What this group adds is the verdict: of the incomplete pages the walk
 /// judges, these are the ones no two references settle, and a page arriving here or leaving is a
 /// change to a page whose report says why it is short.
-const AMBIGUOUS_ON_A_PAGE_WE_REPORT: [&str; 23] = [
+///
+/// Two of them are here on this machine's fonts (ADR 6581), and each agrees or is not comparable
+/// when `poppler` is asked again with Liberation's files rejected and the reference cache off.
+/// `bug1050040.pdf`'s embedded `TimesNewRoman` is a program FreeType refuses in `poppler` and
+/// `mupdf`, and `poppler`'s substitute for it is the Liberation Serif fontconfig answers;
+/// `issue20453.pdf`'s non-embedded `/Arial` under `Identity-H` names no glyph anywhere, and
+/// `poppler` takes its codes for glyph indices into the Liberation Sans it is handed, where on
+/// URW's Nimbus Sans it returned white.
+const AMBIGUOUS_ON_A_PAGE_WE_REPORT: [&str; 25] = [
     "ContentStreamCycleType3insideType3.pdf page 1",
     "ThuluthFeatures.pdf page 1",
+    "bug1050040.pdf page 1",
     "endchar.pdf page 1",
     "issue11242_reduced.pdf page 1",
     "issue11578_reduced.pdf page 1",
@@ -11730,6 +11805,7 @@ const AMBIGUOUS_ON_A_PAGE_WE_REPORT: [&str; 23] = [
     "issue15977_reduced.pdf page 1",
     "issue19550.pdf page 1",
     "issue19695.pdf page 1",
+    "issue20453.pdf page 1",
     "issue4722.pdf page 1",
     "issue5801.pdf page 1",
     "issue5954.pdf page 1",

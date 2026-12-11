@@ -506,6 +506,11 @@ pub(crate) fn run(
                         .into_iter()
                         .map(|what| (index.saturating_add(1), what)),
                 );
+                departures.extend(
+                    raised_images(&images)
+                        .into_iter()
+                        .map(|why| (index.saturating_add(1), why)),
+                );
                 let removed = removed_with(document, &page.dict, &regions, index, &mut removals);
                 let stripped = fonts_only_the_region_used(
                     document,
@@ -1147,6 +1152,9 @@ struct ClearedImage {
     /// The cleared samples, re-encoded `FlateDecode` — or `JPXDecode` where a component is
     /// deeper than Table 87's sixteen bits or signed ([`OwnRaster::written_as_jpx`]).
     encoded: Vec<u8>,
+    /// Whether a component's cleared samples were set to 1 rather than the domain's zero, whose
+    /// code its depth lacks ([`deep::cleared_floor`]).
+    raised: bool,
     /// How [`build_cleared_image`] describes the samples: the source dictionary carried, carried
     /// with the codec's depth restated, or a `JPXDecode` image's own description.
     written: Described,
@@ -1184,6 +1192,24 @@ enum Source {
     /// A `JPXDecode` image's own integers, whose depth and colour space the codec decided and
     /// the written dictionary must state ([`OwnRaster`], ADRs 1333 and 1371).
     Own(Decoded),
+}
+
+impl Source {
+    /// What the colour components' and the opacity channel's cleared samples are held at least
+    /// to, where a component's zero cannot be written back ([`deep::cleared_floor`]): only a
+    /// `JPXDecode` image's own integers reach a depth that has one.
+    fn cleared_floor(&self) -> (Option<Vec<u32>>, Option<Vec<u32>>) {
+        match self {
+            Self::Own(decoded) => (
+                deep::cleared_floor(&decoded.own.depths),
+                decoded
+                    .opacity
+                    .as_ref()
+                    .and_then(|_| deep::cleared_floor(&[decoded.own.opacity_depth])),
+            ),
+            Self::Packed | Self::Filtered(_) => (None, None),
+        }
+    }
 }
 
 /// How a cleared image's dictionary is written, decided by its [`Source`].
@@ -1289,11 +1315,16 @@ fn clear_images(
         })?;
         let private = placements.iter().any(|clear| clear.private);
         let role = placements.first().map_or(Role::Picture, |clear| clear.role);
+        let raised = placements.first().is_some_and(|clear| {
+            let (floor, opacity_floor) = clear.source.cleared_floor();
+            floor.is_some() || opacity_floor.is_some()
+        });
         cleared.push(ClearedImage {
             id,
             private,
             role,
             encoded,
+            raised,
             written,
             opacity,
         });
@@ -3424,12 +3455,13 @@ fn clear_placements(
     placements: &[ImageClear],
 ) -> Result<(), String> {
     for clear in placements {
+        let (floor, opacity_floor) = clear.source.cleared_floor();
         clear_region(
             samples,
             stride,
             clear.layout,
             (clear.ctm, &clear.regions),
-            clear.fill.as_deref(),
+            raised(clear.fill.as_deref(), floor.as_deref()).as_deref(),
         );
         if let Some((channel, channel_layout)) = opacity.as_deref_mut() {
             let stride =
@@ -3439,11 +3471,50 @@ fn clear_placements(
                 stride,
                 *channel_layout,
                 (clear.ctm, &clear.regions),
-                None,
+                opacity_floor.as_deref(),
             );
         }
     }
     Ok(())
+}
+
+/// What a cleared sample's components are set to: `fill`'s values, or the domain's zero, each held
+/// at least to `floor`'s where a component's zero cannot be written back
+/// ([`deep::cleared_floor`]).
+fn raised(fill: Option<&[u32]>, floor: Option<&[u32]>) -> Option<Vec<u32>> {
+    match (fill, floor) {
+        (fill, None) => fill.map(<[u32]>::to_vec),
+        (None, Some(floor)) => Some(floor.to_vec()),
+        (Some(fill), Some(floor)) => Some(
+            fill.iter()
+                .zip(floor)
+                .map(|(value, least)| (*value).max(*least))
+                .collect(),
+        ),
+    }
+}
+
+/// The phrase the report gives each image whose 38-bit samples were cleared to 1 rather than the
+/// domain's zero ([`deep::cleared_floor`]), one per image.
+fn raised_images(images: &[ClearedImage]) -> Vec<String> {
+    let mut ids: Vec<ObjectId> = images
+        .iter()
+        .filter(|image| image.raised)
+        .map(|image| image.id)
+        .collect();
+    ids.sort_by_key(|id| id.number);
+    ids.dedup();
+    ids.into_iter()
+        .map(|id| {
+            format!(
+                "§12.5.6.23 and ISO/IEC 15444-1 E-2: image XObject {}'s 38-bit samples under the \
+                 region were cleared to 1 rather than 0, because a 38-bit JPEG 2000 codestream \
+                 states no 0 (its coefficient -2^37 needs 38 magnitude bits, and E-2 gives at \
+                 most 37); 1 is 2^-38 of the range from 0 and carries nothing of what was there",
+                id.number
+            )
+        })
+        .collect()
 }
 
 /// Whether clearing the placements' regions would change a sample of the image as it stands:

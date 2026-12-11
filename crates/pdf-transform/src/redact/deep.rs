@@ -19,6 +19,23 @@ use pdf_syntax::object::{Dictionary, Name};
 
 use super::{ImageLayout, OwnRaster, reals};
 
+/// What each component's cleared samples are set to where the domain's zero cannot be written
+/// back, or `None` where every component's can.
+///
+/// A component of [`pdf_jpx_write::MAX_DEPTH`], 38 bits, has no code for its 0: ISO/IEC 15444-1
+/// E-2 gives a coefficient at most 37 magnitude bits, and the 0's coefficient after G.1.2's shift
+/// is −2^37 (ADR 6165). Such a component is cleared to 1, the owner's answer
+/// (`doc/questions/A2246`): 2^−38 of the range from the zero, and nothing of what was there. Every
+/// other component is cleared to its zero.
+pub(super) fn cleared_floor(depths: &[u8]) -> Option<Vec<u32>> {
+    depths.contains(&pdf_jpx_write::MAX_DEPTH).then(|| {
+        depths
+            .iter()
+            .map(|depth| u32::from(*depth == pdf_jpx_write::MAX_DEPTH))
+            .collect()
+    })
+}
+
 /// A colour specification box of the source file, owned, as T.801 M.11.7.2 lays its fields out
 /// (ADR 2480).
 #[derive(Clone)]
@@ -114,7 +131,7 @@ pub(super) fn encode(
     };
     let field = layout.bits / 8;
     let pixels = layout.width.saturating_mul(layout.height);
-    let channel = |data: &[u8], index: usize, count: usize| -> Vec<u32> {
+    let channel = |data: &[u8], index: usize, count: usize| -> Vec<u64> {
         (0..pixels)
             .map(|pixel| {
                 let at = pixel
@@ -124,7 +141,7 @@ pub(super) fn encode(
                 data.get(at..at.saturating_add(field)).map_or(0, |bytes| {
                     bytes
                         .iter()
-                        .fold(0u32, |value, byte| (value << 8) | u32::from(*byte))
+                        .fold(0u64, |value, byte| (value << 8) | u64::from(*byte))
                 })
             })
             .collect()
@@ -137,7 +154,7 @@ pub(super) fn encode(
     {
         return Err("the cleared samples are shorter than the image grid".to_owned());
     }
-    let colours: Vec<Vec<u32>> = (0..layout.components)
+    let colours: Vec<Vec<u64>> = (0..layout.components)
         .map(|index| channel(samples, index, layout.components))
         .collect();
     let alpha = opacity.map(|data| channel(data, 0, 1));

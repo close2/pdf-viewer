@@ -23,7 +23,7 @@ const ROW: &str = "graphics/jpeg2000-uses-the-baseline-feature-set";
 
 /// `count` pseudo-random integers below 2^`depth`, the first 0 and the second the largest, so
 /// that both ends of the range are in every plane.
-fn deep_samples(depth: u8, count: usize, seed: u64) -> Vec<u32> {
+fn deep_samples(depth: u8, count: usize, seed: u64) -> Vec<u64> {
     let mask = (1u64 << depth).saturating_sub(1);
     let mut state = seed | 1;
     (0..count)
@@ -31,12 +31,11 @@ fn deep_samples(depth: u8, count: usize, seed: u64) -> Vec<u32> {
             state ^= state << 13;
             state ^= state >> 7;
             state ^= state << 17;
-            let value = match index {
+            match index {
                 0 => 0,
                 1 => mask,
                 _ => state & mask,
-            };
-            u32::try_from(value).expect("masked below 2^24")
+            }
         })
         .collect()
 }
@@ -56,7 +55,7 @@ fn boxed(kind: [u8; 4], payload: &[u8]) -> Vec<u8> {
 /// `opacity` gives a depth, an opacity channel after them; its colour specification is then
 /// changed to enumerated code 3.
 fn a_deep_jpx_off_the_baseline(depths: &[u8], opacity: Option<u8>) -> Vec<u8> {
-    let planes: Vec<Vec<u32>> = depths
+    let planes: Vec<Vec<u64>> = depths
         .iter()
         .zip(3u64..)
         .map(|(depth, seed)| deep_samples(*depth, 64, seed))
@@ -402,7 +401,7 @@ fn a_deep_grey_image_with_opacity_is_written_back() {
 #[test]
 fn four_deep_channels_keep_the_refusal_and_name_it() {
     pdf_sandbox::set_isolation(pdf_sandbox::Isolation::InProcess);
-    let planes: Vec<Vec<u32>> = (0..4u64)
+    let planes: Vec<Vec<u64>> = (0..4u64)
         .map(|seed| deep_samples(20, 64, seed + 5))
         .collect();
     let codestream = pdf_jpx_write::codestream(

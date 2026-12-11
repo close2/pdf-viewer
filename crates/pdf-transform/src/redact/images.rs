@@ -615,11 +615,8 @@ impl Walk<'_> {
                 ));
             }
         }
-        let bits = match samples.precision {
-            0..=8 => 8,
-            9..=16 => 16,
-            _ => 24,
-        };
+        // The field the sandbox carried each sample in: one to five bytes (ADR 2470).
+        let bits = pdf_sandbox::Raster::field_bytes(samples.precision).saturating_mul(8);
         let (signed, colour_box) = Self::jpx_statements(shown, codestream, &samples)?;
         let decode = samples
             .decode
@@ -634,6 +631,7 @@ impl Walk<'_> {
             components: samples.components,
             bits,
         };
+        self.no_unwritable_zero_kept(shown, &samples, layout)?;
         let own = OwnRaster {
             space: samples.space.clone(),
             bits,
@@ -660,6 +658,82 @@ impl Walk<'_> {
             }),
             fill: None,
         })
+    }
+
+    /// Refuses the page where a sample this placement leaves in place is one a 38-bit codestream
+    /// cannot state: the integer 0 of a 38-bit component, or of a 38-bit opacity channel, outside
+    /// the region (ADR 6165, the owner's `doc/questions/A2246`).
+    ///
+    /// ISO/IEC 15444-1 E-2 gives a coefficient at most 37 magnitude bits, and a 38-bit 0's
+    /// coefficient after G.1.2's shift is −2^37. A cleared sample is set to 1 instead
+    /// ([`super::deep::cleared_floor`]), but a 0 the region does not reach is one of the samples
+    /// §12.5.6.23 has carried as the file stated them, and no 38-bit codestream can, so the page is
+    /// refused by name rather than any sample moved. The region is this placement's; a sample only
+    /// another placement's region reaches is refused here too, which is loud and not a loss.
+    fn no_unwritable_zero_kept(
+        &self,
+        shown: &str,
+        samples: &pdf_model::image::JpxSamples,
+        layout: ImageLayout,
+    ) -> Result<(), String> {
+        let opacity = samples.opacity.as_deref().map(|alpha| {
+            (
+                alpha,
+                ImageLayout {
+                    components: 1,
+                    ..layout
+                },
+                std::slice::from_ref(&samples.opacity_depth),
+                true,
+            )
+        });
+        let colour = (
+            samples.colour.as_slice(),
+            layout,
+            samples.depths.as_slice(),
+            false,
+        );
+        for (data, plane_layout, depths, is_opacity) in std::iter::once(colour).chain(opacity) {
+            let Some(floor) = deep::cleared_floor(depths) else {
+                continue;
+            };
+            let stride = row_stride(plane_layout)
+                .ok_or_else(|| format!("the image /{shown}'s grid overflows"))?;
+            let mut kept = data.to_vec();
+            super::clear_region(
+                &mut kept,
+                stride,
+                plane_layout,
+                (self.ctm, &self.regions),
+                Some(&floor),
+            );
+            let zero = first_unwritable_zero(
+                &kept,
+                plane_layout.bits / 8,
+                plane_layout.components,
+                &floor,
+            );
+            if let Some(index) = zero {
+                let components = at_least_one(plane_layout.components);
+                let width = at_least_one(layout.width);
+                let pixel = index / components;
+                let channel = if is_opacity {
+                    "opacity channel".to_owned()
+                } else {
+                    format!("component {}", index % components)
+                };
+                return Err(format!(
+                    "§7.4.9 and ISO/IEC 15444-1 E-2: the JPEG 2000 image /{shown}'s 38-bit {channel} \
+                     holds the integer 0 outside the region, at row {} column {}; a 38-bit \
+                     codestream states no 0 (its coefficient -2^37 needs 38 magnitude bits, and \
+                     E-2 gives at most 37), so the samples outside the region cannot be written \
+                     back as the file states them; the page is refused",
+                    pixel / width,
+                    pixel % width
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// What the source file stated that its samples do not carry, and that a writer of a deep or
@@ -898,5 +972,91 @@ impl Walk<'_> {
             }
             _ => false,
         }
+    }
+}
+
+/// The index, in the interleaved grid `kept` of `field`-byte samples, of the first one a 38-bit
+/// codestream cannot state: a sample of a component whose `floor` is 1 — a 38-bit component,
+/// [`deep::cleared_floor`] — that holds the integer 0. `None` where no such sample is 0.
+///
+/// ISO/IEC 15444-1 E-2 gives a coefficient at most 37 magnitude bits, and a 38-bit 0's coefficient
+/// after G.1.2's shift is −2^37 (ADR 6165), so this is the one sample value the writer refuses;
+/// every other component's 0, and every nonzero 38-bit sample, is one it writes.
+fn first_unwritable_zero(
+    kept: &[u8],
+    field: usize,
+    components: usize,
+    floor: &[u32],
+) -> Option<usize> {
+    let components = at_least_one(components);
+    kept.chunks_exact(field.max(1))
+        .enumerate()
+        .find(|(index, value)| {
+            floor.get(*index % components) == Some(&1) && value.iter().all(|byte| *byte == 0)
+        })
+        .map(|(index, _)| index)
+}
+
+/// `n`, or 1 where `n` is 0: a divisor the division and remainder above cannot find zero.
+fn at_least_one(n: usize) -> std::num::NonZeroUsize {
+    std::num::NonZeroUsize::MIN.saturating_add(n.saturating_sub(1))
+}
+
+#[cfg(test)]
+mod unwritable_zero_tests {
+    //! The refusal of a 38-bit 0 the region leaves in place, read through its search: no writer
+    //! in this tree encodes a 38-bit 0 (the codestream has no code for it), so no file reaches
+    //! the refusal end to end, and the search is held here on grids written out by hand.
+
+    use super::{deep, first_unwritable_zero};
+
+    /// Five bytes a sample, the field `pdf_sandbox::Raster::field_bytes` gives past 32 bits.
+    const FIELD: usize = 5;
+
+    /// One five-byte field holding `value`'s low forty bits; the search reads only whether every
+    /// byte is 0, so the order of the five is not what it tests.
+    fn sample(value: u64) -> [u8; FIELD] {
+        let bytes = value.to_be_bytes();
+        [bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]]
+    }
+
+    /// A grid of pixels, each a 38-bit component and an 8-bit one widened to the same field.
+    fn grid(pixels: &[(u64, u64)]) -> Vec<u8> {
+        pixels
+            .iter()
+            .flat_map(|(deep, shallow)| sample(*deep).into_iter().chain(sample(*shallow)))
+            .collect()
+    }
+
+    #[test]
+    fn only_a_38_bit_component_is_cleared_to_one() {
+        assert_eq!(deep::cleared_floor(&[38, 8]), Some(vec![1, 0]));
+        assert_eq!(deep::cleared_floor(&[8, 38, 38]), Some(vec![0, 1, 1]));
+        // Without a 38-bit component every zero is writable, and nothing is searched.
+        assert_eq!(deep::cleared_floor(&[32, 16, 8]), None);
+    }
+
+    #[test]
+    fn a_38_bit_zero_outside_the_region_is_found_where_it_stands() {
+        let floor = deep::cleared_floor(&[38, 8]).expect("a 38-bit component is present");
+        // Pixel 0 was cleared (its 38-bit sample set to 1, its 8-bit one to 0); pixel 1 is
+        // outside the region and states a 38-bit 0: interleaved index 2, component 0.
+        let kept = grid(&[(1, 0), (0, 200)]);
+        assert_eq!(first_unwritable_zero(&kept, FIELD, 2, &floor), Some(2));
+    }
+
+    #[test]
+    fn a_shallow_zero_and_a_nonzero_deep_sample_are_written() {
+        let floor = deep::cleared_floor(&[38, 8]).expect("a 38-bit component is present");
+        // Every 8-bit sample is 0 and every 38-bit one is not, the largest 38-bit value among them.
+        let kept = grid(&[(1, 0), ((1 << 38) - 1, 0), (1 << 37, 0)]);
+        assert_eq!(first_unwritable_zero(&kept, FIELD, 2, &floor), None);
+    }
+
+    #[test]
+    fn a_38_bit_opacity_plane_is_searched_as_one_component() {
+        let floor = deep::cleared_floor(&[38]).expect("the opacity channel is 38-bit");
+        let kept: Vec<u8> = [7, 1, 0].into_iter().flat_map(sample).collect();
+        assert_eq!(first_unwritable_zero(&kept, FIELD, 1, &floor), Some(2));
     }
 }

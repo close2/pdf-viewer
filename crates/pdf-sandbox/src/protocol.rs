@@ -541,25 +541,31 @@ pub struct Raster {
     /// Interleaved samples at [`Self::precision`] bits each, opacity last where present.
     ///
     /// One byte per sample at eight bits or fewer, two big-endian bytes to sixteen, which is
-    /// how a PDF image stream writes a sample of more than eight bits itself (§8.9.5.1), and
-    /// three big-endian bytes above that ([`Raster::field_bytes`]).
+    /// how a PDF image stream writes a sample of more than eight bits itself (§8.9.5.1), then three
+    /// to twenty-four, four to thirty-two and five above that ([`Raster::field_bytes`]).
     pub data: Vec<u8>,
 }
 
-/// The deepest sample a [`Raster`] carries: the JPEG 2000 decoder computes in `f32`, whose
-/// integers are exact to 2^24 and no further, so a deeper component's integers would not be
-/// the codestream's (ADR 2470).
-pub const MAX_PRECISION: u8 = 24;
+/// The deepest sample a [`Raster`] carries: ISO/IEC 15444-1 Table A.11's 38 bits, which ISO
+/// 32000-2 §7.4.9 repeats — "bits per sample shall be between 1 to 38 inclusive".
+///
+/// Only a writer's request ([`crate::Request::JpxWhole`]) is answered past sixteen bits (ADR
+/// 2470), and past twenty-four only where the channel is reversible: the decoder's drawing path
+/// carries a sample in an `f32`, whose integers are exact to 2^24, and its exact path carries a
+/// reversible component's integers in `i64` to the full 38 (ADR 6165).
+pub const MAX_PRECISION: u8 = 38;
 
 impl Raster {
     /// Bytes a sample of `precision` bits takes: one to eight bits, two to sixteen, three to
-    /// [`MAX_PRECISION`].
+    /// twenty-four, four to thirty-two and five to [`MAX_PRECISION`].
     #[must_use]
     pub fn field_bytes(precision: u8) -> usize {
         match precision {
             0..=8 => 1,
             9..=16 => 2,
-            _ => 3,
+            17..=24 => 3,
+            25..=32 => 4,
+            _ => 5,
         }
     }
 
@@ -584,22 +590,22 @@ impl Raster {
 
     /// The largest value a sample can take at this precision.
     #[must_use]
-    pub fn max_sample(&self) -> u32 {
-        1u32.checked_shl(u32::from(self.precision))
-            .unwrap_or(u32::MAX)
+    pub fn max_sample(&self) -> u64 {
+        1u64.checked_shl(u32::from(self.precision))
+            .unwrap_or(u64::MAX)
             .saturating_sub(1)
     }
 
     /// Sample `index` of [`Self::data`], counting channels across the whole raster.
     #[must_use]
-    pub fn sample(&self, index: usize) -> Option<u32> {
+    pub fn sample(&self, index: usize) -> Option<u64> {
         let width = self.bytes_per_sample();
         let at = index.checked_mul(width)?;
         let field = self.data.get(at..at.checked_add(width)?)?;
         Some(
             field
                 .iter()
-                .fold(0u32, |value, byte| (value << 8) | u32::from(*byte)),
+                .fold(0u64, |value, byte| (value << 8) | u64::from(*byte)),
         )
     }
 }
