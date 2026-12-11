@@ -161,9 +161,10 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
         applies: Applies::Always,
         check: Check::Unchecked(
             "judging a font program against its own format specification is a validator of \
-             sfnt, CFF and Type 1 that nothing in this tree is; `pdf-font` reads those formats \
-             to draw from them and reports what it could not use, not whether the program is \
-             well-formed. The dictionary's widths-array length is checked separately by \
+             sfnt, CFF and Type 1 that nothing in this tree is, and doc/adr/6439 says what each \
+             would take; `pdf-font` reads those formats to draw from them and reports what it \
+             could not use, not whether the program is well-formed. The dictionary's \
+             widths-array length is checked separately by \
              fonts/widths-array-covers-character-range (doc/adr/2178), and a Type 0 font's \
              descendant by fonts/descendant-fonts-holds-one-cidfont (doc/adr/2433)",
         ),

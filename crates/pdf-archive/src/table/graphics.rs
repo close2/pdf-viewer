@@ -299,9 +299,9 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
              stays here is what that leaves, and it is most of the population and most of each \
              document: a profile naming 2.1.0 — the commonest version there is — or 2.0.0, 2.3.0, \
              2.4.0 or 4.1.0 to 4.3.0 names a text that is not here, and for the four that are, \
-             nothing beyond the tag lists is read. A `spac` profile is not judged even under a \
-             held edition, because its required-tag table is the one class this crate has not \
-             transcribed",
+             nothing beyond the tag lists is read. A class whose transform forms are not \
+             transcribed here — `spac` under the three ICC.1 editions, `scnr` under ICC.1:2022 \
+             — is judged on the tags every class requires and not on its transform",
         ),
     },
     Requirement {

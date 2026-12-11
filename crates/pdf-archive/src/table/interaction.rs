@@ -277,15 +277,7 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
                defines one.",
         clauses: Clauses::both("6.4.3", "6.5.1"),
         applies: Applies::Always,
-        check: Check::Unchecked(
-            "unimplemented, and what would settle it is a population rather than a reading: \
-             every signature dictionary the file holds, compared with the ones the AcroForm's \
-             field tree reaches as the V of a field whose FT is Sig. \
-             `pdf_signature::signature::signatures` gives the second set today; the first needs a \
-             walk of every object that is a signature dictionary, which is the same walk \
-             `super::file_structure`'s rows already make over the cross-reference sections and \
-             which nothing here reuses yet",
-        ),
+        check: Check::Implemented(signatures_use_signature_fields),
     },
     Requirement {
         id: "signatures/signing-does-not-break-conformance",
@@ -380,14 +372,7 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
                information shall be a signed attribute of it.",
         clauses: Clauses::only_two("B.1"),
         applies: Applies::Always,
-        check: Check::Unchecked(
-            "unimplemented. Half the sentence is about the signing process and leaves no trace a \
-             file can be judged by; the half that does is the signed attribute, and \
-             `pdf_signature::cms::SignedData::has_signed_attribute` would answer it given the \
-             object identifier the annex intends. The annex names no identifier, and choosing \
-             one from a de-facto convention would be this crate supplying the rule rather than \
-             applying it",
-        ),
+        check: Check::Implemented(revocation_information_is_a_signed_attribute),
     },
     Requirement {
         id: "signatures/signature-handlers-available",
@@ -1868,6 +1853,113 @@ fn signature_widgets_meet_the_annotation_rules(exam: &Examination<'_>, findings:
     });
 }
 
+/// ISO 19005-2 section 6.4.3 and ISO 19005-4 section 6.5.1: every signature the file holds is the
+/// value of a signature field.
+///
+/// # The reading
+///
+/// Each part names the kinds of signature a conforming file may hold — user rights, certification
+/// and approval — and requires all of them to be specified through signature fields as the base
+/// standard defines one (ISO 32000-1:2008, 12.7.4.5; ISO 32000-2 §12.7.5.5). For two of the kinds
+/// that is the base standard's own rule, which ISO 32000-2 §12.8.1 states of the first as
+///
+/// > The signature dictionary of a certification signature shall be the value of a signature
+/// > field and shall contain a ByteRange entry.
+///
+/// and of an approval signature in the same words, as ISO 32000-1:2008, 12.8.1 does before it.
+/// For the third it is not: both editions of §12.8.1 send a usage rights signature's dictionary to
+/// the permissions dictionary's `UR3` entry and say that a signature field does not reference it.
+/// The two sentences meet on one file, and each part settles which governs in its section 5.1: a
+/// conforming file adheres to the base standard *as modified by* the part, and the part's sentence
+/// names user rights signatures among the ones it modifies. So a `UR3` signature in a conforming
+/// file is a signature field's value too (ADR 6437). veraPDF's part 2 permissions witness
+/// `6-1-12-t01-pass-a` carries a `UR3` signature built that way, which is evidence that its
+/// authors read the sentences alike and not the reason for the reading.
+///
+/// # The population
+///
+/// A signature dictionary is recognised by what the base standard says one is, and by nothing
+/// looser:
+///
+/// - the value of the permissions dictionary's `DocMDP` or `UR3` entry, each of which Table 258 of
+///   ISO 32000-1:2008 and Table 263 of ISO 32000-2 define as a signature dictionary;
+/// - an object a cross-reference section names whose `Type` is `Sig`, the value Table 252 of ISO
+///   32000-1:2008 and Table 255 of ISO 32000-2 give that optional entry. The population is the
+///   cross-reference table's, as every row's is ([`Examination::objects`]).
+///
+/// *Held* means stated as the `/V` of a node of the interactive form's field tree whose `/FT`,
+/// stated or inherited, is `Sig`, compared by object number. A permissions entry written as a
+/// direct dictionary is held by no field, because a direct object belongs to the one dictionary
+/// that states it.
+///
+/// Three things are not judged. A signature dictionary that states no `Type` and is no permissions
+/// entry: the tables make the entry optional, and knowing one by its other entries would be this
+/// crate's inference rather than the tables' definition. A document timestamp's dictionary (`Type`
+/// `DocTimeStamp`) is none of the three kinds either part lists, and ISO 32000-2 §12.8.5.2's own
+/// sentence that one is found by examining signature fields is
+/// `signatures/timestamped-file-follows-the-base-standard`'s. And a field below the walk's depth
+/// bound is not reached, so a signature only such a field holds reads as held by none — the
+/// bound's own reading, that a tree that deep is no form.
+fn signatures_use_signature_fields(exam: &Examination<'_>, findings: &mut Findings) {
+    let document = exam.document;
+    let mut held: BTreeSet<ObjectId> = BTreeSet::new();
+    for_each_field(document, |_, field| {
+        if inherited(document, field, "FT").as_deref() == Some("Sig")
+            && let Some(id) = field.get("V").and_then(Object::as_reference)
+        {
+            held.insert(id);
+        }
+    });
+    let mut named_by_permissions: BTreeSet<ObjectId> = BTreeSet::new();
+    let catalog = document.catalog().ok();
+    let permissions = catalog.map(|catalog| document.get_key(&catalog, "Perms"));
+    if let Some(permissions) = permissions.as_ref().and_then(Object::as_dict) {
+        for key in ["DocMDP", "UR3"] {
+            let Some(entry) = permissions.get(key) else {
+                continue;
+            };
+            if document.resolve(entry).as_dict().is_none() {
+                continue;
+            }
+            match entry.as_reference() {
+                Some(id) => {
+                    named_by_permissions.insert(id);
+                    if !held.contains(&id) {
+                        findings.record(
+                            Where::object(id).named(key),
+                            format!(
+                                "the permissions dictionary's {key} signature is the value of no \
+                                 signature field"
+                            ),
+                        );
+                    }
+                }
+                None => findings.record(
+                    Where::file().named(key),
+                    format!(
+                        "the permissions dictionary's {key} signature is written in place, so no \
+                         signature field holds it as its value"
+                    ),
+                ),
+            }
+        }
+    }
+    for (id, object) in exam.objects() {
+        if held.contains(id) || named_by_permissions.contains(id) {
+            continue;
+        }
+        let Some(dictionary) = object.as_dict() else {
+            continue;
+        };
+        if name_at(document, dictionary, "Type").as_deref() == Some("Sig") {
+            findings.record(
+                Where::object(*id),
+                "a signature dictionary is the value of no signature field",
+            );
+        }
+    }
+}
+
 /// ISO 19005-2 Annex B.1, first sentence: a signature's digest takes in every byte of the file,
 /// the signature dictionary included, and leaves out nothing but the signature itself — and
 /// `/ByteRange` is where the file says so.
@@ -1931,9 +2023,8 @@ fn signature_widgets_meet_the_annotation_rules(exam: &Examination<'_>, findings:
 ///
 /// The form's signature fields, by the walk [`signature_widgets_meet_the_annotation_rules`]
 /// makes, because ISO 32000-1:2008, 12.8.1 puts a signature dictionary in a signature field's
-/// `/V` and section 6.4.3 requires it. A signature reachable only another way — the corpus has
-/// one, referenced from `/Perms` alone — is `signatures/signatures-use-signature-fields`'s
-/// finding and not this row's. A field whose `/V` states neither `/ByteRange` nor `/Contents`
+/// `/V` and section 6.4.3 requires it. A signature reachable only another way — from `/Perms`
+/// alone, say — is [`signatures_use_signature_fields`]'s finding and not this row's. A field whose `/V` states neither `/ByteRange` nor `/Contents`
 /// is prepared and unsigned, and [`pdf_signature::signature::read`] declines it.
 ///
 /// veraPDF's rule for this clause was run on the same shapes, as evidence and not as the
@@ -2112,6 +2203,75 @@ fn single_signer_departure(contents: &[u8]) -> Option<String> {
         );
     }
     None
+}
+
+/// ISO 19005-2 Annex B.1: the revocation information a signature value carries is a signed
+/// attribute of it.
+///
+/// # Which attribute
+///
+/// The annex's sentence builds on ISO 32000-1:2008, 12.8.3.3.1, whose list of what a PKCS#7
+/// signature value should contain has revocation information *as a signed attribute*, and the
+/// next subclause, 12.8.3.3.2, defines that attribute and prints its object identifier:
+/// `adbe-revocationInfoArchival`, [`pdf_signature::cms::ADBE_REVOCATION_INFO_ARCHIVAL`], which ISO
+/// 32000-2 §12.8.3.3.2 keeps. The identifier is therefore the base standard's and not a convention
+/// this crate chose. The annex turns the base standard's *as a signed attribute* into a
+/// requirement, and a signer that writes the attribute among its unsigned attributes has written a
+/// file that fails it (ADR 6438).
+///
+/// # What is not judged
+///
+/// - **Whether revocation information is present.** The annex keeps the base standard's
+///   recommendation a recommendation, so a signature without any is not a fault.
+/// - **When it was captured.** That half of the sentence is about the signing process. RFC 5652
+///   section 5.4 puts a signed attribute under the signature value, and that is the one trace the
+///   process leaves in a file; it is what this row reads.
+/// - **Revocation information held anywhere but that attribute**, such as a CRL in the signed-data
+///   object's own `crls` member or another standard's attribute. The annex's revocation
+///   information is the information 12.8.3.3.1 recommends. Whether the sentence also reaches a CRL
+///   held in a member that no attribute names is a reading the clause does not settle, and
+///   [`pdf_signature::cms`] does not record that member.
+/// - **An attribute past the reader's bound.** [`pdf_signature::cms::SignedData::attributes`] keeps
+///   a signer's first sixty-four attributes, and one written after them is not seen.
+///
+/// The population is the digest row's: the `/V` of every signature field, read by
+/// [`pdf_signature::signature::read`]. A value that is not a signed-data object is
+/// [`signature_is_a_single_signer_cms_object`]'s finding rather than this row's.
+fn revocation_information_is_a_signed_attribute(exam: &Examination<'_>, findings: &mut Findings) {
+    let document = exam.document;
+    for_each_field(document, |place, field| {
+        if inherited(document, field, "FT").as_deref() != Some("Sig") {
+            return;
+        }
+        let value = document.get_key(field, "V");
+        let Some(dict) = value.as_dict() else {
+            return;
+        };
+        let Some(signature) = pdf_signature::signature::read(document, dict) else {
+            return;
+        };
+        let Some(cms) = first_signed_data(&signature.contents) else {
+            return;
+        };
+        let unsigned = cms.attributes.iter().any(|attribute| {
+            !attribute.signed && attribute.kind == pdf_signature::cms::ADBE_REVOCATION_INFO_ARCHIVAL
+        });
+        if unsigned {
+            findings.record(
+                place.clone().named("Contents"),
+                "the signature carries its revocation information as an unsigned attribute, \
+                 where Annex B.1 requires a signed one",
+            );
+        }
+    });
+}
+
+/// The signed-data object at the start of a signature value, past which a producer's reserved
+/// zero bytes may follow, or `None` where the value holds no such object.
+fn first_signed_data(contents: &[u8]) -> Option<pdf_signature::cms::SignedData<'_>> {
+    let mut reader = pdf_signature::der::Reader::new(contents).ok()?;
+    let object = reader.next_value().ok()??.encoding();
+    pdf_signature::cms::signed_data(object).ok()
 }
 
 /// Whether the bytes of `file` in `start..end` are the hexadecimal string holding `value`.
@@ -2629,8 +2789,9 @@ mod tests {
         subtype_permitted_by_part_four, subtype_permitted_by_part_two,
     };
     use super::{
-        digest_covers_the_whole_file, no_deprecated_set_state_or_no_op_actions,
-        no_optional_content_or_view_action, signature_is_a_single_signer_cms_object,
+        digest_covers_the_whole_file, first_signed_data, no_deprecated_set_state_or_no_op_actions,
+        no_optional_content_or_view_action, revocation_information_is_a_signed_attribute,
+        signature_is_a_single_signer_cms_object, signatures_use_signature_fields,
         single_signer_departure, three_dimensional_stream_format,
     };
 
@@ -3573,6 +3734,153 @@ mod tests {
             0x30,
             &[content_type.encoding().to_vec(), tlv(0xA0, &body)].concat(),
         )
+    }
+
+    /// [`ONE_SIGNER`] with ISO 32000-1:2008, 12.8.3.3.2's revocation information attribute added
+    /// to its signer's signed attributes, or written as its one unsigned attribute.
+    ///
+    /// The value is an empty `RevocationInfoArchival`, whose three members that subclause makes
+    /// optional; the row reads where the attribute is, not what it holds.
+    fn with_revocation_information(signed: bool) -> Vec<u8> {
+        use pdf_signature::der::Reader;
+        let attribute = tlv(
+            0x30,
+            &[
+                tlv(0x06, pdf_signature::cms::ADBE_REVOCATION_INFO_ARCHIVAL),
+                tlv(0x31, &tlv(0x30, &[])),
+            ]
+            .concat(),
+        );
+        rebuilt(|mut members| {
+            let infos = members.pop().expect("the signerInfos member");
+            let mut set = Reader::new(&infos).expect("small");
+            let set = set.next_value().expect("readable").expect("the set");
+            let first_signer = set
+                .children()
+                .expect("constructed")
+                .next_value()
+                .expect("readable")
+                .expect("one signer");
+            let mut fields = first_signer.children().expect("constructed");
+            let mut kept = Vec::new();
+            while let Some(field) = fields.next_value().expect("readable") {
+                if signed && field.identifier == 0xA0 {
+                    kept.push(tlv(0xA0, &[field.contents, attribute.as_slice()].concat()));
+                } else {
+                    kept.push(field.encoding().to_vec());
+                }
+            }
+            if !signed {
+                kept.push(tlv(0xA1, &attribute));
+            }
+            members.push(tlv(0x31, &tlv(0x30, &kept.concat())));
+            members
+        })
+    }
+
+    /// ISO 19005-2 Annex B.1 with ISO 32000-1:2008, 12.8.3.3.2: the revocation information
+    /// attribute meets the annex as a signed attribute and fails it as an unsigned one, before and
+    /// after the zero bytes a producer reserves; a signature carrying none is no fault, because the
+    /// annex leaves its presence a recommendation.
+    #[test]
+    fn revocation_information_is_judged_by_where_the_signer_put_it() {
+        let oid = pdf_signature::cms::ADBE_REVOCATION_INFO_ARCHIVAL;
+        let signed = with_revocation_information(true);
+        let unsigned = with_revocation_information(false);
+        // The fixtures are read as they were built, so a pass below is not a parse that failed.
+        let read = |object: &[u8]| {
+            first_signed_data(object)
+                .and_then(|cms| cms.attribute(oid).map(|attribute| attribute.signed))
+        };
+        assert_eq!(read(&signed), Some(true));
+        assert_eq!(read(&unsigned), Some(false));
+        let judged = |object: &[u8]| {
+            faults(
+                &signed_with(object),
+                revocation_information_is_a_signed_attribute,
+            )
+        };
+        assert_eq!(judged(&one_signer()), 0, "no revocation information at all");
+        assert_eq!(judged(&signed), 0);
+        assert_eq!(judged(&unsigned), 1);
+        assert_eq!(judged(&[unsigned.as_slice(), &[0; 75]].concat()), 1);
+        assert_eq!(
+            judged(b"not a signature value"),
+            0,
+            "the single-signer row's finding"
+        );
+    }
+
+    /// ISO 19005-2 section 6.4.3 and ISO 19005-4 section 6.5.1: a signature dictionary a signature
+    /// field holds is specified through one, whichever other dictionary also names it.
+    #[test]
+    fn a_signature_a_signature_field_holds_meets_the_sentence() {
+        assert_eq!(
+            faults(&signed_with(&one_signer()), signatures_use_signature_fields),
+            0
+        );
+        for key in ["DocMDP", "UR3"] {
+            let named = document(&[
+                &format!(
+                    "<< /Type /Catalog /Pages 2 0 R /Perms << /{key} 4 0 R >> \
+                     /AcroForm << /Fields [3 0 R] /SigFlags 3 >> >>"
+                ),
+                "<< /Type /Pages /Count 0 /Kids [] >>",
+                "<< /FT /Sig /T (Signature1) /V 4 0 R /Subtype /Widget >>",
+                "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached >>",
+            ]);
+            assert_eq!(faults(&named, signatures_use_signature_fields), 0, "{key}");
+        }
+    }
+
+    /// The same sentences: a signature dictionary the permissions dictionary names and no
+    /// signature field holds fails them, a usage rights signature included (section 5.1's "as
+    /// modified by"), and so does one written in place there; it is reported once, not again as a
+    /// typed object.
+    #[test]
+    fn a_signature_only_the_permissions_dictionary_names_is_reported() {
+        for key in ["DocMDP", "UR3"] {
+            let alone = document(&[
+                &format!("<< /Type /Catalog /Pages 2 0 R /Perms << /{key} 3 0 R >> >>"),
+                "<< /Type /Pages /Count 0 /Kids [] >>",
+                "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached >>",
+            ]);
+            assert_eq!(faults(&alone, signatures_use_signature_fields), 1, "{key}");
+            let in_place = document(&[
+                &format!(
+                    "<< /Type /Catalog /Pages 2 0 R /Perms << /{key} << /Filter /Adobe.PPKLite \
+                     /SubFilter /adbe.pkcs7.detached >> >> >>"
+                ),
+                "<< /Type /Pages /Count 0 /Kids [] >>",
+            ]);
+            assert_eq!(
+                faults(&in_place, signatures_use_signature_fields),
+                1,
+                "{key}"
+            );
+        }
+    }
+
+    /// The same sentences, over the cross-reference table's population: a dictionary whose `Type`
+    /// is `Sig` and that no signature field holds is reported, including one a field of another
+    /// type names; a dictionary stating no `Type` and a document timestamp's are not judged.
+    #[test]
+    fn a_typed_signature_dictionary_no_signature_field_holds_is_reported() {
+        let orphan = document(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [3 0 R] >> >>",
+            "<< /Type /Pages /Count 0 /Kids [] >>",
+            "<< /FT /Tx /T (Text1) /V 4 0 R >>",
+            "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached >>",
+            "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached >>",
+        ]);
+        assert_eq!(faults(&orphan, signatures_use_signature_fields), 2);
+        let unjudged = document(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Count 0 /Kids [] >>",
+            "<< /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /Contents <00> >>",
+            "<< /Type /DocTimeStamp /Filter /Adobe.PPKLite /SubFilter /ETSI.RFC3161 >>",
+        ]);
+        assert_eq!(faults(&unjudged, signatures_use_signature_fields), 0);
     }
 
     /// A document whose one signature field's value states `contents`.

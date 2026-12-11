@@ -83,11 +83,11 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
         clauses: Clauses::only_four("5.1"),
         applies: Applies::Always,
         check: Check::Unchecked(
-            "unimplemented, and the route this reason used to name is both further away and \
-             wronger than it said. `pdf_spec`'s Arlington-derived model carries `deprecated_in` \
-             on 419 of its 3983 key rows, 372 of them at 2.0 — but the field is per *key of a \
-             named object type*, and asking it about a document's dictionary needs a resolver \
-             from that dictionary to its Arlington object, which no crate in this tree has: \
+            "unimplemented, and not one field away. `pdf_spec`'s Arlington-derived model \
+             carries `deprecated_in` on key rows, most of them deprecated at 2.0 — but the field \
+             is per *key of a named object type*, and asking it about a document's dictionary \
+             needs a resolver from that dictionary to its Arlington object, which no crate in \
+             this tree has: \
              `pdf_spec::object` takes Arlington's own name, and the one consumer that walks the \
              model (`pdf-model`'s `integer_entry_census`) iterates the whole table rather than \
              resolving a document's objects against it. So the blocker is a type inference, not \

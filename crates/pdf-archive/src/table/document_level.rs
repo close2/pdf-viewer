@@ -93,9 +93,9 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
         clauses: Clauses::only_two("6.7.3.2"),
         applies: Applies::FromLevel(Level::A),
         check: Check::Unchecked(
-            "the walk this reason used to name as missing is here: `crate::survey` reads every \
-             page's text-showing operators and keeps the strings they drew, per font. What is \
-             still out of reach is the sentence's two conditions, and neither is a walk. The \
+            "not for want of a walk: `crate::survey` reads every page's text-showing operators \
+             and keeps the strings they drew, per font. What is out of reach is the sentence's \
+             two conditions, and neither is a walk. The \
              rule binds only a language or script system that normally separates words with \
              space characters, and nothing in a file is required to say which a run of text is \
              in: a /Lang is optional on the catalog, on a structure element and on a \

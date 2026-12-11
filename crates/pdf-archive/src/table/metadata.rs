@@ -226,9 +226,9 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
              holds is a preview that stops after section 7.2 — so which RDF spellings a packet \
              may use, and which it may not, still cannot be read here — and the same absence is \
              what stops the RDF half of section 7.1's well-formedness being answered beside the \
-             XML half. What the held sections do state has moved to the five rows beside this \
-             one. **The encoding this reason used \
-             to name is not part of it**: section 7.1 puts the choice between UTF-8, UTF-16 and \
+             XML half. What the held sections do state has moved to the four rows beside this \
+             one. **The encoding is not part of \
+             it**: section 7.1 puts the choice between UTF-8, UTF-16 and \
              UTF-32 beyond that standard's own scope and leaves it to whichever standard embeds \
              the packet, which for part 4 is ISO 32000-2 §14.3.2 as its Issue #296 corrects it: \
              a requirement of its own, `metadata/xmp-packets-encoded-as-utf-8` (ADR 6373)",

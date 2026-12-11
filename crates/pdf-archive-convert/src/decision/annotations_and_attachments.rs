@@ -79,6 +79,21 @@ pub(super) const REMEDIES: &[Remedy] = &[
         requirement: "signatures/signature-is-a-single-signer-cms-object",
         answer: Answer::Loses(Loss::SignatureAssertion, Rewrite::SignatureValueRemoved),
     },
+    // ISO 19005-2 Annex B.1 with ISO 32000-1:2008, 12.8.3.3.2: revocation information written as
+    // an unsigned attribute. Moving it under the signature is the signer's act, so the answer is
+    // the two rows' above (ADR 6438).
+    Remedy {
+        requirement: "signatures/revocation-information-is-a-signed-attribute",
+        answer: Answer::Loses(Loss::SignatureAssertion, Rewrite::SignatureValueRemoved),
+    },
+    // ISO 19005-2 section 6.4.3 and ISO 19005-4 section 6.5.1: a signature dictionary no
+    // signature field holds. `crate::signatures` already takes every signature its three routes
+    // reach out of the output, the permissions dictionary's two entries among them, so the answer
+    // is the same loss (ADR 6437).
+    Remedy {
+        requirement: "signatures/signatures-use-signature-fields",
+        answer: Answer::Loses(Loss::SignatureAssertion, Rewrite::SignatureValueRemoved),
+    },
     // ISO 19005-2 section 6.5.1 and ISO 19005-4 section 6.6.1: six rows naming action *types*,
     // answered by taking the action out of the tree it sits in and promoting §12.6.2's `/Next`
     // into its place. One loss for all nine rows below, because it is one thing a person is

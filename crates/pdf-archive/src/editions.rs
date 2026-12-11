@@ -170,6 +170,12 @@ pub static SHIFTS: &[Shift] = &[
         subject: "check boxes; ISO 32000-1 has no 12.7.5.2.3",
     },
     Shift {
+        clause: "12.7.5.5",
+        earlier: Earlier::Numbered("12.7.4.5"),
+        subject: "signature fields, which ISO 32000-1 states one number earlier; it has no \
+                  12.7.5.5",
+    },
+    Shift {
         clause: "12.7.7",
         earlier: Earlier::Numbered("12.7.6"),
         subject: "named pages, which ISO 32000-1 states one number earlier; its own 12.7.7 is \
@@ -189,11 +195,24 @@ pub static SHIFTS: &[Shift] = &[
                   rows that cite it bind PDF/A-4 alone",
     },
     Shift {
+        clause: "12.8.3.3.2",
+        earlier: Earlier::NumberedAndRetitled("12.8.3.3.2"),
+        subject: "the revocation information of a CMS signature, at the same number under the \
+                  title *Revocation Information*; both editions define the same attribute and \
+                  print its identifier",
+    },
+    Shift {
         clause: "12.8.5",
         earlier: Earlier::Absent,
         subject: "the document timestamp dictionary, which is PDF 2.0's; ISO 32000-1's own \
                   12.8.5 is *Legal content attestations*, and the rows that cite it bind \
                   PDF/A-4 alone",
+    },
+    Shift {
+        clause: "12.8.5.2",
+        earlier: Earlier::Absent,
+        subject: "the initial document timestamp dictionary, which is PDF 2.0's; ISO 32000-1 has \
+                  no 12.8.5.2, and the one citation names the PDF/A-4 row that would read it",
     },
     Shift {
         clause: "14.7.5.1.1",
