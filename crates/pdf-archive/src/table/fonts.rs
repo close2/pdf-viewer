@@ -2948,9 +2948,12 @@ fn type3_glyph_procedures_state_their_width(exam: &Examination<'_>, findings: &m
 /// [`pdf_font::LoadedFont::program_advance`]'s own contract — its `None` is never a finding here
 /// — and two of its reasons matter to this rule in particular:
 ///
-/// - **A code whose glyph selection lands on `.notdef`.** Its advance is a statement about a
-///   character the program does not have, not about this one — and a file that shows it is
-///   already failing [`no_notdef_glyph_shown`], under the clause that is about it.
+/// - **A code whose glyph selection falls back to `.notdef`.** Its advance is a statement about
+///   a character the program does not have, not about this one — and a file that shows it is
+///   already failing [`no_notdef_glyph_shown`], under the clause that is about it. A code whose
+///   Type 1 encoding selects `.notdef` *by name*, the program's own fill among them, is not
+///   passed over: that is the glyph referenced for rendering, the program states its width, and
+///   section 6.2.11.5 puts no condition on which glyph (ADR 6678).
 /// - **A code the program states no advance for.** That is a fact about this reader — a Type 1
 ///   charstring its evaluator refuses, a repaired CFF — and naming the file for it would report
 ///   our gap as the producer's fault.
@@ -4564,6 +4567,45 @@ mod tests {
         assert_eq!(findings(&font("/a/b"), rule).len(), 0);
         assert_eq!(findings(&font("/a/b/c"), rule).len(), 1);
         assert_eq!(findings(&font("/a/c"), rule).len(), 2);
+    }
+
+    /// ADR 6678: ISO 19005-2 section 6.2.11.5 holds every glyph a font draws to the program's
+    /// width, `.notdef` among them where the encoding selects it by name. The program's glyphs,
+    /// `.notdef` included, are all 500 units wide; code 98 names `.notdef` through `/Differences`,
+    /// so a `/Widths` entry of 500 agrees and one of 700 is named. Code 98 naming `c`, which the
+    /// program lacks, draws a `.notdef` substituted for it (§9.6.5.2) and is not judged here.
+    #[test]
+    fn a_code_that_names_notdef_is_held_to_notdefs_width() {
+        let program = type1_program(&["a"]);
+        let hex = program.iter().fold(String::new(), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02X}");
+            hex
+        });
+        let data = format!("{hex}>");
+        let font = |name: &str, width: u32| {
+            page_with(
+                "BT /F1 12 Tf (ab) Tj ET",
+                &format!(
+                    "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Fixture /FirstChar 97 \
+                     /LastChar 98 /Widths [500 {width}] /Encoding << /Differences [98 /{name}] >> \
+                     /FontDescriptor 6 0 R >>\nendobj\n\
+                     6 0 obj\n<< /Type /FontDescriptor /FontName /Fixture /Flags 32 \
+                     /FontBBox [0 0 1 1] /ItalicAngle 0 /Ascent 1 /Descent 0 /CapHeight 1 \
+                     /StemV 1 /FontFile 7 0 R >>\nendobj\n\
+                     7 0 obj\n<< /Filter /ASCIIHexDecode /Length {} >>\nstream\n{data}\n\
+                     endstream\nendobj\n",
+                    data.len()
+                ),
+            )
+        };
+        let rule = super::widths_agree_with_the_program;
+        assert_eq!(findings(&font(".notdef", 500), rule).len(), 0);
+        assert_eq!(findings(&font(".notdef", 700), rule).len(), 1);
+        assert_eq!(
+            findings(&font("c", 700), rule).len(),
+            0,
+            "a substituted .notdef"
+        );
     }
 
     fn a_font_program(dictionary: &str, key: &str, stated: &str, program: &str) -> Document {

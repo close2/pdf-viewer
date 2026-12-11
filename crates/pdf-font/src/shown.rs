@@ -671,7 +671,10 @@ mod type3_tests {
 
     use pdf_syntax::{Dictionary, Document};
 
-    use super::{name_in_either_list, type3_encoding, unlisted_glyph_name};
+    use super::{
+        WidthDisagreement, name_in_either_list, type3_encoding, unlisted_glyph_name,
+        width_disagreement,
+    };
     use crate::encoding::BaseEncoding;
     use crate::fixture::document_of;
     use crate::glyph_names::PERMITTED_ENCODING_NAMES;
@@ -689,10 +692,15 @@ mod type3_tests {
     /// An embedded Type 1 font over the fixture program, which holds `.notdef` and `A`, with the
     /// font dictionary `entries` given.
     fn type1_font(entries: &str) -> (Document, Dictionary) {
+        type1_font_with_widths("600 500", entries)
+    }
+
+    /// [`type1_font`] with the dictionary's `/Widths` for codes 65 and 66 given.
+    fn type1_font_with_widths(widths: &str, entries: &str) -> (Document, Dictionary) {
         let data = program(&plain_glyph(500), &plain_glyph(600), &[]);
         let font = format!(
             "1 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Fixture /FirstChar 65 \
-             /LastChar 66 /Widths [600 500] {entries} /FontDescriptor << /Type /FontDescriptor \
+             /LastChar 66 /Widths [{widths}] {entries} /FontDescriptor << /Type /FontDescriptor \
              /FontName /Fixture /Flags 32 /FontFile 2 0 R >> >>\nendobj\n"
         );
         let mut stream = format!("2 0 obj\n<< /Length {} >>\nstream\n", data.len()).into_bytes();
@@ -754,6 +762,55 @@ mod type3_tests {
             unlisted_glyph_name(&document, &font, "F1", [b"A".as_slice()]),
             None
         );
+    }
+
+    /// ADR 6678: a code the encoding in force selects `.notdef` for *by name* draws the program's
+    /// own `.notdef`, and the program states that glyph's width in its `hsbw`, so ISO 19005-2
+    /// section 6.2.11.5's comparison has two statements to hold together. The fixture's `.notdef`
+    /// is 500 units wide: code 66 under the program's own fill agrees with a `/Widths` of 500 and
+    /// is named against one of 700, and a `/Differences` entry naming `.notdef` outright reads the
+    /// same. A name the program lacks, which §9.6.5.2 substitutes `.notdef` for, stays unanswered.
+    #[test]
+    fn a_code_that_selects_notdef_by_name_is_held_to_its_width() {
+        let width = |widths: &str, entries: &str| {
+            let (document, font) = type1_font_with_widths(widths, entries);
+            let loaded =
+                crate::LoadedFont::load(&document, &font, "F1").expect("the fixture loads");
+            let code = crate::Code::single_byte(66);
+            (
+                loaded.program_advance(code),
+                width_disagreement(&loaded, code),
+            )
+        };
+        let (program, agreed) = width("600 500", "");
+        assert_eq!(program, Some(0.5), "the fill's .notdef states 500 units");
+        assert_eq!(agreed, None);
+        let (_, disagreed) = width("600 700", "");
+        assert_eq!(
+            disagreed,
+            Some(WidthDisagreement {
+                stated: 0.7,
+                program: 0.5,
+                charstring: false,
+            }),
+            "the dictionary's 700 against the program's 500"
+        );
+        let (program, disagreed) = width("600 700", "/Encoding << /Differences [66 /.notdef] >>");
+        assert_eq!(
+            program,
+            Some(0.5),
+            "naming .notdef outright reads the same glyph"
+        );
+        assert!(disagreed.is_some());
+        let (program, disagreed) = width(
+            "600 700",
+            "/Encoding << /Differences [66 /notInTheProgram] >>",
+        );
+        assert_eq!(
+            program, None,
+            "a substituted .notdef states nothing about this code"
+        );
+        assert_eq!(disagreed, None);
     }
 
     /// ISO 32000-2 §9.6.4's step a) looks a code up in the font's `/Encoding` as §9.6.5 describes

@@ -185,4 +185,26 @@ impl LoadedFont {
         }?;
         (glyph != NOTDEF_GLYPH).then_some(glyph)
     }
+
+    /// The program's own `.notdef` where the encoding in force selects it **by that name**, in an
+    /// embedded Type 1 program: a slot the program's array leaves to its `.notdef` fill, or a
+    /// `/Differences` entry naming `.notdef` outright.
+    ///
+    /// [`Self::program_glyph`] declines `.notdef` because a code that reaches it by a fallback is
+    /// a character the program does not have. A code that *names* it is not: the glyph is the
+    /// one the encoding selects, [`Self::outline`] draws it, and the program states its width in
+    /// its `hsbw`, so ISO 32000-2 §9.6.2.1's Table 109, "\[t]hese widths shall be consistent with
+    /// the actual widths given in the font program", binds it as it binds every other name (ADR
+    /// 6678). A
+    /// name the program lacks, which §9.6.5.2 substitutes `.notdef` for, is still declined, and so
+    /// is every other program format, whose codes reach glyphs by index rather than by name.
+    pub(super) fn named_notdef(&self, code: Code) -> Option<u16> {
+        if self.substituted || self.type1.is_none() {
+            return None;
+        }
+        if self.selected_glyph_name(code)? != ".notdef" {
+            return None;
+        }
+        self.notdef
+    }
 }

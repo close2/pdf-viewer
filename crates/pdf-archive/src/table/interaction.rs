@@ -370,24 +370,6 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
         check: Check::Implemented(revocation_information_is_a_signed_attribute),
     },
     Requirement {
-        id: "signatures/revocation-information-held-in-the-crls-member",
-        asks: "Revocation information the signature value's signed-data object holds in its own \
-               crls member shall instead be a signed attribute of the signature.",
-        clauses: Clauses::only_two("B.1"),
-        applies: Applies::Always,
-        check: Check::Unchecked(
-            "whether the annex's revocation sentence reaches this member is a reading its text \
-             does not settle, and the owner is asked in doc/questions/Q2291. The sentence builds \
-             on the information ISO 32000-1:2008, 12.8.3.3.1 recommends as a signed attribute, \
-             the attribute 12.8.3.3.2 defines, which revocation-information-is-a-signed-attribute \
-             judges; RFC 2315 section 9.1, \
-             which the annex names, gives the signed-data object a crls member of its own for \
-             revocation lists, outside every attribute and so outside what the signature covers, \
-             and the annex neither names that member nor removes it. Until the answer, \
-             pdf_signature::cms does not record the member and nothing here judges it",
-        ),
-    },
-    Requirement {
         id: "signatures/signature-handlers-available",
         asks: "A processor shall be able to call the appropriate signature handler, and shall \
                support the two subfilters the base standard documents.",
@@ -2446,11 +2428,10 @@ fn single_signer_departure(contents: &[u8]) -> Option<String> {
 ///   section 5.4 puts a signed attribute under the signature value, and that is the one trace the
 ///   process leaves in a file; it is what this row reads.
 /// - **Revocation information held anywhere but that attribute**, such as a CRL in the signed-data
-///   object's own `crls` member or another standard's attribute. The annex's revocation
-///   information is the information 12.8.3.3.1 recommends. Whether the sentence also reaches a CRL
-///   held in a member that no attribute names is a reading the clause does not settle: the
-///   `signatures/revocation-information-held-in-the-crls-member` row is unchecked on it, and
-///   `doc/questions/Q2291` asks the owner. [`pdf_signature::cms`] does not record that member.
+///   object's own `crls` member or another standard's attribute. The annex's revocation sentence
+///   points back to the information 12.8.3.3.1 recommends, which is 12.8.3.3.2's attribute, so a
+///   CRL in a member no attribute names lies outside it and is not a fault (the owner's reading,
+///   `doc/questions/A2291`; ADR 6677). [`pdf_signature::cms`] does not record that member.
 /// - **An attribute past the reader's bound.** [`pdf_signature::cms::SignedData::attributes`] keeps
 ///   a signer's first sixty-four attributes, and one written after them is not seen.
 ///

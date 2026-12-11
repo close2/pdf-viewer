@@ -3844,10 +3844,7 @@ static READINGS: &[Reading] = &[
             },
             Sentence {
                 says: "the revocation information is a signed attribute of the signature",
-                carried: Carried::By(&[
-                    "signatures/revocation-information-is-a-signed-attribute",
-                    "signatures/revocation-information-held-in-the-crls-member",
-                ]),
+                carried: Carried::By(&["signatures/revocation-information-is-a-signed-attribute"]),
             },
             Sentence {
                 says: "a conforming reader can call the appropriate signature handler",
