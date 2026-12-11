@@ -28,7 +28,7 @@ use super::Device;
 use super::bound::Bound;
 use super::damage::DamagePlan;
 use super::staging::Upload;
-use crate::compose::{self, Executor, PassLoad, Region};
+use crate::compose::{self, Executor, PassLoad, Region, RunOp};
 use crate::encode::Encoded;
 use crate::error::RenderError;
 use crate::layers::{LayerPool, Prices};
@@ -38,7 +38,6 @@ use crate::timing::PassQuery;
 pub(super) type FramePhases = Vec<(&'static str, Duration)>;
 
 /// The route one frame's content takes to the target.
-#[derive(Clone, Copy)]
 enum Route<'a> {
     /// The patched path (ADR 0012): render the frame into the root pair, every pass
     /// scissored to the damage bounding box, then replace exactly the damage
@@ -51,24 +50,25 @@ enum Route<'a> {
     /// honouring the list exactly means touching no pixel at all.
     Untouched,
     /// A root with no children and no masks, drawn straight into the target — the fast
-    /// path M1 measured.
-    Flat,
+    /// path M1 measured. It holds the root's ops as the one pass that draws them, so a root
+    /// with a child's composite among its ops cannot take it (ADR 6566).
+    Flat(Vec<RunOp>),
     /// Masks first, then the plan tree bottom-up, then the root onto the target.
     Layered,
 }
 
 impl<'a> Route<'a> {
-    /// Which of the four a frame takes, from its damage plan and whether its root is
-    /// flat. The order of the arms is the order of the questions: a patched frame
-    /// renders through the root pair even when it is flat.
-    fn of(damage: &'a DamagePlan, flat: bool) -> Self {
+    /// Which of the four a frame takes, from its damage plan and, for a whole frame, the
+    /// root's pass where the root is flat. The order of the arms is the order of the
+    /// questions: a patched frame renders through the root pair even when it is flat, and
+    /// asks nothing of `flat`.
+    fn of(damage: &'a DamagePlan, flat: impl FnOnce() -> Option<Vec<RunOp>>) -> Self {
         match damage {
             DamagePlan::Patch { bbox, rects } if !rects.is_empty() => {
                 Route::Patch { bbox: *bbox, rects }
             }
             DamagePlan::Patch { .. } => Route::Untouched,
-            DamagePlan::Full if flat => Route::Flat,
-            DamagePlan::Full => Route::Layered,
+            DamagePlan::Full => flat().map_or(Route::Layered, Route::Flat),
         }
     }
 
@@ -105,9 +105,7 @@ fn record_content(
         }
         // No pass draws, so the end timestamp is a pass of its own.
         Route::Untouched => executor.end_stamp(recorder, target_view),
-        Route::Flat => {
-            // is_flat checked: a flat root holds drawable ops only.
-            let root_ops = compose::run_ops(&executor.encoded.root.ops);
+        Route::Flat(root_ops) => {
             executor.closing = true;
             executor.draw_pass(
                 recorder,
@@ -153,7 +151,7 @@ impl Device {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("raster frame"),
             });
-        let route = Route::of(damage, Executor::is_flat(encoded));
+        let route = Route::of(damage, || Executor::flat_root(encoded));
         let dummy_view = self.ensure_dummy();
         let mask_count = encoded.mask_plans.len();
         // Taken, not borrowed: it belongs to the first frame of its size and to no other.

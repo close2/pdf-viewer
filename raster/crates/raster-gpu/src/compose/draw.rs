@@ -153,19 +153,23 @@ struct Shadings {
     binds: Vec<wgpu::BindGroup>,
 }
 
-/// The drawable prefix of a plan's ops, unboxed for a pass. The caller guarantees
-/// the slice holds no `Op::Child`.
-pub(crate) fn run_ops(ops: &[Op]) -> Vec<RunOp> {
-    ops.iter()
-        .map(|op| match op {
-            Op::Draw(batch) => RunOp::Batch(*batch),
-            Op::Image(image) => RunOp::Image(**image),
-            Op::Shaded(shaded) => RunOp::Shaded(**shaded),
-            Op::Function(function) => RunOp::Function(**function),
-            // The callers collect runs of drawable ops only.
-            Op::Child(_) => unreachable!("a draw run contains no child composites"),
-        })
-        .collect()
+impl RunOp {
+    /// The op unboxed for a pass, or `None` for a child's composite, which no single pass draws:
+    /// the child renders into a plan of its own and is composited after (ADR 0020).
+    pub(super) fn of(op: &Op) -> Option<Self> {
+        match op {
+            Op::Draw(batch) => Some(Self::Batch(*batch)),
+            Op::Image(image) => Some(Self::Image(**image)),
+            Op::Shaded(shaded) => Some(Self::Shaded(**shaded)),
+            Op::Function(function) => Some(Self::Function(**function)),
+            Op::Child(_) => None,
+        }
+    }
+}
+
+/// `ops` unboxed as one pass, or `None` where one of them is a child's composite (ADR 6566).
+pub(super) fn run_ops(ops: &[Op]) -> Option<Vec<RunOp>> {
+    ops.iter().map(RunOp::of).collect()
 }
 
 impl Executor<'_> {
@@ -584,7 +588,30 @@ fn same_paint(a: PaintSource, b: PaintSource) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{PaintSource, SHADING_QUADS_PER_WINDOW, Shadings};
-    use crate::encode::{DrawStyle, ShadedOp};
+    use crate::encode::{ChildOp, DrawStyle, Op, ShadedOp};
+
+    /// A child's composite is no drawable op — the child renders into a plan of its own and is
+    /// composited after — so a run that holds one is no pass, and says so rather than panic
+    /// (ADR 6566).
+    #[test]
+    fn a_run_holding_a_child_composite_is_no_pass() {
+        let child = ChildOp {
+            layer: 0,
+            mode: 0,
+            alpha: 1.0,
+            clip_rect: [0.0; 4],
+            residue_rect: [0.0; 4],
+            residue_origin: [0.0; 2],
+            compose: 0,
+            kept: 0,
+            mask: None,
+            isolated: true,
+            group_alpha: None,
+            alpha_is_shape: false,
+        };
+        assert!(super::run_ops(&[Op::Child(child)]).is_none());
+        assert!(super::run_ops(&[]).is_some_and(|run| run.is_empty()));
+    }
 
     /// A shading quad of `paint` under `mask`; nothing else about it is placed.
     fn quad(paint: PaintSource, mask: Option<u32>) -> ShadedOp {

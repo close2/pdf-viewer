@@ -44,7 +44,8 @@ use std::ops::Range;
 use pdf_syntax::Document;
 use pdf_syntax::object::{Object, ObjectId};
 
-use super::{Resource, packet, read_template};
+use super::{PacketError, Resource, packet, read_template};
+use pdf_syntax::SyntaxError;
 use xfa_form::template::{Class, Template};
 use xfa_form::xml;
 
@@ -55,7 +56,104 @@ pub enum Redacted {
     /// no packet held one.
     Spliced(Vec<Rewritten>),
     /// The resource cannot be cleared with certainty and goes whole, for this reason.
-    Whole(String),
+    Whole(Unclearable),
+}
+
+/// Why a redaction cannot find every place the XFA resource holds a removed field's value, so the
+/// resource goes whole (§12.5.6.23's "remove all traces"; ADR 6566). The `Display` is the sentence
+/// a report carries.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Unclearable {
+    /// Table 29's `/NeedsRendering`: the form is a dynamic one, whose data this program does not
+    /// bind.
+    #[error(
+        "the document asks to be regenerated when opened (Table 29's /NeedsRendering), so its XFA \
+         form is a dynamic one whose data this program does not bind"
+    )]
+    NeedsRendering,
+    /// The resource does not read.
+    #[error(transparent)]
+    Unread(PacketError),
+    /// The `/XFA` entry is neither a stream nor an array of packets.
+    #[error("the XFA entry is not a resource this program reads")]
+    NotAResource,
+    /// The template makes the form a dynamic one, for the reason given.
+    #[error("its XFA form is a dynamic one: {0}")]
+    Dynamic(&'static str),
+    /// The template takes elements from prototypes (XFA 3.3 pages 225–232; ADR 4408).
+    #[error(
+        "its XFA template takes elements from prototypes (XFA 3.3 pages 225-232), so a field's \
+         default may lie in an element other fields share"
+    )]
+    Prototyped,
+    /// The configuration states a mapping rule this reader does not follow, in the configuration
+    /// reader's own sentence.
+    #[error("{0}")]
+    ConfigNotFollowed(String),
+    /// The catalog does not read.
+    #[error(transparent)]
+    Catalog(SyntaxError),
+    /// A packet stream does not read.
+    #[error(transparent)]
+    PacketUnread(PacketError),
+    /// The `config` packet does not read, so the mapping rules it may state are not seen.
+    #[error("{0}, so mapping rules it may state are not seen")]
+    ConfigUnread(PacketError),
+    /// The resource states no `template` packet.
+    #[error("the XFA resource has no template packet")]
+    NoTemplate,
+    /// The `form` packet holds no `form` element.
+    #[error("the XFA form packet holds no form element")]
+    NoFormElement,
+    /// §K.2's array names a packet twice, and nothing says which one the form reads.
+    #[error(
+        "the XFA resource states its {packet} packet twice, and a value the second holds could \
+         survive a redaction of the first"
+    )]
+    PacketTwice {
+        /// The packet's name.
+        packet: String,
+    },
+    /// The template names no field the removed field's name resolves to.
+    #[error("its template names no field {field}")]
+    NoSuchField {
+        /// The removed field's qualified name.
+        field: String,
+    },
+    /// The data the removed field binds is found by a rule this reader does not follow.
+    #[error("the data field {field} binds is not found: {why}")]
+    DataUnbound {
+        /// The removed field's qualified name.
+        field: String,
+        /// The construction not followed, as the template reader names it.
+        why: &'static str,
+    },
+    /// The `form` packet holds a field of the name that the field's path does not reach.
+    #[error(
+        "its form packet holds a field named as {field} is that the field's path does not reach"
+    )]
+    FormPathMissed {
+        /// The removed field's qualified name.
+        field: String,
+    },
+    /// A kept field binds the data value the redaction empties (§K.2; A834).
+    #[error("its data value is bound by field {other} as well, which the redaction keeps")]
+    SharedData {
+        /// The kept field's qualified name.
+        other: String,
+    },
+    /// A kept field binds its data by a rule this reader does not follow, so whether it shows the
+    /// emptied value cannot be told.
+    #[error(
+        "field {other}, which the redaction keeps, binds its data by a rule this reader does not \
+         follow ({why}), so it may show a value the redaction empties"
+    )]
+    KeptUnfollowed {
+        /// The kept field's qualified name.
+        other: String,
+        /// The construction not followed, as the template reader names it.
+        why: &'static str,
+    },
 }
 
 /// One packet stream with every value of a removed field emptied.
@@ -91,34 +189,26 @@ pub fn redacted(document: &Document, fields: &[String]) -> Option<Redacted> {
     if fields.is_empty() {
         return Some(Redacted::Spliced(Vec::new()));
     }
-    let whole = |reason: String| Some(Redacted::Whole(reason));
+    let whole = |reason: Unclearable| Some(Redacted::Whole(reason));
     if stated.needs_rendering {
-        return whole(
-            "the document asks to be regenerated when opened (Table 29's /NeedsRendering), so \
-             its XFA form is a dynamic one whose data this program does not bind"
-                .to_owned(),
-        );
+        return whole(Unclearable::NeedsRendering);
     }
     let resource = match Resource::read(document) {
         Some(Ok(resource)) => resource,
-        Some(Err(error)) => return whole(error.to_string()),
-        None => return whole("the XFA entry is not a resource this program reads".to_owned()),
+        Some(Err(error)) => return whole(Unclearable::Unread(error)),
+        None => return whole(Unclearable::NotAResource),
     };
     if let Some(why) = resource.template.dynamic() {
-        return whole(format!("its XFA form is a dynamic one: {why}"));
+        return whole(Unclearable::Dynamic(why));
     }
     // XFA 3.3 pages 229-231: an element that uses a prototype holds what it inherits nowhere in
     // its own text, so a field's default may lie in a prototype other fields share, and emptying
     // it in place would empty it for every one of them (ADR 4408).
     if resource.template.prototyped() {
-        return whole(
-            "its XFA template takes elements from prototypes (XFA 3.3 pages 225-232), so a \
-             field's default may lie in an element other fields share"
-                .to_owned(),
-        );
+        return whole(Unclearable::Prototyped);
     }
     if let Some(reason) = resource.config.unfollowed() {
-        return whole(reason);
+        return whole(Unclearable::ConfigNotFollowed(reason));
     }
     let (template_packet, form_packet) = match other_packets(document, &resource) {
         Ok(packets) => packets,
@@ -147,9 +237,9 @@ pub fn redacted(document: &Document, fields: &[String]) -> Option<Redacted> {
 fn other_packets(
     document: &Document,
     resource: &Resource,
-) -> Result<(Packet, Option<(Packet, usize)>), String> {
+) -> Result<(Packet, Option<(Packet, usize)>), Unclearable> {
     let datasets = &resource.datasets;
-    let catalog = document.catalog().map_err(|error| error.to_string())?;
+    let catalog = document.catalog().map_err(Unclearable::Catalog)?;
     let form = document.get_key(&catalog, "AcroForm");
     let entry = form
         .as_dict()
@@ -194,7 +284,7 @@ fn other_packets(
                 text,
                 tree,
             })
-            .map_err(|error| error.to_string())
+            .map_err(Unclearable::PacketUnread)
     };
     repeated(
         packets
@@ -209,18 +299,14 @@ fn other_packets(
     // A `config` packet that does not read may state mapping rules `config.unfollowed()` would
     // have refused, and `Resource::read` reads such a form with the defaults instead.
     if let Some(id) = named("config") {
-        read(id, "config")
-            .map_err(|error| format!("{error}, so mapping rules it may state are not seen"))?;
+        packet(document, id, "config").map_err(Unclearable::ConfigUnread)?;
     }
-    let template_id = named("template").ok_or("the XFA resource has no template packet")?;
+    let template_id = named("template").ok_or(Unclearable::NoTemplate)?;
     let template = read(template_id, "template")?;
     let form = match named("form") {
         Some(id) => {
             let form = read(id, "form")?;
-            let root = form
-                .tree
-                .first("form")
-                .ok_or("the XFA form packet holds no form element")?;
+            let root = form.tree.first("form").ok_or(Unclearable::NoFormElement)?;
             Some((form, root))
         }
         None => None,
@@ -231,15 +317,13 @@ fn other_packets(
 /// Refuses a packet name stated twice: the resource is read by the first of each name, so a value
 /// a second `datasets`, `form` or `template` holds would be left by a splice of the first, and
 /// nothing in §K.2 says which of two is the form's (review 2489-Z11).
-fn repeated<N: AsRef<str>>(names: impl Iterator<Item = N>) -> Result<(), String> {
+fn repeated<N: AsRef<str>>(names: impl Iterator<Item = N>) -> Result<(), Unclearable> {
     let mut seen = std::collections::HashSet::new();
     for name in names {
         if !seen.insert(name.as_ref().to_owned()) {
-            return Err(format!(
-                "the XFA resource states its {} packet twice, and a value the second holds \
-                 could survive a redaction of the first",
-                name.as_ref()
-            ));
+            return Err(Unclearable::PacketTwice {
+                packet: name.as_ref().to_owned(),
+            });
         }
     }
     Ok(())
@@ -252,7 +336,7 @@ fn splices(
     template_packet: &Packet,
     form_packet: Option<&(Packet, usize)>,
     fields: &[String],
-) -> Result<Vec<(ObjectId, Splices)>, String> {
+) -> Result<Vec<(ObjectId, Splices)>, Unclearable> {
     let template = &resource.template;
     let datasets = &resource.datasets;
     let form_template = form_packet.map(|(packet, root)| {
@@ -266,7 +350,9 @@ fn splices(
     for field in fields {
         let target = template
             .resolve(field)
-            .ok_or_else(|| format!("its template names no field {field}"))?;
+            .ok_or_else(|| Unclearable::NoSuchField {
+                field: field.clone(),
+            })?;
 
         let ranges = value_ranges(&template_packet.tree, template, target);
         if !ranges.is_empty() {
@@ -279,7 +365,10 @@ fn splices(
 
         let bound = datasets
             .bound(template, target)
-            .map_err(|why| format!("the data field {field} binds is not found: {why}"))?;
+            .map_err(|why| Unclearable::DataUnbound {
+                field: field.clone(),
+                why,
+            })?;
         if let Some(element) = bound
             && let Some(range) = datasets.tree().get(element).and_then(content)
         {
@@ -295,10 +384,9 @@ fn splices(
             let ranges = match form.resolve(field) {
                 Some(found) => value_ranges(&packet.tree, form, found),
                 None if names_a_field(&packet.tree, field) => {
-                    return Err(format!(
-                        "its form packet holds a field named as {field} is that the field's \
-                         path does not reach"
-                    ));
+                    return Err(Unclearable::FormPathMissed {
+                        field: field.clone(),
+                    });
                 }
                 None => Vec::new(),
             };
@@ -342,7 +430,7 @@ fn shared_elsewhere(
     datasets: &super::Datasets,
     fields: &[String],
     emptied: &[usize],
-) -> Result<(), String> {
+) -> Result<(), Unclearable> {
     if emptied.is_empty() {
         return Ok(());
     }
@@ -364,16 +452,11 @@ fn shared_elsewhere(
         }
         match datasets.bound(template, target) {
             Ok(Some(element)) if emptied.contains(&element) => {
-                return Err(format!(
-                    "its data value is bound by field {other} as well, which the redaction keeps"
-                ));
+                return Err(Unclearable::SharedData { other });
             }
             Ok(_) => {}
             Err(why) => {
-                return Err(format!(
-                    "field {other}, which the redaction keeps, binds its data by a rule this \
-                     reader does not follow ({why}), so it may show a value the redaction empties"
-                ));
+                return Err(Unclearable::KeptUnfollowed { other, why });
             }
         }
     }
@@ -579,10 +662,19 @@ mod tests {
             "[(template) 5 0 R (datasets) 6 0 R (datasets) 7 0 R]",
             &[TEMPLATE, &first, &second],
         );
-        let outcome = redacting_f(&document);
-        assert!(
-            matches!(&outcome, Some(Redacted::Whole(reason)) if reason.contains("datasets")),
-            "{outcome:?}"
+        let Some(Redacted::Whole(reason)) = redacting_f(&document) else {
+            panic!("a second datasets packet sends the resource whole");
+        };
+        assert_eq!(
+            reason,
+            super::Unclearable::PacketTwice {
+                packet: "datasets".to_owned()
+            }
+        );
+        assert_eq!(
+            reason.to_string(),
+            "the XFA resource states its datasets packet twice, and a value the second holds \
+             could survive a redaction of the first"
         );
     }
 
@@ -597,7 +689,9 @@ mod tests {
         );
         let outcome = redacting_f(&document);
         assert!(
-            matches!(&outcome, Some(Redacted::Whole(reason)) if reason.contains("config")),
+            matches!(&outcome, Some(Redacted::Whole(reason @ super::Unclearable::ConfigUnread(error)))
+                if reason.to_string()
+                    == format!("{error}, so mapping rules it may state are not seen")),
             "{outcome:?}"
         );
         // Reading the form sets the packet aside under the defaults, and says so at its stream.
@@ -624,8 +718,9 @@ mod tests {
         let first = datasets("secret");
         let document = hybrid("[(template) 5 0 R (datasets) 6 0 R]", &[PROTOTYPED, &first]);
         let outcome = redacting_f(&document);
-        assert!(
-            matches!(&outcome, Some(Redacted::Whole(reason)) if reason.contains("prototypes")),
+        assert_eq!(
+            outcome,
+            Some(Redacted::Whole(super::Unclearable::Prototyped)),
             "{outcome:?}"
         );
     }
@@ -667,15 +762,24 @@ mod tests {
         };
         let unfollowed = redacting_f_beside("<bind match=\"dataRef\" ref=\"$record.F[*]\"/>");
         assert!(
-            matches!(&unfollowed, Some(Redacted::Whole(reason))
-                if reason.contains("form1[0].G[0]") && reason.contains("does not follow")),
+            matches!(&unfollowed, Some(Redacted::Whole(super::Unclearable::KeptUnfollowed {
+                other, ..
+            })) if other == "form1[0].G[0]"),
             "{unfollowed:?}"
         );
         let shared = redacting_f_beside("<bind match=\"dataRef\" ref=\"$record.F\"/>");
-        assert!(
-            matches!(&shared, Some(Redacted::Whole(reason))
-                if reason.contains("form1[0].G[0]") && reason.contains("as well")),
-            "{shared:?}"
+        let Some(Redacted::Whole(reason)) = shared else {
+            panic!("a kept field binding the emptied value sends the resource whole");
+        };
+        assert_eq!(
+            reason,
+            super::Unclearable::SharedData {
+                other: "form1[0].G[0]".to_owned()
+            }
+        );
+        assert_eq!(
+            reason.to_string(),
+            "its data value is bound by field form1[0].G[0] as well, which the redaction keeps"
         );
         let elsewhere = redacting_f_beside("<bind match=\"dataRef\" ref=\"$record.H\"/>");
         assert!(

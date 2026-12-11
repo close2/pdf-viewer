@@ -13,7 +13,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use pdf_model::xfa::{Redacted, redacted};
+use pdf_model::xfa::{Redacted, Unclearable, redacted};
 use pdf_syntax::Document;
 use pdf_syntax::object::{Dictionary, Name, Object, ObjectId, Stream};
 use pdf_syntax::serialize::Assembly;
@@ -28,7 +28,7 @@ pub(super) enum Reach {
     /// Each packet stream rewritten, with its new text and what to say of it.
     Spliced(Vec<(ObjectId, String, String)>),
     /// `/XFA` goes whole, for this reason.
-    Whole(String),
+    Whole(Unclearable),
 }
 
 impl Reach {
@@ -73,7 +73,7 @@ pub(super) fn reach(document: &Document, gone: &HashSet<ObjectId>) -> Reach {
 }
 
 /// The sentence the report carries where `/XFA` goes whole.
-pub(super) fn whole_detail(reason: &str, needs_rendering: bool) -> String {
+pub(super) fn whole_detail(reason: &Unclearable, needs_rendering: bool) -> String {
     let rendering = if needs_rendering {
         ", and the catalog's /NeedsRendering with it, which asks for pages generated from it"
     } else {

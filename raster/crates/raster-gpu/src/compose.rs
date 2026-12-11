@@ -49,11 +49,11 @@ mod function;
 mod masks;
 mod region;
 
-// `RunOp` is deliberately not re-exported: the device names `run_ops` and `draw_pass`
-// and lets the item type follow, so a name nothing writes would be a name to keep in
-// step for nothing.
+// `RunOp` is re-exported for the flat route, which carries its root's pass from the decision
+// that the root is flat to the draw (ADR 6566).
 use child::Composite;
-pub(crate) use draw::{PassLoad, run_ops};
+use draw::run_ops;
+pub(crate) use draw::{PassLoad, RunOp};
 pub(crate) use region::Region;
 use region::overlap;
 
@@ -123,10 +123,14 @@ fn view_of(texture: &wgpu::Texture) -> wgpu::TextureView {
 }
 
 impl Executor<'_> {
-    /// Whether the frame can skip layers entirely and draw the root straight into
-    /// the target.
-    pub(crate) fn is_flat(encoded: &Encoded) -> bool {
-        encoded.layers.is_empty() && encoded.mask_plans.iter().all(Option::is_none)
+    /// The root's ops as the one pass that draws them, where the frame can skip layers
+    /// entirely and draw the root straight into the target: no layers, no masks, and no
+    /// child's composite among its ops; `None` otherwise (ADR 6566).
+    pub(crate) fn flat_root(encoded: &Encoded) -> Option<Vec<RunOp>> {
+        if !encoded.layers.is_empty() || encoded.mask_plans.iter().any(Option::is_some) {
+            return None;
+        }
+        run_ops(&encoded.root.ops)
     }
 
     /// Render one plan into a pair borrowed from the pool; returns the pair and which
@@ -198,12 +202,13 @@ impl Executor<'_> {
         while op_index < plan.ops.len() {
             match &plan.ops[op_index] {
                 Op::Draw(_) | Op::Image(_) | Op::Shaded(_) | Op::Function(_) => {
-                    // A run of consecutive drawable ops becomes one pass.
-                    let run_start = op_index;
-                    while op_index < plan.ops.len() && !matches!(plan.ops[op_index], Op::Child(_)) {
+                    // A run of consecutive drawable ops becomes one pass; it ends at the first
+                    // op `RunOp::of` does not unbox, a child's composite.
+                    let mut run = Vec::new();
+                    while let Some(drawable) = plan.ops.get(op_index).and_then(RunOp::of) {
+                        run.push(drawable);
                         op_index = op_index.saturating_add(1);
                     }
-                    let run = run_ops(&plan.ops[run_start..op_index]);
                     let load = match pending.first() {
                         Some(composite) => composite.load(),
                         None if cleared => PassLoad::Keep,

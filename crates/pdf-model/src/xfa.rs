@@ -102,7 +102,7 @@ pub use calculate::{
     Step, Stimulus, Test, Typing, Validity,
 };
 pub use package::{Packaged, Packaging};
-pub use redaction::{Redacted, Rewritten, redacted};
+pub use redaction::{Redacted, Rewritten, Unclearable, redacted};
 pub use submit::FormBody;
 pub use xfa_form::config::Config;
 pub use xfa_form::datasets::{Change, Datasets, Kept};

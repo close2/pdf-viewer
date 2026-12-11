@@ -290,7 +290,7 @@ how-a-page-lands-on-the-screen.md	Stage 6	crates/render-cpu/src/blend.rs	937de15
 how-a-page-lands-on-the-screen.md	Stage 6	crates/render-cpu/src/compose.rs	f6986dffe05b9ff1
 how-a-page-lands-on-the-screen.md	Stage 6	crates/render-cpu/src/groups.rs	63f120c805480ea0
 how-a-page-lands-on-the-screen.md	Stage 6	crates/render-cpu/src/soft_mask.rs	eb84b36b011d0e6a
-how-a-page-lands-on-the-screen.md	Stage 6	raster/crates/raster-gpu/src/compose.rs	91dffd3b11314506
+how-a-page-lands-on-the-screen.md	Stage 6	raster/crates/raster-gpu/src/compose.rs	92df15b9addd4929
 how-a-page-lands-on-the-screen.md	Stage 6	raster/crates/raster-gpu/src/shaders/composite.wgsl	21de09965cb43183
 how-a-page-lands-on-the-screen.md	Stage 6	raster/crates/raster-gpu/src/shaders/reduce.wgsl	6b2f8026b8a5a389
 how-a-page-lands-on-the-screen.md	Stage 7	crates/render-raster/src/present.rs	66f47473905065a6
