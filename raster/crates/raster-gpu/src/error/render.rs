@@ -165,6 +165,20 @@ pub enum RenderError {
         /// ([`Options::max_resource_bytes`](crate::startup::Options::max_resource_bytes)).
         budget: u64,
     },
+    /// One path's flattening on the processor passed the bound on its edges (ADR 6317). The
+    /// flattening stops one curve at a depth of 16 and nothing else bounded a path, so a path
+    /// of curves millions of pixels across grew until the memory ran out; it is refused rather
+    /// than drawn without the mark, which would be a plausible wrong page. Raised when the
+    /// count passes the bound, so the message names the bound and not the path's whole count,
+    /// which the refusal is there not to make.
+    #[error(
+        "a path would be flattened into more than {limit} edges, this device's bound for one path"
+    )]
+    PathEdges {
+        /// The configured bound
+        /// ([`Options::max_path_edges`](crate::startup::Options::max_path_edges)).
+        limit: u64,
+    },
     /// `Target::Surface` or
     /// [`Device::invalidate_surface`](crate::device::Device::invalidate_surface) on a
     /// device constructed with [`Device::headless`](crate::device::Device::headless).

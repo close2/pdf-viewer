@@ -442,7 +442,11 @@ impl Encoder<'_> {
                 kept
             } else {
                 let span = self.clock.start();
-                let made = raster::flatten(&stored.segments, compose(def.transform, self.viewport));
+                let made = raster::flatten_within(
+                    &stored.segments,
+                    compose(def.transform, self.viewport),
+                    self.max_path_edges,
+                )?;
                 self.clock.geometry(span);
                 self.residue.flats.keep(key, made)
             };

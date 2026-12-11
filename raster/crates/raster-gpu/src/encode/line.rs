@@ -492,7 +492,7 @@ impl Encoder<'_> {
         // §10.7.5's fit at this placement, as the stroke arm takes it (`raster::grid_fit`): a
         // whole number of device pixels wide with its edges on pixel boundaries, an end moved at
         // most half a pixel across.
-        let fitted = raster::grid_fit(&segments, stroke, *to_device);
+        let fitted = raster::grid_fit(&segments, stroke, *to_device, self.max_path_edges);
         let (device_width, moved) = fitted.as_ref().map_or_else(
             || (raster::resolve_width(stroke, *to_device), 0.0),
             |fitted| (fitted.width, 0.5),
@@ -529,7 +529,7 @@ impl Encoder<'_> {
             }
             (None, None) => {
                 Expansion::placed(
-                    expansion::expansion(None, &segments, *to_device, stroke),
+                    expansion::expansion(None, &segments, *to_device, stroke, self.max_path_edges)?,
                     *to_device,
                 )
                 .0

@@ -21,7 +21,7 @@ use super::super::fill::SolidFill;
 use super::super::instance::CoverageSource;
 use super::super::meet::MarkInputs;
 use super::super::{Encoder, ResolvedClip};
-use super::{Draw, Job, Made, Place, Rasterised, fan_out, rasterise, rasterise_then};
+use super::{Answer, Draw, Job, Made, Place, Rasterised, fan_out, rasterise, rasterise_then};
 use crate::raster::Rule;
 
 impl<'a> Encoder<'a> {
@@ -176,7 +176,7 @@ impl<'a> Encoder<'a> {
             } else {
                 None
             };
-            let mask = rasterise(&job);
+            let mask = rasterise(&job, self.max_path_edges);
             self.clock.geometry(span);
             return self.commit(&job, mask);
         }
@@ -259,7 +259,8 @@ impl<'a> Encoder<'a> {
             // lends its fan-out's threads to the frame's meets while it commits (ADR 1692).
             let lent = (threads > 1 && jobs.iter().any(|job| job.draw.residue.is_some()))
                 .then(|| self.meet_helpers().lend());
-            rasterise_then(&jobs, threads, (lent.as_ref(), last), |masks| {
+            let most_edges = self.max_path_edges;
+            rasterise_then(&jobs, threads, (lent.as_ref(), last), most_edges, |masks| {
                 self.clock.geometry(span);
                 for (job, mask) in jobs.iter().zip(masks) {
                     self.commit(job, mask)?;
@@ -274,7 +275,8 @@ impl<'a> Encoder<'a> {
     }
 
     /// Place one rasterised job: the third phase, in encounter order.
-    fn commit(&mut self, job: &Job<'a>, mask: Rasterised) -> Result<(), RenderError> {
+    fn commit(&mut self, job: &Job<'a>, mask: Answer) -> Result<(), RenderError> {
+        let mask = mask?;
         match &job.place {
             Place::Resident { key, origin, entry } => {
                 self.commit_glyph(*key, *origin, Some(*entry), None, &job.draw)

@@ -30,6 +30,15 @@
 //! made that the standard library does not make safely (ADR 3150). There the refusals are
 //! [`SandboxError::Exhausted`] and [`SandboxError::Overran`], because a thread is abandoned where a
 //! worker is killed; [`Ended`] is what both paths share.
+//!
+//! **The clock is read no more often than it can refuse** (ADR 6318). A reading is an open, a
+//! formatted `stat` and a close, about fifteen microseconds, and a page of small images decoded
+//! one request after another — `GHOSTSCRIPT-688696-0.pdf`'s sixteen-pixel CCITT tiles, three
+//! readings each — spent a seventh of its time in them. So a wait reads nothing until as much
+//! wall clock has passed as the budget could have been spent in, which a request answered sooner
+//! never reaches; and a request sent within one [`TICK`] of the worker's last reading starts from
+//! that reading ([`Readings`]), which charges it at most one tick per thread of the worker's
+//! past — the resolution `/proc` counts in, which a fresh reading is no closer than.
 
 use std::time::{Duration, Instant};
 
@@ -87,6 +96,9 @@ pub struct Allowance {
     processor: Duration,
     /// The wall-clock length of the wait, for the refusal's sentence.
     wall: Duration,
+    /// When the request began: until its processor budget's length of wall clock (divided among
+    /// the worker's threads) has passed from here, no reading could refuse it.
+    began: Instant,
     /// When the wait ends whatever the worker has spent.
     wall_deadline: Instant,
     /// How many threads the worker may spend its processor time on at once: one, unless it decodes
@@ -132,6 +144,7 @@ impl Allowance {
             processor,
             wall,
             threads: 1,
+            began,
             // `checked_add` because an `Instant` that cannot represent the ceiling is not
             // reachable on a real clock; if it were, the safe reading is "already out of time",
             // not "never".
@@ -160,6 +173,18 @@ impl Allowance {
         let Some((whose, at_start)) = self.reading else {
             return Ok(wall_left);
         };
+        // **Nothing is read before the budget could have been spent.** The worker spends at most
+        // `threads` times the wall time that passes, so until `processor / threads` of it has
+        // passed since the request began no reading could refuse it, and the wait is the time
+        // until one could; a request answered sooner never reads the clock again (ADR 6318).
+        let unspendable = self
+            .processor
+            .checked_div(self.threads)
+            .unwrap_or(self.processor)
+            .saturating_sub(Instant::now().saturating_duration_since(self.began));
+        if !unspendable.is_zero() {
+            return Ok(unspendable.max(TICK).min(wall_left));
+        }
         // A worker whose reading is gone mid-request has ended; the pipe says how, so the wait
         // goes on to the ceiling and the read that follows it reports the death.
         let Some(now) = processor_time(whose) else {
@@ -176,6 +201,48 @@ impl Allowance {
             .unwrap_or(TICK)
             .max(TICK);
         Ok(processor_left.min(wall_left))
+    }
+}
+
+/// A worker's processor time as it was last read for a request's start, kept so that a request sent
+/// within one [`TICK`] of it starts from it rather than from a reading of its own (ADR 6318).
+///
+/// **What sharing a reading costs a request is one tick per thread of the worker's past.** Between
+/// the reading and the request the worker can have spent at most `threads` times the wall time
+/// that passed — under one tick — on the requests before, and that is charged to this one. `/proc`
+/// counts in ticks, so a reading of the request's own is no closer than that either; what is never
+/// charged is more of the worker's past than its own clock can tell apart from the present.
+#[derive(Debug)]
+pub(crate) struct Readings {
+    /// The worker's process id.
+    pid: u32,
+    /// When the worker's processor time was last read for a request's start, and what it was.
+    last: Option<(Instant, Duration)>,
+}
+
+impl Readings {
+    /// No reading yet of the worker `pid`.
+    pub(crate) const fn of(pid: u32) -> Self {
+        Self { pid, last: None }
+    }
+
+    /// [`Allowance::start_on`] for this worker, from the last reading where it is under one tick
+    /// old, and from a new one, kept for the requests after it, where it is not.
+    pub(crate) fn start_on(&mut self, processor: Duration, threads: u32) -> Allowance {
+        let now = Instant::now();
+        let whose = Whose::Process(self.pid);
+        let at_start = match self.last {
+            Some((read, reading)) if now.saturating_duration_since(read) < TICK => Some(reading),
+            _ => {
+                let reading = processor_time(whose);
+                self.last = reading.map(|reading| (now, reading));
+                reading
+            }
+        };
+        Allowance {
+            threads: threads.max(1),
+            ..Allowance::since(at_start.map(|at| (whose, at)), processor, now)
+        }
     }
 }
 
@@ -372,10 +439,79 @@ mod tests {
         );
         allowance.reading = Some((Whose::Process(pid), Duration::ZERO));
         allowance.wall_deadline = Instant::now() + Duration::from_secs(3600);
+        // A worker spends no faster than the wall clock, so the request began at least its budget
+        // ago; until then the clock is not read (ADR 6318).
+        allowance.began = Instant::now()
+            .checked_sub(Duration::from_millis(1))
+            .expect("the clock has run a millisecond");
         let outcome = allowance.next_wait();
         assert!(
             matches!(outcome, Err(Ended::Spent)),
             "the budget is spent, so the refusal is the image's: {outcome:?}"
+        );
+    }
+
+    /// **No reading before the budget could have been spent** (ADR 6318). The same request, whose
+    /// reading would refuse it, is waited for unread while less wall clock has passed than its
+    /// budget, and refused by the reading once that much has: a worker spends at most the wall
+    /// time that passes.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_request_younger_than_its_budget_is_waited_for_without_a_reading() {
+        spin_until(super::TICK);
+        let pid = std::process::id();
+        let budget = Duration::from_secs(5);
+        let mut allowance = Allowance::start(pid, budget);
+        // This process has spent at least a tick, so a reading from zero says the budget of one
+        // tick is gone; a request of this budget cannot have spent it in the wall time it has had.
+        allowance.reading = Some((Whose::Process(pid), Duration::ZERO));
+        allowance.processor = super::TICK;
+        // Begun a minute from now: no wall clock has passed, however slowly this test runs.
+        allowance.began = Instant::now() + Duration::from_secs(60);
+        let unread = allowance.next_wait();
+        assert!(
+            matches!(unread, Ok(wait) if wait >= super::TICK),
+            "a request younger than its budget is waited for, unread: {unread:?}"
+        );
+        allowance.began = Instant::now()
+            .checked_sub(super::TICK)
+            .expect("the clock has run a tick");
+        let read = allowance.next_wait();
+        assert!(
+            matches!(read, Err(Ended::Spent)),
+            "once its budget's length has passed, the reading decides: {read:?}"
+        );
+    }
+
+    /// A request sent within one tick of the worker's last reading starts from it, and one sent
+    /// later reads the clock again (`Readings`, ADR 6318).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_request_within_a_tick_of_the_last_reading_starts_from_it() {
+        let pid = std::process::id();
+        let kept = Duration::from_secs(1_000_000);
+        let mut readings = super::Readings::of(pid);
+        readings.last = Some((Instant::now(), kept));
+        let shared = readings.start_on(Duration::from_secs(5), 1);
+        assert_eq!(
+            shared.reading.map(|(_, at)| at),
+            Some(kept),
+            "a reading under a tick old is shared"
+        );
+        let old = Instant::now()
+            .checked_sub(super::TICK.saturating_mul(2))
+            .expect("the clock has run two ticks");
+        readings.last = Some((old, kept));
+        let fresh = readings.start_on(Duration::from_secs(5), 1);
+        let read = fresh.reading.map(|(_, at)| at);
+        assert!(
+            read.is_some_and(|at| at < kept),
+            "a reading two ticks old is read again: {read:?}"
+        );
+        assert_eq!(
+            readings.last.map(|(_, at)| at),
+            read,
+            "and the new reading is kept for the requests after it"
         );
     }
 

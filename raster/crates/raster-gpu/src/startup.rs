@@ -114,6 +114,16 @@ pub(crate) const fn working_budget(frame_budget_bytes: u64) -> u64 {
 /// room to spare, and the caller can raise it deliberately.
 pub const DEFAULT_MAX_RESOURCE_BYTES: u64 = 512 * 1024 * 1024;
 
+/// The default bound on one path's flattening, in edges: 2^22 (ADR 6317).
+///
+/// The processor's flattening (`flatten_cubic`) stops one curve at 2^16 pieces, and a path of
+/// curves each millions of pixels across states that many for every curve, so the processor's
+/// flattening grew with the path until the memory ran out. This is the caller's number: the
+/// viewer bounds its own rasteriser's paths at 2^22 edges (its `pdf_render::MOST_PATH_EDGES`) and
+/// hands that constant to every device it makes, so that the two lanes it compares read one
+/// figure; the default is the same figure for every other caller.
+pub const DEFAULT_MAX_PATH_EDGES: u64 = 1 << 22;
+
 /// The default glyph-atlas budget, in bytes (an R8 texel is one byte).
 ///
 /// The brief's section 6.3: the atlas is sized from a budget the caller sets, never from a constant
@@ -281,6 +291,13 @@ pub struct Options {
     /// Exceeding it is a [`DeviceError::ResourceBudgetExceeded`] naming all three
     /// numbers, before anything is stored.
     pub max_resource_bytes: u64,
+    /// The most edges the processor flattens one path into — a fill's outline, a stroke's centre
+    /// line, a clip's — counting each polyline's points after its first and its closing edge. A
+    /// path whose flattening passes it is a [`RenderError::PathEdges`] naming it, raised when
+    /// the count passes rather than after the flattening is made (ADR 6317).
+    ///
+    /// [`RenderError::PathEdges`]: crate::error::RenderError::PathEdges
+    pub max_path_edges: u64,
     /// The most device memory retained encodes may hold between frames — their instance
     /// streams, kept so that a replay sends none of them again — in bytes. A **request**, as
     /// [`Options::max_frame_bytes`] is: the device holds it to the smaller of this and its frame
@@ -393,6 +410,7 @@ impl Default for Options {
             adapter: None,
             max_frame_bytes: DEFAULT_MAX_FRAME_BYTES,
             max_resource_bytes: DEFAULT_MAX_RESOURCE_BYTES,
+            max_path_edges: DEFAULT_MAX_PATH_EDGES,
             max_resident_bytes: DEFAULT_MAX_FRAME_BYTES,
             atlas_budget: DEFAULT_ATLAS_BUDGET,
             glyph_quantum: Some(DEFAULT_GLYPH_QUANTUM),

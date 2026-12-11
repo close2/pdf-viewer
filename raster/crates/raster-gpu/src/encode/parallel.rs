@@ -3,7 +3,7 @@
 //!
 //! # What is parallel, and why exactly that
 //!
-//! [`raster::fill_mask`] and [`raster::flatten`] are **pure functions** of one mark's
+//! [`raster::fill_mask`] and [`raster::flatten_within`] are **pure functions** of one mark's
 //! own geometry: no `&mut self`, no shared table, nothing read that another mark wrote.
 //! Every other part of the walk is order-dependent and stays on the walk's thread —
 //! the frame budget's running total, the scratch sheet's shelf cursors (whose encounter
@@ -308,6 +308,10 @@ impl Draw {
 /// command that legitimately draws nothing rather than an error.
 type Rasterised = Option<Made>;
 
+/// What rasterising one job answered: its geometry, or the refusal of a path whose flattening
+/// passed the bound on its edges, which the commit raises in the job's place (ADR 6317).
+type Answer = Result<Rasterised, raster::PathEdges>;
+
 /// One job's coverage, and the polylines it was filled from where its commit meets a
 /// residue — the mark's half of the exact meet (ADR 1467), carried to the one site that
 /// meets it so that the walk's tiles and the fan-out's are met by the same arithmetic —
@@ -578,12 +582,9 @@ fn held_by(tile_bound: u64, resident: bool) -> u64 {
 /// mask; it reads no frame state, writes no frame state, and allocates only what it
 /// returns. That is what makes a frame on twenty-four threads the same bytes as a frame
 /// on one, rather than a frame that merely usually is.
-#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-#[expect(clippy::arithmetic_side_effects)] // the same bounded corner arithmetic the two
-// lanes did in place, moved here unchanged
-pub(super) fn rasterise(job: &Job<'_>) -> Rasterised {
+pub(super) fn rasterise(job: &Job<'_>, most_edges: u64) -> Answer {
     if !job.rasterises() {
-        return None;
+        return Ok(None);
     }
     // A stroke whose pieces tile its set by construction winds two values and keeps its
     // integral (ADR 1397); a fill of an outline known to, likewise — that question is asked
@@ -597,11 +598,23 @@ pub(super) fn rasterise(job: &Job<'_>) -> Rasterised {
                 job.segments,
                 job.transform,
                 stroke,
-            ),
+                most_edges,
+            )?,
             job.transform,
         ),
-        None => (raster::flatten(job.segments, job.transform), false),
+        None => (
+            raster::flatten_within(job.segments, job.transform, most_edges)?,
+            false,
+        ),
     };
+    Ok(cover(job, polylines, tiles, most_edges))
+}
+
+/// [`rasterise`]'s scanline pass, over the polylines the job's flattening made.
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+#[expect(clippy::arithmetic_side_effects)] // the same bounded corner arithmetic the two
+// lanes did in place, moved here unchanged
+fn cover(job: &Job<'_>, polylines: Vec<Polyline>, tiles: bool, most_edges: u64) -> Rasterised {
     let (x0, y0, x1, y1) = raster::polyline_bounds(&polylines)?;
     let (vx0, vy0, vx1, vy1) = match job.extent {
         Extent::Own => (x0, y0, x1, y1),
@@ -626,7 +639,7 @@ pub(super) fn rasterise(job: &Job<'_>) -> Rasterised {
         || (job.stroke.is_none()
             && job
                 .outline
-                .is_some_and(crate::resources::StoredOutline::winds_two_values));
+                .is_some_and(|outline| outline.winds_two_values(most_edges)));
     let mask = raster::fill_mask_settled(&polylines, job.rule, (left, top, width, height), settled);
     if job.draw.residue.is_none() {
         return Some(Made {
@@ -677,7 +690,10 @@ pub(super) fn rasterise(job: &Job<'_>) -> Rasterised {
 /// stroke (ADR 1505).
 #[cfg(test)]
 pub(super) fn rasterise_all(jobs: &[Job<'_>], threads: usize) -> Vec<Rasterised> {
-    rasterise_then(jobs, threads, (None, false), |masks| masks)
+    // No flattening passes `u64::MAX` edges, so no answer is a refusal and none is dropped.
+    rasterise_then(jobs, threads, (None, false), u64::MAX, |masks| {
+        masks.into_iter().map(Result::unwrap_or_default).collect()
+    })
 }
 
 /// `rasterise_all`'s masks, handed to `then` — the drain's commit — and, where `lent` is
@@ -702,10 +718,11 @@ pub(super) fn rasterise_then<R>(
     jobs: &[Job<'_>],
     threads: usize,
     (lent, last): (Option<&Lent>, bool),
-    then: impl FnOnce(Vec<Rasterised>) -> R,
+    most_edges: u64,
+    then: impl FnOnce(Vec<Answer>) -> R,
 ) -> R {
     if threads <= 1 || jobs.len() < 2 {
-        return then(jobs.iter().map(rasterise).collect());
+        return then(jobs.iter().map(|job| rasterise(job, most_edges)).collect());
     }
     let order = makers_first(
         jobs.iter()
@@ -726,7 +743,7 @@ pub(super) fn rasterise_then<R>(
             else {
                 break;
             };
-            mine.made.push((index, rasterise(job)));
+            mine.made.push((index, rasterise(job, most_edges)));
         }
     };
     // Every thread but this one is spawned and this one claims jobs too, so `threads`
@@ -749,7 +766,7 @@ pub(super) fn rasterise_then<R>(
         }
         claim_jobs();
         let made = handed.all(spawns.saturating_add(1));
-        let mut results: Vec<Rasterised> = (0..jobs.len()).map(|_| None).collect();
+        let mut results: Vec<Answer> = (0..jobs.len()).map(|_| Ok(None)).collect();
         for (index, mask) in made.into_iter().flatten() {
             if let Some(slot) = results.get_mut(index) {
                 *slot = mask;
@@ -765,7 +782,7 @@ pub(super) fn rasterise_then<R>(
 }
 
 /// One thread's masks, each beside its job's place in the drain.
-type ThreadMasks = Vec<(usize, Rasterised)>;
+type ThreadMasks = Vec<(usize, Answer)>;
 
 /// The masks each fan-out thread has handed back, and how many threads have.
 #[derive(Default)]
@@ -1147,16 +1164,22 @@ mod tests {
             .of_outline(stored)
         };
         let asked_first = store.outline(first).expect("resident");
-        let answer_first = asked_first.winds_two_values();
-        let placed_after = super::rasterise(&job_of(asked_first)).expect("a tile");
+        let answer_first = asked_first.winds_two_values(u64::MAX);
+        let placed_after = super::rasterise(&job_of(asked_first), u64::MAX)
+            .ok()
+            .flatten()
+            .expect("a tile");
         let placed_first = store.outline(second).expect("resident");
-        let tile_first = super::rasterise(&job_of(placed_first)).expect("a tile");
+        let tile_first = super::rasterise(&job_of(placed_first), u64::MAX)
+            .ok()
+            .flatten()
+            .expect("a tile");
         assert!(
             !answer_first,
             "flattened in its own space, the small rectangle is nested and winds 2"
         );
         assert_eq!(
-            placed_first.winds_two_values(),
+            placed_first.winds_two_values(u64::MAX),
             answer_first,
             "a placement that asked first fixed a different answer"
         );

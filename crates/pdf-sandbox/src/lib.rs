@@ -534,6 +534,9 @@ struct Connection {
     /// The memory ceiling the worker reported, held by this process where the worker cannot hold
     /// it on itself — macOS (`watch`, ADR 4521); `None` everywhere else.
     watch: Option<watch::Watch>,
+    /// The worker's processor time as last read for a request's start (`clock::Readings`,
+    /// ADR 6318).
+    readings: clock::Readings,
 }
 
 /// The most decoder workers the shared sandbox runs at once, and never more than the threads of
@@ -889,6 +892,7 @@ impl Connection {
 
         #[cfg(unix)]
         let mut connection = Self {
+            readings: clock::Readings::of(child.id()),
             child,
             to_worker,
             threads,
@@ -904,6 +908,7 @@ impl Connection {
         let mut connection = {
             let receiver = windows_start::read_on_a_thread(from_worker)?;
             Self {
+                readings: clock::Readings::of(child.id()),
                 child,
                 to_worker,
                 threads,
@@ -972,7 +977,7 @@ impl Connection {
     fn exchange(&mut self, request: &Request<'_>, bounds: Bounds) -> Result<Decoded, SandboxError> {
         // Started before the write, so that a worker that stops reading mid-request is held to
         // the same allowance as one that stops answering.
-        let allowance = Allowance::start_on(self.child.id(), bounds.processor, self.threads);
+        let allowance = self.readings.start_on(bounds.processor, self.threads);
 
         #[cfg(target_os = "linux")]
         let region = self.region_for(request, bounds)?;

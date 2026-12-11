@@ -353,6 +353,11 @@ is the part most likely to go stale first: `ls crates/pdf-model/src/content/` is
   is imposed on (`crates/pdf-render/src/medium.rs`, ADR 0446), the blending-space helpers
   (`crates/pdf-render/src/blending.rs`) and the transfer function chosen per pixel by shape
   (`crates/pdf-render/src/transfer_channel.rs`) — so that the rasterisers cannot disagree about them by construction rather than by test.
+- **A limit both processor rasterisers read**, `MOST_PATH_EDGES` (`crates/pdf-render/src/backend.rs`):
+  one number, and not one result. Each backend counts its own flattening of a path against it —
+  `render-cpu`'s aliased converter a fixed number of chords a curve, raster's processor lane a
+  halving until the piece is flat — so one path can be drawn by one and refused by the other, and
+  each refuses by name rather than drawing the page without the mark (ADR 6285, ADR 6317).
 
 **Unsupported input is an error, never a skipped command.** A backend that silently omitted a draw
 would hand the comparison a plausible-looking wrong image instead of a failure.
@@ -425,9 +430,11 @@ composites the colour into the surface by coverage (`crates/render-cpu/src/surfa
 a rectangle whose sides lie along the device's axes, inside a rectangular clip, takes the analytic
 rectangle lane (`raster/crates/raster-gpu/src/shaders/rect.wgsl`), a glyph takes the atlas, a
 general outline takes a coverage lane. Coverage for the glyph and path lanes comes from one of three
-(`raster/crates/raster-gpu/src/startup.rs`, `Coverage`): `Cpu` computes it on the processor, so
-its bytes do not depend on the adapter (`raster/crates/raster-gpu/src/raster.rs`,
-`raster/doc/adr/0008-cpu-coverage-rasterisation.md`); `Compute` runs the same exact-area
+(`raster/crates/raster-gpu/src/startup.rs`, `Coverage`): `Cpu` computes it on the processor
+(`raster/crates/raster-gpu/src/raster.rs`, `raster/doc/adr/0008-cpu-coverage-rasterisation.md`),
+except that a hardware adapter flattens a fill whose tile the atlas will not hold on the device
+instead (raster's ADR 0090) — a reroute that changes the frame's time and a rounding tie by one
+level, and not whether a path past `MOST_PATH_EDGES` is refused (ADR 6317); `Compute` runs the same exact-area
 arithmetic on the device (raster's ADR 0080); and `Gpu` accumulates winding on the device (raster's
 ADR 0016). The window takes `Compute` on a hardware adapter and `Cpu` on a software one
 (`crates/viewer-device/src/renderer/sharp.rs`). Whichever lane draws, the oracle comparison bounds

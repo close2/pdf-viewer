@@ -228,9 +228,9 @@ how-a-glyph-reaches-the-screen.md	The whole walk	crates/pdf-model/src/content/te
 how-a-glyph-reaches-the-screen.md	The whole walk	crates/pdf-render/src/display_list.rs	f9452a3afa38ba66
 how-a-glyph-reaches-the-screen.md	The whole walk	crates/render-cpu/src/lib.rs	bd4a9671b43e793c
 how-a-glyph-reaches-the-screen.md	The whole walk	crates/render-gpu/src/lib.rs	dd04aa41f1fd6f61
-how-a-glyph-reaches-the-screen.md	The whole walk	crates/render-raster/src/lib.rs	e8f32ceb5e5981e7
+how-a-glyph-reaches-the-screen.md	The whole walk	crates/render-raster/src/lib.rs	68717567ae094139
 how-a-page-lands-on-the-screen.md	Stage 1	crates/pdf-model/src/image.rs	84883d929e04e40e
-how-a-page-lands-on-the-screen.md	Stage 1	crates/pdf-sandbox/src/lib.rs	954c37f0debf8809
+how-a-page-lands-on-the-screen.md	Stage 1	crates/pdf-sandbox/src/lib.rs	57d388c317f25160
 how-a-page-lands-on-the-screen.md	Stage 1	crates/pdf-syntax/src/crypt.rs	f42bc359d7f974a5
 how-a-page-lands-on-the-screen.md	Stage 1	crates/pdf-syntax/src/document	0bbd890b71406a40
 how-a-page-lands-on-the-screen.md	Stage 1	crates/pdf-syntax/src/document.rs	3f9755cbbac3506e
@@ -243,7 +243,7 @@ how-a-page-lands-on-the-screen.md	Stage 1	crates/pdf-syntax/src/xref.rs	a6f9025b
 how-a-page-lands-on-the-screen.md	Stage 2	crates/pdf-model/src/content.rs	bcc39c30093c25fc
 how-a-page-lands-on-the-screen.md	Stage 2	crates/pdf-model/src/content/reader.rs	23d9d53ee4531481
 how-a-page-lands-on-the-screen.md	Stage 2	crates/pdf-model/src/page.rs	1f753ec76c948902
-how-a-page-lands-on-the-screen.md	Stage 2	crates/pdf-render/src/backend.rs	8b07bc259f32ab59
+how-a-page-lands-on-the-screen.md	Stage 2	crates/pdf-render/src/backend.rs	b49cc5074fa93acd
 how-a-page-lands-on-the-screen.md	Stage 3	crates/pdf-colour/src/colour	8dbd4015931ce916
 how-a-page-lands-on-the-screen.md	Stage 3	crates/pdf-colour/src/colour.rs	d31ef45b3e638454
 how-a-page-lands-on-the-screen.md	Stage 3	crates/pdf-font/src/loading/findings.rs	cba8f84a4dfddb64
@@ -259,7 +259,7 @@ how-a-page-lands-on-the-screen.md	Stage 3	crates/pdf-model/src/content/reader.rs
 how-a-page-lands-on-the-screen.md	Stage 3	crates/pdf-model/src/content/run.rs	553aa310bfb6ea00
 how-a-page-lands-on-the-screen.md	Stage 3	crates/pdf-model/src/content/text.rs	ac2135f58ca2641c
 how-a-page-lands-on-the-screen.md	Stage 3	crates/pdf-render/src/display_list.rs	f9452a3afa38ba66
-how-a-page-lands-on-the-screen.md	Stage 4	crates/pdf-render/src/backend.rs	8b07bc259f32ab59
+how-a-page-lands-on-the-screen.md	Stage 4	crates/pdf-render/src/backend.rs	b49cc5074fa93acd
 how-a-page-lands-on-the-screen.md	Stage 4	crates/pdf-render/src/blending.rs	4f9d3062072852db
 how-a-page-lands-on-the-screen.md	Stage 4	crates/pdf-render/src/display_list.rs	f9452a3afa38ba66
 how-a-page-lands-on-the-screen.md	Stage 4	crates/pdf-render/src/medium.rs	3992669aed2ba34b
@@ -271,17 +271,17 @@ how-a-page-lands-on-the-screen.md	Stage 5	crates/render-cpu/src/lib.rs	bd4a9671b
 how-a-page-lands-on-the-screen.md	Stage 5	crates/render-cpu/src/scan.rs	e53efc8f1a5d49db
 how-a-page-lands-on-the-screen.md	Stage 5	crates/render-cpu/src/strips.rs	c80dfd8f52319c7d
 how-a-page-lands-on-the-screen.md	Stage 5	crates/render-cpu/src/surface.rs	732507a0b5ca5152
-how-a-page-lands-on-the-screen.md	Stage 5	crates/render-raster/src/lib.rs	e8f32ceb5e5981e7
+how-a-page-lands-on-the-screen.md	Stage 5	crates/render-raster/src/lib.rs	68717567ae094139
 how-a-page-lands-on-the-screen.md	Stage 5	crates/render-raster/src/present.rs	b40fa8e69480aa83
 how-a-page-lands-on-the-screen.md	Stage 5	crates/render-raster/src/scene.rs	01e36b782dd1e269
 how-a-page-lands-on-the-screen.md	Stage 5	crates/render-raster/src/scene/fills.rs	b46ec018dd13046d
-how-a-page-lands-on-the-screen.md	Stage 5	crates/viewer-device/src/renderer/lanes.rs	41221e99d997d85c
+how-a-page-lands-on-the-screen.md	Stage 5	crates/viewer-device/src/renderer/lanes.rs	80e7b91a13110d3f
 how-a-page-lands-on-the-screen.md	Stage 5	crates/viewer-device/src/renderer/sharp.rs	7861ce74ad4544c1
 how-a-page-lands-on-the-screen.md	Stage 5	doc/oracle-and-corpus.md	0a351048f2671eb2
-how-a-page-lands-on-the-screen.md	Stage 5	raster/crates/raster-gpu/src/device/render.rs	4920c216cdb4e02f
-how-a-page-lands-on-the-screen.md	Stage 5	raster/crates/raster-gpu/src/raster.rs	08d5a5a400708ed5
+how-a-page-lands-on-the-screen.md	Stage 5	raster/crates/raster-gpu/src/device/render.rs	0838a21f4c96e3db
+how-a-page-lands-on-the-screen.md	Stage 5	raster/crates/raster-gpu/src/raster.rs	048006f03514ba7e
 how-a-page-lands-on-the-screen.md	Stage 5	raster/crates/raster-gpu/src/shaders/rect.wgsl	efe2a38a26447462
-how-a-page-lands-on-the-screen.md	Stage 5	raster/crates/raster-gpu/src/startup.rs	141b004771ca3c1e
+how-a-page-lands-on-the-screen.md	Stage 5	raster/crates/raster-gpu/src/startup.rs	70364c1699f424c1
 how-a-page-lands-on-the-screen.md	Stage 5	raster/crates/raster-scene/src/scene/builder.rs	7328e95cc45065c5
 how-a-page-lands-on-the-screen.md	Stage 6	crates/pdf-model/src/content/overprint.rs	aa53722a42aad022
 how-a-page-lands-on-the-screen.md	Stage 6	crates/pdf-render/src/display_list.rs	f9452a3afa38ba66
@@ -314,12 +314,12 @@ how-a-page-lands-on-the-screen.md	Stage 7	crates/viewer-ui/src/bin/quorra/dispat
 how-a-page-lands-on-the-screen.md	Stage 7	doc/ui-boundary.md	8c8ba12e4ca013b5
 how-a-page-lands-on-the-screen.md	The whole walk	crates/pdf-model/src/content.rs	bcc39c30093c25fc
 how-a-page-lands-on-the-screen.md	The whole walk	crates/pdf-model/src/page.rs	1f753ec76c948902
-how-a-page-lands-on-the-screen.md	The whole walk	crates/pdf-render/src/backend.rs	8b07bc259f32ab59
-how-a-page-lands-on-the-screen.md	The whole walk	crates/pdf-render/src/lib.rs	20b5bdfba36f8034
+how-a-page-lands-on-the-screen.md	The whole walk	crates/pdf-render/src/backend.rs	b49cc5074fa93acd
+how-a-page-lands-on-the-screen.md	The whole walk	crates/pdf-render/src/lib.rs	3a5e0f748c82c74e
 how-a-page-lands-on-the-screen.md	The whole walk	crates/pdf-syntax/src/lib.rs	bbed62054940b79e
 how-a-page-lands-on-the-screen.md	The whole walk	crates/render-cpu/src/lib.rs	bd4a9671b43e793c
 how-a-page-lands-on-the-screen.md	The whole walk	crates/render-gpu/src/lib.rs	dd04aa41f1fd6f61
-how-a-page-lands-on-the-screen.md	The whole walk	crates/render-raster/src/lib.rs	e8f32ceb5e5981e7
+how-a-page-lands-on-the-screen.md	The whole walk	crates/render-raster/src/lib.rs	68717567ae094139
 how-a-page-lands-on-the-screen.md	The whole walk	crates/viewer-core/src/lib.rs	b663419c1bd606f4
 how-a-page-lands-on-the-screen.md	The whole walk	doc/crate-map.md	32d1b567e253bcf6
 how-a-signature-is-verified.md	Stage 1	crates/pdf-signature/src/cms.rs	9cef2ab9b13e0b82

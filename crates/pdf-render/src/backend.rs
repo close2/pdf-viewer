@@ -70,6 +70,23 @@ pub const MAX_EXTENT: u32 = 1 << 24;
 /// already far past anything the corpus contains.
 pub const MAX_GROUP_DEPTH: usize = 16;
 
+/// The most edges a backend flattens one path into: 2^22.
+///
+/// Each backend flattens a path its own way — `render-cpu`'s aliased converter into a count of
+/// chords fixed per curve, raster's processor lane by halving each curve until it is flat — so
+/// one path states a different count to each. This is the number both read, and each refuses by
+/// name a path whose own flattening passes it rather than drawing the page without the mark,
+/// which would be a plausible wrong image (ADR 6285, ADR 6317).
+///
+/// # Where the number comes from
+///
+/// ISO 32000-2 §C.1 is informative and describes the situation: "a particular PDF processor running
+/// on a particular device and in a particular operating environment will always have practical
+/// limits". The number is therefore this project's and the bound is principle 3's: the pages that
+/// made it necessary state 6.5 M and 60.9 M edges to the aliased converter. A power of two, so
+/// that a reader can see no measurement was fitted to.
+pub const MOST_PATH_EDGES: u64 = 1 << 22;
+
 impl TargetSpec {
     /// Builds a spec that renders a whole page at the given scale.
     ///

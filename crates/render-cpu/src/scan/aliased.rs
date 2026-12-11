@@ -44,17 +44,10 @@ const TOLERANCE: f64 = 0.125;
 /// The most chords one curve is flattened into.
 const MOST_CHORDS: u32 = 4096;
 
-/// The most edges one path is flattened into: 2^22, which is 160 MiB of [`Edge`]s.
-///
-/// # Where the number comes from
-///
-/// ISO 32000-2 §C.1 is informative and describes the situation: "a particular PDF processor running
-/// on a particular device and in a particular operating environment will always have practical
-/// limits". The number is therefore this project's and the bound is principle 3's, as
-/// `crate::composited`'s is: the pages that made it necessary state 6.5 M and 60.9 M edges, and each
-/// strip and window of a page converts a path again. A power of two, so that a reader can see no
-/// measurement was fitted to (ADR 6285).
-pub(crate) const MOST_EDGES: u64 = 1 << 22;
+/// The most edges one path is flattened into: [`pdf_render::MOST_PATH_EDGES`], the number raster's
+/// processor lane reads as well, which is 160 MiB of [`Edge`]s here. The bound is principle 3's, as
+/// `crate::composited`'s is, and each strip and window of a page converts a path again (ADR 6285).
+pub(crate) const MOST_EDGES: u64 = pdf_render::MOST_PATH_EDGES;
 
 /// A rectangle of a surface, in whole pixels, as `[left, right) × [top, bottom)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

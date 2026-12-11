@@ -323,6 +323,9 @@ struct Encoder<'a> {
     /// One expansion per stroked shape the scene places more than once, shared by its
     /// placements (ADR 1445).
     expansions: expansion::Expansions,
+    /// The most edges one path is flattened into on the processor
+    /// ([`Limits::max_path_edges`](crate::device::Limits::max_path_edges), ADR 6317).
+    max_path_edges: u64,
 }
 
 /// Walk the scene once: classify, count, rasterise, check the budget, lay out
@@ -333,6 +336,7 @@ pub(crate) fn encode(
     viewport: &Viewport<'_>,
     frame_budget_bytes: u64,
     max_dimension: u32,
+    max_path_edges: u64,
     resources: &ResourceStore,
     atlas: &mut AtlasStore,
     kept: &mut KeptMeets,
@@ -350,6 +354,7 @@ pub(crate) fn encode(
         viewport,
         frame_budget_bytes,
         max_dimension,
+        max_path_edges,
         resources,
         atlas,
         kept,
@@ -372,6 +377,7 @@ pub(crate) fn encode_whole(
     viewport: &Viewport<'_>,
     frame_budget_bytes: u64,
     max_dimension: u32,
+    max_path_edges: u64,
     resources: &ResourceStore,
     atlas: &mut AtlasStore,
     kept: &mut KeptMeets,
@@ -387,6 +393,7 @@ pub(crate) fn encode_whole(
         viewport,
         frame_budget_bytes,
         max_dimension,
+        max_path_edges,
         resources,
         atlas,
         kept,
@@ -405,6 +412,7 @@ fn walk_scene(
     viewport: &Viewport<'_>,
     frame_budget_bytes: u64,
     max_dimension: u32,
+    max_path_edges: u64,
     resources: &ResourceStore,
     atlas: &mut AtlasStore,
     kept: &mut KeptMeets,
@@ -430,6 +438,7 @@ fn walk_scene(
         viewport,
         frame_budget_bytes,
         max_dimension,
+        max_path_edges,
         resources,
         atlas,
         kept,
@@ -508,6 +517,7 @@ pub(crate) fn encode_kept(
     viewport: &Viewport<'_>,
     frame_budget_bytes: u64,
     max_dimension: u32,
+    max_path_edges: u64,
     resources: &ResourceStore,
     atlas: &mut AtlasStore,
     kept: &mut KeptMeets,
@@ -539,6 +549,7 @@ pub(crate) fn encode_kept(
         viewport,
         frame_budget_bytes,
         max_dimension,
+        max_path_edges,
         resources,
         atlas,
         kept,
@@ -584,6 +595,7 @@ pub(crate) fn replay(
     viewport: &Viewport<'_>,
     frame_budget_bytes: u64,
     max_dimension: u32,
+    max_path_edges: u64,
     resources: &ResourceStore,
     atlas: &mut AtlasStore,
     kept: &mut KeptMeets,
@@ -608,6 +620,7 @@ pub(crate) fn replay(
         viewport,
         frame_budget_bytes,
         max_dimension,
+        max_path_edges,
         resources,
         atlas,
         kept,
@@ -711,6 +724,7 @@ fn encoder_for<'a>(
     viewport: &'a Viewport<'a>,
     frame_budget_bytes: u64,
     max_dimension: u32,
+    max_path_edges: u64,
     resources: &'a ResourceStore,
     atlas: &'a mut AtlasStore,
     kept: &'a mut KeptMeets,
@@ -752,6 +766,7 @@ fn encoder_for<'a>(
         // cost is charged tile by tile against the frame budget, so the dimension
         // is capacity, not commitment (QUORRA_FEEDBACK.md section 3).
         scratch: ScratchPacker::new(max_dimension, max_dimension),
+        max_path_edges,
         // Sized from the count the caller just checked (brief section 5: count then allocate).
         rect_instances: Vec::with_capacity(instance_reserve(
             scene.commands().len().saturating_sub(lines),

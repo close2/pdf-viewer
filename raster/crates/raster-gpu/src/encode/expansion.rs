@@ -42,7 +42,7 @@ use std::sync::{Arc, OnceLock};
 use raster_scene::{Command, LineCap, LineJoin, MaskDef, Scene, Segment, Stroke};
 
 use crate::keyhash::FastMap;
-use crate::raster::{self, DeviceTransform, Polyline};
+use crate::raster::{self, DeviceTransform, PathEdges, Polyline};
 
 /// The share of the caller's `max_frame_bytes` the frame's kept expansions may hold
 /// together: a sixteenth of the 256 MiB it was measured at is 16 MiB, about two hundred of the
@@ -65,15 +65,22 @@ impl Expansion {
     /// the translation. §10.7.5's grid fit is a function of the translation too, so a stroke
     /// it fits never comes here — the stroke arm and the line drawn as a stroke expand its
     /// fitted polylines at their placement instead (`raster::grid_fit`).
-    fn of(segments: &[Segment], transform: DeviceTransform, stroke: Stroke) -> Self {
+    ///
+    /// [`PathEdges`] where the centre line's flattening passes `most_edges` (ADR 6317).
+    fn of(
+        segments: &[Segment],
+        transform: DeviceTransform,
+        stroke: Stroke,
+        most_edges: u64,
+    ) -> Result<Self, PathEdges> {
         let linear = linear(transform);
-        let flattened = raster::flatten_stroke(segments, linear);
+        let flattened = raster::flatten_stroke_within(segments, linear, most_edges)?;
         let stroked =
             raster::stroke_pieces(&flattened, stroke, raster::resolve_width(stroke, linear));
-        Self {
+        Ok(Self {
             pieces: stroked.pieces,
             tiles: stroked.tiles,
-        }
+        })
     }
 
     /// The pieces moved by `transform`'s translation, and whether they tile the set: moved
@@ -129,8 +136,10 @@ fn linear(transform: DeviceTransform) -> DeviceTransform {
 
 /// One shape's expansion, made by whichever placement asks first and read by the rest.
 pub(super) struct Slot {
-    /// `None` once made where the frame's share was spent: the maker used its own.
-    made: OnceLock<Option<Arc<Expansion>>>,
+    /// `Ok(None)` once made where the frame's share was spent: the maker used its own. `Err`
+    /// where the centre line passed the bound on a path's edges, so that the shape's later
+    /// placements are refused without flattening it again.
+    made: OnceLock<Result<Option<Arc<Expansion>>, PathEdges>>,
     held: Arc<AtomicU64>,
     limit: u64,
 }
@@ -141,32 +150,36 @@ pub(super) struct Slot {
 /// A pure function of the outline, the linear part and the stroke whoever makes it, which
 /// is what lets a placement on another thread read what this one made (ADR 1419's argument
 /// for the two-values answer, here for the pieces).
+///
+/// [`PathEdges`] where the centre line's flattening passes `most_edges` (ADR 6317).
 pub(super) fn expansion(
     slot: Option<&Slot>,
     segments: &[Segment],
     transform: DeviceTransform,
     stroke: Stroke,
-) -> Arc<Expansion> {
+    most_edges: u64,
+) -> Result<Arc<Expansion>, PathEdges> {
     let Some(slot) = slot else {
-        return Arc::new(Expansion::of(segments, transform, stroke));
+        return Expansion::of(segments, transform, stroke, most_edges).map(Arc::new);
     };
     let mut own = None;
     let kept = slot.made.get_or_init(|| {
-        let made = Arc::new(Expansion::of(segments, transform, stroke));
+        let made = Arc::new(Expansion::of(segments, transform, stroke, most_edges)?);
         let bytes = made.bytes();
         let before = slot.held.fetch_add(bytes, Ordering::Relaxed);
         if before.saturating_add(bytes) <= slot.limit {
-            Some(made)
+            Ok(Some(made))
         } else {
             slot.held.fetch_sub(bytes, Ordering::Relaxed);
             own = Some(made);
-            None
+            Ok(None)
         }
     });
     match (kept, own) {
-        (Some(kept), _) => Arc::clone(kept),
-        (None, Some(own)) => own,
-        (None, None) => Arc::new(Expansion::of(segments, transform, stroke)),
+        (Err(refused), _) => Err(*refused),
+        (Ok(Some(kept)), _) => Ok(Arc::clone(kept)),
+        (Ok(None), Some(own)) => Ok(own),
+        (Ok(None), None) => Expansion::of(segments, transform, stroke, most_edges).map(Arc::new),
     }
 }
 

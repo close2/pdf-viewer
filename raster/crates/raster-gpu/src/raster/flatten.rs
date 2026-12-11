@@ -23,6 +23,15 @@
 //! of its chord (the area of a cubic over its chord is `(3/20)` of a sum of cross products,
 //! and at the thirds it is exactly the triangle's), and subdivision drives every piece
 //! toward the thirds; ADR 1443 has the arithmetic and the measured residue.
+//!
+//! **A path's edges are bounded, and not only a curve's** (ADR 6317). The depth cap stops one
+//! cubic at 2^16 pieces, and a path of curves each millions of pixels across states that many
+//! for every curve: nothing bounded their sum, so the flattening grew with the path until the
+//! memory ran out. The edges are counted as they are made, and a path whose flattening passes
+//! the caller's bound ([`Options::max_path_edges`](crate::startup::Options::max_path_edges)) is
+//! refused by name ([`PathEdges`]) rather than drawn without the mark — a page missing it would
+//! be a plausible wrong image. The count costs a comparison per segment, and what a refused
+//! flattening has made when it stops is the bound and one curve.
 
 use raster_scene::{Point, Segment};
 
@@ -167,6 +176,20 @@ fn first_direction(candidates: [Point; 3]) -> Option<Point> {
         .find(|d| (d.x != 0.0 || d.y != 0.0) && d.x.is_finite() && d.y.is_finite())
 }
 
+/// A path whose flattening passed the bound on one path's edges: the frame refuses it as
+/// [`RenderError::PathEdges`](crate::error::RenderError::PathEdges), naming the bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PathEdges {
+    /// The most edges one path may be flattened into.
+    pub(crate) limit: u64,
+}
+
+impl From<PathEdges> for crate::error::RenderError {
+    fn from(past: PathEdges) -> Self {
+        Self::PathEdges { limit: past.limit }
+    }
+}
+
 /// Flatten an outline under a transform into polylines, one per subpath.
 ///
 /// Curves subdivide at their midpoint until the control points sit within
@@ -176,41 +199,66 @@ fn first_direction(candidates: [Point; 3]) -> Option<Point> {
 /// exact f32 arithmetic (halving), keeping flattening deterministic everywhere. Each
 /// flat piece then leaves two points, the midpoint of its inner controls and its end
 /// ([`flatten_cubic`], ADR 1443).
-pub(crate) fn flatten(segments: &[Segment], transform: DeviceTransform) -> Vec<Polyline> {
-    flatten_keeping(segments, transform, false)
+///
+/// # Errors
+///
+/// [`PathEdges`] where the polylines would hold more than `most` edges, counting each
+/// polyline's points after its first and its closing edge (ADR 6317).
+pub(crate) fn flatten_within(
+    segments: &[Segment],
+    transform: DeviceTransform,
+    most: u64,
+) -> Result<Vec<Polyline>, PathEdges> {
+    flatten_keeping(segments, transform, false, most)
 }
 
-/// [`flatten`], keeping each curve's direction where it begins and ends ([`Tangent`]) for
+/// [`flatten_within`] with no bound, for the unit tests' shapes: no count passes `u64::MAX`, so
+/// the refusal cannot arise and the default is never taken.
+#[cfg(test)]
+pub(crate) fn flatten(segments: &[Segment], transform: DeviceTransform) -> Vec<Polyline> {
+    flatten_within(segments, transform, u64::MAX).unwrap_or_default()
+}
+
+/// [`flatten_within`], keeping each curve's direction where it begins and ends ([`Tangent`]) for
 /// the stroker: its caps and joins are square to those directions (ADR 1389, ADR 1397).
 ///
 /// A fill never reads them, and keeping them is an allocation per curved subpath, which a
 /// page of glyphs pays in every outline it rasterises — ISO 32000-2's page 101 drew 7% dearer
 /// in instructions with every flattening keeping them (ADR 1397) — so only a stroke asks.
-pub(crate) fn flatten_stroke(segments: &[Segment], transform: DeviceTransform) -> Vec<Polyline> {
-    flatten_keeping(segments, transform, true)
+///
+/// # Errors
+///
+/// [`PathEdges`], as [`flatten_within`]: the bound is the centre line's, which is the path the
+/// stroke states.
+pub(crate) fn flatten_stroke_within(
+    segments: &[Segment],
+    transform: DeviceTransform,
+    most: u64,
+) -> Result<Vec<Polyline>, PathEdges> {
+    flatten_keeping(segments, transform, true, most)
 }
 
-/// [`flatten`], keeping the curves' [`Tangent`]s where `keep` asks for them.
-fn flatten_keeping(segments: &[Segment], transform: DeviceTransform, keep: bool) -> Vec<Polyline> {
-    let mut subpaths = Vec::new();
+/// [`flatten_stroke_within`] with no bound, for the unit tests' shapes, as [`flatten`].
+#[cfg(test)]
+pub(crate) fn flatten_stroke(segments: &[Segment], transform: DeviceTransform) -> Vec<Polyline> {
+    flatten_stroke_within(segments, transform, u64::MAX).unwrap_or_default()
+}
+
+/// [`flatten_within`], keeping the curves' [`Tangent`]s where `keep` asks for them, and refusing a
+/// path whose edges pass `most`.
+fn flatten_keeping(
+    segments: &[Segment],
+    transform: DeviceTransform,
+    keep: bool,
+    most: u64,
+) -> Result<Vec<Polyline>, PathEdges> {
+    let mut made = Made::default();
     let mut current: Vec<Point> = Vec::new();
     let mut tangents: Vec<Tangent> = Vec::new();
-    let mut push_current = |current: &mut Vec<Point>, tangents: &mut Vec<Tangent>, closed| {
-        if current.len() > 1 {
-            subpaths.push(Polyline {
-                points: std::mem::take(current),
-                closed,
-                tangents: std::mem::take(tangents),
-            });
-        } else {
-            current.clear();
-            tangents.clear();
-        }
-    };
     for segment in segments {
         match *segment {
             Segment::MoveTo(p) => {
-                push_current(&mut current, &mut tangents, false);
+                made.push(&mut current, &mut tangents, false);
                 current.push(transform.apply(p));
             }
             // A line is its own chord, which the stroker already has: it records nothing.
@@ -252,11 +300,128 @@ fn flatten_keeping(segments: &[Segment], transform: DeviceTransform, keep: bool)
                     }
                 }
             }
-            Segment::Close => push_current(&mut current, &mut tangents, true),
+            Segment::Close => made.push(&mut current, &mut tangents, true),
+        }
+        // Checked per segment rather than per point: one curve adds at most 2^17 points, so
+        // a refused flattening has made the bound and one curve when it stops.
+        let open = current.len().saturating_sub(1) as u64;
+        if made.edges.saturating_add(open) > most {
+            return Err(PathEdges { limit: most });
         }
     }
-    push_current(&mut current, &mut tangents, false);
-    subpaths
+    made.push(&mut current, &mut tangents, false);
+    if made.edges > most {
+        return Err(PathEdges { limit: most });
+    }
+    Ok(made.subpaths)
+}
+
+/// The polylines a flattening has finished, and their edges: each polyline's points after its
+/// first, and its closing edge where it closes.
+#[derive(Default)]
+struct Made {
+    subpaths: Vec<Polyline>,
+    edges: u64,
+}
+
+impl Made {
+    /// `current` as a finished polyline, where it has an edge at all.
+    fn push(&mut self, current: &mut Vec<Point>, tangents: &mut Vec<Tangent>, closed: bool) {
+        if current.len() > 1 {
+            self.edges = self
+                .edges
+                .saturating_add(edges_of(current.len() as u64, closed));
+            self.subpaths.push(Polyline {
+                points: std::mem::take(current),
+                closed,
+                tangents: std::mem::take(tangents),
+            });
+        } else {
+            current.clear();
+            tangents.clear();
+        }
+    }
+}
+
+/// One polyline's edges, as a flattening counts them against its bound: its points after its
+/// first, and its closing edge where it closes — none where it has a single point.
+fn edges_of(points: u64, closed: bool) -> u64 {
+    if points > 1 {
+        points.saturating_sub(1).saturating_add(u64::from(closed))
+    } else {
+        0
+    }
+}
+
+/// The most edges `segments` can flatten into under any transform: a curve is halved at most
+/// [`MOST_DEPTH`] times and each flat piece leaves two points, a line leaves one, and a close adds
+/// its edge. Exact as a bound because the cap is, so a path under it needs no counting at all.
+pub(crate) fn most_edges_of(segments: &[Segment]) -> u64 {
+    let a_curve = 2u64 << MOST_DEPTH;
+    segments.iter().fold(0u64, |most, segment| {
+        most.saturating_add(match segment {
+            Segment::MoveTo(_) => 0,
+            Segment::LineTo(_) | Segment::Close => 1,
+            Segment::CubicTo { .. } => a_curve,
+        })
+    })
+}
+
+/// Whether `segments` flattened under `transform` make at most `most` edges, counted as
+/// [`flatten_within`] counts them, without keeping the path's points.
+///
+/// **The device's reroute asks this before it takes a fill off the processor** (`encode/fill.rs`'s
+/// `assisted`): the reroute changes a frame's time and never its verdict (ADR 0090), so a fill whose
+/// flattening [`flatten_within`] would refuse stays on the processor and is refused there by name,
+/// on every adapter (ADR 6317). The segment walk is [`flatten_keeping`]'s with its polylines kept as
+/// two numbers, and one curve at a time is cut into a buffer that is reused, so the question costs
+/// the halving and one curve's points, never the path's.
+pub(crate) fn edges_within(segments: &[Segment], transform: DeviceTransform, most: u64) -> bool {
+    // `flatten_keeping`'s `Made::edges` and `current`, as counts: the edges of the polylines
+    // finished, the points of the one being made, and its last point, where a curve starts.
+    let mut finished = 0u64;
+    let mut points = 0u64;
+    let mut last: Option<Point> = None;
+    let mut curve: Vec<Point> = Vec::new();
+    for segment in segments {
+        match *segment {
+            Segment::MoveTo(p) => {
+                finished = finished.saturating_add(edges_of(points, false));
+                points = 1;
+                last = Some(transform.apply(p));
+            }
+            Segment::LineTo(p) => {
+                if last.is_some() {
+                    points = points.saturating_add(1);
+                    last = Some(transform.apply(p));
+                }
+            }
+            Segment::CubicTo { c1, c2, to } => {
+                if let Some(from) = last {
+                    let (c1, c2, to) = (
+                        transform.apply(c1),
+                        transform.apply(c2),
+                        transform.apply(to),
+                    );
+                    curve.clear();
+                    let tolerance = cubic_tolerance(from, c1, c2, to);
+                    flatten_cubic(from, c1, c2, to, tolerance, 0, &mut curve);
+                    points = points.saturating_add(curve.len() as u64);
+                    // The last half keeps the curve's end unhalved, so the last point is `to`.
+                    last = Some(to);
+                }
+            }
+            Segment::Close => {
+                finished = finished.saturating_add(edges_of(points, true));
+                points = 0;
+                last = None;
+            }
+        }
+        if finished.saturating_add(points.saturating_sub(1)) > most {
+            return false;
+        }
+    }
+    finished.saturating_add(edges_of(points, false)) <= most
 }
 
 /// Whether a closed polyline's `points` are convex and go round once: every turn the same
@@ -380,7 +545,7 @@ fn flatten_cubic(
     // curve's size.
     let mid = |a: Point, b: Point| Point::new(f32::midpoint(a.x, b.x), f32::midpoint(a.y, b.y));
     let q1 = mid(p1, p2);
-    if flat || depth >= 16 {
+    if flat || depth >= MOST_DEPTH {
         out.push(q1);
         out.push(p3);
         return;
@@ -393,6 +558,10 @@ fn flatten_cubic(
     flatten_cubic(p0, q0, r0, split, tolerance, depth.saturating_add(1), out);
     flatten_cubic(split, r1, q2, p3, tolerance, depth.saturating_add(1), out);
 }
+
+/// The deepest [`flatten_cubic`] halves a curve: `2^MOST_DEPTH` pieces at most, each leaving two
+/// points, which is what [`most_edges_of`] reads.
+const MOST_DEPTH: u8 = 16;
 
 /// The integer-pixel bounding box of a set of polylines, or `None` when empty.
 pub(crate) fn polyline_bounds(polylines: &[Polyline]) -> Option<(f32, f32, f32, f32)> {

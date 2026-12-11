@@ -345,7 +345,7 @@ impl<'a> Encoder<'a> {
             return self.push_rare_rect(rare, rect, &to_device, &resolved, style, mask);
         }
         let span = self.clock.start();
-        let polylines = raster::flatten(&stored.segments, to_device);
+        let polylines = raster::flatten_within(&stored.segments, to_device, self.max_path_edges)?;
         self.clock.geometry(span);
         self.push_rare_coverage(rare, &polylines, rule, &resolved, style, mask)
     }
@@ -594,7 +594,7 @@ impl<'a> Encoder<'a> {
         resolved: &ResolvedClip,
     ) -> Result<(), RenderError> {
         let stored = fill.stored;
-        if self.coverage == Coverage::Compute && Self::compute_takes(fill, resolved) {
+        if self.coverage == Coverage::Compute && self.compute_takes(fill, resolved) {
             return self.fill_on_compute(fill, resolved);
         }
         let (bx0, by0, bx1, by1) = fill.bounds;
@@ -728,7 +728,8 @@ impl<'a> Encoder<'a> {
             });
         }
         let span = self.clock.start();
-        let polylines = raster::flatten(&stored.segments, fill.to_device);
+        let polylines =
+            raster::flatten_within(&stored.segments, fill.to_device, self.max_path_edges)?;
         self.clock.geometry(span);
         self.push_coverage_styled(
             &polylines, fill.rule, fill.color, resolved, fill.style, None, fill.mask,
@@ -749,7 +750,8 @@ impl<'a> Encoder<'a> {
     ) -> Result<bool, RenderError> {
         if !(self.compute_assist
             && self.coverage == Coverage::Cpu
-            && Self::compute_takes(fill, resolved))
+            && self.compute_takes(fill, resolved)
+            && self.processor_would_flatten(fill))
         {
             return Ok(false);
         }
@@ -757,12 +759,25 @@ impl<'a> Encoder<'a> {
         Ok(true)
     }
 
+    /// Whether the scratch lane's flattening of this fill stays inside the bound on one path's
+    /// edges. The reroute is invisible except in time (ADR 0090), and a refusal is not a time:
+    /// a fill the processor would refuse by [`RenderError::PathEdges`] is left to it, so a frame
+    /// on [`Coverage::Cpu`] has one verdict whether or not the adapter takes the reroute
+    /// (ADR 6317). A path too short to reach the bound at the flattening's depth cap is not
+    /// counted at all.
+    fn processor_would_flatten(&self, fill: &SolidFill<'a>) -> bool {
+        let segments = &fill.stored.segments;
+        raster::most_edges_of(segments) <= self.max_path_edges
+            || raster::edges_within(segments, fill.to_device, self.max_path_edges)
+    }
+
     /// Whether the compute lane may draw this fill: no residue clip to meet, and an
     /// outline that winds every point two neighbouring values — the lane integrates the
     /// winding, and an outline that can wind more stays on the scratch lane, which asks
-    /// the set (ADR 1389).
-    fn compute_takes(fill: &SolidFill<'a>, resolved: &ResolvedClip) -> bool {
-        resolved.residues.is_none() && fill.stored.winds_two_values()
+    /// the set (ADR 1389). The device's bound on one path's edges bounds the outline's own
+    /// flattening for the question (ADR 6317).
+    fn compute_takes(&self, fill: &SolidFill<'a>, resolved: &ResolvedClip) -> bool {
+        resolved.residues.is_none() && fill.stored.winds_two_values(self.max_path_edges)
     }
 
     /// One solid fill onto the compute lane, by [`Encoder::fill_compute`].

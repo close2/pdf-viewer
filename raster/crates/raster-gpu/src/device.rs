@@ -109,6 +109,9 @@ pub struct Limits {
     pub max_frame_bytes: u64,
     /// The resident-resource budget, as configured.
     pub max_resource_bytes: u64,
+    /// The most edges the processor flattens one path into, as configured
+    /// ([`Options::max_path_edges`](crate::startup::Options::max_path_edges)).
+    pub max_path_edges: u64,
     /// What the device holds of retained encodes between frames — their instance streams
     /// (viewer ADR 1993) — at most: the smaller of
     /// [`Options::max_resident_bytes`](crate::startup::Options::max_resident_bytes) and

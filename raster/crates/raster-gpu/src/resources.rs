@@ -181,8 +181,9 @@ impl StoredOutline {
     /// chosen by the first asker made the answer, and the pixels, a function of both. In its
     /// own space §10.7.2's relative bound (`flatten.rs`'s `RELATIVE_FLATTEN_TOLERANCE`)
     /// keeps the flattening a fixed fraction of each curve's size, so a small glyph outline
-    /// is read as finely, relative to itself, as a page-sized one.
-    pub(crate) fn winds_two_values(&self) -> bool {
+    /// is read as finely, relative to itself, as a page-sized one. An outline whose own
+    /// flattening passes `most_edges` is too crowded to ask as well (ADR 6317).
+    pub(crate) fn winds_two_values(&self, most_edges: u64) -> bool {
         *self.two_values.get_or_init(|| {
             let identity = crate::raster::DeviceTransform {
                 a: 1.0,
@@ -192,7 +193,9 @@ impl StoredOutline {
                 e: 0.0,
                 f: 0.0,
             };
-            crate::raster::winds_two_values(&crate::raster::flatten(&self.segments, identity))
+            crate::raster::flatten_within(&self.segments, identity, most_edges)
+                .ok()
+                .and_then(|polylines| crate::raster::winds_two_values(&polylines))
                 .unwrap_or(true)
         })
     }

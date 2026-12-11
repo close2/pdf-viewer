@@ -326,6 +326,7 @@ impl Device {
             max_target_size: max_dimension,
             max_frame_bytes,
             max_resource_bytes: options.max_resource_bytes,
+            max_path_edges: options.max_path_edges,
             // Held to the frame's ceiling: the adapter states no memory size, and the largest
             // buffer it makes and binds is the figure it does state (ADR 2030).
             max_resident_bytes: options.max_resident_bytes.min(max_frame_bytes),

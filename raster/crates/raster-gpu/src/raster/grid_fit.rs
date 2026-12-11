@@ -21,7 +21,7 @@
 
 use raster_scene::{Point, Segment, Stroke};
 
-use super::flatten::{DeviceTransform, Polyline, flatten_stroke};
+use super::flatten::{DeviceTransform, Polyline, flatten_stroke_within};
 use super::stroke::resolve_width;
 
 /// The whole number of device pixels a stroke `device` pixels wide is fitted to: the nearest,
@@ -64,7 +64,12 @@ pub(crate) const ALIKE: f32 = 1.0 / 1024.0;
 /// `None` for a stroke whose `/SA` is off, one whose device width is not a finite number, a path
 /// with a curve or a segment off a device axis, and a transform that stretches the axes
 /// differently or stretches nothing.
-pub(crate) fn grid_fit(segments: &[Segment], stroke: Stroke, t: DeviceTransform) -> Option<Fitted> {
+pub(crate) fn grid_fit(
+    segments: &[Segment],
+    stroke: Stroke,
+    t: DeviceTransform,
+    most_edges: u64,
+) -> Option<Fitted> {
     if !stroke.adjust {
         return None;
     }
@@ -86,7 +91,10 @@ pub(crate) fn grid_fit(segments: &[Segment], stroke: Stroke, t: DeviceTransform)
     {
         return None;
     }
-    let polylines = flatten_stroke(segments, t)
+    // A path past the bound on its edges is not fitted, and the expansion it then takes
+    // refuses it by name (ADR 6317).
+    let polylines = flatten_stroke_within(segments, t, most_edges)
+        .ok()?
         .into_iter()
         .map(|polyline| snapped(polyline, width))
         .collect::<Option<_>>()?;

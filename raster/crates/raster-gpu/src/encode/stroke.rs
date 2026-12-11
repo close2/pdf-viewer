@@ -56,7 +56,7 @@ impl Encoder<'_> {
         // boundaries at this placement and strokes it a whole number of pixels wide
         // (`raster::grid_fit`): its points are this placement's, so it is expanded here rather
         // than once under the linear part, and its reach grows by the half pixel a vertex may move.
-        let fitted = raster::grid_fit(&stored.segments, stroke, to_device);
+        let fitted = raster::grid_fit(&stored.segments, stroke, to_device, self.max_path_edges);
         let (device_width, moved) = fitted
             .as_ref()
             .map_or((device_width, 0.0), |fitted| (fitted.width, 0.5));
@@ -135,7 +135,13 @@ impl Encoder<'_> {
         // miters only.
         let span = self.clock.start();
         let (stroked, _) = Expansion::placed(
-            expansion::expansion(shared.as_deref(), &stored.segments, to_device, stroke),
+            expansion::expansion(
+                shared.as_deref(),
+                &stored.segments,
+                to_device,
+                stroke,
+                self.max_path_edges,
+            )?,
             to_device,
         );
         self.clock.geometry(span);

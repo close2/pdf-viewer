@@ -251,10 +251,15 @@ pub enum QuorraRasterError {
 /// **Nothing here is built at startup.** raster clamps this number when the device is
 /// constructed and spawns nothing until a frame's geometry passes its own floor, so the
 /// cold-start gate is untouched — checked in ADR 0377 rather than repeated from upstream.
+///
+/// **One path's edges are bounded by the number the oracle reads** (ADR 6317):
+/// [`pdf_render::MOST_PATH_EDGES`] is handed to raster here, so a device this crate makes and the
+/// processor rasteriser it is compared with refuse past one figure, each by its own flattening.
 #[must_use]
 pub fn options() -> raster_gpu::Options {
     raster_gpu::Options {
         encode_threads: std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
+        max_path_edges: pdf_render::MOST_PATH_EDGES,
         ..raster_gpu::Options::default()
     }
 }

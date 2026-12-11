@@ -8,7 +8,9 @@
 use raster_scene::{Point, Segment};
 
 use crate::raster::flatten::{DeviceTransform, FLATTEN_TOLERANCE, cubic_tolerance};
-use crate::raster::{Rule, fill_mask, flatten};
+use crate::raster::{
+    PathEdges, Rule, edges_within, fill_mask, flatten, flatten_within, most_edges_of,
+};
 
 use super::IDENTITY;
 
@@ -283,4 +285,89 @@ fn a_large_curve_keeps_the_segment_count_it_had() {
             "a circle of diameter {diameter} flattens to 16 pieces, two chords each"
         );
     }
+}
+
+/// `cubics` curves each `9e8` across, alternating either side of the axis: at a quarter pixel each
+/// is halved to most of the flattening's depth, about 10^5 edges.
+fn wide_curves(cubics: usize) -> Vec<Segment> {
+    let reach = 9e8;
+    let mut segments = vec![Segment::MoveTo(Point::new(0.0, 0.0))];
+    for curve in 0..cubics {
+        segments.push(if curve % 2 == 0 {
+            Segment::CubicTo {
+                c1: Point::new(reach, 0.0),
+                c2: Point::new(reach, reach),
+                to: Point::new(0.0, reach),
+            }
+        } else {
+            Segment::CubicTo {
+                c1: Point::new(-reach, reach),
+                c2: Point::new(-reach, 0.0),
+                to: Point::new(0.0, 0.0),
+            }
+        });
+    }
+    segments.push(Segment::Close);
+    segments
+}
+
+/// **A path's edges are bounded, and a curve's depth is not the bound** (ADR 6317): two curves
+/// halved to most of the depth are more edges than one curve may be cut into, and the path is
+/// refused at a bound one edge below its count and flattened at its count.
+#[test]
+fn a_path_is_refused_past_the_bound_on_its_edges_and_flattened_at_it() {
+    let path = wide_curves(2);
+    let edges = flatten(&path, IDENTITY)
+        .iter()
+        .map(|polyline| polyline.points.len() as u64 - 1 + u64::from(polyline.closed))
+        .sum::<u64>();
+    assert!(
+        edges > 1 << 17,
+        "two curves past one curve's most pieces: {edges}"
+    );
+    assert_eq!(
+        flatten_within(&path, IDENTITY, edges - 1).map(|_| ()),
+        Err(PathEdges { limit: edges - 1 }),
+        "one edge past the bound is refused, naming it"
+    );
+    assert!(
+        flatten_within(&path, IDENTITY, edges).is_ok(),
+        "a path at the bound is flattened"
+    );
+}
+
+/// The reroute's count is the flattening's own (ADR 6317): asked of the path the flattening keeps,
+/// it answers yes at the flattening's edges and no one edge below them — over a closed subpath of
+/// curves, an open one of a line and a curve, and a segment after a close that starts nothing —
+/// and the bound read from the depth cap is never below either.
+#[test]
+fn the_edge_count_without_the_points_is_the_flattening_s_own() {
+    let mut path = wide_curves(2);
+    path.extend([
+        Segment::LineTo(Point::new(5.0, 5.0)),
+        Segment::MoveTo(Point::new(10.0, 10.0)),
+        Segment::LineTo(Point::new(4000.0, 10.0)),
+        Segment::CubicTo {
+            c1: Point::new(4000.0, 3000.0),
+            c2: Point::new(10.0, 3000.0),
+            to: Point::new(10.0, 2000.0),
+        },
+    ]);
+    let edges = flatten(&path, IDENTITY)
+        .iter()
+        .map(|polyline| polyline.points.len() as u64 - 1 + u64::from(polyline.closed))
+        .sum::<u64>();
+    assert!(
+        edges_within(&path, IDENTITY, edges),
+        "at the flattening's count"
+    );
+    assert!(
+        !edges_within(&path, IDENTITY, edges - 1),
+        "one edge below the flattening's count"
+    );
+    assert!(
+        flatten_within(&path, IDENTITY, edges - 1).is_err(),
+        "the flattening refuses where the count says no"
+    );
+    assert!(most_edges_of(&path) >= edges, "the cap's bound is a bound");
 }

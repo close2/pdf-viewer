@@ -17,7 +17,7 @@
 //! `raster-scene`'s `validate.rs` and `frames.rs` cross every scene-boundary refusal and
 //! the group-depth bound.
 //!
-//! What this file adds is the two things that had none:
+//! What this file adds is the three things that had none:
 //!
 //! 1. **The third factor of a device coordinate.** A scene point and a command transform
 //!    are both bounded by `MAX_COORDINATE`; the viewport transform was checked for
@@ -27,6 +27,11 @@
 //!    device coordinate reaches about `2e27` and a device *delta* can be anything down to
 //!    the float grid. Both ends were arithmetic silences in the rasteriser, and both are
 //!    crossed here through the public API rather than argued about in a comment.
+//! 3. **A path's edges where the processor flattens it.** One curve's halving stops at a
+//!    depth, and nothing bounded the sum over a path, so curves hundreds of millions of
+//!    units across grew the flattening until memory ran out. Crossing
+//!    `Options::max_path_edges` is `RenderError::PathEdges`, for a fill and for a stroke
+//!    (ADR 6317).
 
 // Test-file lint policy as in m1.rs.
 #![allow(
@@ -348,5 +353,184 @@ fn no_batch_is_noted_before_its_instance_is_written() {
         alpha(&pixels, SIZE, 16, 16),
         255,
         "the only mark on the page draws"
+    );
+}
+
+/// An outline of `cubics` curves, each `9e8` across — inside `MAX_COORDINATE`, so a document may
+/// state it and the boundary admits it — alternating to the right of the axis and back on its
+/// left, so that every pair encloses the same region and the device rows `0..SIZE` lie inside it.
+/// At a quarter pixel each curve is halved to most of the flattening's depth, about 10^5 edges.
+fn wide_curves(cubics: usize) -> Vec<Segment> {
+    let reach = 9e8;
+    let mut segments = vec![Segment::MoveTo(Point::new(0.0, 0.0))];
+    for curve in 0..cubics {
+        segments.push(if curve % 2 == 0 {
+            Segment::CubicTo {
+                c1: Point::new(reach, 0.0),
+                c2: Point::new(reach, reach),
+                to: Point::new(0.0, reach),
+            }
+        } else {
+            Segment::CubicTo {
+                c1: Point::new(-reach, reach),
+                c2: Point::new(-reach, 0.0),
+                to: Point::new(0.0, 0.0),
+            }
+        });
+    }
+    segments.push(Segment::Close);
+    segments
+}
+
+/// `segments` filled or stroked once, unclipped, at the identity, on the default lane.
+fn draw_wide(
+    device: &mut Device,
+    segments: &[Segment],
+    stroke: Option<Stroke>,
+) -> Result<raster_gpu::Frame, RenderError> {
+    let outline = device.upload_outline(segments).unwrap();
+    let mut builder = SceneBuilder::new();
+    match stroke {
+        Some(stroke) => builder.stroke(
+            outline,
+            Affine::IDENTITY,
+            stroke,
+            black(),
+            None,
+            BlendMode::Normal,
+            None,
+        ),
+        None => builder.fill(
+            outline,
+            Affine::IDENTITY,
+            FillRule::NonZero,
+            black(),
+            None,
+            BlendMode::Normal,
+            Compose::default(),
+            None,
+        ),
+    }
+    .unwrap();
+    device.render(
+        &builder.finish(),
+        &Viewport::full(SIZE, SIZE, Affine::IDENTITY),
+        Target::Readback,
+    )
+}
+
+/// **A path's edges are bounded, not only a curve's.** The flattening stops one curve at a
+/// depth of 16, and forty-eight curves halved that far are about five million edges — past the
+/// bound one path may state, so the frame is refused by name rather than drawn from them
+/// (`render-cpu`'s `CpuRasterError::PathEdges` is the same bound on the oracle).
+#[test]
+fn a_fill_flattened_past_the_bound_on_a_path_s_edges_is_refused() {
+    let mut device = device();
+    match draw_wide(&mut device, &wide_curves(48), None) {
+        Err(RenderError::PathEdges { limit }) => {
+            assert_eq!(
+                limit,
+                raster_gpu::DEFAULT_MAX_PATH_EDGES,
+                "the refusal names the bound"
+            );
+        }
+        other => panic!(
+            "expected PathEdges, got {:?}",
+            other.map(|_| "a drawn frame")
+        ),
+    }
+}
+
+/// A stroke's centre line is flattened before it is expanded, and the same bound refuses it.
+#[test]
+fn a_stroke_flattened_past_the_bound_on_a_path_s_edges_is_refused() {
+    let mut device = device();
+    let stroke = Stroke {
+        width: 2.0,
+        adjust: false,
+        cap: LineCap::Butt,
+        join: LineJoin::Miter,
+        miter_limit: 10.0,
+    };
+    match draw_wide(&mut device, &wide_curves(48), Some(stroke)) {
+        Err(RenderError::PathEdges { limit }) => {
+            assert_eq!(
+                limit,
+                raster_gpu::DEFAULT_MAX_PATH_EDGES,
+                "the refusal names the bound"
+            );
+        }
+        other => panic!(
+            "expected PathEdges, got {:?}",
+            other.map(|_| "a drawn frame")
+        ),
+    }
+}
+
+/// The bound is a path's and not a curve's: two curves at the flattening's whole depth are
+/// drawn, and the row the pair encloses is inked.
+#[test]
+fn a_path_flattened_inside_the_bound_on_its_edges_is_drawn() {
+    let mut device = device();
+    let pixels = draw_wide(&mut device, &wide_curves(2), None)
+        .expect("the frame draws")
+        .into_raster()
+        .unwrap()
+        .into_pixels();
+    assert_eq!(
+        alpha(&pixels, SIZE, 32, 32),
+        255,
+        "the enclosed row is inked"
+    );
+}
+
+/// A device on the software adapter that takes the reroute onto the compute lane, as a hardware
+/// adapter does by default, and refuses a path past `max_path_edges`.
+fn rerouting_device(max_path_edges: u64) -> Device {
+    common::gpu_lock_hook::install();
+    Device::headless(&Options {
+        adapter: Some("llvmpipe".into()),
+        compute_assist: Some(true),
+        max_path_edges,
+        ..Options::default()
+    })
+    .expect("llvmpipe is present wherever this suite runs")
+}
+
+/// **The device's reroute keeps the processor's verdict** (ADR 0090, ADR 6317). A fill the atlas
+/// will not hold is flattened by the device where the adapter takes the reroute, and the device
+/// prices its edges by the frame rather than by the path; a fill the processor would refuse past
+/// the bound on one path's edges is refused under the reroute too, rather than drawn on one adapter
+/// and refused on the next. The bound is lowered below two curves' edges so that the software
+/// adapter is not asked to draw millions of them.
+#[test]
+fn a_fill_the_processor_would_refuse_is_refused_where_the_device_takes_the_reroute() {
+    let limit = 1 << 17;
+    let mut device = rerouting_device(limit);
+    match draw_wide(&mut device, &wide_curves(2), None) {
+        Err(RenderError::PathEdges { limit: named }) => {
+            assert_eq!(named, limit, "the refusal names the bound");
+        }
+        other => panic!(
+            "expected PathEdges, got {:?}",
+            other.map(|_| "a drawn frame")
+        ),
+    }
+}
+
+/// The control: the same fill under the same reroute inside the bound is drawn, so the refusal
+/// above is the bound's and not the reroute's.
+#[test]
+fn a_fill_inside_the_bound_on_its_edges_is_drawn_where_the_device_takes_the_reroute() {
+    let mut device = rerouting_device(raster_gpu::DEFAULT_MAX_PATH_EDGES);
+    let pixels = draw_wide(&mut device, &wide_curves(2), None)
+        .expect("the frame draws")
+        .into_raster()
+        .unwrap()
+        .into_pixels();
+    assert_eq!(
+        alpha(&pixels, SIZE, 32, 32),
+        255,
+        "the enclosed row is inked"
     );
 }
