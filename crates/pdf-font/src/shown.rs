@@ -566,19 +566,30 @@ pub fn name_in_either_list(name: &str) -> bool {
 }
 
 /// The first glyph name a Type 1, multiple-master or Type 3 font references from `shown` that
-/// neither list of [`name_in_either_list`] holds: the exemption "Type 1 and Type 3 fonts where the
-/// glyph names of the glyphs referenced are all contained in the Adobe Glyph List or the set of
-/// named characters in the Symbol font" ruled out. `None` where it stands or cannot be settled.
+/// neither list of [`name_in_either_list`] holds, which rules out ISO 19005-2 section 6.2.11.7.2's
+/// second exemption: a Type 1 or Type 3 font is excused its `ToUnicode` map only where the name
+/// of every glyph it references is in the Adobe Glyph List or among the Symbol font's named
+/// characters. `None` where the exemption stands or cannot be settled.
 ///
 /// A Type 3 font's names are the ones its encoding selects, `/Differences` over the base
-/// ([`type3_encoding`], by ISO 32000-2 §9.6.4's first step); a Type 1 font's are the program's selected glyph names
-/// ([`LoadedFont::selected_glyph_name`]). The name is asked for rather than what §9.10.2 made of
-/// the code: that clause ends by permitting a processor to choose a character where its methods
-/// fail, and this crate takes the permission, so a code named `integraldisplay` reads as a
-/// character while its name is in neither list — and the exemption is about the name. `.notdef`
-/// is passed over: it is §9.6.5.2's substitute for a glyph the font lacks, and drawing it is the
-/// `.notdef` rule's subject. A font this tree substitutes answers for the substitute's names, so
-/// it settles nothing.
+/// ([`type3_encoding`], by ISO 32000-2 §9.6.4's first step); a Type 1 font's are the program's
+/// selected glyph names ([`LoadedFont::selected_glyph_name`]). The name is asked for rather than
+/// what §9.10.2 made of the code: that clause ends by permitting a processor to choose a character
+/// where its methods fail, and this crate takes the permission, so a code named `integraldisplay`
+/// reads as a character while its name is in neither list — and the exemption is about the name.
+///
+/// **`.notdef` is one of the names asked, in every font type** (ADR 6621). ISO 19005-2 section
+/// 6.2.11.8 calls a text-showing operator's use of it a reference to the `.notdef` glyph, which
+/// is the word the exemption asks about, and the name is in neither list, so a font that
+/// references it is not exempt; section 6.2.11.8's own rule reports the same code, each section
+/// for its own requirement. A Type 3 font leaves no other reading open (§9.6.5.3):
+///
+/// > A Type 3 font's mapping from character codes to glyph names shall be entirely defined by its
+/// > Encoding entry, which is required for Type 3 fonts.
+///
+/// and the clause's note denies Type 3 fonts a default glyph name, so a `/CharProcs` glyph named
+/// `.notdef` is one the producer drew under that name rather than a stand-in for a glyph the font
+/// lacks. A font this tree substitutes answers for the substitute's names, so it settles nothing.
 #[must_use]
 pub fn unlisted_glyph_name<'a>(
     document: &Document,
@@ -604,7 +615,7 @@ pub fn unlisted_glyph_name<'a>(
         loaded.decode(text).into_iter().find_map(|code| {
             loaded
                 .selected_glyph_name(code)
-                .filter(|glyph| *glyph != ".notdef" && !name_in_either_list(glyph))
+                .filter(|glyph| !name_in_either_list(glyph))
                 .map(str::to_owned)
         })
     })
@@ -650,10 +661,11 @@ mod type3_tests {
 
     use pdf_syntax::{Dictionary, Document};
 
-    use super::{name_in_either_list, type3_encoding};
+    use super::{name_in_either_list, type3_encoding, unlisted_glyph_name};
     use crate::encoding::BaseEncoding;
     use crate::fixture::document_of;
     use crate::glyph_names::PERMITTED_ENCODING_NAMES;
+    use crate::type1::tests::{plain_glyph, program};
 
     /// A Type 3 font whose `/Encoding` is `encoding`.
     fn type3_font(encoding: &str) -> (Document, Dictionary) {
@@ -662,6 +674,49 @@ mod type3_tests {
              /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << >> /Encoding {encoding} >>\nendobj"
         );
         document_of(&[font.as_bytes()])
+    }
+
+    /// An embedded Type 1 font over the fixture program, which holds `.notdef` and `A`, with the
+    /// font dictionary `entries` given.
+    fn type1_font(entries: &str) -> (Document, Dictionary) {
+        let data = program(&plain_glyph(500), &plain_glyph(600), &[]);
+        let font = format!(
+            "1 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Fixture /FirstChar 65 \
+             /LastChar 66 /Widths [600 500] {entries} /FontDescriptor << /Type /FontDescriptor \
+             /FontName /Fixture /Flags 32 /FontFile 2 0 R >> >>\nendobj\n"
+        );
+        let mut stream = format!("2 0 obj\n<< /Length {} >>\nstream\n", data.len()).into_bytes();
+        stream.extend_from_slice(&data);
+        stream.extend_from_slice(b"\nendstream\nendobj\n");
+        document_of(&[font.as_bytes(), &stream])
+    }
+
+    /// ADR 6621: ISO 19005-2 section 6.2.11.8 calls showing a code that selects `.notdef` a
+    /// reference to that glyph, and the name is in neither list, so the code rules section
+    /// 6.2.11.7.2's second exemption out in a Type 1 font as in a Type 3 one. Codes that select
+    /// only listed names leave the exemption standing.
+    #[test]
+    fn a_shown_code_that_selects_notdef_rules_the_exemption_out() {
+        let notdef = Some(".notdef".to_owned());
+        let (document, font) = type1_font("/Encoding << /Differences [66 /.notdef] >>");
+        assert_eq!(
+            unlisted_glyph_name(&document, &font, "F1", [b"AB".as_slice()]),
+            notdef
+        );
+        assert_eq!(
+            unlisted_glyph_name(&document, &font, "F1", [b"A".as_slice()]),
+            None
+        );
+        let (document, font) = type3_font("<< /Differences [65 /A /.notdef] >>");
+        assert_eq!(
+            unlisted_glyph_name(&document, &font, "F1", [b"AB".as_slice()]),
+            notdef
+        );
+        let (document, font) = type3_font("<< /Differences [65 /A /B] >>");
+        assert_eq!(
+            unlisted_glyph_name(&document, &font, "F1", [b"AB".as_slice()]),
+            None
+        );
     }
 
     /// ISO 32000-2 §9.6.4's step a) looks a code up in the font's `/Encoding` as §9.6.5 describes

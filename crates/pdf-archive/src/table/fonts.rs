@@ -3344,8 +3344,9 @@ static EXEMPT_ORDERINGS: &[&str] = &["GB1", "CNS1", "Japan1", "Korea1", "KR"];
 /// the same answer here. The exemption asks about "the glyphs referenced", so the population is the
 /// codes the content streams showed ([`crate::survey::SelectedFont::shown`]) rather than the codes
 /// the encoding could reach. The reading of the names is [`unlisted_glyph_name`], which ISO
-/// 14289's check shares (ADR 4887); `.notdef` is passed over there, being ISO 19005-2 section
-/// 6.2.11.8's subject ([`no_notdef_glyph_shown`]).
+/// 14289's check shares (ADR 4887). A code that selects `.notdef` is among them and rules the
+/// exemption out: section 6.2.11.8 calls showing it a reference to that glyph, and its rule
+/// ([`no_notdef_glyph_shown`]) reports the same code for its own requirement (ADR 6621).
 fn references_an_unlisted_glyph_name(
     exam: &Examination<'_>,
     site: FontSite,
