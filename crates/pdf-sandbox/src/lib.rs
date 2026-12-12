@@ -139,7 +139,7 @@ pub use clock::{Allowance, Ended};
 pub use in_process::{MEANWHILE_SLICE, decode_here, decode_here_within, run_here_within};
 pub use protocol::{
     Bilevel, CcittParameters, Colour, DctComponents, DctParameters, Jpeg, JpegOutput,
-    MAX_PRECISION, Raster, Request,
+    MAX_PRECISION, Raster, Request, Rows, Window,
 };
 pub use worker::serve;
 
@@ -248,6 +248,29 @@ fn counted<T>(outcome: Result<T, SandboxError>) -> Result<T, SandboxError> {
 /// See [`SandboxError`]. Every variant is reportable as "this image could not be drawn";
 /// none is a reason to stop rendering the page.
 pub fn decode(request: &Request<'_>) -> Result<Decoded, SandboxError> {
+    decode_keeping(request, None)
+}
+
+/// [`decode()`], keeping of a [`Request::Jpeg`]'s frame only the samples in `window` where the
+/// frame holds it ([`Jpeg::window`] says whether it did); any other request's answer is whole.
+///
+/// **Through a worker the whole frame never reaches this process's heap** (ADR 6941): the copy out
+/// of the worker's region reads the window's rows and columns and no others, and a region made
+/// for this answer alone is mapped without populating it, so the pages the window does not cross
+/// are never this process's either. Decoded in this process, or framed on the pipe, the whole
+/// frame exists already and the window is copied from it.
+///
+/// # Errors
+///
+/// As [`decode()`]'s.
+pub fn decode_keeping(
+    request: &Request<'_>,
+    window: Option<Window>,
+) -> Result<Decoded, SandboxError> {
+    let here = |decoded: Result<Decoded, SandboxError>| match (decoded, window) {
+        (Ok(Decoded::Jpeg(jpeg)), Some(window)) => Ok(Decoded::Jpeg(jpeg.kept(window))),
+        (decoded, _) => decoded,
+    };
     match (isolation(), request) {
         // A full-resolution decode the ordinary worker's ceiling cannot hold goes to a worker
         // started for it; one that fits is the ordinary worker's to answer (ADR 1333).
@@ -259,16 +282,16 @@ pub fn decode(request: &Request<'_>) -> Result<Decoded, SandboxError> {
         // A frame the ordinary worker's ceiling cannot hold goes to a worker sized for it, as a
         // full-resolution JPEG 2000 does (ADR 4283).
         (Isolation::Sandboxed, Request::Jpeg { data, .. }) => match jpeg::worker_samples(data) {
-            Some(samples) => Sandbox::whole(samples).decode(request),
-            None => Sandbox::shared().decode(request),
+            Some(samples) => Sandbox::whole(samples).decode_keeping(request, window),
+            None => Sandbox::shared().decode_keeping(request, window),
         },
         (Isolation::Sandboxed, _) => Sandbox::shared().decode(request),
         // A process behind its own filter decodes on its own thread: starting the kept thread
         // asks for `prctl` (the thread's name), and a thread's first allocation may ask glibc's
         // arena question of the kernel — both killed by the filter. Its time is bounded from
         // outside instead, by whoever holds its `Canceller` (ADR 1447).
-        (Isolation::InProcess, _) if lockdown::is_confined() => decode_here(request),
-        (Isolation::InProcess, _) => decode_here_within(request, REQUEST_TIMEOUT),
+        (Isolation::InProcess, _) if lockdown::is_confined() => here(decode_here(request)),
+        (Isolation::InProcess, _) => here(decode_here_within(request, REQUEST_TIMEOUT)),
     }
 }
 
@@ -698,8 +721,22 @@ impl Sandbox {
     /// See [`SandboxError`]. A failure here is always reportable as "this image could not be
     /// drawn"; none of them is a reason to stop rendering the page.
     pub fn decode(&self, request: &Request<'_>) -> Result<Decoded, SandboxError> {
+        self.decode_keeping(request, None)
+    }
+
+    /// [`Self::decode`], keeping of a [`Request::Jpeg`]'s frame only `window`, as
+    /// [`decode_keeping`] says.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::decode`]'s.
+    pub fn decode_keeping(
+        &self,
+        request: &Request<'_>,
+        window: Option<Window>,
+    ) -> Result<Decoded, SandboxError> {
         let mut connection = self.take()?;
-        let outcome = counted(connection.exchange(request, self.bounds()));
+        let outcome = counted(connection.exchange(request, self.bounds(), window));
         // A worker that failed a request is ended rather than handed back: the stream is at an
         // unknown offset even where the worker is alive, and whatever it holds, its region
         // included, dies with it (ADR 4503). Dropping it ends the watch, kills and reaps it.
@@ -983,7 +1020,17 @@ impl Connection {
     }
 
     /// Sends one request and reads its response, within `bounds`.
-    fn exchange(&mut self, request: &Request<'_>, bounds: Bounds) -> Result<Decoded, SandboxError> {
+    ///
+    /// `window` is what of a `DCTDecode` frame the parent keeps ([`decode_keeping`]); the worker
+    /// is asked the same request whatever it is.
+    fn exchange(
+        &mut self,
+        request: &Request<'_>,
+        bounds: Bounds,
+        window: Option<Window>,
+    ) -> Result<Decoded, SandboxError> {
+        let expected = JpegAnswer::of(request);
+        let window = window.filter(|_| expected.is_some());
         // Started before the write, so that a worker that stops reading mid-request is held to
         // the same allowance as one that stops answering.
         let allowance = self.readings.start_on(bounds.processor, self.threads);
@@ -1033,8 +1080,16 @@ impl Connection {
         sent.map_err(|error| self.explain(error))?;
         // The raster's destination is faulted in while the worker decodes, which is time this thread
         // would spend waiting for its answer (ADR 4673).
+        //
+        // Of the window's bytes alone where one is to be kept: a window the frame turns out not to
+        // hold is taken whole, and the copy grows the allocation to the answer.
         #[cfg(target_os = "linux")]
-        let destination = region.as_ref().map(|(_, asked)| region::faulted(*asked));
+        let destination = region.as_ref().map(|(_, asked)| {
+            let kept = expected
+                .zip(window)
+                .map_or(*asked, |(expected, window)| expected.bytes_of(window));
+            region::faulted(kept.min(*asked))
+        });
 
         let mut header = [0u8; protocol::RESPONSE_HEADER_LEN];
         self.read_exactly(&mut header, &allowance)?;
@@ -1053,7 +1108,6 @@ impl Connection {
 
         let mut payload = vec![0u8; shape.payload_len];
         self.read_exactly(&mut payload, &allowance)?;
-        let expected = JpegAnswer::of(request);
         if !shape.in_region {
             // An answer framed on the pipe — a refusal, or a bulk past its region — leaves the
             // region as it was, and it is kept for the next request.
@@ -1065,32 +1119,64 @@ impl Connection {
             if let Some(expected) = expected {
                 expected.holds_decoded(&decoded)?;
             }
-            return Ok(decoded);
+            return Ok(match (decoded, window) {
+                (Decoded::Jpeg(jpeg), Some(window)) => Decoded::Jpeg(jpeg.kept(window)),
+                (decoded, _) => decoded,
+            });
         }
         #[cfg(target_os = "linux")]
-        if let Some((mut region, asked)) = region {
-            let (head, bulk) = protocol::region_length(&payload)?;
-            // Held to the request before the region is mapped or a byte of it read.
-            if let Some(expected) = expected {
-                let Some((grid, components)) =
-                    protocol::jpeg_head(head).filter(|_| shape.is_jpeg())
-                else {
-                    return Err(SandboxError::Malformed {
-                        detail: "a DCTDecode request was answered with another kind of image"
-                            .to_owned(),
-                    });
-                };
-                expected.holds(grid, components, bulk)?;
-            }
-            let samples = region.take(asked, bulk, destination.unwrap_or_default())?;
-            if region.is_kept() {
-                self.kept = Some(region);
-            }
-            return protocol::parse_response_with(shape, head, Some(samples));
+        if let Some((region, asked)) = region {
+            return self.read_region(
+                (region, asked),
+                (shape, &payload),
+                (expected, window),
+                destination.unwrap_or_default(),
+            );
         }
         Err(SandboxError::Malformed {
             detail: "an answer in a region to a request sent with none".to_owned(),
         })
+    }
+
+    /// Reads an answer the worker wrote into `region`, of the `asked` bytes the request let it
+    /// fill, into `destination`: held to the request before the region is mapped or a byte of it
+    /// read, and of a `DCTDecode` frame only `window`'s rows and columns where the frame holds it
+    /// ([`decode_keeping`], ADR 6941). The region is kept for the next request where it may be.
+    #[cfg(target_os = "linux")]
+    fn read_region(
+        &mut self,
+        (mut region, asked): (region::Region, usize),
+        (shape, payload): (protocol::ResponseShape, &[u8]),
+        (expected, window): (Option<JpegAnswer>, Option<Window>),
+        destination: Vec<u8>,
+    ) -> Result<Decoded, SandboxError> {
+        let (head, bulk) = protocol::region_length(payload)?;
+        let mut kept = None;
+        if let Some(expected) = expected {
+            let Some((grid, components)) = protocol::jpeg_head(head).filter(|_| shape.is_jpeg())
+            else {
+                return Err(SandboxError::Malformed {
+                    detail: "a DCTDecode request was answered with another kind of image"
+                        .to_owned(),
+                });
+            };
+            expected.holds(grid, components, bulk)?;
+            // The window is placed in the grid the answer was just held to, on this side.
+            kept = window
+                .zip(usize::try_from(bulk).ok())
+                .and_then(|(window, bulk)| window.within(grid, bulk).map(|rows| (window, rows)));
+        }
+        let decoded = if let Some((window, rows)) = kept {
+            let samples = region.take_rows(asked, bulk, rows, destination)?;
+            protocol::parse_kept_jpeg(head, samples, window)
+        } else {
+            let samples = region.take(asked, bulk, destination)?;
+            protocol::parse_response_with(shape, head, Some(samples))
+        };
+        if region.is_kept() {
+            self.kept = Some(region);
+        }
+        decoded
     }
 
     /// The region a request's raster goes back in, with the bytes of it the answer may fill, or
@@ -1328,6 +1414,21 @@ impl JpegAnswer {
     }
 
     /// Whether an answer of `grid`, `components` and `bytes` of samples is this request's.
+    /// The bytes `window` holds of an answer to this request: four a sample of a raster, one of
+    /// a luminance plane, as [`Self::holds`] asks of the whole. Sizes the destination of a
+    /// region's copy, which only Linux has.
+    #[cfg(target_os = "linux")]
+    fn bytes_of(self, window: Window) -> usize {
+        let per_sample: usize = match self.output {
+            JpegOutput::Raster => 4,
+            JpegOutput::Luminance => 1,
+        };
+        usize::try_from(window.width)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(usize::try_from(window.height).unwrap_or(usize::MAX))
+            .saturating_mul(per_sample)
+    }
+
     fn holds(self, grid: (u32, u32), components: usize, bytes: u64) -> Result<(), SandboxError> {
         let pixels = u64::from(grid.0).saturating_mul(u64::from(grid.1));
         let sized = match self.output {
@@ -1450,6 +1551,7 @@ mod jpeg_answer_tests {
             components,
             stated_components: components,
             grid,
+            window: None,
         })
     }
 

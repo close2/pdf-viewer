@@ -37,7 +37,7 @@ pub(super) fn decode_dct(
     if let Some(samples) = grey_frame(at, source, painting, in_flight) {
         return Ok(samples);
     }
-    let frame = dct_frame(at, source, in_flight)?;
+    let frame = dct_frame(at, source, (in_flight, painting.window))?;
     samples_of_frame(at, frame, grid, painting)
 }
 
@@ -91,7 +91,7 @@ fn grey_frame(
         &source.data,
         colour_transform(at, source),
         JpegOutput::Luminance,
-        in_flight,
+        (in_flight, painting.window),
     );
     // not a repair: a frame the decoder will not give as one channel takes the four-byte route,
     // which decodes and words it; no value is substituted.
@@ -106,14 +106,18 @@ fn grey_frame(
             *sample = levels.get(usize::from(*sample)).copied().unwrap_or(*sample);
         }
     }
+    let grid = frame
+        .window
+        .map_or(frame.grid, |window| (window.width, window.height));
     Some(SamplesOnGrid {
         samples: Arc::new(frame.samples),
         layout: SampleLayout::Grey,
-        grid: frame.grid,
+        grid,
         opacity_included: false,
         stencil_opacity: None,
         shortfall: None,
         mask_in_alpha: false,
+        window: frame.window,
     })
 }
 
@@ -132,11 +136,13 @@ fn colour_transform(at: Dictionaries, source: &ImageStream) -> Option<i64> {
 /// Apart from it because nothing in it reads the image's mask, so a `/Matte`'s mask can be decoded
 /// beside it ([`decode_parts`], ADR 1481); the inversion that does read the mask is the next step's.
 ///
+/// `window` is the part of the frame kept, where the page shows a part ([`Painting::window`]).
+///
 /// [`decode_parts`]: super::decode_parts
 pub(super) fn dct_frame(
     at: Dictionaries,
     source: &ImageStream,
-    in_flight: InFlight,
+    (in_flight, window): (InFlight, Option<pdf_sandbox::Window>),
 ) -> Result<DecodedJpeg, ImageError> {
     // The codestream's grid rather than the dictionary's, on §7.4.8's own statement of
     // where a JPEG's dimensions live; [`decode_jpeg`] has the reading and says why the
@@ -148,7 +154,12 @@ pub(super) fn dct_frame(
     // the DecodeParms entry in the stream's dictionary", and this clause's own "the
     // parameter need not be present in the encoded data but shall be specified in the
     // filter parameter dictionary". ADR 1183.
-    decode_jpeg(&source.data, colour_transform(at, source), in_flight)
+    jpeg_of(
+        &source.data,
+        colour_transform(at, source),
+        JpegOutput::Raster,
+        (in_flight, window),
+    )
 }
 
 /// [`decode_dct`]'s second step: the frame [`dct_frame`] decoded, made the image's samples under
@@ -163,6 +174,7 @@ pub(super) fn samples_of_frame(
         samples,
         components,
         grid,
+        window,
         ..
     } = frame;
     // A frame's samples arrive in the `Vec` `pdf_sandbox` decoded them into, and that buffer
@@ -222,12 +234,13 @@ pub(super) fn samples_of_frame(
     }
     Ok(SamplesOnGrid {
         samples: rgba,
-        grid,
+        grid: window.map_or(grid, |window| (window.width, window.height)),
         opacity_included: false,
         stencil_opacity: None,
         shortfall,
         mask_in_alpha,
         layout: SampleLayout::Rgba,
+        window,
     })
 }
 
@@ -294,15 +307,18 @@ pub(super) fn decode_jpeg(
     stated: Option<i64>,
     in_flight: InFlight,
 ) -> Result<DecodedJpeg, ImageError> {
-    jpeg_of(data, stated, JpegOutput::Raster, in_flight)
+    jpeg_of(data, stated, JpegOutput::Raster, (in_flight, None))
 }
 
 /// [`decode_jpeg`] for either [`JpegOutput`].
+///
+/// `window` is the part of the frame to keep, where only a part is wanted
+/// ([`pdf_sandbox::decode_keeping`], ADR 6941); the answer's own `window` says whether it was.
 pub(super) fn jpeg_of(
     data: &Arc<[u8]>,
     stated: Option<i64>,
     output: JpegOutput,
-    in_flight: InFlight,
+    (in_flight, window): (InFlight, Option<pdf_sandbox::Window>),
 ) -> Result<DecodedJpeg, ImageError> {
     // The dictionary's grid passed [`MAX_SAMPLES`] in `decode_parts`; the codestream's has not,
     // and the samples are built on it. A frame deferring its height to a `DNL` states 0 here and
@@ -322,7 +338,7 @@ pub(super) fn jpeg_of(
         output,
         alone: in_flight == InFlight::Alone,
     };
-    match pdf_sandbox::decode(&request) {
+    match pdf_sandbox::decode_keeping(&request, window) {
         Ok(pdf_sandbox::Decoded::Jpeg(jpeg)) => Ok(jpeg),
         Ok(
             pdf_sandbox::Decoded::Bilevel(_)

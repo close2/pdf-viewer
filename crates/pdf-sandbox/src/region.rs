@@ -41,6 +41,7 @@ use inherited_descriptors::shared_mapping::Reader;
 use rustix::fs::{MemfdFlags, SealFlags};
 
 use crate::SandboxError;
+use crate::protocol::Rows;
 
 /// The fewest bytes one thread of the parent's copy out of a region takes.
 const COPY_SLICE: usize = 1 << 20;
@@ -76,6 +77,51 @@ fn copied_out(view: &Reader, destination: &mut [u8]) -> bool {
             })
             .collect();
         let here = first.is_none_or(|(_, into)| view.copy_out(0, into));
+        // A thread that panicked copied nothing it can vouch for.
+        spawned
+            .into_iter()
+            .fold(here, |all, thread| thread.join().unwrap_or(false) && all)
+    })
+}
+
+/// Copies the rows `rows` places in `view` into `destination`, made `rows.bytes()` long, one row
+/// after another; or answers `false` where the mapping is shorter.
+///
+/// Spread as [`copied_out`] spreads the whole, in parts of whole rows of at least [`COPY_SLICE`]
+/// bytes, on scoped threads for [`copied_out`]'s reason (ADR 5110).
+fn rows_copied_out(view: &Reader, rows: Rows, destination: &mut [u8]) -> bool {
+    if rows.length == 0 {
+        return destination.is_empty();
+    }
+    let threads = rayon::current_num_threads().max(1);
+    let per_part = rows
+        .count
+        .div_ceil(threads)
+        .max(COPY_SLICE.div_ceil(rows.length))
+        .max(1);
+    let copy_part = |index: usize, into: &mut [u8]| {
+        into.chunks_mut(rows.length)
+            .enumerate()
+            .all(|(within, row)| {
+                index
+                    .checked_mul(per_part)
+                    .and_then(|row_index| row_index.checked_add(within))
+                    .and_then(|row_index| row_index.checked_add(rows.first))
+                    .and_then(|line| line.checked_mul(rows.stride))
+                    .and_then(|start| start.checked_add(rows.from))
+                    .is_some_and(|offset| view.copy_out(offset, row))
+            })
+    };
+    std::thread::scope(|scope| {
+        let mut parts = destination
+            .chunks_mut(per_part.saturating_mul(rows.length))
+            .enumerate();
+        // The first part is copied on this thread, which would otherwise only wait.
+        let first = parts.next();
+        let spawned: Vec<_> = parts
+            .map(|(index, into)| scope.spawn(move || copy_part(index, into)))
+            .collect();
+        let here = first.is_none_or(|(index, into)| copy_part(index, into));
         // A thread that panicked copied nothing it can vouch for.
         spawned
             .into_iter()
@@ -195,6 +241,86 @@ impl Region {
         bulk: u64,
         mut destination: Vec<u8>,
     ) -> Result<Vec<u8>, SandboxError> {
+        let bulk = self.checked(asked, bulk)?;
+        destination.resize(bulk, 0);
+        if bulk == 0 {
+            return Ok(destination);
+        }
+        // A kept region is viewed whole, so that its view serves every later answer; a region of
+        // one answer is viewed as far as that answer reaches.
+        let view = match self.view.take() {
+            Some(view) if view.len() >= bulk => view,
+            _ => {
+                let length = if self.is_kept() { self.capacity } else { bulk };
+                Reader::map_populated(self.object.as_fd(), length)
+                    .map_err(SandboxError::Connection)?
+            }
+        };
+        let view = self.view.insert(view);
+        if !copied_out(view, &mut destination) {
+            return Err(SandboxError::Malformed {
+                detail: format!(
+                    "{bulk} bytes could not be read from a mapping of {}",
+                    view.len()
+                ),
+            });
+        }
+        Ok(destination)
+    }
+
+    /// [`Self::take`], copying out of the `bulk` bytes only the rows and columns `rows` places
+    /// (`Window::within`, which the caller asked of the grid it held the answer to), so the
+    /// frame the worker wrote is never copied whole (ADR 6941).
+    ///
+    /// A region of one answer is mapped without populating it, as far as the window's last row
+    /// reaches, so the only pages of it this process ever holds are the ones those rows cross. A
+    /// kept region is viewed whole and populated, as [`Self::take`] views it, because its view
+    /// serves every later answer.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::take`]'s, and [`SandboxError::Malformed`] where `rows` reach past `bulk`.
+    pub(crate) fn take_rows(
+        &mut self,
+        asked: usize,
+        bulk: u64,
+        rows: Rows,
+        mut destination: Vec<u8>,
+    ) -> Result<Vec<u8>, SandboxError> {
+        let bulk = self.checked(asked, bulk)?;
+        let reach = rows
+            .first
+            .checked_add(rows.count)
+            .and_then(|end| end.checked_mul(rows.stride))
+            .filter(|reach| *reach <= bulk && rows.from.saturating_add(rows.length) <= rows.stride)
+            .ok_or_else(|| SandboxError::Malformed {
+                detail: format!("a window of {rows:?} reaches past an answer of {bulk} bytes"),
+            })?;
+        destination.resize(rows.bytes(), 0);
+        if destination.is_empty() {
+            return Ok(destination);
+        }
+        let view = match self.view.take() {
+            Some(view) if view.len() >= reach => view,
+            _ if self.is_kept() => Reader::map_populated(self.object.as_fd(), self.capacity)
+                .map_err(SandboxError::Connection)?,
+            _ => Reader::map(self.object.as_fd(), reach).map_err(SandboxError::Connection)?,
+        };
+        let view = self.view.insert(view);
+        if !rows_copied_out(view, rows, &mut destination) {
+            return Err(SandboxError::Malformed {
+                detail: format!(
+                    "a window of {rows:?} could not be read from a mapping of {}",
+                    view.len()
+                ),
+            });
+        }
+        Ok(destination)
+    }
+
+    /// The `bulk` bytes the worker said it wrote, held to the `asked` bytes the request let it
+    /// fill and to the region's own seals and size.
+    fn checked(&self, asked: usize, bulk: u64) -> Result<usize, SandboxError> {
         let malformed = |detail: String| SandboxError::Malformed { detail };
         let bulk = usize::try_from(bulk)
             .ok()
@@ -217,28 +343,7 @@ impl Region {
                 "the region reads back as {size} bytes under seals {sealed:?}"
             )));
         }
-        destination.resize(bulk, 0);
-        if bulk == 0 {
-            return Ok(destination);
-        }
-        // A kept region is viewed whole, so that its view serves every later answer; a region of
-        // one answer is viewed as far as that answer reaches.
-        let view = match self.view.take() {
-            Some(view) if view.len() >= bulk => view,
-            _ => {
-                let length = if self.is_kept() { self.capacity } else { bulk };
-                Reader::map_populated(self.object.as_fd(), length)
-                    .map_err(SandboxError::Connection)?
-            }
-        };
-        let view = self.view.insert(view);
-        if !copied_out(view, &mut destination) {
-            return Err(malformed(format!(
-                "{bulk} bytes could not be read from a mapping of {}",
-                view.len()
-            )));
-        }
-        Ok(destination)
+        Ok(bulk)
     }
 }
 
@@ -351,6 +456,70 @@ mod tests {
         }
         assert!(region.is_kept());
         assert!(!Region::create(KEPT + 1).expect("a region").is_kept());
+    }
+
+    /// A window is copied out of a region as its rows and columns alone, equal to the same window
+    /// cut from the whole, in a kept region and in a region of one answer alike; a window the grid
+    /// does not hold is not placed, and one placed past the answer is refused (ADR 6941).
+    #[test]
+    fn a_window_is_copied_out_of_a_region_as_its_rows_and_columns() {
+        use crate::protocol::{Jpeg, Window};
+        let grid = (5u32, 4u32);
+        let whole: Vec<u8> = (0..5 * 4 * 4)
+            .map(|byte| u8::try_from(byte).unwrap_or(0))
+            .collect();
+        let window = Window {
+            left: 1,
+            top: 2,
+            width: 3,
+            height: 2,
+        };
+        let expected = Jpeg {
+            samples: whole.clone(),
+            components: 3,
+            stated_components: 3,
+            grid,
+            window: None,
+        }
+        .kept(window);
+        assert_eq!(expected.window, Some(window));
+        assert_eq!(expected.samples.len(), 3 * 2 * 4);
+        assert_eq!(expected.samples.first(), Some(&(2 * 20 + 4)));
+        let rows = window.within(grid, whole.len()).expect("inside the grid");
+        for capacity in [whole.len(), KEPT + 1] {
+            let mut region = Region::create(capacity).expect("a region");
+            let mut writer =
+                Writer::map(region.descriptor().as_raw_fd(), whole.len()).expect("a mapping");
+            writer
+                .region_mut(0, whole.len())
+                .expect("inside")
+                .copy_from_slice(&whole);
+            drop(writer);
+            let bulk = u64::try_from(whole.len()).expect("a short answer");
+            let kept = region
+                .take_rows(whole.len(), bulk, rows, faulted(rows.bytes()))
+                .expect("taken");
+            assert_eq!(kept, expected.samples, "a region of {capacity} bytes");
+        }
+        for outside in [
+            Window { left: 3, ..window },
+            Window { top: 3, ..window },
+            Window { width: 0, ..window },
+        ] {
+            assert_eq!(outside.within(grid, whole.len()), None, "{outside:?}");
+        }
+        assert_eq!(
+            window.within(grid, whole.len() - 1),
+            None,
+            "not whole samples"
+        );
+        let mut region = Region::create(whole.len()).expect("a region");
+        let short = u64::try_from(whole.len() / 2).expect("a short answer");
+        let outcome = region.take_rows(whole.len(), short, rows, Vec::new());
+        assert!(
+            matches!(outcome, Err(SandboxError::Malformed { .. })),
+            "{outcome:?}"
+        );
     }
 
     /// An answer that claims more than the request asked for is refused before any read, though

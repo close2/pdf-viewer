@@ -48,6 +48,10 @@ pub(super) struct Painting<'a> {
     /// Whether the route may hold its raster one byte a sample: nothing after it writes the
     /// raster's alpha ([`super::layout::alpha_left_alone`], ADR 6605).
     pub(super) one_byte: bool,
+    /// The window of a `DCTDecode` frame the page's boundary shows, which the decode keeps in
+    /// place of the whole frame (ADR 6941); `None` on every other route, and wherever the image
+    /// is wanted whole. `dispatch::frame_window` says when one is asked.
+    pub(super) window: Option<pdf_sandbox::Window>,
 }
 
 /// §11.6.5.2's pre-blending, and what a reader needs to undo it.

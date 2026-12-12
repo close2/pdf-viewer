@@ -240,6 +240,11 @@ const READ: &[(&str, &str, &str)] = &[
         "length: pack_bits: width*height of a decoded raster in memory (sole caller jpx.rs:652)",
     ),
     (
+        "pdf-model/src/image/mask.rs",
+        "rows.bytes()",
+        "length: a window of a stencil plane already in memory, placed inside it by Window::within (mask.rs StencilPlane::kept)",
+    ),
+    (
         "pdf-model/src/image/visible.rs",
         "to.checked_sub(from)?.checked_mul(bottom.checked_sub(top)?)?",
         "length: a window of rows and columns inside a decoded raster already in memory, at most half its length (visible.rs window)",

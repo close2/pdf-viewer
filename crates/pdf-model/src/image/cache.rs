@@ -11,7 +11,7 @@ use crate::content::document_memo::DocumentMemo;
 use super::device_scale::SoftMaskAtDeviceScale;
 use super::dispatch::decode_parts_in;
 use super::soft_mask::{SoftMaskEntry, device_scaled_soft_mask, soft_mask_entry};
-use super::{DecodesAhead, ImageError, InFlight, Parts, Picture};
+use super::{DecodesAhead, ImageError, InFlight, Parts, Picture, Seen};
 
 /// Soft masks already read for the device to place, keyed by the object that states them.
 ///
@@ -457,19 +457,30 @@ impl RasterCache {
         into: &Conversion,
         masks: &mut MaskCache,
     ) -> Result<Parts, ImageError> {
-        self.parts_sharing(document, image, (resources, fill, into), masks, None)
+        self.parts_sharing(
+            document,
+            image,
+            (resources, fill, into),
+            masks,
+            (None, None),
+        )
     }
 
     /// [`Self::parts`], asking `across` — the open document's memo — before decoding, and keeping
     /// what it decodes there, where the image is a stream an object names (ADR 3999). An inline
     /// image is a page's own and is never asked of it.
+    ///
+    /// `seen` is what the page shows of the image, where a decode may keep only that
+    /// ([`super::Parts::within`], ADR 6941). A picture kept so is neither remembered here nor
+    /// kept in the memo, whose keys name the whole image: it answers this `Do` alone. Nothing it
+    /// replaces was kept either, since a window is asked only of a raster past what both keep.
     pub(crate) fn parts_sharing(
         &mut self,
         document: &Document,
         image: NamedStream<'_>,
         (resources, fill, into): (&Dictionary, pdf_render::Color, &Conversion),
         masks: &mut MaskCache,
-        across: Option<&DocumentMemo>,
+        (across, seen): (Option<&DocumentMemo>, Option<Seen>),
     ) -> Result<Parts, ImageError> {
         let NamedStream { stream, identity } = image;
         let across = across.filter(|_| identity == StreamIdentity::Allocation);
@@ -545,9 +556,12 @@ impl RasterCache {
                 stream,
                 (&read, fill_of(fill), into),
                 masks,
-                in_flight,
+                (in_flight, seen),
             )?,
         };
+        if parts.within.is_some() {
+            return Ok(parts);
+        }
         // not a repair: an absent resource category stays absent (Null), no value is substituted.
         let colour_spaces = read.remove(COLOUR_SPACES).unwrap_or(Object::Null);
         let bytes = parts.bytes().saturating_add(footprint(&colour_spaces));

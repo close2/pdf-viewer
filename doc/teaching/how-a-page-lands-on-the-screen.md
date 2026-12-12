@@ -127,8 +127,9 @@ The steps for an object, in the order a reader takes them:
    stream's filter chain, `crates/pdf-syntax/src/filter.rs` (§7.4). The chain stops at the four
    image codecs — `DCTDecode`, `JPXDecode`, `JBIG2Decode` and `CCITTFaxDecode` — which belong to
    the image pipeline, `crates/pdf-model/src/image.rs`. That pipeline hands them to
-   `crates/pdf-sandbox`, which decodes JBIG2, JPEG 2000 and CCITT fax in a confined worker process
-   and JPEG in this process under the sandbox's budget (`CLAUDE.md` principle 3).
+   `crates/pdf-sandbox`, which decodes all four in confined worker processes under the sandbox's
+   budgets (`CLAUDE.md` principle 3, ADR 4910); a JPEG frame comes back through shared memory, of
+   which the parent copies only what the page can show (ADR 6941).
 5. **Resolve.** `crates/pdf-syntax/src/document.rs::Document` ties the above together;
    `Document::resolve` (`crates/pdf-syntax/src/document/objects.rs`) turns a reference into the
    object it names, and compressed objects (§7.5.7) are read through their object stream

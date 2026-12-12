@@ -154,6 +154,7 @@ pub(super) fn decode_jpx(
         shortfall,
         mask_in_alpha: false,
         layout: pdf_render::SampleLayout::Rgba,
+        window: None,
     })
 }
 
@@ -680,6 +681,7 @@ fn jpx_stencil(
         shortfall: None,
         mask_in_alpha: false,
         layout: pdf_render::SampleLayout::Rgba,
+        window: None,
     })
 }
 

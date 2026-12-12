@@ -76,27 +76,101 @@ pub(crate) fn window(
     if image.data.len() <= FLOOR || !image.is_consistent() {
         return None;
     }
+    let (columns, rows) = spans((image.width, image.height), placement, region)?;
+    let samples = cut(image, columns, rows)?;
+    // The window's unit square onto the part of the whole's it covers, then the whole's placement.
+    Some((
+        samples,
+        within((columns, rows), (image.width, image.height)).then(placement),
+    ))
+}
+
+/// What a page shows of an image it is about to decode: the placement of its unit square and the
+/// boundary of the page's list, the two [`window`] reads (ADR 6941).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Seen {
+    /// The image's unit square in the space `region` is stated in.
+    pub(crate) placement: Transform,
+    /// The page's boundary (`DisplayList::content_clip`).
+    pub(crate) region: Rect,
+}
+
+/// The window [`window`] would cut from a raster on `grid` of [`ASKED_SAMPLE`] bytes a sample,
+/// asked of the decode before the raster exists so that the whole never does (ADR 6941); `None`
+/// where [`window`] would keep that raster whole.
+///
+/// The same arithmetic as [`window`]'s on the same grid, so a decode that keeps this window holds
+/// the samples, and states the placement, that the cut of the whole decode would.
+#[must_use]
+pub(crate) fn asked(grid: (u32, u32), seen: Seen) -> Option<pdf_sandbox::Window> {
+    let bytes = u64::from(grid.0)
+        .saturating_mul(u64::from(grid.1))
+        .saturating_mul(ASKED_SAMPLE);
+    // not a repair: this crate's own budget, not the file's; past u64 it bounds nothing.
+    if bytes <= u64::try_from(FLOOR).unwrap_or(u64::MAX) {
+        return None;
+    }
+    let (columns, rows) = spans(grid, seen.placement, seen.region)?;
+    // not a repair: spans inside a grid of u32 sides, so each fits; one that did not would be no
+    // window, and the frame is decoded whole.
+    Some(pdf_sandbox::Window {
+        left: u32::try_from(columns.0).ok()?,
+        top: u32::try_from(rows.0).ok()?,
+        width: u32::try_from(columns.1.checked_sub(columns.0)?).ok()?,
+        height: u32::try_from(rows.1.checked_sub(rows.0)?).ok()?,
+    })
+}
+
+/// The bytes a sample of the raster [`asked`] sizes against [`FLOOR`]: a `DCTDecode` frame's four
+/// (`SampleLayout::Rgba`), the most any layout holds. A grey frame the decode then writes one byte
+/// a sample is cut too where its four-byte twin would be, which keeps every sample a pixel inside
+/// the region reads, so only the bytes saved differ from [`window`]'s own threshold.
+const ASKED_SAMPLE: u64 = 4;
+
+/// The placement of `window` of a grid inside the grid's unit square: what puts a picture that
+/// is that window where it lay in the whole.
+#[must_use]
+pub(crate) fn placed(window: pdf_sandbox::Window, grid: (u32, u32)) -> Transform {
+    let columns = (
+        u64::from(window.left),
+        u64::from(window.left).saturating_add(u64::from(window.width)),
+    );
+    let rows = (
+        u64::from(window.top),
+        u64::from(window.top).saturating_add(u64::from(window.height)),
+    );
+    within((columns, rows), grid)
+}
+
+/// The columns and rows of a grid whose squares `region` meets under `placement`, widened by
+/// [`MARGIN`]; `None` where the placement has no inverse, the region meets none, or they are more
+/// than half the grid.
+fn spans(
+    (width, height): (u32, u32),
+    placement: Transform,
+    region: Rect,
+) -> Option<((u64, u64), (u64, u64))> {
     let seen = region.mapped(placement.invert()?);
-    let (width, height) = (u64::from(image.width), u64::from(image.height));
+    let (width, height) = (u64::from(width), u64::from(height));
     let columns = span(seen.min.x, seen.max.x, width)?;
-    // Row 0 is the top of the square, so the rows are counted down from `y = 1`.
     let rows = span(1.0 - seen.max.y, 1.0 - seen.min.y, height)?;
     let kept = columns
         .1
         .saturating_sub(columns.0)
         .saturating_mul(rows.1.saturating_sub(rows.0));
-    if kept.saturating_mul(2) > width.saturating_mul(height) {
-        return None;
-    }
-    let samples = cut(image, columns, rows)?;
+    (kept.saturating_mul(2) <= width.saturating_mul(height)).then_some((columns, rows))
+}
+
+/// The part of the unit square `columns` and `rows` of a grid cover, as the transform that maps
+/// a unit square onto it.
+fn within((columns, rows): ((u64, u64), (u64, u64)), (width, height): (u32, u32)) -> Transform {
+    let (width, height) = (u64::from(width), u64::from(height));
     let (left, top) = (as_f32(columns.0, width), as_f32(rows.0, height));
     let (across, down) = (
         as_f32(columns.1.saturating_sub(columns.0), width),
         as_f32(rows.1.saturating_sub(rows.0), height),
     );
-    // The window's unit square onto the part of the whole's it covers, then the whole's placement.
-    let within = Transform::new(across, 0.0, 0.0, down, left, 1.0 - top - down);
-    Some((samples, within.then(placement)))
+    Transform::new(across, 0.0, 0.0, down, left, 1.0 - top - down)
 }
 
 /// The samples `[first, last)` along a side of `count` whose squares meet `[from, to]` of the unit

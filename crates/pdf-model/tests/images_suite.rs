@@ -60,6 +60,7 @@ mod jpx_mask_input_audit;
 mod jpx_ordinary_opacity_audit;
 mod predictor_image_bpc_spec_audit;
 mod resident_headroom;
+mod visible_frame;
 mod visible_window;
 mod walks_on_own_threads;
 mod written_one_byte;

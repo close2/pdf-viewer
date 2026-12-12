@@ -81,7 +81,7 @@ pub use mask::{
 };
 pub(crate) use mask::{decode_reporting_frame, decode_stencil_reporting_frame};
 pub use pdf_sandbox::jpeg::{BandedDecodes, banded_decodes};
-pub(crate) use visible::window as visible_window;
+pub(crate) use visible::{Seen, window as visible_window};
 
 /// [`ImageError::Malformed`]'s detail for a stream whose bytes a filter this reader runs found not
 /// to be in its format: the stream's own fault, which
@@ -280,6 +280,11 @@ pub struct Parts {
     /// The picture then covers the top `rows ÷ stated_height` of the unit square, where §8.9.5.1
     /// puts an image's first rows; [`Self::placement`] is the transform that puts it there.
     pub stated_height: Option<u32>,
+    /// Where on the unit square [`Self::picture`] lies, where it is the window of a `DCTDecode`
+    /// frame the page's boundary shows rather than the whole frame: the decode kept those samples
+    /// alone (ADR 6941), and [`Self::placement`] puts them where they lay. `None` for a picture of
+    /// the whole image.
+    pub within: Option<pdf_render::Transform>,
 }
 
 impl Parts {
@@ -291,6 +296,9 @@ impl Parts {
     /// `y` and raised by `1 − r÷h`.
     #[must_use]
     pub fn placement(&self) -> Option<pdf_render::Transform> {
+        if self.within.is_some() {
+            return self.within;
+        }
         let stated = self.stated_height?;
         let rows = match &self.picture {
             Picture::Complete(image) | Picture::Masked { base: image, .. } => image.height,
@@ -482,6 +490,6 @@ pub fn decode_parts(
         stream,
         (resources, fill, into),
         masks,
-        InFlight::AmongOthers,
+        (InFlight::AmongOthers, None),
     )
 }

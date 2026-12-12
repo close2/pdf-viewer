@@ -418,12 +418,18 @@ impl Interpreter<'_> {
         // The open document's memo is asked too, so a page turned to finds what the page
         // before it decoded (ADR 3999).
         let across = self.across.map(|fonts| &**fonts.memo());
+        // What the page's boundary shows of the image, so that a large frame's decode keeps that
+        // alone (ADR 6941), as `within_the_page` below keeps it of any other large raster.
+        let seen = self.boundary().map(|region| crate::image::Seen {
+            placement: state.transform,
+            region,
+        });
         match self.image_rasters.parts_sharing(
             self.document,
             image,
             (resources, fill, &conversion),
             &mut self.image_masks,
-            across,
+            (across, seen),
         ) {
             Ok(parts) => {
                 // A picture of fewer rows than its dictionary states covers the top of the unit
@@ -522,18 +528,24 @@ impl Interpreter<'_> {
         let pdf_render::ImageSource::Decoded(decoded) = &image else {
             return (image, transform);
         };
-        if self.tiling_cells_running > 0
-            || self.view.purpose() == crate::optional_content::Purpose::Print
-        {
-            return (image, transform);
-        }
-        let Some(region) = self.list.content_clip() else {
+        let Some(region) = self.boundary() else {
             return (image, transform);
         };
         match crate::image::visible_window(decoded, transform, region) {
             Some((kept, placed)) => (pdf_render::ImageSource::Decoded(kept), placed),
             None => (image, transform),
         }
+    }
+
+    /// The page's boundary, where a raster may be held as what it shows of it
+    /// ([`Self::within_the_page`] says where and why); `None` where it is held whole.
+    fn boundary(&self) -> Option<pdf_render::Rect> {
+        if self.tiling_cells_running > 0
+            || self.view.purpose() == crate::optional_content::Purpose::Print
+        {
+            return None;
+        }
+        self.list.content_clip()
     }
 
     /// ADR 4493: the codestream behind an image decoded by §7.4.8's `DCTDecode`, beside the samples

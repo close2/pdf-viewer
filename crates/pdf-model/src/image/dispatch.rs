@@ -29,7 +29,9 @@ use super::device_scale::SoftMaskAtDeviceScale;
 use super::jbig2::{decode_jbig2, jbig2_bilevel};
 use super::jpx::decode_jpx;
 use super::layout;
-use super::mask::{MaskEntry, apply_explicit_mask, contradicted_frame, mask_entry, stencil_plane};
+use super::mask::{
+    MaskEntry, StencilPlane, apply_explicit_mask, contradicted_frame, mask_entry, stencil_plane,
+};
 use super::reduced::reduced_bilevel;
 use super::soft_mask::{
     MaskPlane, SoftMaskEntry, Softened, apply_soft_mask, eager_soft_mask, prematte_alpha,
@@ -40,6 +42,7 @@ use super::unpack::{
     MatteTable, Painting, Prematte, Samples, carried_rows, matted_eight_bit_device_tables, unpack,
     unpack_into, unpack_matted_eight_bit_device,
 };
+use super::visible::{self, Seen};
 use super::{ImageError, InFlight, MAX_SAMPLES, Parts, Picture, sample_alpha};
 
 /// [`decode_parts`], told whether anything else of the page is being decoded beside it.
@@ -56,7 +59,7 @@ pub(super) fn decode_parts_in(
     stream: &Stream,
     (resources, fill, into): (&Dictionary, pdf_render::Color, &Conversion),
     masks: &mut MaskCache,
-    in_flight: InFlight,
+    (in_flight, seen): (InFlight, Option<Seen>),
 ) -> Result<Parts, ImageError> {
     let dict = &stream.dict;
     let at = Dictionaries {
@@ -131,6 +134,16 @@ pub(super) fn decode_parts_in(
     );
     let prematte = premultiplied.as_ref().map(Prematte::of);
 
+    // §14.11.2.1: of a large frame the page's boundary shows a part of, the decode keeps that part
+    // and the whole never reaches this process's heap (ADR 6941).
+    let window = seen.and_then(|seen| {
+        frame_window(
+            &source,
+            (width, height),
+            (&entry, &mask, stencil.as_ref()),
+            seen,
+        )
+    });
     let painting = Painting {
         is_mask,
         fill,
@@ -139,6 +152,7 @@ pub(super) fn decode_parts_in(
         matte: prematte.as_ref(),
         whole_grid: pairs_with_a_mask(&entry, &mask),
         one_byte: layout::alpha_left_alone(&entry, &mask),
+        window,
     };
     let (decoded, eager_mask) = samples_beside_the_mask(
         at,
@@ -154,11 +168,15 @@ pub(super) fn decode_parts_in(
         shortfall,
         mask_in_alpha,
         layout,
+        window,
     } = decoded?;
     let (raster_height, stated_height) = placed(raster_height, height, source.codec.is_none());
     // §7.4.8's disagreement is read off the grid the codec has just built on, rather than off a
-    // second walk of the frame header: the arm that decoded the frame is the one that knows it.
-    let contradiction = contradicted_frame(&source, (raster_width, raster_height), (width, height));
+    // second walk of the frame header: the arm that decoded the frame is the one that knows it. A
+    // window was asked only of a frame on the dictionary's grid (`frame_window`).
+    let frame = window.map_or((raster_width, raster_height), |_| (width, height));
+    let contradiction = contradicted_frame(&source, frame, (width, height));
+    let within = window.map(|window| visible::placed(window, (width, height)));
 
     let image = Image {
         // The grid the samples are actually on, which is the dictionary's unless a
@@ -208,6 +226,7 @@ pub(super) fn decode_parts_in(
                 shortfall,
                 contradiction,
                 stated_height,
+                within,
             });
         }
     };
@@ -219,7 +238,11 @@ pub(super) fn decode_parts_in(
     // happen, kept in the order the clauses rank them.
     let picture = match stencil {
         Some(stencil) => {
-            let stencil = stencil?;
+            // A window of the image pairs with the same window of its stencil (`frame_window`).
+            let stencil = match window {
+                Some(window) => stencil?.kept(window),
+                None => stencil?,
+            };
             let image = apply_explicit_mask(image, &stencil);
             shortfall = shortfall.or_else(|| {
                 stencil
@@ -235,7 +258,43 @@ pub(super) fn decode_parts_in(
         shortfall,
         contradiction,
         stated_height,
+        within,
     })
+}
+
+/// The window of a `DCTDecode` frame that `seen` shows, asked of its decode
+/// ([`visible::asked`], ADR 6941), or `None` where the frame is decoded whole.
+///
+/// Asked only where every raster the image is paired with is cut the same way, which is where the
+/// cut of the whole decode ([`visible::window`], at the `Do`) would have held the same samples:
+///
+/// - the frame's grid is the dictionary's, so the window placed on one is placed on the other;
+/// - no `/SMask` (§11.6.5.2), whose plane and `/Matte` pair with the image on a grid of their own;
+/// - a `/Mask` that is a colour key (§8.9.6.4), a test on each sample by itself, or a stencil on the
+///   image's own grid (§8.9.6.3), whose plane is cut to the same window
+///   ([`StencilPlane::kept`](super::mask::StencilPlane::kept)).
+fn frame_window(
+    source: &ImageStream,
+    grid: (u32, u32),
+    (entry, mask, stencil): (
+        &SoftMaskEntry,
+        &MaskEntry,
+        Option<&Result<StencilPlane, ImageError>>,
+    ),
+    seen: Seen,
+) -> Option<pdf_sandbox::Window> {
+    if !matches!(source.codec.as_deref(), Some(b"DCTDecode" | b"DCT"))
+        || !matches!(entry, SoftMaskEntry::Absent)
+        || pdf_sandbox::jpeg::frame_header(&source.data) != Some(grid)
+    {
+        return None;
+    }
+    let paired = match (mask, stencil) {
+        (MaskEntry::Absent | MaskEntry::ColourKey(_), _) => true,
+        (MaskEntry::Explicit(_), Some(Ok(plane))) => plane.grid() == grid,
+        _ => false,
+    };
+    paired.then(|| visible::asked(grid, seen)).flatten()
 }
 
 /// The raster's rows, and the dictionary's where the picture holds fewer and is to be placed
@@ -337,7 +396,7 @@ fn matte_before_samples(
         && u64::from(grid.0).saturating_mul(u64::from(grid.1)) >= PARALLEL_PIXELS as u64;
     let (frame, mask) = if beside_the_frame {
         let (frame, mask) = beside(
-            || dct_frame(at, source, in_flight),
+            || dct_frame(at, source, (in_flight, None)),
             || eager_soft_mask(at.document, at.dict, at.resources),
         );
         (Some(frame), mask.flatten())
@@ -501,6 +560,10 @@ pub(super) struct SamplesOnGrid {
     /// as the alpha ([`Prematte::opacity`]), so [`apply_soft_mask`] has nothing left to multiply.
     /// True only on [`samples_of_frame`]'s route, where [`invert_matte_in_place`] wrote it.
     pub(super) mask_in_alpha: bool,
+    /// The part of the frame's grid [`Self::samples`] holds, where a `DCTDecode` frame was asked
+    /// for a window the page shows and kept it ([`Painting::window`], ADR 6941); [`Self::grid`]
+    /// is then the window's. `None` where the samples are the whole grid.
+    pub(super) window: Option<pdf_sandbox::Window>,
 }
 
 /// The image's samples as straight-alpha RGBA8, the grid they are on, and whether the
@@ -552,6 +615,7 @@ fn samples_of(
                 shortfall,
                 mask_in_alpha: false,
                 layout: raster.layout,
+                window: None,
             })
         }
         Some(b"JPXDecode") => decode_jpx(at, source, (width, height), painting),
@@ -565,6 +629,7 @@ fn samples_of(
                 shortfall,
                 mask_in_alpha: false,
                 layout: raster.layout,
+                window: None,
             })
         }
         Some(other) => Err(ImageError::UnsupportedFilter {
@@ -637,6 +702,7 @@ fn samples_of(
                 shortfall: None,
                 mask_in_alpha: false,
                 layout: raster.layout,
+                window: None,
             })
         }
     }

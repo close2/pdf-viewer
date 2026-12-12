@@ -235,6 +235,112 @@ pub struct Jpeg {
     pub stated_components: usize,
     /// The grid the *codestream* states, which is not always the dictionary's.
     pub grid: (u32, u32),
+    /// The part of [`Self::grid`] that [`Self::samples`] holds, row by row, where the caller asked
+    /// for a window and the frame holds it ([`crate::decode_keeping`]); `None` where the samples
+    /// are the whole grid.
+    pub window: Option<Window>,
+}
+
+/// A rectangle of a frame's samples, in whole samples from its top-left corner: what of a decoded
+/// frame the parent keeps (ADR 6941).
+///
+/// Never sent to the worker. The worker decodes the whole frame, as every request asks, and the
+/// parent copies these rows and columns out of its answer and no others, so a frame of which a
+/// page shows a corner never reaches the parent's heap whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Window {
+    /// The first column kept.
+    pub left: u32,
+    /// The first row kept.
+    pub top: u32,
+    /// How many columns are kept.
+    pub width: u32,
+    /// How many rows are kept.
+    pub height: u32,
+}
+
+/// Where a [`Window`]'s rows lie in a frame's samples, in bytes: what [`Window::within`] checks
+/// and the copy that keeps a window reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rows {
+    /// The bytes of one row of the whole frame.
+    pub stride: usize,
+    /// The byte in each row where the window starts.
+    pub from: usize,
+    /// The bytes of each row the window keeps.
+    pub length: usize,
+    /// The first row kept.
+    pub first: usize,
+    /// How many rows are kept.
+    pub count: usize,
+}
+
+impl Rows {
+    /// The bytes the window holds.
+    #[must_use]
+    pub fn bytes(self) -> usize {
+        self.length.saturating_mul(self.count)
+    }
+}
+
+impl Window {
+    /// Where this window's rows lie in `bulk` bytes of samples on `grid`, or `None` where the
+    /// window is empty, reaches past the grid, or the bytes are not a whole number a sample.
+    ///
+    /// Checked on the parent's side, of the grid the answer was held to, before a byte is read:
+    /// a window the frame does not hold is not kept, and the answer is taken whole (principle 3).
+    #[must_use]
+    pub fn within(self, grid: (u32, u32), bulk: usize) -> Option<Rows> {
+        let (columns, lines) = (usize::try_from(grid.0).ok()?, usize::try_from(grid.1).ok()?);
+        let pixels = columns.checked_mul(lines).filter(|pixels| *pixels > 0)?;
+        let per_sample = bulk
+            .is_multiple_of(pixels)
+            .then(|| bulk.checked_div(pixels))
+            .flatten()?;
+        let left = usize::try_from(self.left).ok()?;
+        let top = usize::try_from(self.top).ok()?;
+        let width = usize::try_from(self.width).ok()?;
+        let height = usize::try_from(self.height).ok()?;
+        let fits = |start: usize, length: usize, side: usize| {
+            length > 0 && start.checked_add(length).is_some_and(|end| end <= side)
+        };
+        (fits(left, width, columns) && fits(top, height, lines)).then_some(Rows {
+            stride: columns.checked_mul(per_sample)?,
+            from: left.checked_mul(per_sample)?,
+            length: width.checked_mul(per_sample)?,
+            first: top,
+            count: height,
+        })
+    }
+}
+
+impl Jpeg {
+    /// These samples cut to `window`, copied from the whole: the answer's own route where it was
+    /// decoded in this process or framed on the pipe, which hold the whole frame already. A window
+    /// the frame does not hold leaves the samples whole.
+    #[must_use]
+    pub fn kept(self, window: Window) -> Self {
+        let Some(rows) = window.within(self.grid, self.samples.len()) else {
+            return self;
+        };
+        let mut samples = Vec::with_capacity(rows.bytes());
+        for row in self
+            .samples
+            .chunks_exact(rows.stride)
+            .skip(rows.first)
+            .take(rows.count)
+        {
+            // `within` placed `from + length` inside one row.
+            if let Some(part) = row.get(rows.from..rows.from.saturating_add(rows.length)) {
+                samples.extend_from_slice(part);
+            }
+        }
+        Self {
+            samples,
+            window: Some(window),
+            ..self
+        }
+    }
 }
 
 /// The colour components of the samples a [`Request::Dct`] encodes.
@@ -1354,7 +1460,7 @@ pub(crate) fn parse_response_with(
             }))
         }
         STATUS_DCT => parse_dct(payload, bulk),
-        STATUS_JPEG => parse_jpeg(payload, bulk),
+        STATUS_JPEG => parse_jpeg(payload, bulk, None),
         _ => Err(malformed("unrecognised status".to_owned())),
     }
 }
@@ -1393,10 +1499,27 @@ pub(crate) fn jpeg_head(head: &[u8]) -> Option<((u32, u32), usize)> {
     Some(((width, height), usize::from(*head.get(8)?)))
 }
 
+/// Reads a `DCTDecode` answer whose bulk the parent copied out of its region as `window` of the
+/// frame alone ([`Window::within`] placed it there): [`parse_jpeg`], the samples held to the
+/// window's grid rather than the frame's. A region's answer, which only Linux has.
+#[cfg(target_os = "linux")]
+pub(crate) fn parse_kept_jpeg(
+    payload: &[u8],
+    kept: Vec<u8>,
+    window: Window,
+) -> Result<Decoded, SandboxError> {
+    parse_jpeg(payload, Some(kept), Some(window))
+}
+
 /// Reads a `DCTDecode` answer: the grid, the two component counts, and samples whose length is
 /// the grid's at four bytes a pixel, or one for a luminance plane — anything else is not an
-/// answer [`crate::jpeg`] gives.
-fn parse_jpeg(payload: &[u8], bulk: Option<Vec<u8>>) -> Result<Decoded, SandboxError> {
+/// answer [`crate::jpeg`] gives. Where the samples are `window` of the grid, its grid is the one
+/// they are held to.
+fn parse_jpeg(
+    payload: &[u8],
+    bulk: Option<Vec<u8>>,
+    window: Option<Window>,
+) -> Result<Decoded, SandboxError> {
     let (width, height, rest) = dimensions(payload)?;
     let Some((&[components, stated_components], samples)) = rest.split_first_chunk::<2>() else {
         return Err(SandboxError::Malformed {
@@ -1404,7 +1527,8 @@ fn parse_jpeg(payload: &[u8], bulk: Option<Vec<u8>>) -> Result<Decoded, SandboxE
         });
     };
     let samples = Tail::of(samples, bulk)?;
-    let pixels = u64::from(width).saturating_mul(u64::from(height));
+    let (columns, rows) = window.map_or((width, height), |kept| (kept.width, kept.height));
+    let pixels = u64::from(columns).saturating_mul(u64::from(rows));
     let length = u64::try_from(samples.len()).ok();
     let sized =
         length == Some(pixels.saturating_mul(4)) || (components == 1 && length == Some(pixels));
@@ -1421,6 +1545,7 @@ fn parse_jpeg(payload: &[u8], bulk: Option<Vec<u8>>) -> Result<Decoded, SandboxE
         components: usize::from(components),
         stated_components: usize::from(stated_components),
         grid: (width, height),
+        window,
     }))
 }
 
@@ -2101,6 +2226,7 @@ mod tests {
             components: 3,
             stated_components: 3,
             grid: (4, 3),
+            window: None,
         });
         let object =
             rustix::fs::memfd_create("test-region", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
@@ -2132,6 +2258,7 @@ mod tests {
             components: 3,
             stated_components: 3,
             grid: (4, 3),
+            window: None,
         });
         let object =
             rustix::fs::memfd_create("test-region", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
@@ -2157,6 +2284,7 @@ mod tests {
             components: 3,
             stated_components: 3,
             grid: (4, 3),
+            window: None,
         });
         let encoded = encode_response(&decoded);
         let (header, payload) = encoded.split_at(RESPONSE_HEADER_LEN);

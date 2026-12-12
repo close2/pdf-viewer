@@ -625,7 +625,7 @@ fn grey_plane_of_frame(document: &Document, mask: &Stream) -> Option<MaskPlane> 
         &source.data,
         None,
         JpegOutput::Luminance,
-        InFlight::AmongOthers,
+        (InFlight::AmongOthers, None),
     );
     // not a repair: a frame that is not one luminance component, or one the decoder refuses,
     // declines this fast path and the general path decodes and reports it; no value is

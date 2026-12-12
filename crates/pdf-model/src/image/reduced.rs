@@ -173,6 +173,11 @@ fn paired_with(mask: &MaskEntry, soft_mask: &SoftMaskEntry) -> Option<&'static s
 ///
 /// [`ImageError::TooLarge`] where the reduction does not apply; otherwise what the filter's own
 /// decode refuses, as [`super::decode_parts`] reports it for any image.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the reduction in the order it is read — grid, squares, levels, sentence — and the \
+              picture's every field stated where it is made"
+)]
 pub(super) fn reduced_bilevel(
     at: Dictionaries,
     stream: &Stream,
@@ -290,6 +295,7 @@ pub(super) fn reduced_bilevel(
         }),
         contradiction: None,
         stated_height: (kept < down).then_some(down),
+        within: None,
     })
 }
 

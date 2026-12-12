@@ -755,6 +755,41 @@ pub(super) struct StencilPlane {
 }
 
 /// Decodes an image's `/Mask` stencil and reduces it to its [`StencilPlane`].
+impl StencilPlane {
+    /// The stencil's grid.
+    pub(super) fn grid(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// The samples of `window` alone, as a plane of their own: what pairs by position with an
+    /// image the decode kept as that window of the same grid (ADR 6941). A window the grid does
+    /// not hold leaves the plane whole, and the grids no longer agree, which
+    /// [`apply_explicit_mask`] reads as two grids, as it reads any.
+    pub(super) fn kept(self, window: pdf_sandbox::Window) -> Self {
+        let Some(rows) = window.within((self.width, self.height), self.marks.len()) else {
+            return self;
+        };
+        let mut marks = Vec::with_capacity(rows.bytes());
+        for row in self
+            .marks
+            .chunks_exact(rows.stride)
+            .skip(rows.first)
+            .take(rows.count)
+        {
+            // `within` placed the window's columns inside one row.
+            if let Some(part) = row.get(rows.from..rows.from.saturating_add(rows.length)) {
+                marks.extend_from_slice(part);
+            }
+        }
+        Self {
+            width: window.width,
+            height: window.height,
+            marks,
+            shortfall: self.shortfall,
+        }
+    }
+}
+
 pub(super) fn stencil_plane(
     document: &Document,
     resources: &Dictionary,

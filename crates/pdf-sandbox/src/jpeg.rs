@@ -879,6 +879,7 @@ pub(crate) fn decode_to(
                         components,
                         stated_components,
                         grid,
+                        window: None,
                     },
                     length,
                 });
@@ -915,6 +916,7 @@ pub(crate) fn decode_to(
             components,
             stated_components,
             grid,
+            window: None,
         }));
     }
 
@@ -923,6 +925,7 @@ pub(crate) fn decode_to(
         components,
         stated_components,
         grid,
+        window: None,
     }))
 }
 
@@ -1240,6 +1243,7 @@ pub(crate) fn luminance(data: &[u8], bands: Bands, admitted: u64) -> Result<Jpeg
         components: 1,
         stated_components: 1,
         grid,
+        window: None,
     })
 }
 
