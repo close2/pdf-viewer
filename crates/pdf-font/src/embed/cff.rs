@@ -141,7 +141,8 @@ fn whole(program: &[u8], used: &BTreeSet<u16>) -> Result<Embedded, Refusal> {
     if table(b"cmap").is_none() {
         return Err(Refusal::Malformed("cmap"));
     }
-    let count = crate::cff::glyph_count(cff).map_err(|_| Refusal::Malformed("CFF "))?;
+    let count = crate::cff::glyph_count(cff).map_err(Refusal::Cff)?;
+    // A count: a CharStrings INDEX past a glyph index is the only refusal, which the table names.
     let count = u16::try_from(count).map_err(|_| Refusal::Malformed("CFF "))?;
     // Every glyph the stream shows is one the program holds, and glyph 0 — the `.notdef` a CFF
     // program's CharStrings INDEX begins with — is among them: the rule `subset` and the `glyf`
@@ -151,7 +152,7 @@ fn whole(program: &[u8], used: &BTreeSet<u16>) -> Result<Embedded, Refusal> {
         return Err(Refusal::Malformed("CFF "));
     }
 
-    let cid_keyed = crate::cff::uses_cid_operators(cff).map_err(|_| Refusal::Malformed("CFF "))?;
+    let cid_keyed = crate::cff::uses_cid_operators(cff).map_err(Refusal::Cff)?;
     let system = if cid_keyed {
         if let Some(glyph) = used
             .iter()
@@ -581,6 +582,7 @@ fn written(
         let mut out = vec![0u8];
         for (_, font_dict) in &closure.glyphs {
             let new = new_font_dict(*font_dict).ok_or(MALFORMED)?;
+            // A count: `try_from` refuses only a value past the type, which the refusal names.
             out.push(u8::try_from(new).map_err(|_| MALFORMED)?);
         }
         out
@@ -600,6 +602,7 @@ fn written(
     let charstring_index = index(&charstrings).ok_or(MALFORMED)?;
     let fd_array_len = index(&dicts).ok_or(MALFORMED)?.len();
 
+    // A count: `try_from` refuses only a value past the type, which the refusal names.
     let offset = |length: usize| i64::try_from(length).map_err(|_| MALFORMED);
     let charset_at = header
         .len()
@@ -722,6 +725,8 @@ impl Privates {
                 here.push((length, bytes.len()));
                 if !subrs.is_empty() {
                     head.extend_from_slice(&int5(
+                        // A count: `try_from` refuses only a value past the type, which the refusal
+                        // names.
                         i64::try_from(to_the_index).map_err(|_| MALFORMED)?,
                     ));
                     push_operator(&mut head, OP_SUBRS);
@@ -779,6 +784,7 @@ pub(super) fn private_with_subrs(
     // `Subrs` is relative to the Private DICT's own start, and the INDEX follows the DICT
     // directly, so the operand is the DICT's length with this entry in it.
     let length = private.len().saturating_add(6);
+    // A count: `try_from` refuses only a value past the type, which the refusal names.
     private.extend_from_slice(&int5(i64::try_from(length).map_err(|_| MALFORMED)?));
     push_operator(&mut private, OP_SUBRS);
     Ok((private, index(&subrs).ok_or(MALFORMED)?))
@@ -884,6 +890,7 @@ fn font_dicts_with(
     privates: &[(usize, usize)],
     at: i64,
 ) -> Result<Vec<Vec<u8>>, Refusal> {
+    // A count: `try_from` refuses only a value past the type, which the refusal names.
     let number = |value: usize| i64::try_from(value).map_err(|_| Refusal::Malformed("CFF "));
     heads
         .iter()

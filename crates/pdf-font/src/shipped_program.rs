@@ -91,16 +91,16 @@ pub struct ShippedProgram {
 }
 
 /// Why a font is not given the shipped face as its program.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum NotEmbedded {
     /// The font is not a `Type1`, `MMType1` or `TrueType` dictionary — the simple fonts §9.6
     /// describes a program for — with a `/BaseFont` name and no program: a composite font, a
     /// Type 3 font, or one already embedded.
     #[error("the font is not an unembedded simple font with a BaseFont name")]
     NotAnUnembeddedSimpleFont,
-    /// No shipped face covers the font, or the font could not be read.
-    #[error("no face this program ships draws the font")]
-    NoShippedFace,
+    /// No shipped face covers the font, or the font could not be read; the loader's refusal.
+    #[error("no face this program ships draws the font: {0}")]
+    NoShippedFace(crate::FontError),
     /// The viewer draws the font from a face of this machine's (ADR 0270) whose `OS/2` `fsType`
     /// forbids embedding it — restricted-licence embedding, or its bitmaps alone
     /// ([`crate::embed::Permission`], ADR 2773). The face's vendor's licence and not the document's
@@ -115,13 +115,18 @@ pub enum NotEmbedded {
     ShownCodeNotDrawn,
     /// The width a shown code is laid out by is not the face's advance for it, or the viewer
     /// fits the face to the file's widths, and no copy of the face fitted to them can be written:
-    /// a face of a format [`crate::fitted::outlines`] does not rewrite, two shown codes reaching
-    /// one glyph at two widths, or a program the fitting, the restatement or the rename refuses
-    /// (ADRs 5341, 5469).
+    /// a face of a format [`crate::fitted::outlines`] does not rewrite, or two shown codes
+    /// reaching one glyph at two widths (ADRs 5341, 5469).
     #[error(
         "the shipped face's advance for a shown code is not the width it is laid out by, and no copy fitted to the widths can be written"
     )]
     WidthsNotTheFaces,
+    /// As [`Self::WidthsNotTheFaces`], where the fitting, the restatement or the rename refused
+    /// the program, and why.
+    #[error(
+        "the shipped face's advance for a shown code is not the width it is laid out by, and the copy fitted to the widths was refused: {0}"
+    )]
+    NotFitted(crate::fitted::NotFitted),
     /// The face's program could not be measured for the descriptor, or is of a format no row of
     /// Table 124 opens under the dictionary this would write.
     #[error("the shipped face could not be described for embedding")]
@@ -192,9 +197,9 @@ pub fn for_an_unembedded_font(
         crate::shown::Embedding::NoProgram => true,
         _ => return Err(NotEmbedded::NotAnUnembeddedSimpleFont),
     };
-    let face = crate::standard::shipped_face(document, dict, name)
-        .map_err(|_| NotEmbedded::NoShippedFace)?;
-    let source = LoadedFont::load(document, dict, name).map_err(|_| NotEmbedded::NoShippedFace)?;
+    let face =
+        crate::standard::shipped_face(document, dict, name).map_err(NotEmbedded::NoShippedFace)?;
+    let source = LoadedFont::load(document, dict, name).map_err(NotEmbedded::NoShippedFace)?;
     let (program, format, machine) = drawn(&source, &face)?;
     // A face fitted to the file's widths is drawn narrower than its program, and a face laid out
     // at advances not its own disagrees with the widths; either way the unmodified program would
@@ -379,7 +384,7 @@ fn fitted_copy(
     } else {
         crate::fitted::face(program, format, stretch, &widths)
     }
-    .map_err(|_| NotEmbedded::WidthsNotTheFaces)
+    .map_err(NotEmbedded::NotFitted)
 }
 
 /// Whether an OpenType program carries a `cmap` and a `CFF ` table whose Top DICT uses no

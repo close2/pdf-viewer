@@ -315,6 +315,8 @@ impl<'f> Walk<'f> {
         let [base, accent] = self
             .font
             .seac_components(codes.0, codes.1)
+            // `Stop` carries no cause by design: the walk's answer is what it found so far, and the
+            // interpreter is asked as before.
             .map_err(|_| Stop)?;
         let placed = adx - asb + self.sbx != 0.0 || ady != 0.0;
         self.in_seac = true;

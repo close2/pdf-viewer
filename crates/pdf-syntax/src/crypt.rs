@@ -1723,6 +1723,7 @@ fn key_length(
         if value >= 40 {
             in_bits(value)
         } else {
+            // A count: a negative length is the only refusal, and the value itself is carried.
             Some(usize::try_from(value).map_err(|_| value))
         }
     };
@@ -1930,6 +1931,8 @@ fn pdf_doc_encode(password: &str) -> SyntaxResult<Vec<u8>> {
               added to please a lint is no longer a quotation"
 )]
 fn utf8_password(password: &str) -> SyntaxResult<Vec<u8>> {
+    // Uniform: `stringprep`'s error names the character the profile prohibits, which is a fact
+    // about the secret, and a password that cannot be prepared authenticates nothing (ADR 6901).
     let prepared = stringprep::saslprep(password).map_err(|_| SyntaxError::PasswordRequired)?;
     let mut bytes = prepared.as_bytes().to_vec();
     // Truncating UTF-8 at a fixed byte count can split a character. The clause says bytes,

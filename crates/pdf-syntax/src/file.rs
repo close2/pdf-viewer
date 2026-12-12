@@ -169,6 +169,7 @@ impl FileBytes {
     /// [`NoRoom`] under [`io::ErrorKind::OutOfMemory`] for a length this reader cannot
     /// address at all.
     pub fn from_handle(file: File, length: u64) -> io::Result<Self> {
+        // A width: a length past `usize` is the only refusal, and `NoRoom` holds it.
         let length = usize::try_from(length)
             .map_err(|_| io::Error::new(io::ErrorKind::OutOfMemory, NoRoom { length }))?;
         Ok(Self(Held::OnDisk(
@@ -227,6 +228,9 @@ impl FileBytes {
             Held::OnDisk(disk, _) => Ok(Self(Held::OnDisk(Arc::clone(disk), length))),
             Held::Owned(_) | Held::Shared(_) => {
                 let mut held = Vec::new();
+                // `TryReserveError` tells a capacity overflow from an allocator's refusal; both
+                // mean this process cannot hold `length` bytes, which `NoRoom` says, and `NoRoom`
+                // stays `Copy` so a host can read the length back out of the `io::Error`.
                 held.try_reserve_exact(length).map_err(|_| {
                     io::Error::new(
                         io::ErrorKind::OutOfMemory,
@@ -566,6 +570,8 @@ impl OnDisk {
         let _held = self
             .cursor
             .lock()
+            // `PoisonError` holds the guard, which borrows the lock; its one fact, that a holder
+            // panicked, is the sentence.
             .map_err(|_| io::Error::other("the file's cursor lock was poisoned"))?;
         let mut file = &self.file;
         file.seek(SeekFrom::Start(at))?;

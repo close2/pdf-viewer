@@ -388,6 +388,7 @@ fn copies_appended(
     // One budget for every copy's walk (ADR 5878).
     let mut program = ProgramBudget::new();
     for asked in cids {
+        // A count: `try_from` refuses only a value past the type, which the refusal names.
         let glyph = u16::try_from(glyphs.charstrings.len()).map_err(|_| {
             malformed("the program already holds as many glyphs as an INDEX counts")
         })?;
@@ -486,6 +487,7 @@ fn read_back(rebuilt: &[u8], expected: &Expected<'_>) -> Result<(), CffError> {
     }
     let charset = font.charset().ok_or(CffError::NoCharset)?;
     for (glyph, (cid, font_dict)) in expected.cids.iter().zip(expected.font_dicts).enumerate() {
+        // A count: `try_from` refuses only a value past the type, which the refusal names.
         let id = GlyphId::from(u32::try_from(glyph).map_err(|_| differs())?);
         if charset.string_id(id).map(Sid::to_u16) != Some(*cid)
             || font.subfont_index(id) != Some(u16::from(*font_dict))

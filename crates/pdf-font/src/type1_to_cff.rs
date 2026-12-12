@@ -98,6 +98,7 @@ pub fn as_cid_keyed_cff(data: &[u8], system: &SystemInfo) -> Result<Vec<u8>, Typ
             "it holds {count} glyphs, and a CID-keyed CFF holds 1 to {MOST_GLYPHS}"
         )));
     }
+    // A count: `try_from` refuses only a value past the type, which the refusal names.
     let glyphs = 0..u16::try_from(count).map_err(|_| not_written("too many glyphs"))?;
     // The path is written as the interpreter draws it, so a glyph it draws wrong would be written
     // wrong, and the proof below reads it back through the same interpreter and cannot see it
@@ -179,6 +180,7 @@ fn written(
 ) -> Result<Vec<u8>, Type1Error> {
     let too_large = || not_written("the program is larger than a CFF's offsets state");
     let count = charstrings.len();
+    // A count: `try_from` refuses only a value past the type, which the refusal names.
     let count16 = u16::try_from(count).map_err(|_| too_large())?;
     let name_index = index(&[name]).ok_or_else(too_large)?;
     let string_index =

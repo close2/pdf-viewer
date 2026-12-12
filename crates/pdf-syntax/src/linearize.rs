@@ -2470,6 +2470,7 @@ fn lay_out(
     // assigns "the last object numbers in the PDF file — that is, after the object number for the
     // last object in the first page, including any objects stored within object streams".
     let too_many = || LinearizeError::TooManyObjects;
+    // A count: `try_from` refuses a number past `u32` and nothing else, which the variant names.
     let number = |value: usize| u32::try_from(value).map_err(|_| too_many());
     let streams_form = form == Form::Stream;
     let xref_objects = usize::from(streams_form);
@@ -3051,6 +3052,7 @@ fn stream_rows(rows: &[Row]) -> Result<Vec<u8>, SerializeError> {
         match entry {
             Row::Free => row(0, 0, FREE_FOREVER, &mut data),
             Row::At(offset) => {
+                // A width: an offset past `u32` is the only refusal, and the variant holds it.
                 let offset = u32::try_from(*offset)
                     .map_err(|_| SerializeError::OffsetTooLarge { offset: *offset })?;
                 row(1, offset, 0, &mut data);

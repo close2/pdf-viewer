@@ -59,7 +59,7 @@ pub fn cff_outlines(program: &[u8], scale: f32) -> Result<Vec<u8>, StretchError>
         table(b"hhea")?,
         table(b"hmtx")?,
     );
-    let em = crate::cff::units_per_em(cff).map_err(|_| StretchError::Unreadable("CFF"))?;
+    let em = crate::cff::units_per_em(cff).map_err(StretchError::Cff)?;
     if em.to_bits() != DEFAULT_EM.to_bits() {
         return Err(StretchError::Unreadable(
             "its FontMatrix is not the default one, so a charstring unit is not the reader's",
@@ -93,6 +93,7 @@ pub fn cff_outlines(program: &[u8], scale: f32) -> Result<Vec<u8>, StretchError>
             .and_then(|(advance, bearing)| Some((advance, bearing?)))
             .ok_or(StretchError::Unreadable("hmtx"))?;
         let bearing =
+            // A count: `try_from` refuses only a value past the type, which the refusal names.
             i16::try_from(round(f64::from(bearing) * f64::from(scale))).map_err(|_| {
                 StretchError::OutOfRange {
                     glyph,
@@ -156,7 +157,7 @@ pub fn bare_cff_outlines(program: &[u8], scale: f32) -> Result<Vec<u8>, StretchE
     if !(0.5..1.0).contains(&scale) {
         return Err(StretchError::Scale(scale));
     }
-    let em = crate::cff::units_per_em(program).map_err(|_| StretchError::Unreadable("CFF"))?;
+    let em = crate::cff::units_per_em(program).map_err(StretchError::Cff)?;
     if em.to_bits() != DEFAULT_EM.to_bits() {
         return Err(StretchError::Unreadable(
             "its FontMatrix is not the default one, so a charstring unit is not the reader's",

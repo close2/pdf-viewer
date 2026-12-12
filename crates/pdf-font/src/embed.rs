@@ -147,6 +147,10 @@ pub enum Refusal {
     /// The face's tables could not be taken apart consistently.
     #[error("the face's {0} table could not be read")]
     Malformed(&'static str),
+    /// The face's CFF program, bare or an sfnt's `CFF ` table, does not open; the reader's
+    /// refusal.
+    #[error("the face's CFF program could not be read: {0}")]
+    Cff(crate::cff::CffError),
     /// The face's licence forbids a subset, and a program whose glyphs are renumbered is one
     /// ([`renumbered`]).
     #[error(
@@ -321,14 +325,14 @@ pub fn for_embedding_with_empty_glyphs(
 /// # Errors
 ///
 /// [`Refusal::NoOutlines`] for an sfnt with neither `glyf` nor `CFF `, and
-/// [`Refusal::Malformed`] where a table this reads is absent or inconsistent, a glyph named is
-/// past the program's last, or a `CFF ` width cannot be written again.
+/// [`Refusal::Malformed`] where a table this reads is absent or inconsistent, and
+/// [`Refusal::Cff`] where the CFF program does not open, a glyph named is past its last, or a
+/// width cannot be written again.
 pub fn with_glyphs_emptied(program: &[u8], glyphs: &BTreeSet<u16>) -> Result<Vec<u8>, Refusal> {
-    let cff_refused = |_| Refusal::Malformed("CFF ");
     // By the signature, as every reader here tells the two apart: a bare program's header is no
     // table directory, though its bytes may parse as one.
     if crate::standard::program_format(program) == Some(crate::substitute::Format::BareCff) {
-        return crate::cff::with_glyphs_emptied(program, glyphs).map_err(cff_refused);
+        return crate::cff::with_glyphs_emptied(program, glyphs).map_err(Refusal::Cff);
     }
     let tables = sfnt_tables(program).ok_or(Refusal::Malformed("table directory"))?;
     if !tables.contains_key(b"glyf".as_slice()) {
@@ -336,7 +340,7 @@ pub fn with_glyphs_emptied(program: &[u8], glyphs: &BTreeSet<u16>) -> Result<Vec
         let table = program
             .get(at..at.saturating_add(length))
             .ok_or(Refusal::Malformed("CFF "))?;
-        let emptied = crate::cff::with_glyphs_emptied(table, glyphs).map_err(cff_refused)?;
+        let emptied = crate::cff::with_glyphs_emptied(table, glyphs).map_err(Refusal::Cff)?;
         return crate::sfnt::with_tables(program, &[(b"CFF ", emptied)])
             .ok_or(Refusal::Malformed("table directory"));
     }
@@ -406,6 +410,7 @@ fn written(
         .zip(0u16..)
         .map(|(old, new)| (*old, new))
         .collect();
+    // A count: `try_from` refuses only a value past the type, which the refusal names.
     let first_empty = u16::try_from(glyphs.len()).map_err(|_| Refusal::Malformed("maxp"))?;
     let empties: Vec<u16> = (0..empty)
         .map(|index| first_empty.checked_add(index))
@@ -709,6 +714,7 @@ fn components(entry: &[u8]) -> Result<Vec<(usize, u16)>, Refusal> {
 
 /// The current length of a `glyf` being built, as a long `loca` offset.
 fn offset_of(glyf: &[u8]) -> Result<u32, Refusal> {
+    // A count: `try_from` refuses only a value past the type, which the refusal names.
     u32::try_from(glyf.len()).map_err(|_| Refusal::Malformed("loca"))
 }
 

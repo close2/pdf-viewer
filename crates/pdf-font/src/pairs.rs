@@ -50,7 +50,7 @@ use std::sync::Arc;
 use skrifa::raw::tables::gpos::{PairPos, PositionSubtables};
 use skrifa::raw::tables::kern::{Kern, Subtable, SubtableKind};
 use skrifa::raw::types::GlyphId;
-use skrifa::raw::{FontRef, TableProvider as _};
+use skrifa::raw::{FontRef, ReadError, TableProvider as _};
 use skrifa::{GlyphId16, Tag};
 
 mod published;
@@ -61,7 +61,7 @@ mod published;
 pub const MAX_SUBTABLES: usize = 512;
 
 /// Why a font gives a run no pairs to kern by.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum NoPairs {
     /// The glyphs are a stand-in's — this machine's face or one this crate carries — so its
     /// pairs would be another typeface's numbers rather than the document's, and the font is not
@@ -70,8 +70,12 @@ pub enum NoPairs {
     /// The program holds no `GPOS` `kern` feature and no `kern` table this reader applies: a
     /// bare CFF or Type 1 program, which carries neither, among them.
     NoPairData,
-    /// The tables are there and could not be read.
+    /// The tables are there and state what this reader cannot apply: an em of no size, a
+    /// language system naming a feature the list does not hold, a pair subtable whose coverage
+    /// or class definitions do not read, or a `kern` subtable in the other version's layout.
     Unreadable,
+    /// A table, or a record a table points to, does not read; `skrifa`'s refusal says where.
+    Table(ReadError),
     /// The `kern` feature reaches more than [`MAX_SUBTABLES`] pair subtables.
     OverBudget,
 }
@@ -79,13 +83,13 @@ pub enum NoPairs {
 impl NoPairs {
     /// The reason, as a phrase for a report.
     #[must_use]
-    pub fn phrase(self) -> &'static str {
+    pub fn phrase(&self) -> &'static str {
         match self {
             Self::NotTheDocuments => {
                 "a face this program chose, whose pairs are not the document's"
             }
             Self::NoPairData => "a face whose program states no pair kerning",
-            Self::Unreadable => "a face whose kerning tables could not be read",
+            Self::Unreadable | Self::Table(_) => "a face whose kerning tables could not be read",
             Self::OverBudget => "a face whose kerning reaches more subtables than are read",
         }
     }
@@ -388,7 +392,7 @@ impl Pairs {
             return Err(NoPairs::Unreadable);
         }
         let (tables, unread) = {
-            let font = FontRef::new(&data).map_err(|_| NoPairs::Unreadable)?;
+            let font = FontRef::new(&data).map_err(NoPairs::Table)?;
             match kern_feature_lookups(&font)? {
                 Some(scripted) => (Tables::Positioning(scripted), None),
                 None => (Tables::Kerning, kern_table_shape(&font)?),
@@ -785,9 +789,9 @@ fn kern_lookups_of(
         if record.feature_tag() != kern {
             continue;
         }
-        let Ok(feature) = record.feature(features.offset_data()) else {
-            return Err(NoPairs::Unreadable);
-        };
+        let feature = record
+            .feature(features.offset_data())
+            .map_err(NoPairs::Table)?;
         indices.extend(
             feature
                 .lookup_list_indices()
@@ -806,32 +810,38 @@ fn kern_lookups_of(
 /// applies those and no others; a `kern` feature record no selected language system names is
 /// not applied. The budget is over every pair subtable any language system reaches.
 fn kern_feature_lookups(font: &FontRef) -> Result<Option<Scripted>, NoPairs> {
-    let Ok(gpos) = font.gpos() else {
-        return Ok(None);
+    // A `GPOS` that is there and does not read is declined as a `kern` table that does not read
+    // is, rather than read as no `GPOS` at all (ADR 6902).
+    let gpos = match font.gpos() {
+        Ok(gpos) => gpos,
+        Err(error) if font.table_data(Tag::new(b"GPOS")).is_some() => {
+            return Err(NoPairs::Table(error));
+        }
+        // No `GPOS`: `skrifa`'s refusal is that the table is missing, and the `kern` table is
+        // asked next.
+        Err(_) => return Ok(None),
     };
-    let (Ok(scripts), Ok(features), Ok(list)) =
-        (gpos.script_list(), gpos.feature_list(), gpos.lookup_list())
-    else {
-        return Err(NoPairs::Unreadable);
-    };
+    let scripts = gpos.script_list().map_err(NoPairs::Table)?;
+    let features = gpos.feature_list().map_err(NoPairs::Table)?;
+    let list = gpos.lookup_list().map_err(NoPairs::Table)?;
     let mut reached: Vec<Reaching> = Vec::new();
     for record in scripts.script_records() {
         // A script table or a language system that does not read is a damaged table, and the
         // program is declined as one whose kerning cannot be read rather than kerned by the
         // part of it that reads.
-        let Ok(table) = record.script(scripts.offset_data()) else {
-            return Err(NoPairs::Unreadable);
-        };
+        let table = record
+            .script(scripts.offset_data())
+            .map_err(NoPairs::Table)?;
         let default = match table.default_lang_sys() {
             None => Reached::new(),
             Some(Ok(system)) => kern_lookups_of(&system, &features)?,
-            Some(Err(_)) => return Err(NoPairs::Unreadable),
+            Some(Err(error)) => return Err(NoPairs::Table(error)),
         };
         let mut languages = Vec::new();
         for language in table.lang_sys_records() {
-            let Ok(system) = language.lang_sys(table.offset_data()) else {
-                return Err(NoPairs::Unreadable);
-            };
+            let system = language
+                .lang_sys(table.offset_data())
+                .map_err(NoPairs::Table)?;
             languages.push((
                 language.lang_sys_tag(),
                 kern_lookups_of(&system, &features)?,
@@ -856,13 +866,14 @@ fn kern_feature_lookups(font: &FontRef) -> Result<Option<Scripted>, NoPairs> {
     let mut subtables = 0_usize;
     let mut pairs = std::collections::BTreeSet::new();
     for index in every {
-        let Ok(lookup) = list.lookups().get(usize::from(index)) else {
-            return Err(NoPairs::Unreadable);
-        };
+        let lookup = list
+            .lookups()
+            .get(usize::from(index))
+            .map_err(NoPairs::Table)?;
         let found = match lookup.subtables() {
             Ok(PositionSubtables::Pair(found)) => found,
             Ok(_) => continue,
-            Err(_) => return Err(NoPairs::Unreadable),
+            Err(error) => return Err(NoPairs::Table(error)),
         };
         subtables = subtables.saturating_add(found.len());
         if subtables > MAX_SUBTABLES {
@@ -914,12 +925,13 @@ fn kern_feature_lookups(font: &FontRef) -> Result<Option<Scripted>, NoPairs> {
 /// Whether the `kern` table holds a subtable this reader applies, and what it holds that it
 /// does not.
 fn kern_table_shape(font: &FontRef) -> Result<Option<&'static str>, NoPairs> {
-    let Ok(table) = font.kern() else {
-        return Err(if font.table_data(Tag::new(b"kern")).is_some() {
-            NoPairs::Unreadable
-        } else {
-            NoPairs::NoPairData
-        });
+    let table = match font.kern() {
+        Ok(table) => table,
+        Err(error) if font.table_data(Tag::new(b"kern")).is_some() => {
+            return Err(NoPairs::Table(error));
+        }
+        // No `kern` table: `skrifa`'s refusal is that the table is missing, which the variant says.
+        Err(_) => return Err(NoPairs::NoPairData),
     };
     if matches!(table, Kern::Aat(_)) {
         // Apple's version 1 table, whose extensions OpenType says it does not support.
@@ -928,9 +940,7 @@ fn kern_table_shape(font: &FontRef) -> Result<Option<&'static str>, NoPairs> {
     let mut applied = 0_usize;
     let mut unread = None;
     for subtable in table.subtables() {
-        let Ok(subtable) = subtable else {
-            return Err(NoPairs::Unreadable);
-        };
+        let subtable = subtable.map_err(NoPairs::Table)?;
         let Subtable::Ot(header) = &subtable else {
             return Err(NoPairs::Unreadable);
         };
@@ -947,8 +957,8 @@ fn kern_table_shape(font: &FontRef) -> Result<Option<&'static str>, NoPairs> {
         if format == 0 || format == 2 {
             // The body `kerned` reads is read here once, so one that does not read declines the
             // program rather than being passed over at layout.
-            if subtable.kind().is_err() {
-                return Err(NoPairs::Unreadable);
+            if let Err(error) = subtable.kind() {
+                return Err(NoPairs::Table(error));
             }
             applied = applied.saturating_add(1);
             if applied > MAX_SUBTABLES {
@@ -1349,6 +1359,24 @@ mod tests {
             (adjusted.glyphs[0].advance - (-200.0 / EM)).abs() < 1e-6,
             "{adjusted:?}"
         );
+    }
+
+    /// A `GPOS` or a `kern` table that is there and does not read is declined with `skrifa`'s
+    /// reason, not read as a program that states no pairs.
+    #[test]
+    fn a_table_that_does_not_read_says_why() {
+        for tag in [*b"GPOS", *b"kern"] {
+            let refused = Pairs::read(face(&[(tag, vec![0, 1])]), EM).map(|_| ());
+            assert!(
+                matches!(refused, Err(NoPairs::Table(_))),
+                "{}: {refused:?}",
+                String::from_utf8_lossy(&tag)
+            );
+        }
+        assert!(matches!(
+            Pairs::read(Arc::from(&b"not a font"[..]), EM).map(|_| ()),
+            Err(NoPairs::Table(_))
+        ));
     }
 
     #[test]

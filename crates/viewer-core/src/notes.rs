@@ -4068,7 +4068,7 @@ fn signer_sentence(
         Ok(signer) => signer,
         Err(why) => {
             return format!(
-                "The signer's certificate's names could not be read for the report ({why:?}), so \
+                "The signer's certificate's names could not be read for the report ({why}), so \
                  who it represents is not said here (REQ-4.5-01 b))"
             );
         }
@@ -6981,6 +6981,17 @@ mod tests {
                 && warning.contains("REQ-4.2-03 f)")
                 && warning.contains("INDETERMINATE"),
             "{warning}"
+        );
+    }
+
+    /// A signer whose names do not read is said with the reader's own sentence for why, not its
+    /// debug form.
+    #[test]
+    fn a_signer_whose_names_do_not_read_says_why_in_words() {
+        let said = super::signer_sentence(&Err(pdf_signature::trust::names::Unreadable::Malformed));
+        assert!(
+            said.contains("for the report (the names are not encoded as their type), so"),
+            "{said}"
         );
     }
 }

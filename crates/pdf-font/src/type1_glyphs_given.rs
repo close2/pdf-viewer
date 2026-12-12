@@ -120,6 +120,7 @@ pub fn with_glyphs_given(
     for asked in glyphs {
         let name = name_for(asked, &held, &mut suffix)?;
         let advance = i32::try_from(asked.advance)
+            // A count: `try_from` refuses only a value past the type, which the refusal names.
             .map_err(|_| not_written("an advance does not fit a charstring number"))?;
         let body = body_of(asked.draws, advance, &notdef_plain)?;
         let stored = body
@@ -155,6 +156,7 @@ pub fn with_glyphs_given(
     }
 
     let first = u16::try_from(scan.entries.len())
+        // A count: `try_from` refuses only a value past the type, which the refusal names.
         .map_err(|_| not_written("the program holds more glyphs than a glyph index reaches"))?;
     // The section is written once, into the program, and encrypted where it lies: a hostile
     // `.notdef` makes it the size of the writer's bound, and the program is the one copy held.

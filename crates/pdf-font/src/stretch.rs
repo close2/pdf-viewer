@@ -44,6 +44,9 @@ pub enum StretchError {
     /// The program is not an sfnt with `glyf` outlines, or a table it needs does not read.
     #[error("the font program's outlines could not be scaled: {0}")]
     Unreadable(&'static str),
+    /// The bare CFF program, or an sfnt's `CFF ` table, does not open; the reader's refusal.
+    #[error("the font program's CFF outlines could not be scaled: {0}")]
+    Cff(crate::cff::CffError),
     /// A scaled number does not fit the field ISO/IEC 14496-22 states it in.
     #[error("glyph {glyph}'s {field} does not fit its field once scaled")]
     OutOfRange {
@@ -140,12 +143,14 @@ pub fn sfnt_outlines(program: &[u8], scale: f32) -> Result<Vec<u8>, StretchError
     let mut metrics: Vec<(u16, i16)> = Vec::with_capacity(count);
     let mut extent = Extent::default();
     for index in 0..count {
+        // A count: `try_from` refuses only a value past the type, which the refusal names.
         let glyph = u16::try_from(index).map_err(|_| StretchError::Unreadable("maxp"))?;
         let (start, end) = located(loca, long, index).ok_or(StretchError::Unreadable("loca"))?;
         let data = glyf
             .get(start..end)
             .ok_or(StretchError::Unreadable("a glyph runs past glyf"))?;
         offsets
+            // A count: `try_from` refuses only a value past the type, which the refusal names.
             .push(u32::try_from(scaled_glyf.len()).map_err(|_| StretchError::Unreadable("glyf"))?);
         let (advance, bearing) =
             horizontal_metric(hmtx, pairs, index).ok_or(StretchError::Unreadable("hmtx"))?;
@@ -172,6 +177,7 @@ pub fn sfnt_outlines(program: &[u8], scale: f32) -> Result<Vec<u8>, StretchError
         let origin = i32::from(old_min).saturating_sub(i32::from(bearing));
         let bearing =
             i32::from(new_box.0).saturating_sub(round(f64::from(origin) * f64::from(scale)));
+        // A count: `try_from` refuses only a value past the type, which the refusal names.
         let bearing = i16::try_from(bearing).map_err(|_| StretchError::OutOfRange {
             glyph,
             field: "left side bearing",
@@ -183,6 +189,7 @@ pub fn sfnt_outlines(program: &[u8], scale: f32) -> Result<Vec<u8>, StretchError
             scaled_glyf.push(0);
         }
     }
+    // A count: `try_from` refuses only a value past the type, which the refusal names.
     offsets.push(u32::try_from(scaled_glyf.len()).map_err(|_| StretchError::Unreadable("glyf"))?);
 
     let mut new_loca = Vec::with_capacity(offsets.len().saturating_mul(4));
@@ -194,6 +201,7 @@ pub fn sfnt_outlines(program: &[u8], scale: f32) -> Result<Vec<u8>, StretchError
         new_hmtx.extend_from_slice(&advance.to_be_bytes());
         new_hmtx.extend_from_slice(&bearing.to_be_bytes());
     }
+    // A count: `try_from` refuses only a value past the type, which the refusal names.
     let glyphs = u16::try_from(count).map_err(|_| StretchError::Unreadable("maxp"))?;
     let (new_head, new_hhea) = summaries(head, hhea, glyphs, &extent)?;
 
@@ -402,6 +410,7 @@ fn simple(
             x_bytes.push(byte);
             kept | X_SHORT | if delta > 0 { X_SAME_OR_POSITIVE } else { 0 }
         } else {
+            // A count: `try_from` refuses only a value past the type, which the refusal names.
             let word = i16::try_from(delta).map_err(|_| StretchError::OutOfRange {
                 glyph,
                 field: "x coordinate",
@@ -418,6 +427,7 @@ fn simple(
     let min = scaled.iter().copied().min().unwrap_or(0);
     let max = scaled.iter().copied().max().unwrap_or(0);
     let field = |value: i32, field| {
+        // A count: `try_from` refuses only a value past the type, which the refusal names.
         i16::try_from(value).map_err(|_| StretchError::OutOfRange { glyph, field })
     };
     Ok((field(min, "xMin")?, field(max, "xMax")?))
@@ -489,6 +499,8 @@ fn composite(data: &[u8], out: &mut Vec<u8>, scale: f32, glyph: u16) -> Result<(
                 }
                 _ => {
                     let field = |value: i32| {
+                        // A count: `try_from` refuses only a value past the type, which the refusal
+                        // names.
                         i16::try_from(value).map_err(|_| StretchError::OutOfRange {
                             glyph,
                             field: "component offset",
@@ -505,6 +517,7 @@ fn composite(data: &[u8], out: &mut Vec<u8>, scale: f32, glyph: u16) -> Result<(
             let x_into_y = read_i16(&transform, 2).ok_or_else(unreadable)?;
             let y_into_x = read_i16(&transform, 4).ok_or_else(unreadable)?;
             let f2dot14 = |value: f64| {
+                // A count: `try_from` refuses only a value past the type, which the refusal names.
                 i16::try_from(round(value)).map_err(|_| StretchError::OutOfRange {
                     glyph,
                     field: "component transform",
@@ -583,6 +596,7 @@ fn scaled_i16(
     field: &'static str,
 ) -> Result<i16, StretchError> {
     i16::try_from(round(f64::from(value) * f64::from(scale)))
+        // A count: `try_from` refuses only a value past the type, which the refusal names.
         .map_err(|_| StretchError::OutOfRange { glyph, field })
 }
 

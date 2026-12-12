@@ -1021,6 +1021,7 @@ fn cross_reference_stream(
             // again" — the list `free_list_entries` threads.
             match entry.state {
                 State::InUse { offset } => {
+                    // A width: an offset past `u32` is the only refusal, and `too_large` names it.
                     let field = u32::try_from(offset).map_err(|_| too_large(offset))?;
                     data.push(1);
                     data.extend_from_slice(&field.to_be_bytes());

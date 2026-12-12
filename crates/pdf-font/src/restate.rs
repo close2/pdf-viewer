@@ -215,12 +215,12 @@ pub fn with_widths(
             // A bearing `hmtx` omitted was taken from the glyph's box (ADR 3642): the program is
             // proved to draw every glyph point for point as the original did, ADR 3569's proof.
             if sfnt::omits_bearings(program)
-                && let Err(glyph) = crate::as_read::sfnt_draws_alike(program, &restated)
+                && let Err(apart) = crate::as_read::sfnt_draws_alike(program, &restated)
             {
                 return Err(RestateError::NotReadBack {
                     detail: format!(
-                        "glyph {glyph} does not draw as it did once the side bearings hmtx \
-                         omitted were taken from the glyphs' boxes"
+                        "{apart} once the side bearings hmtx omitted were taken from the glyphs' \
+                         boxes"
                     ),
                 });
             }
@@ -263,6 +263,7 @@ pub fn type1_with_widths(
     let mut advances = BTreeMap::new();
     for (glyph, units) in whole_advances(&in_design_units(widths, units)?) {
         let advance =
+            // A count: `try_from` refuses only a value past the type, which the refusal names.
             i32::try_from(units).map_err(|_| RestateError::OutOfRange { glyph, units })?;
         advances.insert(glyph, advance);
     }
@@ -619,6 +620,7 @@ fn directory_entry(program: &[u8], table: [u8; 4]) -> Option<usize> {
 /// advance, so a number past it is refused by name rather than clamped into a wrong one.
 fn sfnt_advance(glyph: u16, units: f32) -> Result<u16, RestateError> {
     let whole = whole(units);
+    // A count: `try_from` refuses only a value past the type, which the refusal names.
     u16::try_from(whole).map_err(|_| RestateError::OutOfRange {
         glyph,
         units: whole,

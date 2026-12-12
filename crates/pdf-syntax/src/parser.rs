@@ -833,6 +833,8 @@ impl<'a> Parser<'a> {
             self.lexer.note(&repair::OBJECT_NUMBER_SPELLING, at);
         }
 
+        // A count: `try_from` refuses a number past the type and nothing else, which the
+        // refusal and the repair class each name (ADR 6901).
         Ok(ObjectId::new(
             u32::try_from(number).map_err(|_| SyntaxError::Unexpected {
                 at,

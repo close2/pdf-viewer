@@ -106,6 +106,8 @@ impl Document {
             .object_stream_object(number)
             .ok_or(ExpansionFailure::NotAStream)?;
         let stream = object.as_stream().ok_or(ExpansionFailure::NotAStream)?;
+        // The `StreamRefusal` was logged as its repair where it was met; what is remembered here
+        // is only that this stream holds nothing, and nothing reads a cause back from the record.
         let decoded = self
             .decoded_stream_data_reported(stream)
             .map_err(|_| ExpansionFailure::Undecodable)?;

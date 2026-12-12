@@ -1507,6 +1507,7 @@ fn read_classic_table(
                     break;
                 };
                 let first = u32::try_from(first).ok()?;
+                // A count: only a negative or oversized one is refused, which the class names.
                 let count = u32::try_from(count).unwrap_or_else(|_| {
                     repaired.push(&repair::XREF_ENTRIES_LOST);
                     0

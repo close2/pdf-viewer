@@ -128,7 +128,8 @@ pub fn program_as_read(
 /// charstring width from them by construction; what is proved is that they read back with no
 /// Font DICT left to replace, and every glyph is still drawn, or refused, by the same reader.
 fn cff_as_read(data: &[u8]) -> Result<AsRead, NotAsRead> {
-    let unreadable = |_| NotAsRead::Unreadable("the CFF program does not open".to_owned());
+    let unreadable =
+        |error| NotAsRead::Unreadable(format!("the CFF program does not open: {error}"));
     let read = cff::readable_font_dicts(data)
         .map_err(unreadable)?
         .map_or_else(|| data.to_vec(), |repair| repair.data);
@@ -138,6 +139,7 @@ fn cff_as_read(data: &[u8]) -> Result<AsRead, NotAsRead> {
     {
         return Err(NotAsRead::StillRepaired);
     }
+    // A count: an INDEX past a glyph index is the only refusal, which the sentence names.
     let glyphs = u16::try_from(cff::glyph_count(&read).map_err(unreadable)?)
         .map_err(|_| NotAsRead::Unreadable("more glyphs than a CFF can index".to_owned()))?;
     let filing = if cff::uses_cid_operators(&read).map_err(unreadable)? {
@@ -163,16 +165,18 @@ fn sfnt_as_read(drawn: &[u8]) -> Result<AsRead, NotAsRead> {
     {
         return Err(NotAsRead::StillRepaired);
     }
-    let unreadable = || NotAsRead::Unreadable("the sfnt program does not open".to_owned());
-    let before = skrifa::FontRef::new(drawn).map_err(|_| unreadable())?;
-    let after = skrifa::FontRef::new(&written).map_err(|_| unreadable())?;
+    let unreadable = |error: skrifa::raw::ReadError| {
+        NotAsRead::Unreadable(format!("the sfnt program does not open: {error}"))
+    };
+    let before = skrifa::FontRef::new(drawn).map_err(unreadable)?;
+    let after = skrifa::FontRef::new(&written).map_err(unreadable)?;
     let cmap = skrifa::raw::types::Tag::new(b"cmap");
     let table =
         |font: &skrifa::FontRef<'_>| font.table_data(cmap).map(|data| data.as_bytes().to_vec());
     if table(&before) != table(&after) {
         return Err(NotAsRead::NotProved { glyph: 0 });
     }
-    let glyphs = before.maxp().map_err(|_| unreadable())?.num_glyphs();
+    let glyphs = before.maxp().map_err(unreadable)?.num_glyphs();
     let metrics = |font: &skrifa::FontRef<'_>| {
         let metrics = font.glyph_metrics(
             skrifa::instance::Size::unscaled(),
@@ -214,18 +218,33 @@ fn sfnt_as_read(drawn: &[u8]) -> Result<AsRead, NotAsRead> {
 
 /// Whether every glyph of `after` draws point for point, bit for bit, as the same glyph of
 /// `before` does, unhinted in the program's own units through `skrifa` — the outline half of
-/// [`sfnt_as_read`]'s proof, for a program whose metrics were restated (ADR 3642). `Err` names the
-/// first glyph that does not, zero where either program does not open.
-pub(crate) fn sfnt_draws_alike(before: &[u8], after: &[u8]) -> Result<(), u16> {
-    let before = skrifa::FontRef::new(before).map_err(|_| 0_u16)?;
-    let after = skrifa::FontRef::new(after).map_err(|_| 0_u16)?;
-    let glyphs = before.maxp().map_err(|_| 0_u16)?.num_glyphs();
-    if after.maxp().map_err(|_| 0_u16)?.num_glyphs() != glyphs {
-        return Err(0);
+/// [`sfnt_as_read`]'s proof, for a program whose metrics were restated (ADR 3642). `Err` says
+/// where they part: the first glyph that does not, the glyph counts, or a program that does not
+/// read.
+pub(crate) fn sfnt_draws_alike(before: &[u8], after: &[u8]) -> Result<(), Apart> {
+    let before = skrifa::FontRef::new(before).map_err(Apart::Unread)?;
+    let after = skrifa::FontRef::new(after).map_err(Apart::Unread)?;
+    let glyphs = before.maxp().map_err(Apart::Unread)?.num_glyphs();
+    if after.maxp().map_err(Apart::Unread)?.num_glyphs() != glyphs {
+        return Err(Apart::Count);
     }
     (0..glyphs)
         .find(|glyph| sfnt_points(&before, *glyph) != sfnt_points(&after, *glyph))
-        .map_or(Ok(()), Err)
+        .map_or(Ok(()), |glyph| Err(Apart::Glyph(glyph)))
+}
+
+/// Where [`sfnt_draws_alike`] found two programs apart.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub(crate) enum Apart {
+    /// The first glyph that does not draw as it did.
+    #[error("glyph {0} does not draw as it did")]
+    Glyph(u16),
+    /// The two programs hold different numbers of glyphs.
+    #[error("the program holds another number of glyphs")]
+    Count,
+    /// A program, or its `maxp`, does not read; `skrifa`'s refusal.
+    #[error("the program does not read ({0})")]
+    Unread(skrifa::raw::ReadError),
 }
 
 /// Every point and command of a glyph's outline as its bits, so that two readings compare exactly.
@@ -272,7 +291,7 @@ fn sfnt_points(font: &skrifa::FontRef<'_>, glyph: u16) -> Option<Points> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Filing, sfnt_as_read};
+    use super::{Apart, Filing, sfnt_as_read, sfnt_draws_alike};
     use crate::sfnt;
 
     /// A shipped face whose `post` record is moved past the program's end: the written program
@@ -302,5 +321,15 @@ mod tests {
         let face = include_bytes!("../../../data/standard-fonts/LiberationSans-Regular.ttf");
         let read = sfnt_as_read(face).expect("a whole program reads");
         assert_eq!(read.data, face.to_vec());
+    }
+
+    /// A program that does not open is said as one, not as a glyph that draws apart.
+    #[test]
+    fn a_program_that_does_not_open_is_not_a_glyph_apart() {
+        let shipped: &[u8] =
+            include_bytes!("../../../data/standard-fonts/LiberationSans-Regular.ttf");
+        assert_eq!(sfnt_draws_alike(shipped, shipped), Ok(()));
+        let refused = sfnt_draws_alike(shipped, b"not a font");
+        assert!(matches!(refused, Err(Apart::Unread(_))), "{refused:?}");
     }
 }

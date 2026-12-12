@@ -274,3 +274,10 @@ fn only_a_line_that_rounds_to_no_length_may_be_missing() {
     ]);
     assert!(!drawn_alike(&curved, &after(0.0), 0.5));
 }
+
+/// A bare program that does not open is refused with the CFF reader's reason.
+#[test]
+fn a_program_that_does_not_open_says_why() {
+    let refused = bare_cff_outlines(&[1, 0, 4, 1, 0, 0], NARROW);
+    assert!(matches!(refused, Err(StretchError::Cff(_))), "{refused:?}");
+}

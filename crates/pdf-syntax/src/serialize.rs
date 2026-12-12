@@ -792,6 +792,7 @@ impl<'a> Assembly<'a> {
 
     /// Appends a slot and answers its number.
     fn push(&mut self, slot: Slot) -> Result<ObjectId, AssemblyError> {
+        // A count: a number past `u32` is the only refusal, which the variant names.
         let number = u32::try_from(self.slots.len().saturating_add(1))
             .map_err(|_| AssemblyError::TooManyObjects)?;
         if number == u32::MAX {
@@ -1637,6 +1638,8 @@ pub(crate) fn write_file<W: Write>(
     let mut carriers: Vec<Entry> = Vec::new();
     let mut group = Group::default();
     let mut extends: Option<ObjectId> = None;
+    // Cannot refuse: `Assembly::push` is the one way in and refuses the slot numbered `u32::MAX`,
+    // so one past the last slot's number fits; the refusal stays rather than an `unwrap`.
     let mut next_carrier = u32::try_from(assembly.slots.len().saturating_add(1))
         .map_err(|_| SerializeError::OffsetTooLarge { offset: u64::MAX })?;
     let mut buffer: Vec<u8> = Vec::new();
@@ -2335,6 +2338,7 @@ fn cross_reference_stream<W: Write>(
     for entry in entries {
         match entry {
             Entry::InFile(offset) => {
+                // A width: an offset past `u32` is the only refusal, and the variant holds it.
                 let field = u32::try_from(*offset)
                     .map_err(|_| SerializeError::OffsetTooLarge { offset: *offset })?;
                 wide_row(1, field, 0, third, &mut data);

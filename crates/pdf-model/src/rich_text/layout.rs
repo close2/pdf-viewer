@@ -284,7 +284,7 @@ impl Held {
         self.pairs
             .get_or_init(|| self.face.font.pairs())
             .as_ref()
-            .map_err(|refused| *refused)
+            .map_err(Clone::clone)
     }
 }
 

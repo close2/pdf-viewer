@@ -152,6 +152,7 @@ pub fn with_outlines_scaled(data: &[u8], scale: f64) -> Result<Vec<u8>, CffError
     let mut program = ProgramBudget::new();
     let mut written = 0usize;
     for (index, charstring) in charstrings.iter().enumerate() {
+        // A count: `try_from` refuses only a value past the type, which the refusal names.
         let glyph = u16::try_from(index).map_err(|_| CffError::Malformed {
             detail: "the CharStrings INDEX holds more glyphs than a glyph index names".to_owned(),
         })?;
@@ -449,6 +450,7 @@ impl<'s, 'a> Restatement<'s, 'a> {
             .stack
             .as_slice()
             .try_into()
+            // A width: the slice's length is the only refusal, which the variant names.
             .map_err(|_| Refusal::Operands)?;
         self.stack.clear();
         Ok(operands)
@@ -684,6 +686,7 @@ impl<'s, 'a> Restatement<'s, 'a> {
         let ops = operands.as_slice();
         let (deltas, depth): ([f64; 12], f64) = match (op, ops) {
             (FLEX, [d @ .., fd]) if d.len() == 12 => {
+                // A width: the slice's length is the only refusal, which the variant names.
                 (d.try_into().map_err(|_| Refusal::Operands)?, *fd)
             }
             (HFLEX, &[dx1, dx2, dy2, dx3, dx4, dx5, dx6]) => (
@@ -760,6 +763,7 @@ fn operand(code: &[u8], at: usize) -> Result<(f64, usize), Refusal> {
         b0 => {
             // 247 to 254: two bytes, whose reading `small_operand` already states.
             let (value, width) = super::small_operand(b0, byte(1)?);
+            // A count: `try_from` refuses only a value past the type, which the refusal names.
             let value = i32::try_from(value).map_err(|_| Refusal::Range)?;
             Ok((f64::from(value), width))
         }
@@ -790,6 +794,7 @@ fn put_number(out: &mut Vec<u8>, value: f64) -> Result<(), Refusal> {
     if let Some(integer) = whole(value).and_then(|integer| i16::try_from(integer).ok()) {
         match integer {
             -107..=107 => {
+                // A count: `try_from` refuses only a value past the type, which the refusal names.
                 out.push(u8::try_from(integer.saturating_add(139)).map_err(|_| Refusal::Range)?);
             }
             108..=1131 => {

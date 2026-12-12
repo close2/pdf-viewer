@@ -102,6 +102,7 @@ pub fn cid_keyed_by_map(
                 charstrings.len()
             )));
         }
+        // A count: `try_from` refuses only a value past the type, which the refusal names.
         let cid = u16::try_from(cid).map_err(|_| refused("the map passes CID 65 535"))?;
         given.push((cid, glyph));
     }
@@ -170,6 +171,7 @@ struct Parts<'a> {
 /// The program, laid out as Technical Note #5176 section 18 lays a CID-keyed font out.
 fn written(name: &[u8], system: &SystemInfo, parts: &Parts<'_>) -> Result<Vec<u8>, CffError> {
     let too_large = || refused("the program is larger than a CFF's offsets state");
+    // A count: `try_from` refuses only a value past the type, which the refusal names.
     let count = u16::try_from(parts.charstrings.len()).map_err(|_| too_large())?;
     let name_index = index(&[name]).ok_or_else(too_large)?;
     let string_index =
@@ -259,6 +261,7 @@ fn private_written(private: &[u8], with_subrs: bool) -> Result<Vec<u8>, CffError
     if with_subrs {
         // `int5` is five bytes and `Subrs` one, so the DICT ends six bytes on.
         let length =
+            // A count: `try_from` refuses only a value past the type, which the refusal names.
             i64::try_from(out.len().saturating_add(6)).map_err(|_| refused("its Private DICT"))?;
         out.extend_from_slice(&int5(length));
         push_operator(&mut out, OP_SUBRS);

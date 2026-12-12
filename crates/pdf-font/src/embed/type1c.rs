@@ -135,6 +135,7 @@ fn written(parts: &Parts<'_>, closure: &Closure, name: &[u8]) -> Result<Vec<u8>,
     let mut charset = vec![0u8];
     for (glyph, _) in closure.glyphs.iter().skip(1) {
         let sid = parts.glyph_sid(*glyph).ok_or(MALFORMED)?;
+        // A count: `try_from` refuses only a value past the type, which the refusal names.
         let sid = u16::try_from(strings.carried_sid(parts, sid)?).map_err(|_| MALFORMED)?;
         charset.extend_from_slice(&sid.to_be_bytes());
     }
@@ -164,6 +165,7 @@ fn written(parts: &Parts<'_>, closure: &Closure, name: &[u8]) -> Result<Vec<u8>,
     let global_index = index(&global).ok_or(MALFORMED)?;
     let charstring_index = index(&charstrings).ok_or(MALFORMED)?;
 
+    // A count: `try_from` refuses only a value past the type, which the refusal names.
     let offset = |length: usize| i64::try_from(length).map_err(|_| MALFORMED);
     let charset_at = header
         .len()
