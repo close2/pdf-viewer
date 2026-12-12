@@ -1868,8 +1868,11 @@ fn signature_widgets_meet_the_annotation_rules(exam: &Examination<'_>, findings:
 /// conforming file adheres to the base standard *as modified by* the part, and the part's sentence
 /// names user rights signatures among the ones it modifies. So a `UR3` signature in a conforming
 /// file is a signature field's value too (ADR 6437). veraPDF's part 2 permissions witness
-/// `6-1-12-t01-pass-a` carries a `UR3` signature built that way, which is evidence that its
-/// authors read the sentences alike and not the reason for the reading.
+/// `6-1-12-t01-pass-a`, expected to pass, makes its `UR3` signature the `/V` of a widget that only
+/// a page's `/Annots` names: its catalog states no `AcroForm`, and ISO 32000-2 §12.7.3 makes the
+/// interactive form the dictionary that entry refers to, so the widget belongs to no form and is
+/// no field, and this row fails the file. That is a disagreement with veraPDF's authors, and the
+/// clause settles it (ADR 6742).
 ///
 /// # The population
 ///
@@ -4041,6 +4044,23 @@ mod tests {
                 "{key}"
             );
         }
+    }
+
+    /// ISO 32000-2 §12.7.3: a form's fields are the ones its interactive form dictionary, the
+    /// catalog's `AcroForm`, reaches. A widget stating `/FT /Sig` and the signature as its `/V`,
+    /// named only by a page's `/Annots` in a catalog with no `AcroForm`, is no field, so the
+    /// signature the permissions dictionary names is held by none (ADR 6742).
+    #[test]
+    fn a_signature_widget_outside_any_form_holds_no_signature() {
+        let outside = document(&[
+            "<< /Type /Catalog /Pages 2 0 R /Perms << /UR3 5 0 R >> >>",
+            "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Annots [4 0 R] >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Signature2) /Rect [0 0 0 0] /F 132 \
+             /P 3 0 R /V 5 0 R >>",
+            "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached >>",
+        ]);
+        assert_eq!(faults(&outside, signatures_use_signature_fields), 1);
     }
 
     /// The same sentences, over the cross-reference table's population: a dictionary whose `Type`

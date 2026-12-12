@@ -12802,6 +12802,11 @@ fn a_content_streams_odd_hexadecimal_string_gains_the_digit_the_base_standard_as
 /// `second_uses` decides how many of the file's `Separation` arrays state the *second* definition,
 /// which is what separates `winner = "first"` from `winner = "most-used"`.
 fn a_colourant_defined_twice(second_uses: usize) -> Vec<u8> {
+    a_colourant_defined_twice_in(Conforming::default(), second_uses)
+}
+
+/// [`a_colourant_defined_twice`] in the conforming shell `base`, a part's own.
+fn a_colourant_defined_twice_in(base: Conforming, second_uses: usize) -> Vec<u8> {
     let tint = "/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [2] /BitsPerSample 8 \
                 /Length 2";
     let gray = "[/CalGray << /WhitePoint [0.9505 1.0 1.089] >>]";
@@ -12833,7 +12838,7 @@ fn a_colourant_defined_twice(second_uses: usize) -> Vec<u8> {
         objects,
         binary_objects: vec![stream(tint, &[0x00, 0xff]), stream(tint, &[0xff, 0x00])],
         contents: Some((format!("/Length {}", content.len()), content.into_bytes())),
-        ..Conforming::default()
+        ..base
     }
     .build()
 }
@@ -12929,6 +12934,88 @@ fn a_supply_that_names_no_winner_leaves_the_requirement_refused() {
         decision(&report, "graphics/separations-of-one-name-agree"),
         Decision::Refused(_)
     ));
+}
+
+#[test]
+fn a_colourant_defined_two_ways_is_refused_at_part_two_as_at_part_four() {
+    // Both parts state section 6.2.4.4 alike, so the default is the same refusal at 2b: the two
+    // tint transforms paint the tint differently and the file says nothing about which it meant.
+    let twice = a_colourant_defined_twice_in(Conforming::part_two(), 1);
+    let target = Target::Two(Level::B);
+    let (report, output) = convert_with_plan(&twice, &plan_from("", target));
+    assert!(
+        matches!(
+            decision(&report, "graphics/separations-of-one-name-agree"),
+            Decision::Refused(_)
+        ),
+        "{:?}",
+        decision(&report, "graphics/separations-of-one-name-agree")
+    );
+    assert!(output.is_none(), "and a refusal writes no file");
+}
+
+/// Two `Separation` arrays naming one ink with the same alternate space and the same tint
+/// transform, which differ only in how they are written: the first states the alternate space
+/// directly and the function's samples plain, the second refers to the alternate space (object 8)
+/// and hex-encodes the samples (object 10). `base` is the target's conforming shell.
+fn a_colourant_written_two_ways_alike(base: Conforming) -> Vec<u8> {
+    let gray = "[/CalGray << /WhitePoint [0.9505 1.0 1.089] >>]";
+    let tint = "/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [2] /BitsPerSample 8";
+    let content = "/CS0 cs 0 sc\n/CS1 cs 1 sc\n";
+    Conforming {
+        resources: "/ColorSpace << /CS0 6 0 R /CS1 7 0 R >>".to_owned(),
+        objects: vec![
+            format!("[/Separation /Spot {gray} 9 0 R]"),
+            "[/Separation /Spot 8 0 R 10 0 R]".to_owned(),
+            gray.to_owned(),
+        ],
+        binary_objects: vec![
+            stream(&format!("{tint} /Length 2"), &[0x00, 0xff]),
+            stream(
+                &format!("{tint} /Filter /ASCIIHexDecode /Length 5"),
+                b"00FF>",
+            ),
+        ],
+        contents: Some((
+            format!("/Length {}", content.len()),
+            content.as_bytes().to_vec(),
+        )),
+        ..base
+    }
+    .build()
+}
+
+#[test]
+fn a_colourant_written_two_ways_alike_is_carried_at_both_parts() {
+    // ISO 19005-2 and ISO 19005-4 section 6.2.4.4 compare the PDF objects and set aside both
+    // compression and whether an object is direct or indirect, so these two arrays agree: the row
+    // is met, nothing is chosen, and the file is written at either part with both arrays as the
+    // producer wrote them.
+    for (base, target) in [
+        (Conforming::part_two(), Target::Two(Level::B)),
+        (Conforming::default(), Target::Four(Flavour::Plain)),
+    ] {
+        let (report, output) = convert_with_plan(
+            &a_colourant_written_two_ways_alike(base),
+            &plan_from("", target),
+        );
+        let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
+        let held = holds(&output, target);
+        assert_eq!(
+            held.verdict(),
+            Verdict::Conforms,
+            "{target:?}: {}",
+            held.render()
+        );
+        assert!(
+            report
+                .conversion
+                .supplied
+                .iter()
+                .all(|supplied| !supplied.subject.contains("Spot")),
+            "{target:?}: no definition was chosen"
+        );
+    }
 }
 
 /// Every distinct sampled tint transform the document's `Separation` arrays reach.

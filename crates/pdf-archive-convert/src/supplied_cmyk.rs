@@ -252,17 +252,36 @@ const SUPPLIED_NOT_CMYK: &str = "this file draws in DeviceCMYK, or blends a tran
 /// for an `ICCBased` CMYK mark with overprinting on. Writing the default would leave the file
 /// failing that clause, for the operator's press as for the assumed one, so neither is written
 /// and the refusal is this one rather than the output's own verdict (`doc/adr/2518`,
-/// `doc/adr/2541`). Where the caller authorised the loss and every state can be reached, the
-/// states are written 0 instead (`doc/adr/2749`).
+/// `doc/adr/2541`). Where every state can be reached, the states are written 0 instead if the
+/// caller authorised the loss (`doc/adr/2749`), and [`OVERPRINT_MODE_NOT_AUTHORISED`] is the
+/// refusal if not; this one is for the states no rewrite reaches (`doc/adr/6741`).
 const OVERPRINT_MODE_ONE: &str = "this file paints in DeviceCMYK with overprinting on and overprint \
      mode 1, or its content could not be read to the end to say that it does not, and a \
      DefaultCMYK over an ICC profile makes those marks ICCBased CMYK marks, for which ISO 19005 \
      section 6.2.4.2 forbids overprint mode 1. No DefaultCMYK is written for it, whatever press \
      is named: the mode is set by a graphics state this conversion does not set to 0. No \
-     ICCBased CMYK mark of the file's own asks for it, and setting it to 0 beside the default, \
-     the loss overprint-mode, is either not authorised or not possible - the state is written \
-     inside a resource dictionary, or the mark is blended in four components, where this \
-     reader's window would move (doc/adr/2749). A file left with the mode would not conform";
+     ICCBased CMYK mark of the file's own asks for it, and setting it to 0 beside the default is \
+     not possible - the content was not read to the end, the state is written inside a resource \
+     dictionary, or the mark is blended in four components, where this reader's window would \
+     move (doc/adr/2749). A file left with the mode would not conform";
+
+/// Why no `DefaultCMYK` is written where every graphics state setting mode 1 for a `DeviceCMYK`
+/// mark could be written 0 beside it, but the caller did not authorise the loss that costs.
+///
+/// ISO 32000-2 §8.6.7 applies the mode to `DeviceCMYK` marks: under mode 0 a mark's zero
+/// components paint out the inks beneath it on a press, so the rewrite is the loss
+/// `overprint-mode` (`doc/adr/1978`) even though this reader's window draws the same. The
+/// refusal names that loss and the flag that accepts it, apart from [`OVERPRINT_MODE_ONE`]'s
+/// states no rewrite reaches, so that a report says which of the two stops the file
+/// (`doc/adr/6741`).
+const OVERPRINT_MODE_NOT_AUTHORISED: &str = "this file paints in DeviceCMYK with overprinting on \
+     and overprint mode 1, and a DefaultCMYK over an ICC profile makes those marks ICCBased CMYK \
+     marks, for which ISO 19005 section 6.2.4.2 forbids overprint mode 1. Every graphics state \
+     that sets the mode for them could be written 0 beside the default, and this reader's window \
+     would draw the same, but a press would not: under mode 0 a mark's zero components paint out \
+     the inks beneath it (ISO 32000-2 8.6.7), the loss overprint-mode, which nobody authorised. \
+     No DefaultCMYK is written for it, whatever press is named (doc/adr/2749); --authorise \
+     overprint-mode allows it";
 
 /// Why no default is written for a document whose content selects no `DeviceCMYK`.
 const NOTHING_IN_CMYK: &str = "nothing this document draws selects DeviceCMYK, so a DefaultCMYK \
@@ -365,10 +384,13 @@ pub(super) fn prepare(
                 photographed.contains(&mark.page) || zeroed_with_the_icc_marks(s, mark)
             }) =>
         {
-            zero_modes
-                .then(|| super::overprint::under_a_default(document, s, &photographed))
-                .flatten()
-                .ok_or(Because::NotBuiltYet(OVERPRINT_MODE_ONE))?
+            // Whether the states can be reached is asked before whether the loss is authorised,
+            // so that the refusal says which of the two stands in the way (`doc/adr/6741`).
+            match super::overprint::under_a_default(document, s, &photographed) {
+                Some(modes) if zero_modes => modes,
+                Some(_) => return Err(Because::NotBuiltYet(OVERPRINT_MODE_NOT_AUTHORISED)),
+                None => return Err(Because::NotBuiltYet(OVERPRINT_MODE_ONE)),
+            }
         }
         _ => super::overprint::OverprintModes::default(),
     };

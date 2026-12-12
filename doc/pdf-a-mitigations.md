@@ -928,6 +928,10 @@ ISO 19005-2 6.2.4.3, ISO 19005-4 6.2.4.3 · all six · today **built**: the outp
   blended in four components (ADR 2750) — except under a profile granting `page-as-image`
   (`as-if-printed`), which photographs that page as drawn and writes the default for the rest
   (ADR 3358, part 4 only).
+- **Which refusal** (ADR 6741) — where every state setting mode 1 could be written 0 but nothing
+  authorised `overprint-mode`, the refusal names that loss and `--authorise overprint-mode`; where
+  no rewrite reaches a state (the walk stopped short, the state sits inside a resource dictionary,
+  or the mark is blended in four components), it says the rewrite is not possible.
 - **The formula, the loss `cmyk-by-formula`** (ADR 4065) — part 2's other licence, the `DeviceN`
   `/DefaultCMYK` whose tint transform is ISO 32000-2 10.4.2.5's conversion, is written only where
   neither route above can be (a mark overprinting under mode 1 whose mode may not be written 0, a

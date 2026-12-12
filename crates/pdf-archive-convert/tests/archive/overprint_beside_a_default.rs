@@ -13,9 +13,9 @@
 //! `as-if-printed`, which photographs its page (`doc/adr/3358`).
 
 use super::{
-    ArchivePlan, Conforming, Decision, Flavour, Level, Loss, Losses, Rewrite, SRGB, Target,
-    Verdict, conversion, convert_with_plan, decision, document_packet, holds, not_built_sentence,
-    outside_the_packet, plan_from,
+    ArchivePlan, Authorisations, Conforming, Decision, Flavour, Level, Loss, Losses, Rewrite, SRGB,
+    Target, Verdict, conversion, convert_with_plan, decision, document_packet, holds,
+    not_built_sentence, outside_the_packet, plan_from,
 };
 use std::fmt::Write as _;
 
@@ -122,6 +122,44 @@ fn a_profile_that_does_not_accept_the_loss_keeps_the_refusal() {
     assert!(output.is_none(), "nothing is written");
     let sentence = not_built_sentence(&report, ROW);
     assert!(sentence.contains("overprint mode 1"), "{sentence}");
+    assert!(
+        sentence.contains("nobody authorised") && sentence.contains("--authorise overprint-mode"),
+        "the state is reachable, so the refusal is the loss's: {sentence}"
+    );
+}
+
+#[test]
+fn with_no_profile_the_refusal_names_the_loss_and_the_loss_alone_writes_the_file() {
+    // The default run authorises nothing, and the one graphics state is an object stating /OPM
+    // outside any group, so writing it 0 is possible and only the loss stands in the way: the
+    // refusal says so and names the flag, and authorising `overprint-mode` alone writes a file
+    // that conforms, under the assumed inks' default, which costs nothing (ADRs 2747, 6741).
+    let target = Target::Four(Flavour::Plain);
+    let source = source(Conforming::default(), "");
+    let (report, output) = convert_with_plan(&source, &plan_from("", target));
+    assert!(output.is_none(), "nothing is written by default");
+    let sentence = not_built_sentence(&report, ROW);
+    assert!(
+        sentence.contains("--authorise overprint-mode") && !sentence.contains("not possible"),
+        "{sentence}"
+    );
+    let mut authorised = Authorisations::default();
+    authorised.authorise(Loss::OverprintMode);
+    let plan = ArchivePlan {
+        authorised,
+        ..plan_from("", target)
+    };
+    let (report, output) = convert_with_plan(&source, &plan);
+    assert_eq!(
+        decision(&report, ROW),
+        Decision::Authorised {
+            losses: Losses::one(Loss::OverprintMode),
+            rewrite: Rewrite::SuppliedDefaultCmyk,
+        }
+    );
+    let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
+    let held = holds(&output, target);
+    assert_eq!(held.verdict(), Verdict::Conforms, "{}", held.render());
 }
 
 #[test]
@@ -176,6 +214,10 @@ fn a_mark_blended_in_four_components_keeps_the_refusal_under_as_shown() {
     assert!(output.is_none(), "nothing is written");
     let sentence = not_built_sentence(&report, ROW);
     assert!(sentence.contains("overprint mode 1"), "{sentence}");
+    assert!(
+        sentence.contains("not possible") && !sentence.contains("--authorise overprint-mode"),
+        "the profile accepts the loss, so what stops the file is the window: {sentence}"
+    );
 }
 
 #[test]
