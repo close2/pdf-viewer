@@ -7,11 +7,14 @@
 #![cfg(windows)]
 #![expect(
     clippy::expect_used,
+    clippy::panic,
     reason = "test code: a fixture that cannot exercise the rule must fail loudly"
 )]
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+
+mod support;
 
 use pdf_projfs::Projected;
 use pdf_vfs::worker::{InProcessWorkers, Workers};
@@ -37,6 +40,15 @@ fn started(
         .join("../../doc")
         .join(FIVE_PAGES);
     let bytes = std::fs::read(path).expect("a committed document");
+    started_over(name, bytes, workers)
+}
+
+/// [`started`], over `bytes`.
+fn started_over(
+    name: &str,
+    bytes: Vec<u8>,
+    workers: Box<dyn Workers>,
+) -> (PathBuf, Arc<Projected>, Projection, Journal) {
     let journal: Journal = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&journal);
     let face = Arc::new(Projected::new(
@@ -176,8 +188,10 @@ fn elsewhere(command: &str) {
         .expect("cmd runs");
 }
 
+/// What this face does not make is refused before Windows acts, and a new file the core cannot
+/// take stays the person's, outside the document, with its sentence (ADR 6749).
 #[test]
-fn every_write_is_refused_and_its_sentence_logged() {
+fn every_write_the_face_does_not_make_is_refused_and_its_sentence_logged() {
     let (root, face, projection, journal) = started("writes", Box::new(InProcessWorkers));
     let page = |number: u32| root.join("pages").join(format!("{number:04}.pdf"));
     let core = |number: u32| {
@@ -191,33 +205,35 @@ fn every_write_is_refused_and_its_sentence_logged() {
     };
     let path = |number: u32| page(number).display().to_string();
 
-    elsewhere(&format!("del /q \"{}\"", path(1)));
     elsewhere(&format!("ren \"{}\" first.pdf", path(2)));
     elsewhere(&format!("echo x>>\"{}\"", path(3)));
     elsewhere(&format!("echo x>\"{}\"", path(6)));
+    // Windows reports a new file's close after the fact, so the refusal is waited for.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !journal_says(&journal, "the copy was not written")
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 
     let journal = journal.lock().expect("journal").clone();
-    let logged = |verb: &str| {
-        journal
-            .iter()
-            .any(|line| line.contains(&format!("{verb} refused")))
-    };
+    let logged = |words: &str| journal.iter().any(|line| line.contains(words));
     let mut wrong = Vec::new();
-    if std::fs::read(page(1)).ok() != Some(core(1)) || !logged("delete") {
-        wrong.push("delete");
-    }
     if std::fs::read(page(2)).ok() != Some(core(2))
         || root.join("pages").join("first.pdf").exists()
-        || !logged("rename")
+        || !logged("rename refused")
     {
         wrong.push("rename");
     }
-    if std::fs::read(page(3)).ok() != Some(core(3)) || !logged("write") {
+    if std::fs::read(page(3)).ok() != Some(core(3)) || !logged("write refused") {
         wrong.push("write");
     }
-    // Windows reports a new file once it exists: it stays in the folder, outside the document,
-    // until the projection is cleared.
-    if !page(6).exists() || !logged("create") || face.vfs().stat("/pages/0006.pdf").is_ok() {
+    // What is not a document stays in the folder, outside the document, until the projection is
+    // cleared.
+    if !page(6).exists()
+        || !logged("the copy was not written")
+        || face.vfs().names("/pages").expect("the pages").len() != 5
+    {
         wrong.push("create");
     }
     assert!(wrong.is_empty(), "{wrong:?} with the journal {journal:?}");
@@ -233,4 +249,114 @@ fn a_changed_document_is_forgotten_and_read_again() {
     // Forgotten means asked again: the listing and the bytes are the core's still.
     reads_as_the_core_answers(&root, &face);
     stopped(&root, &face, projection);
+}
+
+/// Whether a line of the journal holds `words`.
+fn journal_says(journal: &Journal, words: &str) -> bool {
+    journal
+        .lock()
+        .expect("journal")
+        .iter()
+        .any(|line| line.contains(words))
+}
+
+/// The names a directory of the projection lists, sorted.
+fn listed(directory: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(directory)
+        .expect("the directory lists")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// The core's bytes for `path`.
+fn core_bytes(face: &Projected, path: &str) -> Vec<u8> {
+    face.vfs()
+        .open(path)
+        .unwrap_or_else(|error| panic!("{path}: {error}"))
+        .bytes()
+        .to_vec()
+}
+
+/// The words the pages draw, read through the projection's own `text/` after `pages/` is listed
+/// through the file system — which is the listing that renumbers the names (A1404).
+fn words_through(root: &std::path::Path) -> Vec<String> {
+    let pages = listed(&root.join("pages")).len();
+    (1..=pages)
+        .map(|page| {
+            let path = root.join("text").join(format!("{page:04}.txt"));
+            String::from_utf8(
+                std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display())),
+            )
+            .expect("text is UTF-8")
+            .trim()
+            .to_owned()
+        })
+        .collect()
+}
+
+/// RFC 0003 section 5.2's delete and copy, made by another program through the file system:
+/// `del` of two names from one listing deletes the two pages the listing showed (A1404), and
+/// `copy` under the name after the listing's last appends the copied page.
+/// Windows reports a copy's close after it is made, so the core is asked until the page arrives,
+/// and a deadline turns its absence into a failure.
+#[test]
+fn a_delete_and_a_copy_through_the_file_system_reach_the_document() {
+    let (root, face, projection, journal) =
+        started_over("copies", support::six_pages(), Box::new(InProcessWorkers));
+    let pages = root.join("pages");
+    assert_eq!(
+        words_through(&root),
+        ["one", "two", "three", "four", "five", "six"]
+    );
+    let second = core_bytes(&face, "/pages/0002.pdf");
+
+    elsewhere(&format!(
+        "del \"{}\" \"{}\"",
+        pages.join("0002.pdf").display(),
+        pages.join("0005.pdf").display()
+    ));
+    let source = std::env::temp_dir().join(format!("quorrafs-copied-{}.pdf", std::process::id()));
+    std::fs::write(&source, &second).expect("the copy's source");
+    elsewhere(&format!(
+        "copy /B \"{}\" \"{}\"",
+        source.display(),
+        pages.join("0007.pdf").display()
+    ));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while face.vfs().names("/pages").expect("the pages").len() != 5 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the copy never reached the document: {:?}",
+            journal.lock().expect("journal")
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let _ = std::fs::remove_file(&source);
+
+    // What the binary's watching thread does when the generation moves.
+    face.forget_all(&projection)
+        .expect("every name is forgotten");
+    assert_eq!(
+        words_through(&root),
+        ["one", "three", "four", "six", "two"],
+        "the journal {:?}",
+        journal.lock().expect("journal")
+    );
+    let journal = journal.lock().expect("journal").clone();
+    stopped(&root, &face, projection);
+    // A deletion's warning and an insertion's are the core's to say; a refusal is not expected.
+    assert!(
+        !journal
+            .iter()
+            .any(|line| line.contains("refused") || line.contains("not written")),
+        "{journal:?}"
+    );
 }

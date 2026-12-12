@@ -57,8 +57,9 @@ fn run(document: &std::path::Path, root: &std::path::Path) -> Result<(), String>
         );
     }
     eprintln!(
-        "quorrafs-projected: not done: this face writes nothing yet; RFC 0003 section 5.2's writes \
-         are the FUSE face's (ADR 5477)"
+        "quorrafs-projected: not done: of RFC 0003 section 5.2's writes this face makes a page's \
+         delete and a copy into pages/ under a new name; a copy onto a page's name (A1532), into \
+         attachments/ and onto meta/info.json are the FUSE face's (ADR 6749)"
     );
     let face = Arc::new(Projected::new(
         vfs,

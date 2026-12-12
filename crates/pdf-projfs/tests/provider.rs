@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use pdf_projfs::Projected;
 use pdf_vfs::worker::InProcessWorkers;
 use pdf_vfs::{Config, MemoryBacking, Vfs};
-use windows_projection::{Operation, Provider as _, Refusal};
+use windows_projection::{Listing, Operation, Provider as _, Refusal};
 
 /// The five-page annex, which every checkout has once `doc/specs` is checked out.
 const FIVE_PAGES: &str = "PDF20_AN001-BPC.pdf";
@@ -48,7 +48,7 @@ fn projected() -> (Projected, Journal) {
 fn the_root_lists_what_the_core_lists() {
     let (face, _) = projected();
     let mut listed: Vec<String> = face
-        .list("")
+        .list("", Listing::Whole)
         .expect("the root")
         .into_iter()
         .map(|entry| entry.name)
@@ -98,7 +98,7 @@ fn a_name_is_found_without_regard_to_case_and_answered_in_the_core_s() {
 #[test]
 fn a_listing_states_no_size_and_a_placeholder_the_true_one() {
     let (face, _) = projected();
-    let listed = face.list("pages").expect("the pages");
+    let listed = face.list("pages", Listing::Whole).expect("the pages");
     assert!(
         listed
             .iter()
@@ -136,23 +136,20 @@ fn a_read_past_the_file_is_refused_by_name_rather_than_cut_short() {
     );
 }
 
+/// RFC 0003 section 5.3 refuses a rename, and a write over a projected file is A1532's
+/// replacement, which this face does not make: each is refused before Windows acts, with its
+/// sentence (ADR 6749).
 #[test]
-fn every_write_windows_asks_about_is_refused_with_its_sentence() {
+fn every_write_this_face_does_not_make_is_refused_with_its_sentence() {
     let (face, journal) = projected();
-    for operation in [
-        Operation::Delete,
-        Operation::Rename,
-        Operation::HardLink,
-        Operation::Modify,
-        Operation::Create,
-    ] {
+    for operation in [Operation::Rename, Operation::HardLink, Operation::Modify] {
         assert_eq!(
             face.allow("pages\\0001.pdf", operation),
             Err(Refusal::Denied)
         );
     }
     let journal = journal.lock().expect("journal");
-    assert_eq!(journal.len(), 5);
+    assert_eq!(journal.len(), 3);
     assert!(
         journal
             .iter()
@@ -171,22 +168,18 @@ fn the_two_path_forms_are_each_other_s_inverse() {
 }
 
 #[test]
-fn a_file_a_person_made_may_be_deleted_and_a_projected_one_may_not() {
+fn a_file_a_person_made_may_be_deleted_without_asking_the_document() {
     let (face, journal) = projected();
-    assert_eq!(
-        face.allow("pages\\0006.pdf", Operation::Create),
-        Err(Refusal::Denied)
-    );
-    // The file is not the document's, so its maker may delete it again (ADR 5477).
+    // The name after the last page: a copy there would append, so the core has nothing to say.
+    assert_eq!(face.allow("pages\\0006.pdf", Operation::Create), Ok(()));
+    assert!(journal.lock().expect("journal").is_empty());
+    // Never written, the file is not the document's, so its maker may delete it again.
     assert_eq!(face.allow("PAGES\\0006.PDF", Operation::Delete), Ok(()));
     assert_eq!(
         face.allow("pages\\0006.pdf", Operation::Delete),
-        Err(Refusal::Denied),
-        "a name is the person's only until it is deleted"
+        Err(Refusal::NotFound),
+        "a name is the person's only until it is deleted, and the document has no sixth page"
     );
-    assert_eq!(
-        face.allow("pages\\0001.pdf", Operation::Delete),
-        Err(Refusal::Denied)
-    );
-    assert_eq!(journal.lock().expect("journal").len(), 3);
+    assert_eq!(face.vfs().list("/pages").expect("the pages").len(), 5);
+    assert_eq!(journal.lock().expect("journal").len(), 1);
 }

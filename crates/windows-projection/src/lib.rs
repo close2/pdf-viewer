@@ -41,6 +41,16 @@ pub struct Entry {
     pub size: u64,
 }
 
+/// Why Windows asked for a directory's entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listing {
+    /// To show them: a search expression with a wildcard, or none, which is `*`.
+    Whole,
+    /// To find one name: `FindFirstFile` of an exact name, which Windows may ask as an
+    /// enumeration of the directory under that name — `ren` asks one before it renames.
+    OneName,
+}
+
 /// What a person tried to do to a projected name, asked before Windows does it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
@@ -92,12 +102,13 @@ pub enum Refusal {
 /// does, without regard to case, and answers [`Entry::name`] with its own casing — which is the
 /// casing Windows then keeps.
 pub trait Provider: Send + Sync {
-    /// The entries of the directory at `path`, in any order.
+    /// The entries of the directory at `path`, in any order, asked for the reason `listing`
+    /// states: Windows keeps those that match the search expression.
     ///
     /// # Errors
     ///
     /// A [`Refusal`], which Windows reports to whoever listed it.
-    fn list(&self, path: &str) -> Result<Vec<Entry>, Refusal>;
+    fn list(&self, path: &str, listing: Listing) -> Result<Vec<Entry>, Refusal>;
 
     /// The entry `path` names.
     ///
@@ -119,6 +130,17 @@ pub trait Provider: Send + Sync {
     ///
     /// A [`Refusal`], which Windows hands to the program that asked as the operation's failure.
     fn allow(&self, path: &str, operation: Operation) -> Result<(), Refusal>;
+
+    /// The file at `path` was closed by a program that had written into it; `file` is where its
+    /// bytes are on disk, which the provider's own process reads without a question.
+    ///
+    /// Windows reports this after the handle is closed, so nothing can be undone by the answer:
+    /// a provider that cannot take the bytes says so in its own words, and the file stays.
+    ///
+    /// # Errors
+    ///
+    /// A [`Refusal`], which Windows does not report to anybody; it is the provider's to say.
+    fn written(&self, path: &str, file: &Path) -> Result<(), Refusal>;
 }
 
 /// Why a projection could not be started or told something.
@@ -199,6 +221,26 @@ impl Projection {
         #[cfg(windows)]
         {
             self.running.forget(path)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = path;
+            Err(ProjectionError::Unavailable)
+        }
+    }
+
+    /// Tells Windows to forget `path` **including what a person wrote into it**: for a file whose
+    /// bytes the provider has taken, so that the name is answered by the provider again.
+    ///
+    /// A name already gone is not an error.
+    ///
+    /// # Errors
+    ///
+    /// [`ProjectionError::Call`] where Windows refused.
+    pub fn discard(&self, path: &str) -> Result<(), ProjectionError> {
+        #[cfg(windows)]
+        {
+            self.running.discard(path)
         }
         #[cfg(not(windows))]
         {

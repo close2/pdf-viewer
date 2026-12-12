@@ -27,13 +27,27 @@
 //!
 //! # Writes
 //!
-//! This face writes nothing yet. Every operation Windows asks about — delete, rename, link,
-//! a first write — is refused with a sentence to the face's log, since a projection, like FUSE,
-//! has no channel for one (RFC 0003 section 5.3). A new file is the exception Windows makes: it
-//! is reported once it exists, so it stays in the folder, is never written into the document,
-//! may be deleted again, and is removed by [`Projected::clear`] when the projection stops. RFC
-//! 0003 section 5.2's five writes are the FUSE face's until this one maps a projection's
-//! closed-and-modified file onto [`pdf_vfs::Vfs::create`] and [`pdf_vfs::Vfs::flush`].
+//! Two of RFC 0003 section 5.2's writes reach the document, through the verbs the FUSE face
+//! reaches, so the tombstones and the ordinal binding of A1404 are the core's and hold per mount
+//! as they do there (ADR 6749):
+//!
+//! - **A delete** is asked before Windows acts, and is [`pdf_vfs::Vfs::remove`]: the page the
+//!   last listing showed under the name goes, and the answer is the delete's own.
+//! - **A copy under a new name** is a new file Windows reports once it exists and a close after
+//!   its bytes are written. The first is asked of [`pdf_vfs::Vfs::create`] and released, so a
+//!   name the core would refuse is refused in the core's words at once; the second streams the
+//!   file through [`pdf_vfs::Vfs::create`], [`pdf_vfs::Vfs::write_at`] and
+//!   [`pdf_vfs::Vfs::flush`]. A committed copy is the document's, and the next
+//!   [`Projected::forget_all`] discards it from the root so the name is answered from the core.
+//!
+//! Neither answer can reach the program that copied: Windows reports both after the fact. So
+//! what the core refuses is written to the face's log with its sentence, and the file stays in
+//! the folder as the person's — never written into the document, deletable again, and removed by
+//! [`Projected::clear`] when the projection stops.
+//!
+//! Every other operation Windows asks about is refused before it happens, with a sentence: a
+//! rename or a link by RFC 0003 section 5.3, and a write into a projected file because A1532's
+//! replacement is not yet this face's.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -43,8 +57,10 @@ use std::sync::{Mutex, PoisonError};
 
 use pdf_vfs::generation::Generation;
 use pdf_vfs::layout::Kind;
-use pdf_vfs::{Errno, Handle, Vfs, VfsError};
-use windows_projection::{Entry, Operation, Projection, ProjectionError, Provider, Refusal};
+use pdf_vfs::{Committed, Errno, Handle, StagedId, Vfs, VfsError};
+use windows_projection::{
+    Entry, Listing, Operation, Projection, ProjectionError, Provider, Refusal,
+};
 
 /// Where a refusal's sentence goes.
 pub type Sink = Box<dyn Fn(&str) + Send + Sync>;
@@ -56,11 +72,14 @@ pub struct Projected {
     /// Every name Windows was told about, in the core's form (`/pages/0001.pdf`).
     told: Mutex<BTreeSet<String>>,
     /// The last file opened under each name, which the reads after a placeholder are served
-    /// from while its generation is the document's.
+    /// from while its generation is the document's and no listing has renumbered the names.
     open: Mutex<HashMap<String, Handle>>,
     /// Files a person made in the root, in the projection's form: Windows reports a new file
     /// after creating it, so it cannot be refused, and [`Projected::clear`] removes it.
     created: Mutex<BTreeSet<String>>,
+    /// Files a person copied in whose bytes the document has taken, in the projection's form,
+    /// which [`Projected::forget_all`] discards from the root.
+    committed: Mutex<BTreeSet<String>>,
 }
 
 impl std::fmt::Debug for Projected {
@@ -82,6 +101,7 @@ impl Projected {
             told: Mutex::new(BTreeSet::new()),
             open: Mutex::new(HashMap::new()),
             created: Mutex::new(BTreeSet::new()),
+            committed: Mutex::new(BTreeSet::new()),
         }
     }
 
@@ -100,20 +120,33 @@ impl Projected {
     /// Has `projection` forget every name it was told about, the deepest first, and forgets the
     /// open files: what the next question asks is answered from the document as it is now.
     ///
-    /// A directory holding a file a person made is kept, and so is the file.
+    /// A file a person copied in whose bytes the document took is discarded first, since its name
+    /// is now the core's to answer; a directory holding a file a person made is kept, and so is
+    /// the file.
     ///
     /// # Errors
     ///
     /// The first name Windows refused to forget; the rest are still tried.
     pub fn forget_all(&self, projection: &Projection) -> Result<(), ProjectionError> {
+        let committed = std::mem::take(
+            &mut *self
+                .committed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
         let told = std::mem::take(&mut *self.told.lock().unwrap_or_else(PoisonError::into_inner));
         self.open
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+        let mut first = None;
+        for name in committed {
+            if let Err(error) = projection.discard(&name) {
+                first.get_or_insert(error);
+            }
+        }
         let mut names: Vec<String> = told.into_iter().collect();
         names.sort_by_key(|name| std::cmp::Reverse(name.matches('/').count()));
-        let mut first = None;
         for name in names {
             if let Err(error) = projection.forget(&windows_path(&name)) {
                 first.get_or_insert(error);
@@ -163,9 +196,11 @@ impl Projected {
         }
         let mut resolved = String::from("/");
         for name in path.split('\\').filter(|name| !name.is_empty()) {
+            // Read for the spelling alone: a listing would renumber `pages/` under the name
+            // being looked up (A1404), and a tombstone would answer to the page after it.
             let listed = self
                 .vfs
-                .list(&resolved)
+                .names(&resolved)
                 .map_err(|error| self.refusal(&resolved, &error))?;
             let found = listed
                 .into_iter()
@@ -230,23 +265,29 @@ impl Projected {
         if errno != Errno::NoSuchFile {
             (self.sink)(&format!("{path}: {error}"));
         }
-        match errno {
-            Errno::NoSuchFile | Errno::NotADirectory => Refusal::NotFound,
-            Errno::OperationNotPermitted | Errno::PermissionDenied | Errno::ReadOnly => {
-                Refusal::Denied
-            }
-            _ => Refusal::Failed,
-        }
+        refusal_for(errno)
     }
 }
 
 impl Provider for Projected {
-    fn list(&self, path: &str) -> Result<Vec<Entry>, Refusal> {
+    fn list(&self, path: &str, listing: Listing) -> Result<Vec<Entry>, Refusal> {
         let directory = self.resolve(path)?;
-        let listed = self
-            .vfs
-            .list(&directory)
-            .map_err(|error| self.refusal(&directory, &error))?;
+        let listed = match listing {
+            // A listing of `pages/` renumbers its names without moving the generation (A1404),
+            // so a file opened under a name before it may be another page's now: what is read
+            // next is opened again.
+            Listing::Whole => {
+                let listed = self.vfs.list(&directory);
+                self.open
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clear();
+                listed
+            }
+            // A lookup of one name is not a listing anybody saw, and renumbers nothing.
+            Listing::OneName => self.vfs.names(&directory),
+        }
+        .map_err(|error| self.refusal(&directory, &error))?;
         listed
             .into_iter()
             .map(|entry| {
@@ -286,9 +327,70 @@ impl Provider for Projected {
     }
 
     fn allow(&self, path: &str, operation: Operation) -> Result<(), Refusal> {
-        if operation == Operation::Delete {
+        match operation {
+            Operation::Delete => self.delete(path),
+            Operation::Create => {
+                self.create(path);
+                Ok(())
+            }
+            Operation::Rename | Operation::HardLink => {
+                (self.sink)(&format!(
+                    "{}: {} refused — a name under this tree is a position, and RFC 0003 section \
+                     5.3 refuses renaming it: reordering is the transform command's",
+                    core_path(path),
+                    operation.verb()
+                ));
+                Err(Refusal::Denied)
+            }
+            Operation::Modify => {
+                (self.sink)(&format!(
+                    "{}: write refused — writing over a projected file is A1532's replacement, \
+                     which this face does not yet make; copy the document in under a new name to \
+                     insert its pages (ADR 6749)",
+                    core_path(path)
+                ));
+                Err(Refusal::Denied)
+            }
+        }
+    }
+
+    fn written(&self, path: &str, file: &std::path::Path) -> Result<(), Refusal> {
+        let made = self
+            .created
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|name| windows_projection::same_name(name, path))
+            .cloned();
+        // Only a file a person made is written in: a projected file is never open for writing,
+        // since its first write is refused before Windows converts it.
+        let Some(name) = made else {
+            return Ok(());
+        };
+        let core = core_path(&name);
+        let committed = self.copy_in(&core, file)?;
+        for warning in &committed.warnings {
+            (self.sink)(&format!("{core}: {warning}"));
+        }
+        self.created
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&name);
+        self.committed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(name);
+        Ok(())
+    }
+}
+
+impl Projected {
+    /// A delete Windows is about to make: a file a person made goes without a question, and a
+    /// projected name is the core's [`Vfs::remove`], which reads it through the last listing.
+    fn delete(&self, path: &str) -> Result<(), Refusal> {
+        {
             // A file a person made is not the document's, and deleting it changes nothing the
-            // core serves: refused, it could not be removed until the projection stopped.
+            // core serves.
             let mut created = self.created.lock().unwrap_or_else(PoisonError::into_inner);
             let made = created
                 .iter()
@@ -299,27 +401,127 @@ impl Provider for Projected {
                 return Ok(());
             }
         }
-        if operation == Operation::Create {
-            self.created
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(path.to_owned());
-            (self.sink)(&format!(
-                "{}: create refused — the file is in the projection's folder only, is not written \
-                 into the document, and is removed when the projection stops (ADR 5477)",
-                core_path(path)
-            ));
-            return Err(Refusal::Denied);
+        // Windows holds the name it asks to delete, so "no such name" is news here: the person
+        // is owed the reason the delete failed.
+        let resolved = self.resolve(path).inspect_err(|refusal| {
+            if *refusal == Refusal::NotFound {
+                (self.sink)(&format!(
+                    "{}: delete refused — the document has nothing under that name now",
+                    core_path(path)
+                ));
+            }
+        })?;
+        let committed = self.vfs.remove(&resolved).map_err(|error| {
+            let refusal = self.refusal(&resolved, &error);
+            // `refusal` does not log "no such name", which is what a tombstone answers.
+            if error.errno() == Errno::NoSuchFile {
+                (self.sink)(&format!("{resolved}: delete refused — {error}"));
+            }
+            refusal
+        })?;
+        for warning in &committed.warnings {
+            (self.sink)(&format!("{resolved}: {warning}"));
         }
+        Ok(())
+    }
+
+    /// A new file Windows has made: kept as the person's, and asked of the core's
+    /// [`Vfs::create`] so that a name it would refuse is refused now, in its words, rather than
+    /// after the bytes are written.
+    fn create(&self, path: &str) {
+        self.created
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(path.to_owned());
+        let core = core_path(path);
+        match self.vfs.create(&core) {
+            // Released unwritten: the write the close brings is staged again then, against the
+            // document as it is at that moment.
+            Ok(id) => drop(self.vfs.release(id)),
+            Err(error) => (self.sink)(&format!(
+                "{core}: create refused — {error}; the file is in the projection's folder only, is \
+                 not written into the document, and is removed when the projection stops"
+            )),
+        }
+    }
+
+    /// The bytes of the file at `file`, written to the core's `path` as one transaction: the
+    /// FUSE face's `create`, `write`, `flush` and `release`, in that order.
+    fn copy_in(&self, path: &str, file: &std::path::Path) -> Result<Committed, Refusal> {
+        let mut source = std::fs::File::open(file).map_err(|error| {
+            (self.sink)(&format!(
+                "{path}: the copy's bytes could not be read from {}: {error}; nothing was written \
+                 into the document",
+                file.display()
+            ));
+            Refusal::Failed
+        })?;
+        let id = self
+            .vfs
+            .create(path)
+            .map_err(|error| self.refused_copy(path, &error))?;
+        let committed = self.stage_copy(id, path, file, &mut source);
+        // `None` is the ordinary case, a commit; a refusal above has already said why.
+        drop(self.vfs.release(id));
+        committed
+    }
+
+    /// The bytes of `source` into the staged write `id`, then its commit.
+    fn stage_copy(
+        &self,
+        id: StagedId,
+        path: &str,
+        file: &std::path::Path,
+        source: &mut std::fs::File,
+    ) -> Result<Committed, Refusal> {
+        use std::io::Read as _;
+
+        let mut chunk = vec![0_u8; COPY_CHUNK];
+        let mut offset = 0_u64;
+        loop {
+            let count = source.read(&mut chunk).map_err(|error| {
+                (self.sink)(&format!(
+                    "{path}: the copy's bytes could not be read from {}: {error}; nothing was \
+                     written into the document",
+                    file.display()
+                ));
+                Refusal::Failed
+            })?;
+            let Some(bytes) = chunk.get(..count).filter(|bytes| !bytes.is_empty()) else {
+                break;
+            };
+            self.vfs
+                .write_at(id, offset, bytes)
+                .map_err(|error| self.refused_copy(path, &error))?;
+            offset = offset.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
+        }
+        self.vfs
+            .flush(id)
+            .map_err(|error| self.refused_copy(path, &error))
+    }
+
+    /// The refusal a core error is for a copy, whose sentence is always logged: nobody else will
+    /// ever see it, because Windows reported the copy after it was made.
+    fn refused_copy(&self, path: &str, error: &VfsError) -> Refusal {
         (self.sink)(&format!(
-            "{}: {} refused — this face writes nothing yet, and RFC 0003 section 5.2's writes are \
-             the FUSE face's (ADR 5477)",
-            core_path(path),
-            operation.verb()
+            "{path}: the copy was not written into the document — {error}; the file is in the \
+             projection's folder only, and is removed when the projection stops"
         ));
-        Err(Refusal::Denied)
+        refusal_for(error.errno())
     }
 }
+
+/// What Windows is told for a core refusal's number.
+fn refusal_for(errno: Errno) -> Refusal {
+    match errno {
+        Errno::NoSuchFile | Errno::NotADirectory => Refusal::NotFound,
+        Errno::OperationNotPermitted | Errno::PermissionDenied | Errno::ReadOnly => Refusal::Denied,
+        _ => Refusal::Failed,
+    }
+}
+
+/// How much of a copied file is read and staged at a time.
+const COPY_CHUNK: usize = 1 << 20;
 
 /// The core's form of a projection's path: `pages\0001.pdf` is `/pages/0001.pdf`.
 #[must_use]

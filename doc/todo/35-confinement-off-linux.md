@@ -100,9 +100,12 @@ file. macOS's half is built (ADR 4521); Windows' decoder and print worker are bu
 suite's (ADR 5389), the media worker's ring (ADR 5390) and `pdf-vfs`'s Windows face, whose worker
 is started under `Profile::Interpreter` (ADR 5477). What is left:
 
-1. **The Windows face's writes.** RFC 0003 section 5.2's five writes are the FUSE face's; the
-   projection refuses every write it is asked about, with a sentence, until a closed-and-modified
-   file is mapped onto `Vfs::create` and `Vfs::flush`.
+1. **The Windows face's remaining writes.** A page's delete, a copy into `pages/` under a new
+   name, and a copy into `attachments/` and its delete reach the core (ADR 6749). Left: a copy onto
+   an existing page's name, A1532's replacement, and an overwrite of `meta/info.json`, which
+   Windows asks as a first write of a placeholder and the face refuses; and a name spelled in
+   another case past the pages the document now holds, which `Vfs::names` cannot see while a
+   binding is in force.
 2. **Q2160**: whether the face may need Windows' optional `Client-ProjFS` feature, or moves to the
    Cloud Files API, which is on in every Windows without an administrator. Until it is answered,
    a machine without the feature is told the command that turns it on, and CI's Windows job turns

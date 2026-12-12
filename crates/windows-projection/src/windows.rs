@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use windows::Win32::Foundation::{
@@ -20,12 +20,13 @@ use windows::Win32::Storage::ProjectedFileSystem::{
     PRJ_CALLBACK_DATA, PRJ_CALLBACKS, PRJ_CB_DATA_FLAG_ENUM_RESTART_SCAN,
     PRJ_CB_DATA_FLAG_ENUM_RETURN_SINGLE_ENTRY, PRJ_DIR_ENTRY_BUFFER_HANDLE, PRJ_FILE_BASIC_INFO,
     PRJ_FLAG_NONE, PRJ_NAMESPACE_VIRTUALIZATION_CONTEXT, PRJ_NOTIFICATION,
-    PRJ_NOTIFICATION_FILE_PRE_CONVERT_TO_FULL, PRJ_NOTIFICATION_MAPPING,
-    PRJ_NOTIFICATION_NEW_FILE_CREATED, PRJ_NOTIFICATION_PARAMETERS, PRJ_NOTIFICATION_PRE_DELETE,
-    PRJ_NOTIFICATION_PRE_RENAME, PRJ_NOTIFICATION_PRE_SET_HARDLINK,
-    PRJ_NOTIFY_FILE_PRE_CONVERT_TO_FULL, PRJ_NOTIFY_NEW_FILE_CREATED, PRJ_NOTIFY_PRE_DELETE,
-    PRJ_NOTIFY_PRE_RENAME, PRJ_NOTIFY_PRE_SET_HARDLINK, PRJ_PLACEHOLDER_INFO,
-    PRJ_PLACEHOLDER_VERSION_INFO, PRJ_STARTVIRTUALIZING_OPTIONS, PRJ_UPDATE_ALLOW_DIRTY_METADATA,
+    PRJ_NOTIFICATION_FILE_HANDLE_CLOSED_FILE_MODIFIED, PRJ_NOTIFICATION_FILE_PRE_CONVERT_TO_FULL,
+    PRJ_NOTIFICATION_MAPPING, PRJ_NOTIFICATION_NEW_FILE_CREATED, PRJ_NOTIFICATION_PARAMETERS,
+    PRJ_NOTIFICATION_PRE_DELETE, PRJ_NOTIFICATION_PRE_RENAME, PRJ_NOTIFICATION_PRE_SET_HARDLINK,
+    PRJ_NOTIFY_FILE_HANDLE_CLOSED_FILE_MODIFIED, PRJ_NOTIFY_FILE_PRE_CONVERT_TO_FULL,
+    PRJ_NOTIFY_NEW_FILE_CREATED, PRJ_NOTIFY_PRE_DELETE, PRJ_NOTIFY_PRE_RENAME,
+    PRJ_NOTIFY_PRE_SET_HARDLINK, PRJ_PLACEHOLDER_INFO, PRJ_PLACEHOLDER_VERSION_INFO,
+    PRJ_STARTVIRTUALIZING_OPTIONS, PRJ_UPDATE_ALLOW_DIRTY_DATA, PRJ_UPDATE_ALLOW_DIRTY_METADATA,
     PRJ_UPDATE_ALLOW_READ_ONLY, PRJ_UPDATE_ALLOW_TOMBSTONE, PRJ_UPDATE_FAILURE_CAUSE_DIRTY_DATA,
     PRJ_UPDATE_FAILURE_CAUSES, PRJ_UPDATE_TYPES,
 };
@@ -34,10 +35,14 @@ use windows::Win32::System::LibraryLoader::{
 };
 use windows::core::{GUID, HRESULT, PCWSTR, s, w};
 
-use crate::{Entry, Operation, ProjectionError, Provider, Refusal};
+use crate::{Entry, Listing, Operation, ProjectionError, Provider, Refusal};
 
 /// `FILE_ATTRIBUTE_DIRECTORY`, which a directory's basic information carries beside its flag.
 const DIRECTORY: u32 = 0x10;
+
+/// The characters that make a search expression a pattern rather than a name: `*` and `?`, and
+/// the three the file system reads as DOS wildcards (`<`, `>` and `"`).
+const WILDCARDS: [u16; 5] = [0x2A, 0x3F, 0x3C, 0x3E, 0x22];
 
 /// The most one write of a file's bytes hands Windows: a multiple of every sector size, so each
 /// write but the last starts and ends on the device's alignment, as `PrjWriteFileData` requires.
@@ -165,8 +170,10 @@ pub(crate) fn compare(functions: &Functions, first: &str, second: &str) -> std::
 /// filling a buffer until it is full.
 #[derive(Debug)]
 struct Session {
-    /// In the file system's order.
-    entries: Vec<Entry>,
+    /// The directory, as the projection names it.
+    path: String,
+    /// In the file system's order; asked of the provider once the search expression is known.
+    entries: Option<Vec<Entry>>,
     /// The first entry not yet handed over.
     next: usize,
     /// The search expression, terminated, fixed by the first call or by a restart.
@@ -178,6 +185,8 @@ struct Inner {
     functions: &'static Functions,
     provider: Arc<dyn Provider>,
     sessions: Mutex<HashMap<u128, Session>>,
+    /// The projection's directory, under which a written file's bytes are read.
+    root: PathBuf,
 }
 
 /// A projection that is running.
@@ -250,6 +259,7 @@ impl Running {
             functions,
             provider,
             sessions: Mutex::new(HashMap::new()),
+            root: root.to_path_buf(),
         });
         let callbacks = Box::new(PRJ_CALLBACKS {
             StartDirectoryEnumerationCallback: Some(start_enumeration),
@@ -262,13 +272,15 @@ impl Running {
             CancelCommandCallback: None,
         });
         // Every operation a provider is asked to allow, for the whole tree: the four Windows asks
-        // before it acts, and a new file, which it reports as it is created.
+        // before it acts, a new file, which it reports as it is created, and a file closed after
+        // a write, which is where a copy's bytes are whole.
         let mut mapping = PRJ_NOTIFICATION_MAPPING {
             NotificationBitMask: PRJ_NOTIFY_PRE_DELETE
                 | PRJ_NOTIFY_PRE_RENAME
                 | PRJ_NOTIFY_PRE_SET_HARDLINK
                 | PRJ_NOTIFY_FILE_PRE_CONVERT_TO_FULL
-                | PRJ_NOTIFY_NEW_FILE_CREATED,
+                | PRJ_NOTIFY_NEW_FILE_CREATED
+                | PRJ_NOTIFY_FILE_HANDLE_CLOSED_FILE_MODIFIED,
             NotificationRoot: w!(""),
         };
         let options = PRJ_STARTVIRTUALIZING_OPTIONS {
@@ -304,20 +316,7 @@ impl Running {
 
     /// `PrjDeleteFile`, keeping what a person wrote.
     pub(crate) fn forget(&self, path: &str) -> Result<(), ProjectionError> {
-        let name = wide(path);
-        let mut cause = PRJ_UPDATE_FAILURE_CAUSES::default();
-        // SAFETY: a terminated path and a cause to write, both alive across the call, on a
-        // context that is running.
-        let result = unsafe {
-            (self.functions.delete)(
-                self.context,
-                PCWSTR(name.as_ptr()),
-                PRJ_UPDATE_ALLOW_DIRTY_METADATA
-                    | PRJ_UPDATE_ALLOW_READ_ONLY
-                    | PRJ_UPDATE_ALLOW_TOMBSTONE,
-                &raw mut cause,
-            )
-        };
+        let (result, cause) = self.delete(path, PRJ_UPDATE_TYPES(0));
         let gone = result == ERROR_FILE_NOT_FOUND.to_hresult()
             || result == ERROR_PATH_NOT_FOUND.to_hresult();
         // A file a person wrote into is no longer the provider's to forget, and is kept; so is a
@@ -329,6 +328,38 @@ impl Running {
         } else {
             Err(call_failed("PrjDeleteFile", result))
         }
+    }
+
+    /// `PrjDeleteFile` of a file whose written bytes the provider has taken.
+    pub(crate) fn discard(&self, path: &str) -> Result<(), ProjectionError> {
+        let (result, _) = self.delete(path, PRJ_UPDATE_ALLOW_DIRTY_DATA);
+        let gone = result == ERROR_FILE_NOT_FOUND.to_hresult()
+            || result == ERROR_PATH_NOT_FOUND.to_hresult();
+        if result.is_ok() || gone {
+            Ok(())
+        } else {
+            Err(call_failed("PrjDeleteFile", result))
+        }
+    }
+
+    /// `PrjDeleteFile` with what every forgetting allows, and `more`.
+    fn delete(&self, path: &str, more: PRJ_UPDATE_TYPES) -> (HRESULT, PRJ_UPDATE_FAILURE_CAUSES) {
+        let name = wide(path);
+        let mut cause = PRJ_UPDATE_FAILURE_CAUSES::default();
+        // SAFETY: a terminated path and a cause to write, both alive across the call, on a
+        // context that is running.
+        let result = unsafe {
+            (self.functions.delete)(
+                self.context,
+                PCWSTR(name.as_ptr()),
+                PRJ_UPDATE_ALLOW_DIRTY_METADATA
+                    | PRJ_UPDATE_ALLOW_READ_ONLY
+                    | PRJ_UPDATE_ALLOW_TOMBSTONE
+                    | more,
+                &raw mut cause,
+            )
+        };
+        (result, cause)
     }
 }
 
@@ -381,25 +412,23 @@ unsafe extern "system" fn start_enumeration(
 ) -> HRESULT {
     // SAFETY: ProjFS's callback data and enumeration identity.
     let ((_, inner, path), key) = unsafe { (arrived(data), session_key(id)) };
-    match inner.provider.list(&path) {
-        Ok(mut entries) => {
-            entries.sort_by(|first, second| compare(inner.functions, &first.name, &second.name));
-            inner
-                .sessions
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(
-                    key,
-                    Session {
-                        entries,
-                        next: 0,
-                        pattern: None,
-                    },
-                );
-            S_OK
-        }
-        Err(refusal) => refused(refusal),
-    }
+    // The provider is asked at the first fill, where the search expression says whether this is
+    // a listing or a lookup of one name: `FindFirstFile` of an exact name arrives as an
+    // enumeration too.
+    inner
+        .sessions
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(
+            key,
+            Session {
+                path,
+                entries: None,
+                next: 0,
+                pattern: None,
+            },
+        );
+    S_OK
 }
 
 unsafe extern "system" fn end_enumeration(
@@ -446,8 +475,24 @@ unsafe extern "system" fn enumerate(
         session.pattern = Some(pattern);
     }
     let pattern = session.pattern.clone().unwrap_or_default();
+    if restart || session.entries.is_none() {
+        let listing = if pattern.iter().any(|unit| WILDCARDS.contains(unit)) {
+            Listing::Whole
+        } else {
+            Listing::OneName
+        };
+        match inner.provider.list(&session.path, listing) {
+            Ok(mut entries) => {
+                entries
+                    .sort_by(|first, second| compare(inner.functions, &first.name, &second.name));
+                session.entries = Some(entries);
+            }
+            Err(refusal) => return refused(refusal),
+        }
+    }
+    let entries = session.entries.as_deref().unwrap_or_default();
     let mut added = 0_u32;
-    while let Some(entry) = session.entries.get(session.next) {
+    while let Some(entry) = entries.get(session.next) {
         let name = wide(&entry.name);
         // SAFETY: both terminated, alive across the call.
         let matched =
@@ -569,13 +614,21 @@ unsafe extern "system" fn file_data(
 
 unsafe extern "system" fn notification(
     data: *const PRJ_CALLBACK_DATA,
-    _is_directory: bool,
+    is_directory: bool,
     notification: PRJ_NOTIFICATION,
     destination: PCWSTR,
     _parameters: *mut PRJ_NOTIFICATION_PARAMETERS,
 ) -> HRESULT {
     // SAFETY: ProjFS's callback data.
     let (_, inner, path) = unsafe { arrived(data) };
+    if notification == PRJ_NOTIFICATION_FILE_HANDLE_CLOSED_FILE_MODIFIED {
+        // Reported after the close, so the answer undoes nothing: the provider says what it
+        // could not take in its own words, and Windows is told the notification was received.
+        if !is_directory {
+            let _ = inner.provider.written(&path, &inner.root.join(&path));
+        }
+        return S_OK;
+    }
     let operation = match notification {
         PRJ_NOTIFICATION_PRE_DELETE => Operation::Delete,
         PRJ_NOTIFICATION_PRE_RENAME => Operation::Rename,

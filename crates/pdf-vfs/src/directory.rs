@@ -20,6 +20,26 @@ impl Vfs {
     /// [`VfsError::NoSuchPath`] for a path the layout does not name or the document does not
     /// have, [`VfsError::NotADirectory`] for a file, and the backing's or the worker's own.
     pub fn list(&self, path: &str) -> Result<Vec<DirEntry>, VfsError> {
+        self.listed(path, true)
+    }
+
+    /// What is in a directory, asked to resolve a name rather than shown to anybody: the same
+    /// entries as [`Vfs::list`], and **not a listing of `pages/` in A1404's sense**, so the names
+    /// this mount's last listing bound stay bound.
+    ///
+    /// A face that resolves a name without regard to case reads the directory to find its
+    /// spelling. Were that read a listing, looking a name up would renumber the pages under it,
+    /// and a name a deletion left a tombstone would answer to the page after it (ADR 6749).
+    ///
+    /// # Errors
+    ///
+    /// As [`Vfs::list`].
+    pub fn names(&self, path: &str) -> Result<Vec<DirEntry>, VfsError> {
+        self.listed(path, false)
+    }
+
+    /// [`Vfs::list`] and [`Vfs::names`], which differ in whether `pages/` is renumbered.
+    fn listed(&self, path: &str, renumbers: bool) -> Result<Vec<DirEntry>, VfsError> {
         let current = self.current()?;
         let (route, captures) = locate_in(&current, path, &self.config.resolutions, &self.cache)?;
         let directory = canonical_path(path)?;
@@ -31,7 +51,7 @@ impl Vfs {
         // are this generation's positions again, whatever this mount deleted before.
         // Only where the generation listed is still the one served: a commit that landed in
         // between moved the names itself, and this listing did not show its result.
-        if route.generator == Generator::PageOrdinals {
+        if renumbers && route.generator == Generator::PageOrdinals {
             let mut held = self.held();
             if held
                 .current
