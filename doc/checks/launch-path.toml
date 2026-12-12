@@ -643,7 +643,10 @@ clock_bands = machine
 # huge pages beside them 44.99 to 54.80.
 # Beyond the device's own allocation (ADR 2667): the band 38.5 .. 58.5 less the notebook's bring-up,
 # 5.309 MiB (mesa 26.2.4, the same week), rounded outwards to half a mebibyte.
-peak_anon_mib = 33.0 .. 53.5
+# Moved for ADR 6765 (a decode's copies closed on `main` after `aff941c74`): 24.910 to 25.609 MiB,
+# the medians of six runs on 2026-12-12, three of `977595007` and three of it with ADR 6717's bound,
+# alternating, this file's allocation rule.
+peak_anon_mib = 22.0 .. 28.5
 # ADR 4055 (see the first row): 0.266 MiB in all twelve children.
 open_anon_mib = 0.2 .. 0.3
 # The open's live heap at its peak (ADR 4533): 0.144 MiB in all five children of each of five
@@ -651,7 +654,8 @@ open_anon_mib = 0.2 .. 0.3
 open_heap_mib = 0.12 .. 0.16
 # The open's and page one's live heap at its peak beyond the device (ADR 4533): 37.042 to 37.060 MiB,
 # the median of five children in each of five runs on 2026-12-05, the same rule.
-peak_heap_mib = 33.33 .. 40.77
+# Moved for ADR 6765: 27.818 to 27.839 MiB in the same six runs, the same rule.
+peak_heap_mib = 25.03 .. 30.63
 read_kib = 83 .. 87
 read_calls = 23 .. 27
 # What this program's own object executes (ADR 2666): 1744.4 thousand in four children of HEAD on
@@ -683,7 +687,9 @@ open_kinstructions = 1491 .. 1522
 # thousand in four children with round 2588 on 2026-12-07, this file's rule, at 1522 commands either
 # way. The route switched by hand in one binary read 62809.0 in place and 45285.9 through the worker,
 # and `zune_jpeg`'s functions are 17542.5 thousand of the 17523.1 (ADR 4911).
-frame_kinstructions = 44830 .. 45737
+# Moved for ADR 6765: 44334.4 to 44336.6 thousand in the same six runs, this file's rule; the two
+# trees differ by 2.0 thousand at most, inside each one's own spread, at 1522 commands either way.
+frame_kinstructions = 43891 .. 44780
 script_first_run_kinstructions = none
 why = "the launch path's expensive case, and the one the other three rows cannot see: this page names a font it does not embed, so drawing it walks the machine's font directories (ADR 0870) — 23 files opened under share/fonts and 47 more directory listings than a document whose fonts are its own, and the row whose page one costs the most to interpret, 20 ms of the device's 23. `CLAUDE.md` principle 2's first bullet says `[n]o system font enumeration` flat, and this row is where that sentence meets the clock"
 
