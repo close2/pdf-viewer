@@ -873,6 +873,11 @@ struct Preparing {
     answer: Option<std::sync::mpsc::Receiver<viewer_core::Prepared>>,
     /// The thread reading, until another start finds it finished.
     running: Option<std::thread::JoinHandle<()>>,
+    /// The running preparation's flag, raised when its answer is dropped (ADR 6805).
+    stop: Option<viewer_core::PreparationStop>,
+    /// Whether a start found the earlier thread still reading, so that the document then in front
+    /// is prepared once that thread has ended.
+    waiting: bool,
     /// What taking it raised, waiting for the next events frame.
     owed: Vec<Event>,
     /// Whether an open has been answered and its host may still ask for page one's
@@ -894,17 +899,23 @@ struct Preparing {
 impl Preparing {
     /// Starts the thread for the document now in front, where it has anything left to read.
     ///
-    /// An earlier document's answer still out is dropped with its receiver: the viewer would drop
-    /// it anyway, because a `Prepared` names its file. Wherever no thread reads it, the outline
-    /// and the page tree are read where they are first used, as they were before there was a
-    /// thread (ADR 6695):
+    /// An earlier document's answer still out is dropped with its receiver — the viewer would drop
+    /// it anyway, because a `Prepared` names its file — and its preparation is told to stop, so it
+    /// ends at the next of its parts rather than read to its end (ADR 6805). Wherever no thread
+    /// reads it, the outline and the page tree are read where they are first used, as they were
+    /// before there was a thread (ADR 6695):
     ///
-    /// - **while an earlier document's preparation still reads**, because a thread cannot be
-    ///   stopped and only one preparation's stack is in [`message_budget`];
+    /// - **while the earlier preparation's thread is still in its last part**, because only one
+    ///   preparation's stack is in [`message_budget`]; the document then in front is prepared once
+    ///   that thread has ended, by [`Self::look`];
     /// - **where this process is refused a thread**, which is said as a report about the document,
     ///   in the next events frame, and the worker goes on.
     fn start(&mut self, viewer: &Viewer) {
         self.answer = None;
+        self.waiting = false;
+        if let Some(stop) = self.stop.take() {
+            stop.stop();
+        }
         let Some(preparation) = viewer.preparation() else {
             return;
         };
@@ -913,9 +924,11 @@ impl Preparing {
             .as_ref()
             .is_some_and(|running| !running.is_finished())
         {
+            self.waiting = true;
             return;
         }
         let document = preparation.document();
+        let stop = preparation.stopper();
         let (send, answer) = std::sync::mpsc::channel();
         // Unnamed: naming a thread is a `prctl` the confinement forbids.
         let started = std::thread::Builder::new()
@@ -927,6 +940,7 @@ impl Preparing {
         match started {
             Ok(running) => {
                 self.running = Some(running);
+                self.stop = Some(stop);
                 self.answer = Some(answer);
             }
             Err(refused) => self.owed.push(Event::Reported {
@@ -959,8 +973,17 @@ impl Preparing {
         }
     }
 
-    /// Takes the answer if it has arrived.
+    /// Takes the answer if it has arrived, and starts the preparation a start left waiting once
+    /// the thread before it has ended.
     fn look(&mut self, viewer: &mut Viewer) {
+        if self.waiting
+            && self
+                .running
+                .as_ref()
+                .is_none_or(std::thread::JoinHandle::is_finished)
+        {
+            self.start(viewer);
+        }
         let Some(answer) = self.answer.as_ref() else {
             return;
         };
@@ -1279,6 +1302,129 @@ mod tests {
         preparing.start(&viewer);
         assert!(preparing.answer.is_some(), "a later start has its thread");
         preparing.wait(&mut viewer);
+    }
+
+    /// Set in the child process [`a_superseded_preparation_stops_and_the_next_is_prepared_after_it`]
+    /// starts, which counts its own threads.
+    #[cfg(target_os = "linux")]
+    const COUNTING: &str = "VIEWER_CONFINED_TEST_COUNTING_THREADS";
+
+    /// A document opened while the previous one's preparation still reads stops that preparation
+    /// and is prepared once its thread has ended: never two preparations at once, no thread left
+    /// reading for an answer nobody takes, and the later document's section said (review 2317
+    /// finding C08, ADR 6805). Where the bound on the stop is stated and tested is
+    /// `viewer_core::Preparation::run`; this holds the worker to raising it.
+    ///
+    /// In a child process of its own, because it counts the process's threads in
+    /// `/proc/self/task`, which another test's threads would move.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_superseded_preparation_stops_and_the_next_is_prepared_after_it() {
+        if std::env::var_os(COUNTING).is_some() {
+            superseded();
+            return;
+        }
+        let status = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+            .args([
+                "--exact",
+                "worker::tests::a_superseded_preparation_stops_and_the_next_is_prepared_after_it",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env(COUNTING, "1")
+            .status()
+            .expect("the child runs");
+        assert!(status.success(), "the child counting its threads: {status}");
+    }
+
+    /// The child's half: two opens, the second superseding the first's preparation.
+    #[cfg(target_os = "linux")]
+    fn superseded() {
+        use viewer_core::{Command, DocumentId, Event, Viewer};
+
+        let threads = || {
+            std::fs::read_dir("/proc/self/task")
+                .expect("this process's threads")
+                .count()
+        };
+        let open = |viewer: &mut Viewer, id: u64, bytes: Vec<u8>| {
+            viewer
+                .handle(Command::Open {
+                    id: DocumentId(id),
+                    bytes: bytes.into(),
+                    password: None,
+                    fragment: None,
+                })
+                .for_each(drop);
+        };
+        // The pool is built before the count is taken, so that its threads are in it.
+        rayon::join(|| (), || ());
+        let mut viewer = Viewer::new(200, 200, 1.0);
+        open(&mut viewer, 1, a_turn_to_many_marks());
+        let before = threads();
+        let mut preparing = super::Preparing::default();
+        preparing.start(&viewer);
+        assert!(
+            preparing.stop.is_some(),
+            "the first document has its thread"
+        );
+        open(&mut viewer, 2, an_outlined_page());
+        preparing.start(&viewer);
+        assert!(
+            threads() <= before.saturating_add(1),
+            "one preparation reads at a time"
+        );
+        let begun = std::time::Instant::now();
+        while preparing.waiting || preparing.answer.is_some() {
+            assert!(
+                begun.elapsed() < std::time::Duration::from_secs(60),
+                "the later preparation is answered"
+            );
+            preparing.look(&mut viewer);
+            std::thread::yield_now();
+        }
+        if let Some(running) = preparing.running.take() {
+            running.join().expect("the preparation thread");
+        }
+        assert_eq!(threads(), before, "no preparation is left reading");
+        assert!(
+            preparing.owed.iter().any(|event| matches!(
+                event,
+                Event::PageChanged { document: DocumentId(2), section: Some(section), .. }
+                    if section == "Only"
+            )),
+            "{:?}",
+            preparing.owed
+        );
+    }
+
+    /// One page under an outline of one item, "Only", that names it.
+    #[cfg(target_os = "linux")]
+    fn an_outlined_page() -> Vec<u8> {
+        let objects: [&[u8]; 5] = [
+            b"<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>",
+            b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+            b"<< /Type /Outlines /First 5 0 R /Last 5 0 R /Count 1 >>",
+            b"<< /Title (Only) /Parent 4 0 R /Dest [3 0 R /Fit] >>",
+        ];
+        let mut out = b"%PDF-2.0\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", index.saturating_add(1)).as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(b"xref\n0 6\n0000000000 65535 f \n");
+        for offset in offsets {
+            out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+        out
     }
 
     /// A document of two pages, the second of many marks — more than a read hands over in one

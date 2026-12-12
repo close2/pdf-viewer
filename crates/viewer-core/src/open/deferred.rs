@@ -93,10 +93,13 @@ impl Open {
         (self.outline.get().is_none() || self.page_indices.get().is_none()).then(|| Preparation {
             id,
             document: Arc::clone(&self.document),
+            stop: super::PreparationStop::default(),
         })
     }
 
     /// Takes in what a [`Preparation`] read, where it is this document's and still wanted.
+    ///
+    /// A part a stopped preparation never reached is `None`, and its cell is left to first use.
     ///
     /// Returns whether it was this document's. A cell already filled — a first use that came
     /// before the answer did — keeps what it holds: both are functions of one immutable file.
@@ -110,9 +113,16 @@ impl Open {
             sections,
             ..
         } = prepared;
-        self.outline.get_or_init(|| outline);
-        self.page_indices.get_or_init(|| indices);
-        self.sections.get_or_init(|| sections);
+        // A part a stopped preparation did not reach stays to be read at first use.
+        if let Some(outline) = outline {
+            self.outline.get_or_init(|| outline);
+        }
+        if let Some(indices) = indices {
+            self.page_indices.get_or_init(|| indices);
+        }
+        if let Some(sections) = sections {
+            self.sections.get_or_init(|| sections);
+        }
         true
     }
 }

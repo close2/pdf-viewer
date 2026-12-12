@@ -121,3 +121,32 @@ fn an_answer_about_a_file_no_longer_open_is_dropped() {
         "the document open now still has its outline to read"
     );
 }
+
+/// A preparation stopped before it runs reads nothing, and the answer it hands back changes
+/// nothing: the outline and the page tree are read where they are first used, as for a host that
+/// never prepared (review 2317 finding C08, ADR 6805).
+#[test]
+fn a_preparation_stopped_before_it_runs_reads_nothing() {
+    let Some(bytes) = basicapi() else {
+        eprintln!("skipped: doc/pdf.js is not checked out");
+        return;
+    };
+    let (mut viewer, _) = open(bytes);
+    let preparation = viewer.preparation().expect("still to read");
+    preparation.stopper().stop();
+    let said: Vec<Event> = viewer.prepared(preparation.run()).collect();
+    assert!(
+        said.is_empty(),
+        "a stopped answer adds no section: {said:?}"
+    );
+    assert!(
+        viewer.preparation().is_some(),
+        "the outline and the page tree are still to read"
+    );
+    let turned: Vec<Event> = viewer.handle(Command::GoTo(PageTarget::Index(2))).collect();
+    assert_eq!(
+        sections(&turned),
+        vec![(2, Some("Paragraph 1.1".to_owned()))],
+        "a turn is a first use, and reads what the stopped preparation did not"
+    );
+}

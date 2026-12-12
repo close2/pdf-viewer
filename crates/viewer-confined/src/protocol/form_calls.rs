@@ -11,9 +11,11 @@
 //! `Form` answers them in process**, so the runner's bounds — its count of questions, the size of
 //! a value it tells, its deadline — are the in-process runner's and are applied on the window's side.
 
-use pdf_model::xfa::{FormLanguage, Occurrence, Ran, Scalar, Step};
+use pdf_model::xfa::{FormError, FormLanguage, Occurrence, Ran, Scalar, Step};
 
 use super::{ProtocolError, Reader, Writer};
+
+mod refusal;
 
 /// Which of the form's questions a frame asks, as its tag byte, and which an answer answers.
 mod tag {
@@ -69,12 +71,12 @@ impl FormQuestion {
 /// The form's answer to one question.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum FormAnswer {
-    /// The containers a path names, or why it names none.
-    Nodes(Result<Vec<u64>, String>),
-    /// The value a container holds, or why it could not be read.
-    Value(Result<Scalar, String>),
+    /// The containers a path names, or the form's refusal.
+    Nodes(Result<Vec<u64>, FormError>),
+    /// The value a container holds, or the form's refusal.
+    Value(Result<Scalar, FormError>),
     /// Whether an assignment was made.
-    Set(Result<(), String>),
+    Set(Result<(), FormError>),
 }
 
 impl FormAnswer {
@@ -209,14 +211,14 @@ pub(crate) fn encode_form_answer(answer: &FormAnswer) -> Vec<u8> {
     let mut writer = Writer::new();
     writer.u8(answer.tag());
     match answer {
-        FormAnswer::Nodes(nodes) => write_result(&mut writer, nodes.as_ref(), |writer, nodes| {
+        FormAnswer::Nodes(nodes) => write_refused(&mut writer, nodes.as_ref(), |writer, nodes| {
             writer.usize(nodes.len());
             for node in nodes {
                 writer.u64(*node);
             }
         }),
-        FormAnswer::Value(value) => write_result(&mut writer, value.as_ref(), write_scalar),
-        FormAnswer::Set(set) => write_result(&mut writer, set.as_ref(), |_, ()| {}),
+        FormAnswer::Value(value) => write_refused(&mut writer, value.as_ref(), write_scalar),
+        FormAnswer::Set(set) => write_refused(&mut writer, set.as_ref(), |_, ()| {}),
     }
     writer.finish()
 }
@@ -238,7 +240,7 @@ pub(crate) fn decode_form_answer(
         });
     }
     let answer = match question {
-        FormQuestion::Resolve { .. } => FormAnswer::Nodes(read_result(&mut reader, |reader| {
+        FormQuestion::Resolve { .. } => FormAnswer::Nodes(read_refused(&mut reader, |reader| {
             let count = reader.usize("the containers a path names")?;
             // Eight bytes a number: a count past what remains is a frame that lies about itself.
             if count > reader.remaining() / 8 {
@@ -251,8 +253,8 @@ pub(crate) fn decode_form_answer(
                 .map(|_| reader.u64("a container a path names"))
                 .collect()
         })?),
-        FormQuestion::Value(_) => FormAnswer::Value(read_result(&mut reader, read_scalar)?),
-        FormQuestion::Set(..) => FormAnswer::Set(read_result(&mut reader, |_| Ok(()))?),
+        FormQuestion::Value(_) => FormAnswer::Value(read_refused(&mut reader, read_scalar)?),
+        FormQuestion::Set(..) => FormAnswer::Set(read_refused(&mut reader, |_| Ok(()))?),
     };
     reader.end("an answer about the form")?;
     Ok(answer)
@@ -322,5 +324,36 @@ fn read_result<T>(
         Ok(Ok(read_ok(reader)?))
     } else {
         Ok(Err(reader.string("why the form did not answer")?))
+    }
+}
+
+/// A result whose success `write_ok` writes and whose failure is the form's refusal, as the
+/// variant it is (ADR 6806).
+fn write_refused<T: ?Sized>(
+    writer: &mut Writer,
+    result: Result<&T, &FormError>,
+    write_ok: impl FnOnce(&mut Writer, &T),
+) {
+    match result {
+        Ok(value) => {
+            writer.bool(true);
+            write_ok(writer, value);
+        }
+        Err(refusal) => {
+            writer.bool(false);
+            refusal::write_form_error(writer, refusal);
+        }
+    }
+}
+
+/// Reads what [`write_refused`] wrote.
+fn read_refused<T>(
+    reader: &mut Reader<'_>,
+    read_ok: impl FnOnce(&mut Reader<'_>) -> Result<T, ProtocolError>,
+) -> Result<Result<T, FormError>, ProtocolError> {
+    if reader.bool("whether the form answered")? {
+        Ok(Ok(read_ok(reader)?))
+    } else {
+        Ok(Err(refusal::read_form_error(reader)?))
     }
 }

@@ -45,7 +45,7 @@ pub const FRAME_QUESTION: u8 = 4;
 pub const FRAME_ANSWER: u8 = 5;
 
 /// The first byte of a run.
-pub const VERSION: u8 = 2;
+pub const VERSION: u8 = 3;
 
 /// Longest script, in bytes, a run carries.
 ///

@@ -210,14 +210,14 @@ impl FormHost for Conversation {
             Some(from) => FormQuestion::ResolveFrom(from, path.to_vec()),
         };
         match self.ask(&question)? {
-            FormAnswer::Nodes(nodes) => nodes,
+            FormAnswer::Nodes(nodes) => nodes.map_err(|refusal| refusal.to_string()),
             _ => Err(self.unexpected("a path")),
         }
     }
 
     fn value(&self, node: u32) -> Result<Scalar, String> {
         match self.ask(&FormQuestion::Read(node))? {
-            FormAnswer::Value(value) => value,
+            FormAnswer::Value(value) => value.map_err(|refusal| refusal.to_string()),
             _ => Err(self.unexpected("a value")),
         }
     }
@@ -232,7 +232,7 @@ impl FormHost for Conversation {
             ));
         }
         match self.ask(&FormQuestion::Write(node, value))? {
-            FormAnswer::Ack(done) => done,
+            FormAnswer::Ack(done) => done.map_err(|refusal| refusal.to_string()),
             _ => Err(self.unexpected("an assignment")),
         }
     }
@@ -268,7 +268,7 @@ impl Host for Conversation {
             });
         }
         match self.ask(&FormQuestion::Resolve(steps))? {
-            FormAnswer::Nodes(nodes) => nodes,
+            FormAnswer::Nodes(nodes) => nodes.map_err(|refusal| refusal.to_string()),
             _ => Err(self.unexpected("a path")),
         }
     }
@@ -279,8 +279,10 @@ impl Host for Conversation {
             Ok(FormAnswer::Value(Ok(Scalar::Null))) | Err(_) => Value::Null,
             Ok(FormAnswer::Value(Ok(Scalar::Number(n)))) => Value::Number(n),
             Ok(FormAnswer::Value(Ok(Scalar::Text(text)))) => Value::String(text),
-            Ok(FormAnswer::Value(Err(sentence))) => {
-                self.unreadable.borrow_mut().get_or_insert(sentence);
+            Ok(FormAnswer::Value(Err(refusal))) => {
+                self.unreadable
+                    .borrow_mut()
+                    .get_or_insert_with(|| refusal.to_string());
                 Value::Null
             }
             Ok(_) => {
@@ -292,7 +294,7 @@ impl Host for Conversation {
 
     fn assign(&mut self, node: &u32, value: Value) -> Result<(), String> {
         match self.ask(&FormQuestion::Write(*node, scalar(value)))? {
-            FormAnswer::Ack(done) => done,
+            FormAnswer::Ack(done) => done.map_err(|refusal| refusal.to_string()),
             _ => Err(self.unexpected("an assignment")),
         }
     }

@@ -240,15 +240,16 @@ impl<'a> AskedForm<'a> {
 }
 
 impl FormAnswers for AskedForm<'_> {
-    // The worker's form answers over the wire in its own sentence, and the channel fails in this
-    // crate's: both reach the runner as `FormError::Unasked`, whose words are theirs unchanged.
+    // The worker's form answers over the wire with the refusal it gave, the variant carried
+    // (ADR 6806); the channel fails in this crate's words, which reach the runner as
+    // `FormError::Unasked`.
     fn resolve(&mut self, here: usize, path: &[Step]) -> Result<Vec<usize>, FormError> {
         let question = FormQuestion::Resolve {
             here: container_number(here),
             path: path.to_vec(),
         };
         match self.ask(&question).map_err(FormError::Unasked)? {
-            FormAnswer::Nodes(nodes) => nodes.map_err(FormError::Unasked).map(|nodes| {
+            FormAnswer::Nodes(nodes) => nodes.map(|nodes| {
                 nodes
                     .into_iter()
                     // not a repair: a number the worker's form issued, widened back; one past
@@ -265,7 +266,7 @@ impl FormAnswers for AskedForm<'_> {
             .ask(&FormQuestion::Value(container_number(node)))
             .map_err(FormError::Unasked)?
         {
-            FormAnswer::Value(value) => value.map_err(FormError::Unasked),
+            FormAnswer::Value(value) => value,
             other => Err(FormError::Unasked(other_answer(&other))),
         }
     }
@@ -275,7 +276,7 @@ impl FormAnswers for AskedForm<'_> {
             .ask(&FormQuestion::Set(container_number(node), value))
             .map_err(FormError::Unasked)?
         {
-            FormAnswer::Set(set) => set.map_err(FormError::Unasked),
+            FormAnswer::Set(set) => set,
             other => Err(FormError::Unasked(other_answer(&other))),
         }
     }

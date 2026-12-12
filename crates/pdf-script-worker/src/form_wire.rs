@@ -14,9 +14,11 @@
 //! constant before anything is allocated from it, as [`crate::wire`] does, because the worker's
 //! side of the pipe is the one a hostile document's script runs on.
 
-use pdf_model::xfa::{FormLanguage, Occurrence, Scalar, Step};
+use pdf_model::xfa::{FormError, FormLanguage, Occurrence, Scalar, Step};
 
 use crate::wire::{MAX_SCRIPT_BYTES, Reader, WireError, put_len, put_str};
+
+mod refusal;
 
 /// The kind of a form run: host to worker.
 pub const FRAME_FORM_RUN: u8 = 6;
@@ -102,12 +104,12 @@ pub struct Done {
 /// The host's answer to a [`FormQuestion`] that is not [`FormQuestion::Done`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum FormAnswer {
-    /// The containers a path names, or the sentence saying why it names none.
-    Nodes(Result<Vec<u32>, String>),
-    /// The value a container holds, or the sentence saying why it can be told none.
-    Value(Result<Scalar, String>),
+    /// The containers a path names, or the form's refusal.
+    Nodes(Result<Vec<u32>, FormError>),
+    /// The value a container holds, or the form's refusal.
+    Value(Result<Scalar, FormError>),
     /// Whether an assignment was made.
-    Ack(Result<(), String>),
+    Ack(Result<(), FormError>),
 }
 
 /// Encodes a form run.
@@ -223,7 +225,7 @@ pub fn encode_answer(answer: &FormAnswer) -> (u8, Vec<u8>) {
     let mut out = Vec::new();
     match answer {
         FormAnswer::Nodes(nodes) => {
-            put_result(&mut out, nodes, |out, nodes| {
+            put_refused(&mut out, nodes, |out, nodes| {
                 put_len(out, nodes.len());
                 for node in nodes {
                     out.extend_from_slice(&node.to_le_bytes());
@@ -232,11 +234,11 @@ pub fn encode_answer(answer: &FormAnswer) -> (u8, Vec<u8>) {
             (FRAME_FORM_NODES, out)
         }
         FormAnswer::Value(value) => {
-            put_result(&mut out, value, put_scalar);
+            put_refused(&mut out, value, put_scalar);
             (FRAME_FORM_VALUE, out)
         }
         FormAnswer::Ack(done) => {
-            put_result(&mut out, done, |_, ()| {});
+            put_refused(&mut out, done, |_, ()| {});
             (FRAME_FORM_ACK, out)
         }
     }
@@ -251,7 +253,7 @@ pub fn encode_answer(answer: &FormAnswer) -> (u8, Vec<u8>) {
 pub fn decode_answer(kind: u8, bytes: &[u8]) -> Result<FormAnswer, WireError> {
     let mut reader = Reader { rest: bytes };
     let answer = match kind {
-        FRAME_FORM_NODES => FormAnswer::Nodes(read_result(&mut reader, |reader| {
+        FRAME_FORM_NODES => FormAnswer::Nodes(read_refused(&mut reader, |reader| {
             let count = reader.length()?;
             if count > MAX_NODES {
                 return Err(WireError::Invalid("node count"));
@@ -266,8 +268,8 @@ pub fn decode_answer(kind: u8, bytes: &[u8]) -> Result<FormAnswer, WireError> {
             }
             Ok(nodes)
         })?),
-        FRAME_FORM_VALUE => FormAnswer::Value(read_result(&mut reader, read_scalar)?),
-        FRAME_FORM_ACK => FormAnswer::Ack(read_result(&mut reader, |_| Ok(()))?),
+        FRAME_FORM_VALUE => FormAnswer::Value(read_refused(&mut reader, read_scalar)?),
+        FRAME_FORM_ACK => FormAnswer::Ack(read_refused(&mut reader, |_| Ok(()))?),
         other => return Err(WireError::Kind(other)),
     };
     reader.end()?;
@@ -337,6 +339,37 @@ fn read_result<T>(
             }
             Ok(Err(sentence))
         }
+        _ => Err(WireError::Invalid("result")),
+    }
+}
+
+/// Writes `Ok` as a zero byte and its payload, `Err` as a one and the form's refusal as the
+/// variant it is (ADR 6806).
+fn put_refused<T>(
+    out: &mut Vec<u8>,
+    result: &Result<T, FormError>,
+    put: impl FnOnce(&mut Vec<u8>, &T),
+) {
+    match result {
+        Ok(value) => {
+            out.push(0);
+            put(out, value);
+        }
+        Err(refusal) => {
+            out.push(1);
+            refusal::put_form_error(out, refusal);
+        }
+    }
+}
+
+/// Reads what [`put_refused`] wrote.
+fn read_refused<T>(
+    reader: &mut Reader<'_>,
+    read: impl FnOnce(&mut Reader<'_>) -> Result<T, WireError>,
+) -> Result<Result<T, FormError>, WireError> {
+    match reader.u8()? {
+        0 => Ok(Ok(read(reader)?)),
+        1 => Ok(Err(refusal::read_form_error(reader)?)),
         _ => Err(WireError::Invalid("result")),
     }
 }
@@ -471,11 +504,13 @@ mod tests {
         vec![
             FormAnswer::Nodes(Ok(vec![1, 2, 3])),
             FormAnswer::Nodes(Ok(Vec::new())),
-            FormAnswer::Nodes(Err("no such name".to_owned())),
+            FormAnswer::Nodes(Err(FormError::Parent)),
             FormAnswer::Value(Ok(Scalar::Text("ü".to_owned()))),
-            FormAnswer::Value(Err("too long".to_owned())),
+            FormAnswer::Value(Err(FormError::Unasked("too long".to_owned()))),
             FormAnswer::Ack(Ok(())),
-            FormAnswer::Ack(Err("no value".to_owned())),
+            FormAnswer::Ack(Err(FormError::HoldsNoValue {
+                class: pdf_model::xfa::Class::Subform,
+            })),
         ]
     }
 

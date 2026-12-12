@@ -21,7 +21,7 @@ use pdf_model::view::{
     ScriptEdit, ScriptEvent, ScriptSite, TextFlag, ViewChange, WidgetState, WindowView, ZoomType,
 };
 use pdf_model::viewer_preferences::PageLayout;
-use pdf_model::xfa::{FormLanguage, Occurrence, Scalar, Step};
+use pdf_model::xfa::{Class, FormError, FormLanguage, Occurrence, Scalar, Step};
 use pdf_script::{Ending, Exceeded, Outcome, Refusal, RefusalKind, Request};
 use pdf_script_worker::form_wire::{
     Done, FormAnswer, FormQuestion, FormRun, encode_answer, encode_form_run, encode_question,
@@ -434,7 +434,11 @@ fn forms() -> Vec<(String, Vec<u8>)> {
         ),
         (
             "form-answer-ack-refused".to_owned(),
-            framed(encode_answer(&FormAnswer::Ack(Err("no value".to_owned())))),
+            framed(encode_answer(&FormAnswer::Ack(Err(
+                FormError::HoldsNoValue {
+                    class: Class::Subform,
+                },
+            )))),
         ),
     ]
 }

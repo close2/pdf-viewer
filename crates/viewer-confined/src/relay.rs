@@ -190,20 +190,14 @@ fn answered_from(form: &mut dyn FormAnswers, question: FormQuestion) -> FormAnsw
     // `usize` names no container, which the form says.
     let node = |number: u64| usize::try_from(number).unwrap_or(usize::MAX);
     match question {
-        // The wire carries a refusal as its sentence (`FormAnswer`), which the window's runner
-        // composes into the script's error unchanged.
+        // The wire carries the form's refusal as the variant it is (ADR 6806), which the window's
+        // runner composes into the script's error in the words it always had.
         FormQuestion::Resolve { here, path } => FormAnswer::Nodes(
             form.resolve(node(here), &path)
-                .map(|nodes| nodes.into_iter().map(container_number).collect())
-                .map_err(|error| error.to_string()),
+                .map(|nodes| nodes.into_iter().map(container_number).collect()),
         ),
-        FormQuestion::Value(number) => {
-            FormAnswer::Value(form.value(node(number)).map_err(|error| error.to_string()))
-        }
-        FormQuestion::Set(number, value) => FormAnswer::Set(
-            form.set(node(number), value)
-                .map_err(|error| error.to_string()),
-        ),
+        FormQuestion::Value(number) => FormAnswer::Value(form.value(node(number))),
+        FormQuestion::Set(number, value) => FormAnswer::Set(form.set(node(number), value)),
     }
 }
 

@@ -5,6 +5,7 @@
 //! it is drawn, and the pixels that showed it last.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use pdf_model::content::{Interpretation, Placed};
@@ -1509,18 +1510,51 @@ pub struct Preparation {
     pub(crate) id: crate::DocumentId,
     /// The file, shared with the [`Open`] it came from.
     pub(crate) document: Arc<Document>,
+    /// Raised by a host that no longer wants the answer ([`Self::stopper`]).
+    pub(crate) stop: PreparationStop,
 }
 
 impl Preparation {
     /// Reads the outline and places the page tree. The whole of the work, and none of it the
     /// core's state: it touches only the file, so it may run beside anything the core does.
+    ///
+    /// **A raised [`PreparationStop`] ends it at the next of its parts** (review 2317 finding C08,
+    /// ADR 6805). The work is three parts — §12.3.3's outline read, §7.7.3's page tree placed, the
+    /// outline's items grouped by page — and the flag is looked at before each, so after it is
+    /// raised the part under way ends and none after it begins. That part is bounded by the budget
+    /// `pdf-model` already holds it to: 2¹⁶ outline items, 2²⁰ page-tree nodes visited. What was
+    /// read before the stop is still handed back, and [`crate::Viewer::prepared`] keeps it; the
+    /// rest is read where it is first used, as for a host that never prepared.
     #[must_use]
     pub fn run(self) -> Prepared {
+        self.read_parts(|| {})
+    }
+
+    /// A handle that stops this preparation from another thread: the host's, once it has dropped
+    /// the answer this would hand it.
+    #[must_use]
+    pub fn stopper(&self) -> PreparationStop {
+        self.stop.clone()
+    }
+
+    /// [`Self::run`], calling `after_each` once each of the first two parts has ended — where a
+    /// test raises the flag at a boundary of its choosing.
+    fn read_parts(self, mut after_each: impl FnMut()) -> Prepared {
         let pages = Pages::new(&self.document);
-        let outline = Outline::read(&self.document, &pages);
-        let indices = pages.indices();
+        let outline = self
+            .stop
+            .wanted()
+            .then(|| Outline::read(&self.document, &pages));
+        after_each();
+        let indices = self.stop.wanted().then(|| pages.indices());
+        after_each();
         drop(pages);
-        let sections = outline.sections(&self.document, &indices);
+        let sections = match (&outline, &indices) {
+            (Some(outline), Some(indices)) if self.stop.wanted() => {
+                Some(outline.sections(&self.document, indices))
+            }
+            _ => None,
+        };
         Prepared {
             id: self.id,
             document: self.document,
@@ -1528,6 +1562,29 @@ impl Preparation {
             indices,
             sections,
         }
+    }
+}
+
+/// Tells a running [`Preparation`] that its answer is no longer wanted, so that it stops at the
+/// next of its parts rather than read to its end ([`Preparation::run`]).
+///
+/// A thread cannot be stopped from outside; this is the flag the work looks at instead. A host
+/// raises it where it drops the answer — a confined worker whose next document has opened — and
+/// a preparation nobody stops runs to its end, as it always did.
+#[derive(Debug, Clone, Default)]
+pub struct PreparationStop(Arc<AtomicBool>);
+
+impl PreparationStop {
+    /// Raises the flag; the preparation sees it before its next part.
+    pub fn stop(&self) {
+        // `Relaxed`: the flag publishes nothing but itself, and a part begun a moment late is
+        // within the bound `Preparation::run` states.
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the answer is still wanted.
+    fn wanted(&self) -> bool {
+        !self.0.load(Ordering::Relaxed)
     }
 }
 
@@ -1539,12 +1596,12 @@ pub struct Prepared {
     /// The file it was read from: an answer for a document since closed, or for another file
     /// opened under the same id, is told apart by this rather than by the id alone.
     pub(crate) document: Arc<Document>,
-    /// §12.3.3's outline.
-    pub(crate) outline: Outline,
-    /// §7.7.3's page tree, placed.
-    pub(crate) indices: BTreeMap<ObjectId, usize>,
-    /// The outline's items by page (ADR 4460).
-    pub(crate) sections: Sections,
+    /// §12.3.3's outline, unless the preparation was stopped first.
+    pub(crate) outline: Option<Outline>,
+    /// §7.7.3's page tree, placed, unless the preparation was stopped first.
+    pub(crate) indices: Option<BTreeMap<ObjectId, usize>>,
+    /// The outline's items by page (ADR 4460), unless the preparation was stopped first.
+    pub(crate) sections: Option<Sections>,
 }
 
 #[cfg(test)]
@@ -1708,5 +1765,51 @@ mod tests {
                 "at {magnification}x the two arithmetics have to land on one integer"
             );
         }
+    }
+
+    /// A preparation stopped once its outline is read places no page tree and groups no sections:
+    /// the part under way ends and none after it begins (review 2317 finding C08, ADR 6805). The
+    /// boundary is chosen by the test, through the hook `run` itself calls with nothing.
+    #[test]
+    fn a_preparation_stopped_after_its_outline_reads_nothing_more() {
+        let Ok(bytes) = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../doc/pdf.js/test/pdfs/basicapi.pdf"),
+        ) else {
+            eprintln!("skipped: doc/pdf.js is not checked out");
+            return;
+        };
+        let mut viewer = crate::Viewer::new(800, 1000, 1.0);
+        viewer
+            .handle(crate::Command::Open {
+                id: crate::DocumentId(1),
+                bytes: bytes.into(),
+                password: None,
+                fragment: None,
+            })
+            .for_each(drop);
+        let preparation = viewer.preparation().expect("the outline is still to read");
+        let stop = preparation.stopper();
+        let mut parts = 0_u8;
+        let prepared = preparation.read_parts(|| {
+            parts = parts.saturating_add(1);
+            if parts == 1 {
+                stop.stop();
+            }
+        });
+        assert!(
+            prepared
+                .outline
+                .as_ref()
+                .is_some_and(|outline| !outline.is_empty()),
+            "the part under way when the flag rose ends"
+        );
+        assert!(prepared.indices.is_none(), "no part begins after the flag");
+        assert!(prepared.sections.is_none(), "no part begins after the flag");
+        viewer.prepared(prepared).for_each(drop);
+        assert!(
+            viewer.preparation().is_some(),
+            "the page tree is still to place, at first use"
+        );
     }
 }
