@@ -1011,6 +1011,272 @@ fn an_annotation_s_normal_blend_mode_is_taken_off_and_any_other_stays_refused() 
     );
 }
 
+/// For veraPDF, the second reader of every archive fixture's output.
+fn for_verapdf(name: &str, output: &[u8]) {
+    if let Some(directory) = std::env::var_os("PDF_ARCHIVE_ARTIFACTS") {
+        let path = std::path::Path::new(&directory).join(name);
+        std::fs::write(path, output).expect("the artifact is written");
+    }
+}
+
+/// A PDF 2.0 source with a structure element, object 8 under the root 7, whose content is on the
+/// page, object 3; object 6 is `six`, the catalog states `catalog` and the page `page`.
+fn a_structure_element_on_the_page(catalog: &str, page: &str, six: &str) -> Vec<u8> {
+    Conforming {
+        header: Some("%PDF-2.0"),
+        catalog: format!("/StructTreeRoot 7 0 R {catalog}"),
+        page: page.to_owned(),
+        objects: vec![
+            six.to_owned(),
+            "<< /Type /StructTreeRoot /K 8 0 R >>".to_owned(),
+            "<< /Type /StructElem /S /P /P 7 0 R /Pg 3 0 R /K 0 >>".to_owned(),
+        ],
+        ..Conforming::part_two()
+    }
+    .build()
+}
+
+#[test]
+fn a_structure_destination_beside_the_same_page_destination_is_taken_off() {
+    // ISO 32000-2 Table 202's `/SD` is "(PDF 2.0)", and §12.3.2.3 has a structure destination
+    // "behave identically to a destination" on the page its element identifies: element 8's `/Pg`
+    // is page 3, so `[8 0 R /Fit]` is `[3 0 R /Fit]`, the `/D` beside it, and every reader goes to
+    // the same place without it (doc/adr/6893).
+    let source = a_structure_element_on_the_page(
+        "/OpenAction 6 0 R",
+        "",
+        "<< /Type /Action /S /GoTo /D [3 0 R /Fit] /SD [8 0 R /Fit] >>",
+    );
+    let target = Target::Two(Level::B);
+    let (report, output) = convert(&source, target, Authorisations::default());
+    let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
+    assert!(output.starts_with(b"%PDF-1.7\n"));
+    assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
+    for_verapdf("structure-destination-taken-off.pdf", &output);
+    assert_eq!(
+        conversion(&report).past_iso_32000_1,
+        [
+            "a go-to action's /SD (1): taken off, since the D beside it names the same page and \
+             view, and a structure destination behaves as a destination on the page its element \
+             identifies (ISO 32000-2 12.3.2.3)"
+        ]
+    );
+    let document = Document::open_with_limits(output, Limits::DEFAULT).expect("it opens");
+    let catalog = document.catalog().expect("a catalog");
+    let action = document.get_key(&catalog, "OpenAction");
+    let action = action.as_dict().expect("an action");
+    assert!(action.get("SD").is_none(), "{action:?}");
+    assert!(action.get("D").is_some(), "{action:?}");
+    assert!(
+        the_packet_of(&document).contains(
+            "a go-to action's /SD is taken off where the D beside it names the same page and view \
+             (doc/adr/6893)"
+        ),
+        "the file's history names the removal"
+    );
+}
+
+#[test]
+fn a_structure_destination_elsewhere_or_alone_stays_refused_naming_why() {
+    // Where `/D` names another view, a PDF 2.0 reader, which Table 202 has prefer `/SD`, and a PDF
+    // 1.7 reader would go to different places; where a destination's own first element is the
+    // structure element, nothing says where a PDF 1.7 reader goes (doc/adr/6893).
+    let target = Target::Two(Level::B);
+    let elsewhere = a_structure_element_on_the_page(
+        "/OpenAction 6 0 R",
+        "",
+        "<< /Type /Action /S /GoTo /D [3 0 R /XYZ 0 200 0] /SD [8 0 R /Fit] >>",
+    );
+    let (report, output) = convert(&elsewhere, target, Authorisations::default());
+    assert!(output.is_none(), "no file is written");
+    assert_eq!(
+        conversion(&report).past_iso_32000_1,
+        [
+            "the key /SD in a ActionGoTo, whose structure destination this reader does not read \
+             as the page and view the D beside it names, and a PDF 2.0 reader should go to the \
+             structure destination (ISO 32000-2 Table 202) where a PDF 1.7 reader goes to D (1): \
+             no restatement reaches it"
+        ]
+    );
+    let alone = a_structure_element_on_the_page(
+        "",
+        "/Annots [6 0 R]",
+        "<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /F 4 /Dest [8 0 R /Fit] >>",
+    );
+    let (report, output) = convert(&alone, target, Authorisations::default());
+    assert!(output.is_none(), "no file is written");
+    assert_eq!(
+        conversion(&report).past_iso_32000_1,
+        [
+            "a Dest0StructArray, reached through a AnnotLink's /Dest, a structure destination \
+             with no page destination beside it: a PDF 1.7 reader reads a destination's first \
+             element as a page object (ISO 32000-1 12.3.2.2), and this one names a structure \
+             element (1): no restatement reaches it"
+        ]
+    );
+}
+
+/// A PDF 2.0 source whose page draws through one graphics state, object 6, stating `entries`.
+fn a_graphics_state_stating(entries: &str) -> Vec<u8> {
+    Conforming {
+        header: Some("%PDF-2.0"),
+        resources: "/ExtGState << /G0 6 0 R >>".to_owned(),
+        objects: vec![format!("<< /Type /ExtGState {entries} >>")],
+        ..Conforming::part_two()
+    }
+    .build()
+}
+
+#[test]
+fn a_default_black_point_compensation_is_taken_off_and_a_stated_one_stays_refused() {
+    // ISO 32000-2 Table 57's `/UseBlackPtComp` is "(PDF 2.0)"; Table 51 makes `Default` its
+    // initial value, and §8.6.5.9 leaves `Default` to the processor, as a PDF 1.7 reader leaves
+    // it. `ON` asks for ISO 18619's compensation, which a PDF 1.7 reader decides for itself
+    // (doc/adr/6894).
+    let target = Target::Two(Level::B);
+    let (report, output) = convert(
+        &a_graphics_state_stating("/UseBlackPtComp /Default"),
+        target,
+        Authorisations::default(),
+    );
+    let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
+    assert!(output.starts_with(b"%PDF-1.7\n"));
+    assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
+    for_verapdf("default-compensation-taken-off.pdf", &output);
+    assert_eq!(
+        conversion(&report).past_iso_32000_1,
+        [
+            "a graphics state's /UseBlackPtComp /Default (1): taken off, since Default is the \
+             parameter's initial value and leaves black point compensation to the processor, as \
+             a PDF 1.7 reader leaves it (ISO 32000-2 Table 51, 8.6.5.9)"
+        ]
+    );
+    let document = Document::open_with_limits(output, Limits::DEFAULT).expect("it opens");
+    let page = pdf_model::Pages::new(&document).get(0).expect("one page");
+    let resources = document.get_key(&page.dict, "Resources");
+    let states = document.get_key(resources.as_dict().expect("resources"), "ExtGState");
+    let state = document.get_key(states.as_dict().expect("graphics states"), "G0");
+    assert!(
+        state
+            .as_dict()
+            .expect("a graphics state")
+            .get("UseBlackPtComp")
+            .is_none()
+    );
+
+    let (report, output) = convert(
+        &a_graphics_state_stating("/UseBlackPtComp /ON"),
+        target,
+        Authorisations::default(),
+    );
+    assert!(output.is_none(), "no file is written");
+    assert_eq!(
+        conversion(&report).past_iso_32000_1,
+        [
+            "the key /UseBlackPtComp in a GraphicsStateParameter, which states ON or OFF, \
+             deciding whether a CIE-based colour conversion compensates for black point, which a \
+             PDF 1.7 reader decides for itself (ISO 32000-2 8.6.5.9) (1): no restatement reaches \
+             it"
+        ]
+    );
+}
+
+#[test]
+fn a_halftone_origin_stays_refused_by_name() {
+    // ISO 32000-2 Table 57's `/HTO` is "(PDF 2.0)": taking it off is a press's loss `halftone`
+    // (doc/adr/2034), which the header's decision does not take (doc/adr/6897).
+    let (report, output) = convert(
+        &a_graphics_state_stating("/HTO [0 1]"),
+        Target::Two(Level::B),
+        Authorisations::default(),
+    );
+    assert!(output.is_none(), "no file is written");
+    assert_eq!(
+        conversion(&report).past_iso_32000_1,
+        [
+            "the key /HTO in a GraphicsStateParameter, a halftone origin, which places a press's \
+             screen; taking it off is the loss halftone (doc/adr/2034), which a conversion to \
+             PDF/A-2 of a PDF 2.0 source does not take (1): no restatement reaches it"
+        ]
+    );
+}
+
+#[test]
+fn a_profile_reference_beside_an_embedded_profile_is_taken_off() {
+    // ISO 32000-2 Table 401's `/DestOutputProfileRef` is "(PDF 2.0)". The same intent embeds its
+    // `/DestOutputProfile`, so the profile its colours are referred to is in the file, ADR 2083's
+    // statement (doc/adr/6896).
+    let profile = stream(&format!("/N 3 /Length {}", SRGB.len()), SRGB);
+    let source = Conforming {
+        header: Some("%PDF-2.0"),
+        catalog: "/OutputIntents [6 0 R]".to_owned(),
+        objects: vec![
+            "<< /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (Custom) \
+             /DestOutputProfile 7 0 R /DestOutputProfileRef << /ProfileName (desc) >> >>"
+                .to_owned(),
+        ],
+        binary_objects: vec![profile],
+        contents: Some(paints_in_device_rgb()),
+        ..Conforming::part_two()
+    }
+    .build();
+    let target = Target::Two(Level::B);
+    let (report, output) = convert(&source, target, Authorisations::default());
+    let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
+    assert!(output.starts_with(b"%PDF-1.7\n"));
+    assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
+    for_verapdf("profile-reference-taken-off.pdf", &output);
+    assert_eq!(
+        conversion(&report).past_iso_32000_1,
+        [
+            "an output intent's /DestOutputProfileRef (1): taken off, since the same intent \
+             embeds its DestOutputProfile, so the profile its colours are referred to is in the \
+             file (doc/adr/2083)"
+        ]
+    );
+    let document = Document::open_with_limits(output, Limits::DEFAULT).expect("it opens");
+    let catalog = document.catalog().expect("a catalog");
+    let intents = document.get_key(&catalog, "OutputIntents");
+    for intent in intents.as_array().expect("an array") {
+        let intent = document.resolve(intent);
+        assert!(
+            intent
+                .as_dict()
+                .expect("a dictionary")
+                .get("DestOutputProfileRef")
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn a_navigation_requirement_is_left_to_the_requirements_row() {
+    // ISO 32000-2 Table 275's `Navigation` requirement is PDF 2.0's, and ISO 19005-2 section 6.11
+    // keeps the catalog's `/Requirements` out of every PDF/A-2 file: the array leaves the file by
+    // that row, and the header has nothing of it to answer for (doc/adr/6895).
+    let source = Conforming {
+        header: Some("%PDF-2.0"),
+        catalog: "/Requirements [6 0 R]".to_owned(),
+        objects: vec!["<< /Type /Requirement /S /Navigation >>".to_owned()],
+        ..Conforming::part_two()
+    }
+    .build();
+    let target = Target::Two(Level::B);
+    let (report, output) = convert(&source, target, Authorisations::default());
+    let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
+    assert!(output.starts_with(b"%PDF-1.7\n"));
+    assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
+    for_verapdf("navigation-requirement-left.pdf", &output);
+    assert!(
+        conversion(&report).past_iso_32000_1.is_empty(),
+        "{:?}",
+        conversion(&report).past_iso_32000_1
+    );
+    let document = Document::open_with_limits(output, Limits::DEFAULT).expect("it opens");
+    let catalog = document.catalog().expect("a catalog");
+    assert!(catalog.get("Requirements").is_none());
+}
+
 #[test]
 fn a_pdf_two_source_holding_nothing_past_iso_32000_1_is_written_as_one_point_seven() {
     // ISO 19005-2 section 5.1 says the version number decides nothing about conformance, so a

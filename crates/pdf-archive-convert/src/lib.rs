@@ -2073,6 +2073,13 @@ fn apply_the_decisions(
     {
         wanted.insert(Rewrite::NormalBlendModeRemoved);
     }
+    // And each key the lowering takes off the objects stating it, where a reader does without it
+    // what it did with it (`doc/adr/6893`, `doc/adr/6894`, `doc/adr/6896`).
+    if version.major == 1 && document.version().is_some_and(lowering::answers) {
+        for removal in lowering::of(document).removals() {
+            wanted.insert(removal.removed.rewrite());
+        }
+    }
     // The device colour an unreadable profile's alternate brings into the output is licensed by
     // the output intent its preparation asked for (`doc/adr/1990`).
     if wanted.contains(&Rewrite::ProfileAlternateWritten)

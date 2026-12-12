@@ -236,3 +236,27 @@ fn an_annotation_part_two_admits_is_read_for_part_two_as_it_is_for_the_file() {
         "{whole:?}"
     );
 }
+
+#[test]
+fn a_requirement_part_two_keeps_out_of_the_catalog_is_not_read_for_part_two() {
+    // ISO 32000-2 Table 275's `Navigation` requirement type is PDF 2.0's: ISO 32000-1 section 12.10 has
+    // `EnableJavaScripts` as the one type. ISO 19005-2 section 6.11 keeps the catalog's
+    // `/Requirements` out of every PDF/A-2 file, so nothing the array holds is the header's to
+    // answer for.
+    let document = document(
+        "%PDF-2.0",
+        "/Requirements [5 0 R]",
+        "",
+        "",
+        "5 0 obj\n<< /Type /Requirement /S /Navigation >>\nendobj\n",
+    );
+    let (_, whole) = found(&document);
+    assert!(
+        whole
+            .iter()
+            .any(|named| named.contains("RequirementsNavigation")),
+        "{whole:?}"
+    );
+    let in_part_two = found_in_part_two(&document);
+    assert!(in_part_two.is_empty(), "{in_part_two:?}");
+}

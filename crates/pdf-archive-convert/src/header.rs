@@ -108,9 +108,15 @@ pub(super) fn history(source: &Document, target: Target) -> Option<String> {
                 "; an annotation's /BM /Normal, the blend mode it is painted in without one, is \
                  taken off (doc/adr/6870)"
             });
+            let removals: String = lowering
+                .removals()
+                .iter()
+                .map(|removal| removal.removed.history())
+                .collect();
             format!(
                 "the source states PDF {stated}, and ISO 19005-2 section 6.1.2 admits only \
-                 %PDF-1.0 to %PDF-1.7; nothing in it is past ISO 32000-1 {reading}{intents}{blends}"
+                 %PDF-1.0 to %PDF-1.7; nothing in it is past ISO 32000-1 \
+                 {reading}{intents}{blends}{removals}"
             )
         }
         Some(stated)

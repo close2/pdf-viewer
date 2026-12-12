@@ -1491,6 +1491,23 @@ pub enum Rewrite {
     /// ISO 32000-2 Table 166's `/BM` is PDF 2.0's, and the same row paints an annotation stating
     /// none in the `Normal` blend mode, so an annotation stating `Normal` is drawn as before.
     NormalBlendModeRemoved,
+    /// A go-to action's `/SD`, which a PDF 2.0 source states, is taken off where the `/D` beside
+    /// it names the same page and view (ADR 6893).
+    ///
+    /// ISO 32000-2 Table 202's `/SD` is PDF 2.0's, and §12.3.2.3 has a structure destination
+    /// behave as a destination on the page its element identifies, so a PDF 2.0 reader and a PDF
+    /// 1.7 reader go to the same place.
+    StructureDestinationRemoved,
+    /// A graphics state's `/UseBlackPtComp /Default`, which a PDF 2.0 source states, is taken off
+    /// (ADR 6894).
+    ///
+    /// ISO 32000-2 Table 57's `/UseBlackPtComp` is PDF 2.0's, Table 51 makes `Default` its initial
+    /// value, and §8.6.5.9 leaves `Default` to the processor, as a PDF 1.7 reader leaves it.
+    DefaultCompensationRemoved,
+    /// An output intent's `/DestOutputProfileRef`, which a PDF 2.0 source states, is taken off
+    /// where the same intent embeds its `/DestOutputProfile` (ADR 6896), as
+    /// [`Self::DestinationProfileReferenceRemoved`] is where a row of ISO 19005 forbids it.
+    ProfileReferenceBesideEmbeddedRemoved,
     /// The catalog's `/Lang`, where it is not a language identifier, states the empty identifier
     /// for an unknown language, or the operator's tag.
     ///
@@ -2156,6 +2173,18 @@ impl Rewrite {
                 "an annotation's /BM /Normal is taken off, since an annotation stating none is \
                  painted in the Normal blend mode, so it is drawn as before"
             }
+            Self::StructureDestinationRemoved => {
+                "a go-to action's /SD is taken off where the D beside it names the same page and \
+                 view, so every reader goes where a PDF 2.0 reader went"
+            }
+            Self::DefaultCompensationRemoved => {
+                "a graphics state's /UseBlackPtComp /Default is taken off, the parameter's initial \
+                 value, which leaves black point compensation to the processor as before"
+            }
+            Self::ProfileReferenceBesideEmbeddedRemoved => {
+                "an output intent's /DestOutputProfileRef is taken off where the same intent \
+                 embeds its DestOutputProfile, the profile its colours are referred to"
+            }
             Self::OutputIntentsFromPages => {
                 "the output intents every page of a PDF 2.0 source states are stated by the \
                  catalog, which stated none, and taken off the pages, so every page is read under \
@@ -2357,6 +2386,11 @@ impl Rewrite {
             Self::RoleMapFromNamespaces => "role-map-from-namespaces",
             Self::OutputIntentsFromPages => "output-intents-from-pages",
             Self::NormalBlendModeRemoved => "normal-blend-mode-removed",
+            Self::StructureDestinationRemoved => "structure-destination-removed",
+            Self::DefaultCompensationRemoved => "default-compensation-removed",
+            Self::ProfileReferenceBesideEmbeddedRemoved => {
+                "profile-reference-beside-embedded-removed"
+            }
             Self::CatalogLanguageRestated => "catalog-language-restated",
             Self::MarkedLanguagesRestated => "marked-languages-restated",
         }

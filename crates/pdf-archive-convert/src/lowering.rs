@@ -32,9 +32,25 @@
 //! - **An annotation's `/BM /Normal`** (ISO 32000-2 Table 166, PDF 2.0) is taken off: the same
 //!   row makes `Normal` the blend mode of an annotation stating none, so nothing drawn changes.
 //!   Any other blend mode is refused, since a PDF 1.7 reader would paint it as `Normal` (ADR 6870).
-//! - **What no PDF/A-2 file holds** — the encryption dictionary, and an annotation ISO 19005-2
-//!   section 6.3.1 keeps out — is not read at all: its own requirement refuses it or writes the
-//!   file without it, so the header has nothing of it to answer for (ADR 6853).
+//! - **A go-to action's `/SD`** (ISO 32000-2 Table 202, PDF 2.0) is taken off where the `/D`
+//!   beside it names the same page and the same view: §12.3.2.3 has a structure destination
+//!   "behave identically to a destination" on the page its element identifies, so every reader
+//!   goes where a PDF 2.0 reader went. Where the two differ, or a structure destination stands
+//!   with no `/D` beside it, the key is refused with that reason (ADR 6893).
+//! - **A graphics state's `/UseBlackPtComp /Default`** (Table 57, PDF 2.0) is taken off where
+//!   every graphics state stating the key states `Default`: Table 51 makes `Default` the
+//!   parameter's initial value, and §8.6.5.9 leaves `Default` to the processor, which is what a
+//!   PDF 1.7 reader does. `ON` and `OFF` decide a conversion a PDF 1.7 reader leaves to itself,
+//!   and are refused (ADR 6894).
+//! - **An output intent's `/DestOutputProfileRef`** (Table 401, PDF 2.0) is taken off where the
+//!   same intent embeds its `/DestOutputProfile`, ADR 2083's statement: the profile its colours
+//!   are referred to is in the file either way (ADR 6896).
+//! - **A graphics state's `/HTO`** (Table 57, PDF 2.0) is refused by name: taking it off is the
+//!   press's loss `halftone` (ADR 2034), and the header's decision takes no loss but
+//!   `unmapped-structure-type` (ADR 6897).
+//! - **What no PDF/A-2 file holds** — the encryption dictionary, the requirements array, and an
+//!   annotation ISO 19005-2 section 6.3.1 keeps out — is not read at all: its own requirement refuses it or writes the
+//!   file without it, so the header has nothing of it to answer for (ADR 6853, ADR 6895).
 //! - **Anything else** is named and refused, the construct rather than the version (ADR 4718's
 //!   fourth decision).
 
@@ -43,6 +59,7 @@ use std::sync::{Arc, OnceLock};
 
 use pdf_archive::version_survey::{Construct, VersionSurvey};
 use pdf_archive::{Examination, Level, Part, Target};
+use pdf_model::destination::Destination;
 use pdf_model::structure::{Child, StandardNamespace, StandardType, Tree};
 use pdf_syntax::object::{Dictionary, Name, Object, ObjectId};
 use pdf_syntax::{Document, Version};
@@ -116,8 +133,34 @@ pub(super) struct Lowering {
     /// The annotations whose `/BM /Normal` is taken off, with how many places the survey read
     /// it at (ADR 6870).
     normal_blends: Option<(BTreeSet<ObjectId>, usize)>,
+    /// The keys taken off the objects stating them, each with how many places the survey read
+    /// it at (ADRs 6893, 6894, 6896).
+    removals: Vec<Removal>,
     /// Constructs past ISO 32000-1 no restatement here reaches.
     refused: Vec<(String, usize)>,
+}
+
+/// A key PDF 2.0 added that a part-2 conversion takes off every object stating it, where each
+/// value restates what a PDF 1.7 reader does without the key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Removed {
+    /// A go-to action's `/SD` beside a `/D` naming the same page and view (ADR 6893).
+    StructureDestination,
+    /// A graphics state's `/UseBlackPtComp /Default` (ADR 6894).
+    DefaultCompensation,
+    /// An output intent's `/DestOutputProfileRef` beside its embedded profile (ADR 6896).
+    ProfileReference,
+}
+
+/// One [`Removed`] key, and the objects it is taken off.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Removal {
+    /// Which key.
+    pub(super) removed: Removed,
+    /// The objects stating it.
+    pub(super) objects: BTreeSet<ObjectId>,
+    /// How many places the survey read it at, for the report.
+    places: usize,
 }
 
 impl Lowering {
@@ -162,6 +205,11 @@ impl Lowering {
         self.normal_blends
             .as_ref()
             .map(|(annotations, _)| annotations)
+    }
+
+    /// The keys taken off the objects stating them.
+    pub(super) fn removals(&self) -> &[Removal] {
+        &self.removals
     }
 
     /// The report's lines: every construct, how many places hold it, and what was done.
@@ -215,11 +263,20 @@ impl Lowering {
                  /BM is painted in the Normal blend mode (ISO 32000-2 Table 166)"
             )
         });
+        let removals = self.removals.iter().map(|removal| {
+            format!(
+                "{} ({}): {}",
+                removal.removed.named(),
+                removal.places,
+                removal.removed.why()
+            )
+        });
         refused
             .chain(unmapped)
             .chain(mapped)
             .chain(lifted)
             .chain(blends)
+            .chain(removals)
             .chain(kept)
             .collect()
     }
@@ -281,6 +338,21 @@ fn read(document: &Document) -> Lowering {
             namespaces.push((construct.to_string(), places));
         } else if is_annotation_blend_mode(construct) {
             blends.push((construct.to_string(), places));
+        } else if let Some(removed) = Removed::of(construct) {
+            match removed.objects(document, places) {
+                Ok(objects) => lowering.removals.push(Removal {
+                    removed,
+                    objects,
+                    places,
+                }),
+                Err(why) => lowering
+                    .refused
+                    .push((format!("{construct}, {why}"), places)),
+            }
+        } else if let Some(why) = refused_by_name(construct) {
+            lowering
+                .refused
+                .push((format!("{construct}, {why}"), places));
         } else if is_page_output_intents(construct) {
             match LiftedIntents::of(document) {
                 Ok(lifted) => lowering.lifted = Some(lifted),
@@ -331,6 +403,237 @@ fn read(document: &Document) -> Lowering {
     }
     lowering
 }
+
+impl Removed {
+    /// The key a construct names, where it is one this module takes off.
+    fn of(construct: &Construct) -> Option<Self> {
+        let Construct::Key { object, key } = construct else {
+            return None;
+        };
+        match (*object, key.as_str()) {
+            ("ActionGoTo", "SD") => Some(Self::StructureDestination),
+            ("GraphicsStateParameter", "UseBlackPtComp") => Some(Self::DefaultCompensation),
+            ("OutputIntents", "DestOutputProfileRef") => Some(Self::ProfileReference),
+            _ => None,
+        }
+    }
+
+    /// The rewrite that takes the key off.
+    pub(super) fn rewrite(self) -> super::Rewrite {
+        match self {
+            Self::StructureDestination => super::Rewrite::StructureDestinationRemoved,
+            Self::DefaultCompensation => super::Rewrite::DefaultCompensationRemoved,
+            Self::ProfileReference => super::Rewrite::ProfileReferenceBesideEmbeddedRemoved,
+        }
+    }
+
+    /// The key, without its solidus.
+    pub(super) fn key(self) -> &'static str {
+        match self {
+            Self::StructureDestination => "SD",
+            Self::DefaultCompensation => "UseBlackPtComp",
+            Self::ProfileReference => "DestOutputProfileRef",
+        }
+    }
+
+    /// How the report names what is taken off.
+    fn named(self) -> &'static str {
+        match self {
+            Self::StructureDestination => "a go-to action's /SD",
+            Self::DefaultCompensation => "a graphics state's /UseBlackPtComp /Default",
+            Self::ProfileReference => "an output intent's /DestOutputProfileRef",
+        }
+    }
+
+    /// Why taking it off changes nothing a reader does, for the report.
+    fn why(self) -> &'static str {
+        match self {
+            Self::StructureDestination => {
+                "taken off, since the D beside it names the same page and view, and a structure \
+                 destination behaves as a destination on the page its element identifies (ISO \
+                 32000-2 12.3.2.3)"
+            }
+            Self::DefaultCompensation => {
+                "taken off, since Default is the parameter's initial value and leaves black point \
+                 compensation to the processor, as a PDF 1.7 reader leaves it (ISO 32000-2 Table \
+                 51, 8.6.5.9)"
+            }
+            Self::ProfileReference => {
+                "taken off, since the same intent embeds its DestOutputProfile, so the profile its \
+                 colours are referred to is in the file (doc/adr/2083)"
+            }
+        }
+    }
+
+    /// How the file's history names what is taken off.
+    pub(super) fn history(self) -> &'static str {
+        match self {
+            Self::StructureDestination => {
+                "; a go-to action's /SD is taken off where the D beside it names the same page \
+                 and view (doc/adr/6893)"
+            }
+            Self::DefaultCompensation => {
+                "; a graphics state's /UseBlackPtComp /Default, the parameter's initial value, is \
+                 taken off (doc/adr/6894)"
+            }
+            Self::ProfileReference => {
+                "; an output intent's /DestOutputProfileRef is taken off where the intent embeds \
+                 its profile (doc/adr/6896)"
+            }
+        }
+    }
+
+    /// The objects stating the key, where every one restates what a PDF 1.7 reader does without
+    /// it and they are as many as the survey read the key at; otherwise why the key stays.
+    ///
+    /// The objects are read from the cross-reference table, so an object written inside another
+    /// is not among them; where the survey read the key at more places than that, the key stays
+    /// refused rather than half taken off.
+    fn objects(self, document: &Document, read: usize) -> Result<BTreeSet<ObjectId>, &'static str> {
+        let pages = pdf_model::Pages::new(document);
+        let mut objects = BTreeSet::new();
+        for number in document.xref().object_numbers() {
+            let id = document.defined_id(number);
+            let object = document.get(id);
+            let Some(dict) = object.as_dict() else {
+                continue;
+            };
+            if dict.get(self.key()).is_none() || !self.holder(document, dict) {
+                continue;
+            }
+            self.restates(document, &pages, dict)?;
+            objects.insert(id);
+        }
+        if objects.len() == read {
+            Ok(objects)
+        } else {
+            Err(KEY_NOT_ALL_IN_OBJECTS)
+        }
+    }
+
+    /// Whether a dictionary stating the key is of the type the survey read it in: a go-to
+    /// action for `/SD`, since §12.3.2.4's destination dictionary may state one too.
+    fn holder(self, document: &Document, dict: &Dictionary) -> bool {
+        match self {
+            Self::StructureDestination => document
+                .get_key(dict, "S")
+                .as_name()
+                .is_some_and(|kind| kind.as_bytes() == b"GoTo"),
+            Self::DefaultCompensation | Self::ProfileReference => true,
+        }
+    }
+
+    /// Whether one object's value restates what a PDF 1.7 reader does without the key.
+    fn restates(
+        self,
+        document: &Document,
+        pages: &pdf_model::Pages<'_>,
+        dict: &Dictionary,
+    ) -> Result<(), &'static str> {
+        match self {
+            Self::StructureDestination => same_place(document, pages, dict),
+            Self::DefaultCompensation => {
+                if document
+                    .get_key(dict, "UseBlackPtComp")
+                    .as_name()
+                    .is_some_and(|value| value.as_bytes() == b"Default")
+                {
+                    Ok(())
+                } else {
+                    Err(COMPENSATION_STATED)
+                }
+            }
+            Self::ProfileReference => {
+                if matches!(
+                    document.get_key(dict, "DestOutputProfile"),
+                    Object::Stream(_)
+                ) {
+                    Ok(())
+                } else {
+                    Err(NO_PROFILE_EMBEDDED)
+                }
+            }
+        }
+    }
+}
+
+/// Whether a go-to action's `/SD` and `/D` name the same page and the same view.
+///
+/// ISO 32000-2 §12.3.2.3:
+///
+/// > The structure element shall be used to identify the page to which the content belongs and,
+/// > using that page, the structure destination shall behave identically to a destination.
+///
+/// So a structure destination is its page, found by the clause's algorithm
+/// ([`Destination::page_index`]), and Table 149's view of it. Where `/D` names that page and that
+/// view, a PDF 2.0 reader, which Table 202 has prefer `/SD`, and a PDF 1.7 reader, which reads
+/// only `/D`, go to the same place, and nothing a reader does is lost with `/SD`.
+fn same_place(
+    document: &Document,
+    pages: &pdf_model::Pages<'_>,
+    action: &Dictionary,
+) -> Result<(), &'static str> {
+    let Some(page_destination) = action.get("D") else {
+        return Err(NO_PAGE_DESTINATION);
+    };
+    let read = |entry: &Object| {
+        Destination::read(document, entry).and_then(|destination| {
+            Some((destination.page_index(document, pages)?, destination.view))
+        })
+    };
+    let structure = action.get("SD").and_then(read);
+    match (structure, read(page_destination)) {
+        (Some(structure), Some(page)) if structure == page => Ok(()),
+        _ => Err(STRUCTURE_DESTINATION_ELSEWHERE),
+    }
+}
+
+/// Why a removable key stays refused where an object stating it is not one of its own.
+const KEY_NOT_ALL_IN_OBJECTS: &str = "which some object the cross-reference table does not list \
+     states, one written inside another or read by the survey under more than one type, so this \
+     conversion cannot say it takes off every one";
+
+/// Why a go-to action's `/SD` stays refused where its `/D` names another page or view.
+const STRUCTURE_DESTINATION_ELSEWHERE: &str = "whose structure destination this reader does not \
+     read as the page and view the D beside it names, and a PDF 2.0 reader should go to the \
+     structure destination (ISO 32000-2 Table 202) where a PDF 1.7 reader goes to D";
+
+/// Why a go-to action's `/SD` stays refused where no `/D` stands beside it.
+const NO_PAGE_DESTINATION: &str = "beside which no D names a page destination, so nothing in the \
+     action says where a PDF 1.7 reader goes (ISO 32000-1 Table 199)";
+
+/// Why a graphics state's `/UseBlackPtComp` stays refused where it states `ON` or `OFF`.
+const COMPENSATION_STATED: &str = "which states ON or OFF, deciding whether a CIE-based colour \
+     conversion compensates for black point, which a PDF 1.7 reader decides for itself (ISO \
+     32000-2 8.6.5.9)";
+
+/// Why an output intent's `/DestOutputProfileRef` stays refused where the intent embeds no profile.
+const NO_PROFILE_EMBEDDED: &str = "in an output intent embedding no DestOutputProfile, so the \
+     reference names the one profile its colours are referred to";
+
+/// Why a construct no restatement reaches is refused, where its own reason is worth the report's
+/// words.
+fn refused_by_name(construct: &Construct) -> Option<&'static str> {
+    match construct {
+        Construct::Object { object, .. } if *object == "Dest0StructArray" => {
+            Some(STRUCTURE_DESTINATION_ALONE)
+        }
+        Construct::Key { object, key } if *object == "GraphicsStateParameter" && key == "HTO" => {
+            Some(HALFTONE_ORIGIN)
+        }
+        _ => None,
+    }
+}
+
+/// Why a structure destination standing where a destination does is refused.
+const STRUCTURE_DESTINATION_ALONE: &str = "a structure destination with no page destination \
+     beside it: a PDF 1.7 reader reads a destination's first element as a page object (ISO \
+     32000-1 12.3.2.2), and this one names a structure element";
+
+/// Why a graphics state's `/HTO` is refused.
+const HALFTONE_ORIGIN: &str = "a halftone origin, which places a press's screen; taking it off \
+     is the loss halftone (doc/adr/2034), which a conversion to PDF/A-2 of a PDF 2.0 source does \
+     not take";
 
 /// Whether a construct is Table 166's annotation `/BM`, which PDF 2.0 added.
 fn is_annotation_blend_mode(construct: &Construct) -> bool {

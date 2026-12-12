@@ -1240,7 +1240,13 @@ other element's reading (ADR 4814). A page's `/OutputIntents` is written on the 
 off the pages, where every page states the same array and the catalog none, since §14.11.5 reads a
 page under its own; where the pages differ or the catalog states one it stays refused, the reason
 named (ADR 6869). An annotation's `/BM /Normal`, Table 166's default, is taken off, and any other
-blend mode refused (ADR 6870). A structure type no mapping in the file reaches — MathML's
+blend mode refused (ADR 6870). A go-to action's `/SD` is taken off where the `/D` beside it names
+the same page and view, since §12.3.2.3 has a structure destination behave as a destination on its
+element's page; one beside another place, or standing alone as a destination, is refused, named
+(ADR 6893). A graphics state's `/UseBlackPtComp /Default`, the parameter's initial value, is taken
+off, and `ON` or `OFF` refused (ADR 6894); an output intent's `/DestOutputProfileRef` beside its
+embedded profile is taken off (ADR 6896); a halftone origin `/HTO` is refused by name, since taking
+it off is the loss `halftone`, which the header does not take (ADR 6897). A structure type no mapping in the file reaches — MathML's
 `math`, a PDF 2.0 type its namespace maps nowhere — is kept with its namespace at 2b and 2u at the
 loss `unmapped-structure-type`, which a PDF 1.7 reader pays, and refused at 2a, where section
 6.7.3.4's mapping cannot be met from the file (ADR 4815); `as-shown` and `as-if-printed` take
@@ -1248,9 +1254,9 @@ that loss (ADR 4919), and `no-data-loss` and `state-every-loss` take it and list
 appended page, by its name and how many elements are of it (ADR 4942). An element a PDF 1.7 reader reads as
 another standard type, and anything else the survey finds, is refused by name and listed in the
 report's `past_iso_32000_1`. The survey reads what a PDF/A-2 file may hold, not the whole source:
-the encryption dictionary (section 6.1.3) and an annotation section 6.3.1 keeps out, of which only
-the appearance is read, are left to their own rows, which refuse them or write the file without
-them (ADR 6853).
+the encryption dictionary (section 6.1.3), the catalog's requirements array (section 6.11) and an
+annotation section 6.3.1 keeps out, of which only the appearance is read, are left to their own
+rows, which refuse them or write the file without them (ADRs 6853, 6895).
 
 ---
 

@@ -57,15 +57,16 @@
 //! # What a PDF/A-2 file cannot hold
 //!
 //! [`VersionSurvey::of_what_part_two_admits`] asks the question for the file a conversion to
-//! PDF/A-2 writes rather than for the source, and two requirements of that part decide what no
+//! PDF/A-2 writes rather than for the source, and three requirements of that part decide what no
 //! such file holds, whatever else the conversion does: section 6.1.3 forbids the trailer's
-//! `/Encrypt`, and section 6.3.1 admits only the annotation types ISO 32000-1 defines, less `3D`,
-//! `Sound`, `Screen` and `Movie` ([`annotation_subtype_permitted`]). So the walk does not enter the
-//! encryption dictionary, and of an annotation a page names that section 6.3.1 keeps out it reads
+//! `/Encrypt`, section 6.11 the catalog's `/Requirements`, and section 6.3.1 admits only the
+//! annotation types ISO 32000-1 defines, less `3D`, `Sound`, `Screen` and `Movie`
+//! ([`annotation_subtype_permitted`]). So the walk does not enter the encryption dictionary or the
+//! requirements array, and of an annotation a page names that section 6.3.1 keeps out it reads
 //! only the appearance dictionary, since the normal appearance may stay on a page of its own. A
-//! source holding either is still refused, or written at a stated loss, by the requirement whose
-//! subject it is; this walk only stops the header from answering for it as well
-//! (`doc/adr/6853`).
+//! source holding any of them is still refused, or written without it or at a stated loss, by the
+//! requirement whose subject it is; this walk only stops the header from answering for it as well
+//! (`doc/adr/6853`, `doc/adr/6895`).
 //!
 //! # The budget
 //!
@@ -365,9 +366,10 @@ impl Walk<'_, '_> {
             let Some(key) = spec.key(key_text) else {
                 continue;
             };
-            // ISO 19005-2 section 6.1.3 forbids the trailer's `/Encrypt`, so no PDF/A-2 file
-            // holds the encryption dictionary or anything only it reaches.
-            if self.part_two && spec.name == "FileTrailer" && key_text == "Encrypt" {
+            // ISO 19005-2 section 6.1.3 forbids the trailer's `/Encrypt`, and section 6.11 the
+            // catalog's `/Requirements`, so no PDF/A-2 file holds the encryption dictionary, the
+            // requirements array, or anything only they reach.
+            if self.part_two && kept_out_of_every_part_two_file(spec.name, key_text) {
                 continue;
             }
             let later = matches!(key.pattern, KeyPattern::Name(_)) && past(key);
@@ -630,6 +632,15 @@ impl Walk<'_, '_> {
         let places = self.survey.found.entry(construct).or_insert(0);
         *places = places.saturating_add(1);
     }
+}
+
+/// Whether an entry is one ISO 19005-2 keeps out of every PDF/A-2 file by its place alone: the
+/// trailer's `/Encrypt` (section 6.1.3) and the catalog's `/Requirements` (section 6.11).
+fn kept_out_of_every_part_two_file(object: &str, key: &str) -> bool {
+    matches!(
+        (object, key),
+        ("FileTrailer", "Encrypt") | ("Catalog", "Requirements")
+    )
 }
 
 /// Whether a key appeared in the standard after ISO 32000-1.

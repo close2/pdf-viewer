@@ -147,8 +147,9 @@ impl Rewriter<'_> {
 
     /// What lowering a PDF 2.0 source takes off one object, read by `super::super::lowering`: a
     /// page's own `/OutputIntents`, where the catalog states the same array instead
-    /// ([`Self::state_the_pages_intents`], ADR 6869), and an annotation's `/BM /Normal`, the blend
-    /// mode it is painted in without one (ADR 6870).
+    /// ([`Self::state_the_pages_intents`], ADR 6869), an annotation's `/BM /Normal`, the blend
+    /// mode it is painted in without one (ADR 6870), and each key a reader does without what it
+    /// did with it (ADRs 6893, 6894, 6896).
     pub(super) fn lowering_edits(
         &self,
         id: ObjectId,
@@ -169,7 +170,18 @@ impl Rewriter<'_> {
         if blend {
             count(applied, Rewrite::NormalBlendModeRemoved);
         }
-        intents || blend
+        let mut removed = false;
+        for removal in lowering.removals() {
+            let rewrite = removal.removed.rewrite();
+            if self.wants(rewrite)
+                && removal.objects.contains(&id)
+                && out.remove(removal.removed.key()).is_some()
+            {
+                count(applied, rewrite);
+                removed = true;
+            }
+        }
+        intents || blend || removed
     }
 
     /// ISO 19005 section 6.2.3's `OutputIntents` array: the entries the source holds corrected or
