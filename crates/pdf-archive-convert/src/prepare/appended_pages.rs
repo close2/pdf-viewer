@@ -541,7 +541,7 @@ pub(super) fn the_preserved_pages(
         .or_else(|| packets_stated.and(replaced_site))
         .or_else(|| omitted_stated.and(replaced_site))
         .or_else(|| information_stated.and(information_site))
-        .or_else(|| graphics.first().map(|entry| entry.site))
+        .or_else(|| graphics.first().map(|entry| entry.requirement))
         .or_else(|| fonts.as_ref().map(|_| super::super::config::STATED_FONTS))
         .or_else(|| (!runs.is_empty()).then_some(super::super::config::STATED_RUNS))
         .or_else(|| (!type3_widths.is_empty()).then_some(super::super::config::STATED_TYPE3_WIDTHS))
@@ -683,8 +683,8 @@ pub(super) fn the_preserved_pages(
             sites.push(site);
         }
         for entry in &graphics {
-            if !sites.contains(&entry.site) {
-                sites.push(entry.site);
+            if !sites.contains(&entry.requirement) {
+                sites.push(entry.requirement);
             }
         }
         if fonts.is_some() {
@@ -1194,7 +1194,42 @@ fn stated_graphics<'a>(
                 .into_iter()
                 .map(|object| statement::GraphicsEntry {
                     site,
+                    requirement: site,
                     object,
+                    asked,
+                }),
+        );
+    }
+    out.extend(lowered_graphics(plan, document));
+    out
+}
+
+/// Every key the header's lowering to `%PDF-1.7` takes off at a loss a row states, one entry per
+/// object stating it, in the lowering's order (ADR 6949).
+///
+/// The loss is the header's decision's (ADR 6917), and the row stating it is the row granting it
+/// (`super::super::lowered_and_stated`), so the entry is that row's: the key in the words of the
+/// row whose own entry it is, and what the granting row says was tried before. The requirement it
+/// names is the header's, whose rewrite takes the key. The objects are the lowering's own, the ones
+/// the output's rewrite acts on.
+fn lowered_graphics<'a>(
+    plan: &'a ArchivePlan,
+    document: &Document,
+) -> Vec<statement::GraphicsEntry<'a>> {
+    let mut out = Vec::new();
+    for (removal, row) in super::super::lowered_and_stated(plan, document) {
+        let (Some(site), Some(asked)) = (removal.removed.stated_as(), row.statement.as_ref())
+        else {
+            continue;
+        };
+        out.extend(
+            removal
+                .objects
+                .iter()
+                .map(|object| statement::GraphicsEntry {
+                    site,
+                    requirement: super::super::header::SITE,
+                    object: *object,
                     asked,
                 }),
         );

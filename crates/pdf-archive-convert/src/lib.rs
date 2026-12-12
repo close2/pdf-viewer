@@ -666,9 +666,10 @@ fn run_pass(
     // `unmapped-structure-type` is the header rewrite's, decided after the pages are prepared;
     // where the rewrite will take it and the profile asked it stated, the types go on the appended
     // page with the others no site states (ADR 4942).
-    let unmapped = (plan.authorised.unmapped_structure_type_stated
-        && unmapped_types_lost(document, plan.target))
-    .then(|| lowering::of(document));
+    let unmapped = lowered_at_a_loss(document, plan.target).filter(|lowering| {
+        plan.authorised.unmapped_structure_type_stated
+            && lowering.losses().contains(Loss::UnmappedStructureType)
+    });
     let provenance = Provenance {
         departure: departure_history.as_deref(),
         derived: derived_history.as_deref(),
@@ -1046,6 +1047,12 @@ fn decide_every_failure(
                     if stated.major == 1 && !losses.is_empty() {
                         decision = decision::losing(losses, Rewrite::FileHeader, plan.authorised);
                     }
+                    // A loss the header takes is stated where the row granting it states it
+                    // (ADR 6949).
+                    let (answered, unstated) =
+                        header_as_stated(plan, document, &prepared, decision);
+                    decision = answered;
+                    conversion.unstated.extend(unstated);
                 }
                 Err(because) => decision = Decision::Refused(because),
             }
@@ -1607,6 +1614,16 @@ fn unstated(
     let preservation = plan.preservations.iter().find(|preservation| {
         preservation.site == id && preservation.statement.is_some() && !preservation.by_page
     })?;
+    unstated_by(preservation, id, prepared)
+}
+
+/// [`unstated`] for the requirement `id`, whose loss `preservation`'s row states: the row's own
+/// site, or the header's, whose losses the row granting them states (ADR 6949).
+fn unstated_by(
+    preservation: &Preservation,
+    id: &'static str,
+    prepared: &Prepared,
+) -> Option<(Option<RemedyKind>, Because)> {
     // An information row's statement lists the entries its second step removed and nothing else,
     // under the row the document failed (`doc/adr/2681`): where the preparation removed none, or
     // refused the row for its own reason, there is nothing for a page to state, and where the page
@@ -1624,8 +1641,8 @@ fn unstated(
     {
         return None;
     }
-    let handed_on =
-        config::statement_hands_on(id) && preservation.no_page_carries == RemedyKind::Discard;
+    let handed_on = config::statement_hands_on(&preservation.site)
+        && preservation.no_page_carries == RemedyKind::Discard;
     let because = match &prepared.preserved {
         Ok(composed)
             if composed
@@ -3026,6 +3043,66 @@ const LOWERED_TO_PART_TWO: &str = "this document states a version later than PDF
      section 6 — and nothing here reads a standard later than ISO 32000-2; PDF/A-4 admits its \
      header";
 
+/// Each key the header's lowering to `%PDF-1.7` takes off at a loss a row states, with that row:
+/// the one [`config::row_stating`] finds, which is the row the loss is granted by (ADR 6949).
+fn lowered_and_stated<'a>(
+    plan: &'a ArchivePlan,
+    document: &Document,
+) -> Vec<(lowering::Removal, &'a Preservation)> {
+    let Some(lowering) = lowered_at_a_loss(document, plan.target) else {
+        return Vec::new();
+    };
+    lowering
+        .removals()
+        .iter()
+        .filter_map(|removal| {
+            let row =
+                config::row_stating(&plan.preservations, removal.removed.loss()?, plan.target)?;
+            Some((removal.clone(), row))
+        })
+        .collect()
+}
+
+/// The header's decision once the statement of its losses is asked: a page that could not be
+/// composed is answered as at the row granting them — the objects handed to its next step and the
+/// composition's sentence reported, or the header refused with it where the row names no next step
+/// (ADR 6949).
+fn header_as_stated(
+    plan: &ArchivePlan,
+    document: &Document,
+    prepared: &Prepared,
+    decision: Decision,
+) -> (Decision, Option<Unstated>) {
+    if !decision.proceeds() {
+        return (decision, None);
+    }
+    match header_unstated(plan, document, prepared) {
+        Some((Some(then), because)) => (
+            decision,
+            Some(Unstated {
+                site: header::SITE,
+                then,
+                because: because.sentence(),
+            }),
+        ),
+        Some((None, because)) => (Decision::Refused(because), None),
+        None => (decision, None),
+    }
+}
+
+/// Why no statement lists a key the header takes at a loss a row states, as [`unstated`] answers
+/// it for that row; `None` where the page lists the header's requirement or no row states such a
+/// loss.
+fn header_unstated(
+    plan: &ArchivePlan,
+    document: &Document,
+    prepared: &Prepared,
+) -> Option<(Option<RemedyKind>, Because)> {
+    let stated = lowered_and_stated(plan, document);
+    let (_, row) = stated.first()?;
+    unstated_by(row, header::SITE, prepared)
+}
+
 /// The losses a source stating PDF 2.0 takes where it is written at part 2 (ADR 6917).
 fn lowered_losses(document: &Document) -> Losses {
     match document.version() {
@@ -3034,12 +3111,17 @@ fn lowered_losses(document: &Document) -> Losses {
     }
 }
 
-/// Whether the header's rewrite at `target` takes the loss `unmapped-structure-type`: the header
-/// [`version_for`] writes is a PDF 1.7 one and the lowering keeps an unmapped type, the two
-/// conditions the header's decision reads.
-fn unmapped_types_lost(document: &Document, target: Target) -> bool {
-    matches!(version_for(document, target), Ok(written) if written.major == 1)
-        && lowered_losses(document).contains(Loss::UnmappedStructureType)
+/// The lowering whose losses the header's rewrite at `target` takes: `Some` where the header
+/// [`version_for`] writes is a PDF 1.7 one and the lowering names a loss, the two conditions the
+/// header's decision reads (ADR 6917), so the appended page states what that decision takes
+/// (ADR 6949).
+fn lowered_at_a_loss(
+    document: &Document,
+    target: Target,
+) -> Option<std::sync::Arc<lowering::Lowering>> {
+    (matches!(version_for(document, target), Ok(written) if written.major == 1)
+        && !lowered_losses(document).is_empty())
+    .then(|| lowering::of(document))
 }
 
 /// The report's account of what a source stating PDF 2.0 holds past ISO 32000-1, at a part 2

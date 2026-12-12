@@ -30,6 +30,10 @@ use pdf_syntax::{Document, Version};
 
 use pdf_archive::Target;
 
+/// The requirement whose rewrite writes the header, and with it takes every loss the lowering to a
+/// `%PDF-1.7` header names (ADR 6917).
+pub(super) const SITE: &str = "file-structure/file-header";
+
 /// How many bytes of the source's first line the record keeps.
 ///
 /// A header is eight bytes and its EOL marker, so 64 holds every header a producer meant and a

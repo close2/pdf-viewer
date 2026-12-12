@@ -1247,7 +1247,10 @@ element's page; one beside another place, or standing alone as a destination, is
 off, and `ON` or `OFF` refused (ADR 6894); an output intent's `/DestOutputProfileRef` beside its
 embedded profile is taken off (ADR 6896); a halftone origin `/HTO` is taken off at the loss
 `halftone`, which the header's decision asks of the operator's authorisations as the rows do, and
-refused naming it where they do not grant it (ADR 6917). A structure type no mapping in the file reaches — MathML's
+refused naming it where they do not grant it (ADR 6917); where the row granting it is
+`append-statement`, as in `no-data-loss` and `state-every-loss`, the appended page lists each
+graphics state it is taken off, under the file header's requirement, and where no page can be
+composed the key goes to that row's `discard` with the reason in the report (ADR 6949). A structure type no mapping in the file reaches — MathML's
 `math`, a PDF 2.0 type its namespace maps nowhere — is kept with its namespace at 2b and 2u at the
 loss `unmapped-structure-type`, which a PDF 1.7 reader pays, and refused at 2a, where section
 6.7.3.4's mapping cannot be met from the file (ADR 4815); `as-shown` and `as-if-printed` take

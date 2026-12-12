@@ -1,6 +1,6 @@
 # 6917 — The header's decision takes the losses the lowering names
 
-Session 2839. Status: **accepted and built**. Supersedes ADR 6897. Context: ADRs 2034, 4815, 4942.
+Session 2839. Status: **accepted and built**; its last consequence is answered by ADR 6949. Supersedes ADR 6897. Context: ADRs 2034, 4815, 4942.
 Clauses: ISO 32000-2 Table 57's `/HTO` "(PDF 2.0)" and §10.6.1; ISO 19005-2 sections 5.1 and 6.1.2
 (paraphrased, ADR 0187). Code: `crates/pdf-archive-convert/src/lowering.rs` (`Lowering::losses`,
 `Removed::HalftoneOrigin`) and `src/lib.rs` (`lowered_losses`). Test: one in `tests/archive.rs`.

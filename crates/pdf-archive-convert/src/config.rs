@@ -3515,6 +3515,28 @@ fn answers_by_derivation(row: &Row) -> bool {
         || (row.remedy == Kind::Preserve && row.placement == Some(Placement::Attach))
 }
 
+/// The row that grants `loss` at `target` and states it: a row binding there whose `discard` step
+/// is `append-statement`, at a site whose decision-table answer costs that loss — the row
+/// [`Configuration::authorisations`] reads the loss from (ADR 6949).
+///
+/// `None` where no such row states the loss, so a loss taken without one is taken unstated, as a
+/// `discard` takes it.
+pub(crate) fn row_stating(
+    preservations: &[Preservation],
+    loss: Loss,
+    target: Target,
+) -> Option<&Preservation> {
+    let losses = loss_sites();
+    preservations.iter().find(|preservation| {
+        preservation.statement.is_some()
+            && !preservation.by_page
+            && requirement_binds(&preservation.site, target)
+            && losses
+                .get(preservation.site.as_str())
+                .is_some_and(|answered| answered.contains(loss))
+    })
+}
+
 fn requirement_binds(id: &str, target: Target) -> bool {
     table::requirements().any(|requirement| requirement.id == id && requirement.binds(target))
 }

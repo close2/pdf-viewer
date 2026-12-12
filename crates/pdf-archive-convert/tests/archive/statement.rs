@@ -822,6 +822,134 @@ fn a_halftone_name_is_stated_at_part_two() {
     );
 }
 
+/// The profile that keeps every byte it can and states every loss it takes, as it ships.
+const NO_DATA_LOSS: &str = include_str!("../../../../doc/profiles/no-data-loss.toml");
+
+/// The two shipped profiles that grant the loss `halftone` at part 2 by `append-statement`.
+const STATING_PROFILES: [(&str, &str); 2] = [
+    ("no-data-loss", NO_DATA_LOSS),
+    ("state-every-loss", STATE_EVERY_LOSS),
+];
+
+/// A PDF 2.0 page whose graphics state `G0`, object 6, states a halftone origin, and which fills in
+/// `DeviceRGB`, so that the conversion writes the output intent ISO 19005-2 section 6.2.4.3 asks of
+/// it and the statement page has one to paint its text under.
+fn a_halftone_origin_drawn_in_rgb() -> Vec<u8> {
+    Conforming {
+        header: Some("%PDF-2.0"),
+        resources: "/ExtGState << /G0 6 0 R >>".to_owned(),
+        objects: vec!["<< /Type /ExtGState /HTO [0 1] >>".to_owned()],
+        contents: Some((String::new(), b"/G0 gs 0 0 1 rg 10 10 50 50 re f".to_vec())),
+        ..Conforming::part_two()
+    }
+    .build()
+}
+
+#[test]
+fn a_halftone_origin_the_header_takes_at_part_two_is_stated_under_both_stating_profiles() {
+    // ISO 32000-2 Table 57's `/HTO` is "(PDF 2.0)", so a PDF 2.0 source written at PDF/A-2 with a
+    // %PDF-1.7 header loses it at the loss `halftone` (doc/adr/6917). Both profiles grant that loss
+    // at the part 2 halftone row with try = ["append-statement", "discard"], so the page states
+    // the key the header takes as it states the row's own entries.
+    let source = a_halftone_origin_drawn_in_rgb();
+    for (profile, text) in STATING_PROFILES {
+        for level in [Level::B, Level::U] {
+            let target = Target::Two(level);
+            let plan = planned(text, target);
+            let (report, output) = convert_with_plan(&source, &plan);
+            let conversion = conversion(&report);
+            let output = output.unwrap_or_else(|| panic!("{profile}: {}", conversion.render()));
+            assert!(output.starts_with(b"%PDF-1.7\n"), "{profile}");
+            let held = holds(&output, target);
+            assert_eq!(
+                held.verdict(),
+                Verdict::Conforms,
+                "{profile}: {}",
+                held.render()
+            );
+            if level == Level::B {
+                for_verapdf(&format!("halftone-origin-stated-{profile}.pdf"), &output);
+            }
+            let statement = conversion.statement.as_ref().unwrap_or_else(|| {
+                panic!("{profile}: the page is reported\n{}", conversion.render())
+            });
+            assert_eq!(statement.sites, ["file-structure/file-header"], "{profile}");
+            assert_eq!(statement.listed.total(), 1, "{profile}");
+            assert_eq!(statement.pages.first(), Some(&1), "{profile}");
+            let page = stated_lines(&output, statement);
+            assert_eq!(read_back_against(&source, &page), 1, "{profile}: {page}");
+            let unbroken: String = page.split_whitespace().collect();
+            for fact in [
+                "Requirement: file-structure/file-header (ISO 19005-2 section 6.1.2)",
+                "Loss: halftone,",
+                "Object: graphics state 6 0",
+                "Entry removed: HTO",
+                "Value in the source: [0 1]",
+                "In the resources of page(s): 1",
+            ] {
+                assert!(
+                    holds_fact(&unbroken, fact),
+                    "{profile}: the page states {fact:?}:\n{page}"
+                );
+            }
+            // The key is read off the written graphics state, not searched for in the bytes:
+            // the file's history names it.
+            let document = Document::open_with_limits(output, Limits::DEFAULT).expect("it opens");
+            let first = pdf_model::Pages::new(&document)
+                .get(0)
+                .expect("the source's page");
+            let resources = document.get_key(&first.dict, "Resources");
+            let states = document.get_key(resources.as_dict().expect("resources"), "ExtGState");
+            let state = document.get_key(states.as_dict().expect("graphics states"), "G0");
+            assert!(
+                state
+                    .as_dict()
+                    .expect("a graphics state")
+                    .get("HTO")
+                    .is_none(),
+                "{profile}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_halftone_origin_the_header_takes_with_no_page_to_state_it_on_is_handed_to_the_discard() {
+    // A source that draws nothing in colour gains no output intent, and the statement page sets
+    // its text in DeviceGray, which ISO 19005-2 section 6.2.4.3 admits only beside one; so no page
+    // is composed. Both profiles go on to `discard` after `append-statement` (doc/rfc/0014 section
+    // 3), so the key goes at the loss and the report says why nothing states it, as at the row.
+    let source = a_graphics_state_stating("/HTO [0 1]");
+    let target = Target::Two(Level::B);
+    for (profile, text) in STATING_PROFILES {
+        let (report, output) = convert_with_plan(&source, &planned(text, target));
+        let conversion = conversion(&report);
+        let output = output.unwrap_or_else(|| panic!("{profile}: {}", conversion.render()));
+        assert!(conversion.statement.is_none(), "{profile}");
+        let [unstated] = conversion.unstated.as_slice() else {
+            panic!("{profile}: {:?}", conversion.unstated);
+        };
+        assert_eq!(unstated.site, "file-structure/file-header", "{profile}");
+        assert_eq!(
+            unstated.then,
+            pdf_archive_convert::RemedyKind::Discard,
+            "{profile}"
+        );
+        assert!(
+            unstated.because.contains("output intent"),
+            "{profile}: {}",
+            unstated.because
+        );
+        let held = holds(&output, target);
+        assert_eq!(
+            held.verdict(),
+            Verdict::Conforms,
+            "{profile}: {}",
+            held.render()
+        );
+    }
+}
+
 #[test]
 fn a_halftone_statement_that_cannot_be_composed_says_why_beside_the_discard() {
     // `doc/rfc/0014` section 3: a page that cannot be composed hands each object to the next

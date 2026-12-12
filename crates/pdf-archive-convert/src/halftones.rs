@@ -211,7 +211,7 @@ const TRANSFER_NOT_KEPT: &str = "a halftone of a type other than 1 or 5 in this 
 const PHASE_SITE: &str = "graphics/no-halftone-phase-in-a-graphics-state";
 
 /// The requirement [`origins`] answers, part 4's.
-const ORIGIN_SITE: &str = "graphics/no-halftone-origin-in-a-graphics-state";
+pub(super) const ORIGIN_SITE: &str = "graphics/no-halftone-origin-in-a-graphics-state";
 
 /// Why a halftone of another type is not replaced by the device's own.
 const TYPE_NOT_REACHED: &str = "a halftone in this file is of a type other than 1 or 5 where \

@@ -487,7 +487,7 @@ const UNMAPPED_LOSS: &str = "the source states PDF 2.0 and this document is writ
      standard structure type, and what the type means is read only by a reader of PDF 2.0";
 
 /// The requirement whose header rewrite takes the loss `unmapped-structure-type`.
-const UNMAPPED_SITE: &str = "file-structure/file-header";
+const UNMAPPED_SITE: &str = super::header::SITE;
 
 /// Appends one entry per structure type the header's lowering keeps unmapped, the loss
 /// [`super::Loss::UnmappedStructureType`], to a statement's `text`, the first numbered `index`
@@ -781,8 +781,11 @@ fn entry(
 /// One entry a halftone row's or the `ActualText` row's step took from one object, to be stated
 /// (`doc/adr/2562`, `doc/adr/2892`).
 pub(super) struct GraphicsEntry<'a> {
-    /// The requirement, one of [`super::config::STATED_GRAPHICS`].
+    /// The row whose words the entry is stated in, one of [`super::config::STATED_GRAPHICS`].
     pub(super) site: &'static str,
+    /// The requirement whose rewrite takes the entry: the row's own, or the header's for a key
+    /// the lowering to a `%PDF-1.7` header takes off (ADR 6949).
+    pub(super) requirement: &'static str,
     /// The graphics state or halftone the entry is taken from, in the source's numbering.
     pub(super) object: ObjectId,
     /// What the row says was tried before the loss.
@@ -887,7 +890,8 @@ fn graphics_entry(
     if written.len() > MOST_STATEMENT_BYTES {
         return Err(STATEMENT_TOO_LONG);
     }
-    let requirement = table::requirements().find(|requirement| requirement.id == taken.site);
+    let requirement =
+        table::requirements().find(|requirement| requirement.id == stated.requirement);
     let citation = requirement
         .and_then(|requirement| requirement.clauses.citation(target))
         .unwrap_or_default();
@@ -896,7 +900,7 @@ fn graphics_entry(
         out,
         "\n{}. Requirement: {} ({citation})\n   Asks: {asks}\n   Loss: {}, {}\n   Object: {} {} {}\n",
         index.saturating_add(1),
-        taken.site,
+        stated.requirement,
         taken.loss,
         taken.line,
         taken.holder,

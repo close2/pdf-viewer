@@ -48,7 +48,8 @@
 //! - **A graphics state's `/HTO`** (Table 57, PDF 2.0) is taken off at the loss `halftone`: it
 //!   places a press's screen, and nothing a screen shows moves without it (ADR 2034). The header's
 //!   decision asks the loss of the operator's authorisations as a row asks its own, and refuses the
-//!   file naming it where they do not grant it (ADR 6917).
+//!   file naming it where they do not grant it (ADR 6917). Where the row granting the loss states
+//!   it, the appended page lists each graphics state the key is taken off (ADR 6949).
 //! - **What no PDF/A-2 file holds** — the encryption dictionary, the requirements array, and an
 //!   annotation ISO 19005-2 section 6.3.1 keeps out — is not read at all: its own requirement refuses it or writes the
 //!   file without it, so the header has nothing of it to answer for (ADR 6853, ADR 6895).
@@ -446,7 +447,7 @@ impl Removed {
 
     /// What taking the key off loses, where a reader does without it something other than what
     /// it did with it.
-    fn loss(self) -> Option<Loss> {
+    pub(super) fn loss(self) -> Option<Loss> {
         match self {
             Self::StructureDestination | Self::DefaultCompensation | Self::ProfileReference => None,
             Self::HalftoneOrigin => Some(Loss::Halftone),
@@ -460,6 +461,16 @@ impl Removed {
             Self::DefaultCompensation => "UseBlackPtComp",
             Self::ProfileReference => "DestOutputProfileRef",
             Self::HalftoneOrigin => "HTO",
+        }
+    }
+
+    /// The row whose statement entry says what taking the key off loses, where it loses one: the
+    /// appended page states a key the header takes in that row's words, under the header's
+    /// requirement (ADR 6949).
+    pub(super) fn stated_as(self) -> Option<&'static str> {
+        match self {
+            Self::StructureDestination | Self::DefaultCompensation | Self::ProfileReference => None,
+            Self::HalftoneOrigin => Some(super::halftones::ORIGIN_SITE),
         }
     }
 
