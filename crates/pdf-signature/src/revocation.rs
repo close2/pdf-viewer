@@ -88,7 +88,6 @@
 use crate::cms::{ADBE_REVOCATION_INFO_ARCHIVAL, Digest, SignedData};
 use crate::der::{self, DerError, INTEGER, NotCanonical, OCTET_STRING, Reader, SEQUENCE, Value};
 use crate::x509::{self, Certificate, Instant, KeyUsage, PublicKey, ReasonFlags};
-use crate::{dsa, ecdsa, eddsa, pkcs1, pss};
 
 pub mod wanted;
 
@@ -190,8 +189,8 @@ pub enum MaterialRefusal {
     /// A CRL's `issuingDistributionPoint` (RFC 5280 section 5.2.5) or an entry's
     /// `certificateIssuer` (section 5.3.3) is not the structure the clause gives it, so the list's
     /// scope, or which authority an entry speaks for, cannot be read.
-    #[error("a revocation list states a scope or an entry's issuer that will not read")]
-    ScopeUnreadable,
+    #[error("a revocation list states a scope or an entry's issuer that will not read: {0}")]
+    ScopeUnreadable(x509::X509Error),
 }
 
 /// RFC 5280 section 5.3.1's `CRLReason`, by the name the ENUMERATED spells.
@@ -311,10 +310,8 @@ pub enum Undetermined {
     )]
     NotUnderIssuersKey,
     /// The signature on the material is one this program does not compute, named by its identifier.
-    #[error(
-        "the revocation material covering that certificate is signed with {0}, which this program does not verify"
-    )]
-    AlgorithmNotVerifiable(String),
+    #[error("the revocation material covering that certificate is signed with {0}")]
+    AlgorithmNotVerifiable(crate::certificate_signature::Unverified),
     /// An OCSP response's signer is not an authorised responder under RFC 6960 section 4.2.2.2.
     #[error(
         "the OCSP response covering that certificate was not signed by an authorised responder"
@@ -656,7 +653,7 @@ impl<'a> CertificateList<'a> {
         self.issuing_distribution_point
             .map(x509::issuing_distribution_point)
             .transpose()
-            .map_err(|_| MaterialRefusal::ScopeUnreadable)
+            .map_err(MaterialRefusal::ScopeUnreadable)
     }
 
     /// The entry naming the certificate `issuer` issued with `serial`, where this list holds one.
@@ -767,9 +764,8 @@ impl<'a> CertificateList<'a> {
             unrecognised_critical = unrecognised_critical.or(stated.unrecognised_critical);
             if indirect {
                 if let Some(names) = stated.certificate_issuer {
-                    attributed = Some(
-                        x509::general_names(names).map_err(|_| MaterialRefusal::ScopeUnreadable)?,
-                    );
+                    attributed =
+                        Some(x509::general_names(names).map_err(MaterialRefusal::ScopeUnreadable)?);
                 }
                 let theirs = attributed.as_ref().map_or(self.issuer == issuer, |names| {
                     names.iter().any(|name| {
@@ -2146,7 +2142,7 @@ fn from_list(
     }
     // Section 6.3.3 (g): "Validate the signature on the complete CRL using the public key
     // validated in step (f)."
-    if !verify(
+    if !crate::certificate_signature::verify(
         list.tbs,
         list.signature_algorithm,
         list.signature_parameters,
@@ -2593,7 +2589,7 @@ fn authorised<'m>(
     // program does not verify 1.2.840.113549.1.1.11", which is untrue twice over. Criterion 3 is
     // below and has to be reached.
     let mut refusal = Undetermined::ResponderNotAuthorised;
-    match verify(
+    match crate::certificate_signature::verify(
         response.tbs,
         response.signature_algorithm,
         response.signature_parameters,
@@ -2602,7 +2598,7 @@ fn authorised<'m>(
     ) {
         Ok(true) => return Ok(None),
         Ok(false) => {}
-        Err(named) => refusal = Undetermined::AlgorithmNotVerifiable(named),
+        Err(unverified) => refusal = Undetermined::AlgorithmNotVerifiable(unverified),
     }
     // Criterion 3: a delegation. The responder's certificate is one the response carried, or one
     // the document's own store carried; either way it must be issued by the same CA — "[s]ystems
@@ -2625,7 +2621,7 @@ fn authorised<'m>(
         }
         // The delegation certificate is itself signed by the CA, which is what makes it a
         // delegation rather than a claim; and the response is signed by the delegate.
-        match verify(
+        match crate::certificate_signature::verify(
             responder.tbs,
             responder.signature_algorithm,
             responder.signature_parameters,
@@ -2636,12 +2632,12 @@ fn authorised<'m>(
             // Not this CA's delegate, or a delegation this program cannot check: either way the
             // next candidate gets its turn, for the reason criterion 2 above carries.
             Ok(false) => continue,
-            Err(named) => {
-                refusal = Undetermined::AlgorithmNotVerifiable(named);
+            Err(unverified) => {
+                refusal = Undetermined::AlgorithmNotVerifiable(unverified);
                 continue;
             }
         }
-        match verify(
+        match crate::certificate_signature::verify(
             response.tbs,
             response.signature_algorithm,
             response.signature_parameters,
@@ -2650,7 +2646,7 @@ fn authorised<'m>(
         ) {
             Ok(true) => return Ok(Some(responder)),
             Ok(false) => refusal = Undetermined::NotUnderIssuersKey,
-            Err(named) => refusal = Undetermined::AlgorithmNotVerifiable(named),
+            Err(unverified) => refusal = Undetermined::AlgorithmNotVerifiable(unverified),
         }
     }
     // Nothing in `material` is consulted for a responder certificate: §12.8.4.3's `/Certs` is "an
@@ -2659,57 +2655,6 @@ fn authorised<'m>(
     // rather than making it look like an oversight.
     let _ = material;
     Err(refusal)
-}
-
-/// One signature over one message, under one key — RFC 5280 section 6.1.3 (a)(1)'s arithmetic,
-/// reached from three places rather than one.
-///
-/// `Err` names the algorithm identifier, which is what a report can print; `Ok(false)` is the
-/// arithmetic saying no.
-fn verify(
-    message: &[u8],
-    algorithm: &[u8],
-    parameters: Option<Value<'_>>,
-    signature: &[u8],
-    key: PublicKey<'_>,
-) -> Result<bool, String> {
-    let named =
-        || x509::dotted(algorithm).unwrap_or_else(|| "an unreadable object identifier".to_owned());
-    let key_parameters = key.pss_parameters();
-    match (crate::cms::SignatureAlgorithm::from_oid(algorithm), key) {
-        (crate::cms::SignatureAlgorithm::RsaPkcs1V15, PublicKey::Rsa(key)) => {
-            let digest = crate::certificate_signature::digest(algorithm).ok_or_else(named)?;
-            let computed = digest.compute(&[message]);
-            pkcs1::verify(key, signature, digest, &computed).map_err(|_| named())
-        }
-        // RFC 4055 sections 1.2 and 3.3, as `crate::certificate_signature::verify` reads them.
-        (
-            crate::cms::SignatureAlgorithm::RsaPss,
-            PublicKey::Rsa(key) | PublicKey::RsaPss { key, .. },
-        ) => {
-            let parameters = pss::parameters(parameters).map_err(|_| named())?;
-            pss::admitted_by_key(parameters, key_parameters).map_err(|_| named())?;
-            let computed = parameters.hash.compute(&[message]);
-            pss::verify(key, signature, parameters, &computed).map_err(|_| named())
-        }
-        (crate::cms::SignatureAlgorithm::Dsa, PublicKey::Dsa(key)) => {
-            let digest = crate::certificate_signature::digest(algorithm).ok_or_else(named)?;
-            let computed = digest.compute(&[message]);
-            dsa::verify(key, signature, &computed).map_err(|_| named())
-        }
-        (crate::cms::SignatureAlgorithm::Ecdsa, PublicKey::Ec(key)) => {
-            let digest = crate::certificate_signature::digest(algorithm).ok_or_else(named)?;
-            let computed = digest.compute(&[message]);
-            ecdsa::verify(key, signature, &computed).map_err(|_| named())
-        }
-        (crate::cms::SignatureAlgorithm::EdDsa(stated), PublicKey::EdDsa(key))
-            if stated == key.curve =>
-        {
-            // RFC 8032 signs the message rather than a digest of it.
-            eddsa::verify(key, signature, &[message]).map_err(|_| named())
-        }
-        _ => Err(named()),
-    }
 }
 
 #[cfg(test)]

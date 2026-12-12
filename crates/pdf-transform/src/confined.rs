@@ -655,6 +655,7 @@ impl World for Forwarded {
             ask::PASSWORD,
             &Encoder::default().number(u64::from(descriptor)).0,
         )?;
+        // Uniform: where a password's bytes stop being UTF-8 is a fact about the secret.
         String::from_utf8(bytes).map_err(|_| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -671,11 +672,8 @@ impl World for Forwarded {
 
     fn answer(&mut self) -> std::io::Result<String> {
         let bytes = self.bytes(ask::ANSWER, &[])?;
-        String::from_utf8(bytes).map_err(|_| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "stream did not contain valid UTF-8",
-            )
+        String::from_utf8(bytes).map_err(|error| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, error.utf8_error())
         })
     }
 

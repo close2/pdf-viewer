@@ -576,7 +576,7 @@ a **vocabulary and not a trait** (ADR 0116, `doc/ui-boundary.md`): a host sends 
    to start from, reads its marks first and leaves §14.9's structure until its text is asked for
    (ADR 3285); page one at launch is read the same way by `open.rs::first_read`, on a thread of
    its own while the document's state is consulted on another (ADR 1855,
-   `crates/viewer-core/src/viewer/read_ahead.rs`). `first_read` always reaches
+   `crates/viewer-core/src/viewer/anticipation.rs`). `first_read` always reaches
    `pdf_model::content::interpret_replaceable`, stage 3, and `interpret_to_draw` does wherever the
    page has no replacement to start from; where it has one, `pdf_model::content::replace` starts
    from it.
@@ -587,8 +587,10 @@ a **vocabulary and not a trait** (ADR 0116, `doc/ui-boundary.md`): a host sends 
 4. **The windows answer differently.** The GTK and Qt hosts draw on the graphics device and read
    the pixels back (`viewer_device::renderer::ReadBack`, brought up by
    `crates/viewer-gtk/src/host/drawing.rs` and `crates/viewer-qt/src/host/drawing.rs`), or, given
-   `--processor`, with the processor on a thread of their own (`crates/viewer-host/src/drawing.rs`,
-   `CpuRasterizer`); either way they answer `Rendered::Raster`.
+   `--cpu`, with the processor on a thread of their own (`crates/viewer-host/src/drawing.rs`,
+   `CpuRasterizer`); either way they answer `Rendered::Raster`, except for a page zoomed past its
+   window, which they draw as the window shows it and answer `Rendered::Listed`
+   (`crates/viewer-host/src/oversize.rs`, ADR 1892).
    `quorra` (`crates/viewer-ui/src/bin/quorra.rs`) keeps the list and draws it with
    `QuorraWindowRenderer` onto its swapchain, on a render thread that owns the device, while the
    event thread owns the surface and presents on the display's clock. That device renderer is a
@@ -653,14 +655,15 @@ sequenceDiagram
 `crates/viewer-core/src/command.rs`, `crates/viewer-core/src/event.rs`,
 `crates/viewer-core/src/layout.rs`, `crates/viewer-core/src/open.rs`,
 `crates/viewer-core/src/viewer/layout.rs`, `crates/viewer-core/src/viewer/opening.rs`,
-`crates/viewer-core/src/viewer/read_ahead.rs`, `crates/viewer-host/src/drawing.rs`,
+`crates/viewer-core/src/viewer/anticipation.rs`, `crates/viewer-host/src/drawing.rs`,
+`crates/viewer-host/src/oversize.rs`,
 `crates/viewer-gtk/src/host/drawing.rs`, `crates/viewer-qt/src/host/drawing.rs`,
 `crates/viewer-device/src/renderer.rs`, `crates/viewer-device/src/stale.rs`,
 `crates/render-raster/src/present.rs`, `crates/viewer-ui/src/bin/quorra.rs`,
 `crates/viewer-ui/src/bin/quorra/dispatch.rs`,
 `crates/viewer-confined/src/lib.rs`, `crates/viewer-confined/src/protocol.rs` with `crates/viewer-confined/src/protocol/`,
 `doc/ui-boundary.md`, ADR 2256, ADR 0116, ADR 0391, ADR 0461, ADR 0607,
-ADR 1855, ADR 1986 and ADR 3285. Redraw it when a host stops answering a `Rendered` it answered, when the render thread's
+ADR 1855, ADR 1892, ADR 1986 and ADR 3285. Redraw it when a host stops answering a `Rendered` it answered, when the render thread's
 duties move, or when `Command` or `Event` gain a variant on the path from `NeedsRender` to a
 present. This is the stage that changed most often, and the one to check first.
 

@@ -89,7 +89,7 @@ use ecdsa::{EcdsaCurve, Signature, VerifyingKey};
 use elliptic_curve::sec1::{FromSec1Point, ModulusSize, ToSec1Point};
 use elliptic_curve::{AffinePoint, CurveArithmetic, FieldBytes, FieldBytesSize};
 
-use crate::der::{INTEGER, Reader, SEQUENCE};
+use crate::der::{DerError, INTEGER, Reader, SEQUENCE};
 
 /// `elliptic-curve`, reached through `ecdsa` rather than named as a dependency of its own.
 ///
@@ -153,6 +153,9 @@ pub enum EcdsaError {
     /// likely, which two corpus signatures use and which states its own algorithm identifier.
     #[error("the signature value is not a DER ECDSA-Sig-Value")]
     NotASignatureValue,
+    /// The signature value's tag-length-value encoding could not be read, for the reason carried.
+    #[error("the signature value could not be read: {0}")]
+    SignatureEncoding(DerError),
     /// `r` or `s` is written as a negative `INTEGER`.
     ///
     /// X.690 clause 8.3.2 makes the leading bit the sign, and both are unsigned quantities, so an
@@ -256,10 +259,12 @@ where
     r_bytes.copy_from_slice(r);
     s_bytes.copy_from_slice(s);
     // ANSI X9.62's step 1: zero, or not less than the order, and the arithmetic never runs.
+    // The `signature` crate's error is opaque by design and says no more than the variant does.
     let signature =
         Signature::<C>::from_scalars(r_bytes, s_bytes).map_err(|_| EcdsaError::ScalarOutOfRange)?;
     // SEC1 section 2.3.4's decoding, which is also the point validation: off the curve, not a
-    // point, or the identity are one refusal here rather than three silences later.
+    // point, or the identity are one refusal here rather than three silences later; the crate's
+    // error is the same opaque one, so the variant is the whole of what can be said.
     let key = VerifyingKey::<C>::from_sec1_bytes(point).map_err(|_| EcdsaError::MalformedPoint)?;
     Ok(key.verify_prehash(digest, &signature).is_ok())
 }
@@ -269,7 +274,7 @@ where
 /// Read through [`crate::der`], which tolerates the indefinite lengths four of the corpus's
 /// signature values are written with, and which bounds its own recursion and allocation.
 fn signature_value(bytes: &[u8]) -> Result<(&[u8], &[u8]), EcdsaError> {
-    let mut reader = Reader::new(bytes).map_err(|_| EcdsaError::NotASignatureValue)?;
+    let mut reader = Reader::new(bytes).map_err(EcdsaError::SignatureEncoding)?;
     let Ok(Some(value)) = reader.next_value() else {
         return Err(EcdsaError::NotASignatureValue);
     };

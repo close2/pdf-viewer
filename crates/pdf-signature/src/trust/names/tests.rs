@@ -222,3 +222,13 @@ fn subtrees_past_the_bound_are_refused() {
         Err(Unreadable::PastBound)
     );
 }
+
+/// A `NameConstraints` whose header states more than the input holds is refused with the reader's
+/// reason, not as a value of another type.
+#[test]
+fn an_encoding_that_runs_short_says_so() {
+    assert_eq!(
+        read_constraints(&[0x30, 0x05, 0xA0], Tagging::Implicit),
+        Err(Unreadable::Der(DerError::Truncated))
+    );
+}

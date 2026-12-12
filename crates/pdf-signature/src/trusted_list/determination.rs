@@ -197,6 +197,9 @@ pub enum SubStatus {
     /// This reader's: the issuer's name and the list's provider names could not be compared
     /// (RFC 5280 section 7.1 on text this tree does not prepare).
     TspNamesUndecided,
+    /// This reader's: the issuer's name does not read, for the reason carried, so it cannot be
+    /// compared with the list's provider names.
+    TspNamesUnreadable(names::Unreadable),
 }
 
 impl SubStatus {
@@ -258,6 +261,9 @@ impl SubStatus {
             }
             Self::TspNamesUndecided => {
                 "the issuer's name could not be compared with the list's provider names".to_owned()
+            }
+            Self::TspNamesUnreadable(cause) => {
+                format!("the issuer's name could not be read: {cause}")
             }
         }
     }
@@ -743,8 +749,8 @@ impl Asked<'_, '_> {
     /// PRO-4.4.4-06: the issuer's `organizationName` is one of the provider's names, or, where it
     /// states none, this reader's strategy for b) (module documentation).
     fn issuer_is_provider(&self, found: &Matching<'_>) -> Result<(), SubStatus> {
-        let attributes = names::attributes_of(self.certificate.issuer)
-            .map_err(|_| SubStatus::TspNamesUndecided)?;
+        let attributes =
+            names::attributes_of(self.certificate.issuer).map_err(SubStatus::TspNamesUnreadable)?;
         let provider_names: Vec<&str> = found
             .results
             .iter()

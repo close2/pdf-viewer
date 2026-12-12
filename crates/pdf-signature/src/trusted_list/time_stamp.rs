@@ -103,6 +103,9 @@ pub enum SubStatus {
     /// PRO-4.6.4-08 undecided: an `organizationName` this reader cannot compare with the provider's
     /// names, which is not a match (module documentation).
     TspNamesUndecided,
+    /// This reader's: the subject's name does not read, for the reason carried, so it cannot be
+    /// compared with the list's provider names.
+    TspNamesUnreadable(names::Unreadable),
     /// PRO-4.7.4-06 a) 2): the run at the token's `genTime` answered this instead.
     ResultsDifferAtGeneration(Indication),
 }
@@ -125,6 +128,9 @@ impl SubStatus {
             Self::TspNamesUndecided => {
                 "the subject's organisation name could not be compared with the provider's names"
                     .to_owned()
+            }
+            Self::TspNamesUnreadable(cause) => {
+                format!("the subject's name could not be read: {cause}")
             }
             Self::ResultsDifferAtGeneration(other) => {
                 format!(
@@ -298,7 +304,7 @@ fn subject_is_provider(
     found: &Matching<'_>,
 ) -> Result<(), SubStatus> {
     let attributes =
-        names::attributes_of(certificate.subject).map_err(|_| SubStatus::TspNamesUndecided)?;
+        names::attributes_of(certificate.subject).map_err(SubStatus::TspNamesUnreadable)?;
     let organizations: Vec<Option<&str>> = attributes
         .iter()
         .filter(|attribute| attribute.kind == ORGANIZATION_NAME)

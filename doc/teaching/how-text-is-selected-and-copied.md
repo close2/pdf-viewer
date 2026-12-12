@@ -236,10 +236,10 @@ or annotate what stage 1 read back?
 
 A `BDC` is read by the `Operator::BeginMarkedProperties` arm of
 `crates/pdf-model/src/content/run/marked_ops.rs::run_marked_content_op`, the method for Table 50's marked-content
-family (ADR 2304). Its property list may be
+family (ADR 2304), which hands it to `begin_marked_properties` in the same file. Its property list may be
 written inline or named in the `/Properties` resources (§14.6.2), and
-`crates/pdf-model/src/content/marked.rs::property_list` reads both (ADR 0060). From the one list the
-arm takes whether an `/OC` tag names a layer that is off (the one place a section is made hidden,
+`crates/pdf-model/src/content/marked.rs::property_list` reads both (ADR 0060). From the one list
+that method takes whether an `/OC` tag names a layer that is off (the one place a section is made hidden,
 §8.11.3.2), an `/MCID`, whether the tag is `/Artifact` or `/ReversedChars`, the associated files of an
 `/AF` tag (§14.13.5), and §14.9's `/ActualText`, `/Alt`, `/E` and `/Lang`, and it pushes a `Marked`
 that remembers where in the readback the section began. Everything else happens at the `EMC`.

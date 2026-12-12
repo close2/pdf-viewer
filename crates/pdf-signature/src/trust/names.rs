@@ -32,7 +32,7 @@
 //! held across a path and at most [`MAX_NAMES`] names are read from one certificate; past either
 //! the path is refused as this program's limit.
 
-use crate::der::{Class, Reader, SEQUENCE, SET, Value};
+use crate::der::{Class, DerError, Reader, SEQUENCE, SET, Value};
 
 /// The most subtrees, permitted and excluded together, held for one path.
 ///
@@ -145,16 +145,22 @@ pub struct NameConstraints {
 }
 
 /// Why a `NameConstraints` or a certificate's names could not be read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Unreadable {
     /// The encoding is not the type's.
+    #[error("the names are not encoded as their type")]
     Malformed,
+    /// A value's tag-length-value encoding could not be read, for the reason the reader gives.
+    #[error("{0}")]
+    Der(DerError),
     /// A subtree states a `minimum` other than zero or a `maximum`, which section 4.2.1.10 forbids
     /// ("Within this profile, the minimum and maximum fields are not used with any name forms,
     /// thus, the minimum MUST be zero, and maximum MUST be absent") and this program does not
     /// process.
+    #[error("a subtree states a minimum or maximum distance")]
     DistanceStated,
     /// More names or subtrees than [`MAX_NAMES`] or [`MAX_SUBTREES`].
+    #[error("more names or subtrees than this program reads")]
     PastBound,
 }
 
@@ -169,8 +175,8 @@ pub fn read_constraints(encoded: &[u8], tagging: Tagging) -> Result<NameConstrai
         return Err(Unreadable::Malformed);
     }
     let mut read = NameConstraints::default();
-    let mut members = value.children().map_err(|_| Unreadable::Malformed)?;
-    while let Some(member) = members.next_value().map_err(|_| Unreadable::Malformed)? {
+    let mut members = value.children().map_err(Unreadable::Der)?;
+    while let Some(member) = members.next_value().map_err(Unreadable::Der)? {
         if member.class() != Class::ContextSpecific || !member.is_constructed() {
             return Err(Unreadable::Malformed);
         }
@@ -179,8 +185,8 @@ pub fn read_constraints(encoded: &[u8], tagging: Tagging) -> Result<NameConstrai
             Tagging::Explicit => only_child(&member)?,
         };
         let mut subtrees = Vec::new();
-        let mut entries = list.children().map_err(|_| Unreadable::Malformed)?;
-        while let Some(entry) = entries.next_value().map_err(|_| Unreadable::Malformed)? {
+        let mut entries = list.children().map_err(Unreadable::Der)?;
+        while let Some(entry) = entries.next_value().map_err(Unreadable::Der)? {
             if subtrees.len() >= MAX_SUBTREES {
                 return Err(Unreadable::PastBound);
             }
@@ -225,13 +231,13 @@ fn read_subtree(entry: &Value<'_>, tagging: Tagging) -> Result<Subtree, Unreadab
     if entry.identifier != SEQUENCE {
         return Err(Unreadable::Malformed);
     }
-    let mut parts = entry.children().map_err(|_| Unreadable::Malformed)?;
+    let mut parts = entry.children().map_err(Unreadable::Der)?;
     let base = parts
         .next_value()
-        .map_err(|_| Unreadable::Malformed)?
+        .map_err(Unreadable::Der)?
         .ok_or(Unreadable::Malformed)?;
     let base = general_name(&base)?;
-    while let Some(distance) = parts.next_value().map_err(|_| Unreadable::Malformed)? {
+    while let Some(distance) = parts.next_value().map_err(Unreadable::Der)? {
         let integer = match tagging {
             Tagging::Implicit => distance.contents,
             Tagging::Explicit => only_child(&distance)?.contents,
@@ -283,8 +289,8 @@ pub fn directory(name: &Value<'_>) -> Result<Vec<Rdn>, Unreadable> {
         return Err(Unreadable::Malformed);
     }
     let mut rdns = Vec::new();
-    let mut sequence = name.children().map_err(|_| Unreadable::Malformed)?;
-    while let Some(set) = sequence.next_value().map_err(|_| Unreadable::Malformed)? {
+    let mut sequence = name.children().map_err(Unreadable::Der)?;
+    while let Some(set) = sequence.next_value().map_err(Unreadable::Der)? {
         if set.identifier != SET || rdns.len() >= MAX_RDNS {
             return Err(if set.identifier == SET {
                 Unreadable::PastBound
@@ -293,20 +299,20 @@ pub fn directory(name: &Value<'_>) -> Result<Vec<Rdn>, Unreadable> {
             });
         }
         let mut attributes = Vec::new();
-        let mut members = set.children().map_err(|_| Unreadable::Malformed)?;
-        while let Some(pair) = members.next_value().map_err(|_| Unreadable::Malformed)? {
+        let mut members = set.children().map_err(Unreadable::Der)?;
+        while let Some(pair) = members.next_value().map_err(Unreadable::Der)? {
             if pair.identifier != SEQUENCE || attributes.len() >= MAX_RDNS {
                 return Err(Unreadable::Malformed);
             }
-            let mut fields = pair.children().map_err(|_| Unreadable::Malformed)?;
+            let mut fields = pair.children().map_err(Unreadable::Der)?;
             let kind = fields
                 .next_value()
-                .map_err(|_| Unreadable::Malformed)?
+                .map_err(Unreadable::Der)?
                 .and_then(|kind| kind.object_identifier())
                 .ok_or(Unreadable::Malformed)?;
             let value = fields
                 .next_value()
-                .map_err(|_| Unreadable::Malformed)?
+                .map_err(Unreadable::Der)?
                 .ok_or(Unreadable::Malformed)?;
             attributes.push(Attribute {
                 kind: kind.to_vec(),
@@ -688,8 +694,8 @@ pub fn names_of(
         if list.identifier != SEQUENCE {
             return Err(Unreadable::Malformed);
         }
-        let mut entries = list.children().map_err(|_| Unreadable::Malformed)?;
-        while let Some(entry) = entries.next_value().map_err(|_| Unreadable::Malformed)? {
+        let mut entries = list.children().map_err(Unreadable::Der)?;
+        while let Some(entry) = entries.next_value().map_err(Unreadable::Der)? {
             names.push(general_name(&entry)?);
             if names.len() > MAX_NAMES {
                 return Err(Unreadable::PastBound);
@@ -791,10 +797,10 @@ fn sequence_around(contents: &[u8]) -> Vec<u8> {
 
 /// The one value `encoded` holds, with nothing after it.
 fn single(encoded: &[u8]) -> Result<Value<'_>, Unreadable> {
-    let mut reader = Reader::new(encoded).map_err(|_| Unreadable::Malformed)?;
+    let mut reader = Reader::new(encoded).map_err(Unreadable::Der)?;
     let value = reader
         .next_value()
-        .map_err(|_| Unreadable::Malformed)?
+        .map_err(Unreadable::Der)?
         .ok_or(Unreadable::Malformed)?;
     match reader.next_value() {
         Ok(None) => Ok(value),
@@ -804,10 +810,10 @@ fn single(encoded: &[u8]) -> Result<Value<'_>, Unreadable> {
 
 /// The one value inside a constructed tag.
 fn only_child<'a>(tagged: &Value<'a>) -> Result<Value<'a>, Unreadable> {
-    let mut children = tagged.children().map_err(|_| Unreadable::Malformed)?;
+    let mut children = tagged.children().map_err(Unreadable::Der)?;
     let child = children
         .next_value()
-        .map_err(|_| Unreadable::Malformed)?
+        .map_err(Unreadable::Der)?
         .ok_or(Unreadable::Malformed)?;
     match children.next_value() {
         Ok(None) => Ok(child),

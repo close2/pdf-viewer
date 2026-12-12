@@ -205,6 +205,33 @@ pub enum PolicyDocumentError {
         "the policy document's {0} is missing or is not the type ETSI TS 119 172-3 clause 4 gives it"
     )]
     ComponentMalformed(&'static str),
+    /// A TS 119 172-3 component given as a character string is not UTF-8; the member is named and
+    /// the decoder's reason carried.
+    #[error("the policy document's {member} is not UTF-8: {cause}")]
+    ComponentNotUtf8 {
+        /// The member's ASN.1 name.
+        member: &'static str,
+        /// Where the decoder stopped.
+        cause: std::str::Utf8Error,
+    },
+    /// A clause 6 member read as RFC 5280's policy extension syntax does not read; the member is
+    /// named and the reader's reason carried.
+    #[error("the policy document's {member} does not read as RFC 5280 gives it: {cause}")]
+    PoliciesUnreadable {
+        /// The member's ASN.1 name.
+        member: &'static str,
+        /// What the reader refused.
+        cause: crate::trust::policies::Unreadable,
+    },
+    /// A clause 6 member read as RFC 5280's `NameConstraints` does not read; the member is named
+    /// and the reader's reason carried.
+    #[error("the policy document's {member} does not read as RFC 5280 gives it: {cause}")]
+    NamesUnreadable {
+        /// The member's ASN.1 name.
+        member: &'static str,
+        /// What the reader refused.
+        cause: crate::trust::names::Unreadable,
+    },
     /// The XML of a TS 119 172-2 document cannot be read: it is not UTF-8 or not well-formed, or
     /// it declares a document type; the reason is said.
     #[error("the policy document's XML cannot be read: {0}")]
@@ -222,6 +249,15 @@ pub enum PolicyDocumentError {
         "the policy document's {0} is missing or is not what ETSI TS 119 172-2 clause 4 gives it"
     )]
     ElementMalformed(&'static str),
+    /// An element ETSI TS 119 172-2 clause 4 gives as an integer does not read as one; the
+    /// element is named and the parser's reason carried.
+    #[error("the policy document's {element} is not an integer: {cause}")]
+    ElementNotAnInteger {
+        /// The element's local name.
+        element: &'static str,
+        /// What the integer parser refused.
+        cause: std::num::ParseIntError,
+    },
     /// TS 119 172-3 clause 4.3.2's digest, re-computed over the policy components, is not the
     /// value the document states.
     #[error(
@@ -920,10 +956,16 @@ fn read_trust_trees<'a>(
                         der::INTEGER,
                         "pathLenConstraint",
                     )?;
-                    path_length =
-                        Some(i64::from(key_length(limit.contents).map_err(|_| {
-                            PolicyDocumentError::Malformed("pathLenConstraint")
-                        })?));
+                    // `key_length` names `minKeyLength`, the member it was written for; the
+                    // member read here is named instead, and any other refusal passes through.
+                    path_length = Some(i64::from(key_length(limit.contents).map_err(
+                        |refusal| match refusal {
+                            PolicyDocumentError::Malformed(_) => {
+                                PolicyDocumentError::Malformed("pathLenConstraint")
+                            }
+                            other => other,
+                        },
+                    )?));
                 }
                 number @ 1..=3 => {
                     trust_point_input(
@@ -981,22 +1023,32 @@ pub(super) fn trust_point_input(
     use crate::trust::{names, policies};
     match number {
         1 => {
-            inputs.policy_set = Some(
-                policies::read_policy_set(value)
-                    .map_err(|_| PolicyDocumentError::Malformed("acceptablePolicySet"))?,
-            );
+            inputs.policy_set = Some(policies::read_policy_set(value).map_err(|cause| {
+                PolicyDocumentError::PoliciesUnreadable {
+                    member: "acceptablePolicySet",
+                    cause,
+                }
+            })?);
         }
         // A subtree stating a distance, which RFC 5280 section 4.2.1.10 leaves unused, keeps the
         // whole constraint by name rather than evaluating the rest of it as though it were all.
         2 => match names::read_constraints(value.encoding(), names::Tagging::Explicit) {
             Ok(read) => inputs.name_constraints = Some(read),
             Err(names::Unreadable::DistanceStated) => unprocessed.push("name constraints"),
-            Err(_) => return Err(PolicyDocumentError::Malformed("nameConstraints")),
+            Err(cause) => {
+                return Err(PolicyDocumentError::NamesUnreadable {
+                    member: "nameConstraints",
+                    cause,
+                });
+            }
         },
         _ => {
             let stated =
                 policies::read_policy_constraints(value.encoding(), names::Tagging::Explicit)
-                    .map_err(|_| PolicyDocumentError::Malformed("policyConstraints"))?;
+                    .map_err(|cause| PolicyDocumentError::PoliciesUnreadable {
+                        member: "policyConstraints",
+                        cause,
+                    })?;
             inputs.require_explicit_policy = stated.require_explicit_policy;
             inputs.inhibit_policy_mapping = stated.inhibit_policy_mapping;
         }

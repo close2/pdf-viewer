@@ -85,6 +85,8 @@ pub use constrained::Policies;
 use crate::revocation::{self, CrlSigner, Material, Scope, Subject};
 use crate::x509::{self, Certificate, Instant, KeyUsage, PublicKey};
 
+pub use crate::certificate_signature::{Stopped, Unverified};
+
 pub use crate::revocation::{Evidence, Revocation, RevocationReason, Undetermined};
 
 /// How many certificates a prospective certification path may hold, the target included.
@@ -440,8 +442,8 @@ pub enum PathRefusal {
     SignatureNotUnderIssuersKey,
     /// The issuer's key, or the certificate's signature algorithm, is one this program does not
     /// compute — named by the identifier the certificate states.
-    #[error("a certificate is signed with {0}, which this program does not verify")]
-    AlgorithmNotVerifiable(String),
+    #[error("a certificate is signed with {0}")]
+    AlgorithmNotVerifiable(Unverified),
     /// A certificate that signs another states no `basicConstraints` with `cA` asserted, or is a
     /// version 1 or version 2 intermediate — section 6.1.4 (k).
     #[error("a certificate in the path is not a certification authority")]
@@ -489,6 +491,9 @@ pub enum PathRefusal {
     /// A policy or name extension, named, does not read as its type.
     #[error("a certificate's {0} extension is malformed")]
     ExtensionUnreadable(&'static str),
+    /// A policy or name extension, named, holds a value whose encoding could not be read, and why.
+    #[error("a certificate's {0} extension could not be read: {1}")]
+    ExtensionEncoding(&'static str, crate::der::DerError),
     /// A policy or name extension, named, states more entries than this program reads.
     #[error("a certificate's {0} states more entries than this program reads")]
     ExtensionPastBound(&'static str),

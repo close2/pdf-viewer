@@ -22,7 +22,7 @@
 //! A certificate is a stranger's bytes: the walk is bounded by [`MAX_ENTRIES`], every refusal is a
 //! named [`QcStatementError`], and `fuzz/`'s `qc_statement` target holds the reader to both.
 
-use pdf_pki::der::{OBJECT_IDENTIFIER, Reader, SEQUENCE, Value};
+use pdf_pki::der::{DerError, OBJECT_IDENTIFIER, Reader, SEQUENCE, Value};
 use pdf_pki::x509::dotted;
 
 // Every statement below sits under EN 319 412-5 Annex B's `id-etsi-qcs`, `0.4.0.1862.1` —
@@ -96,6 +96,14 @@ pub enum QcStatementError {
     /// statement is not `SEQUENCE { statementId, statementInfo OPTIONAL }`.
     #[error("the qcStatements extension is not a sequence of statements (RFC 3739 section 3.2.6)")]
     Malformed,
+    /// A value of the extension, or of the named statement, could not be read as tag-length-value.
+    #[error("the {within} could not be read: {cause}")]
+    Encoding {
+        /// `qcStatements`, or the ASN.1 name of the statement whose value it is.
+        within: &'static str,
+        /// What the reader refused.
+        cause: DerError,
+    },
     /// A statement EN 319 412-5 defines does not have the syntax its clause gives it.
     #[error(
         "the {statement} statement does not have the syntax ETSI EN 319 412-5 clause {clause} gives it"
@@ -128,17 +136,28 @@ impl QcStatements {
             budget = budget.checked_sub(1).ok_or(QcStatementError::TooMany)?;
             Ok::<(), QcStatementError>(())
         };
-        let mut outer = Reader::new(octets).map_err(|_| QcStatementError::Malformed)?;
+        let mut outer = Reader::new(octets).map_err(|cause| QcStatementError::Encoding {
+            within: "qcStatements",
+            cause,
+        })?;
         let list = outer
             .next_value()
-            .map_err(|_| QcStatementError::Malformed)?
+            .map_err(|cause| QcStatementError::Encoding {
+                within: "qcStatements",
+                cause,
+            })?
             .filter(|value| value.identifier == SEQUENCE)
             .ok_or(QcStatementError::Malformed)?;
         if !matches!(outer.next_value(), Ok(None)) {
             return Err(QcStatementError::Malformed);
         }
         let mut read = Self::default();
-        let mut statements = list.children().map_err(|_| QcStatementError::Malformed)?;
+        let mut statements = list
+            .children()
+            .map_err(|cause| QcStatementError::Encoding {
+                within: "qcStatements",
+                cause,
+            })?;
         while let Some(statement) = next(&mut statements)? {
             spend()?;
             if statement.identifier != SEQUENCE {
@@ -146,7 +165,10 @@ impl QcStatements {
             }
             let mut members = statement
                 .children()
-                .map_err(|_| QcStatementError::Malformed)?;
+                .map_err(|cause| QcStatementError::Encoding {
+                    within: "qcStatements",
+                    cause,
+                })?;
             let id = next(&mut members)?
                 .and_then(|value| value.object_identifier())
                 .ok_or(QcStatementError::Malformed)?;
@@ -181,9 +203,14 @@ impl QcStatements {
     }
 }
 
-/// The next value of a reader, a malformed encoding refused as [`QcStatementError::Malformed`].
+/// The next value of a reader, an unreadable encoding refused as [`QcStatementError::Encoding`].
 fn next<'a>(reader: &mut Reader<'a>) -> Result<Option<Value<'a>>, QcStatementError> {
-    reader.next_value().map_err(|_| QcStatementError::Malformed)
+    reader
+        .next_value()
+        .map_err(|cause| QcStatementError::Encoding {
+            within: "qcStatements",
+            cause,
+        })
 }
 
 /// An identifier as dotted decimal, the way every refusal in this crate names one.
@@ -203,9 +230,13 @@ fn types(
     let info = info
         .filter(|value| value.identifier == SEQUENCE)
         .ok_or_else(|| syntax.clone())?;
-    let mut members = info.children().map_err(|_| syntax.clone())?;
+    let encoding = |cause| QcStatementError::Encoding {
+        within: "QcType",
+        cause,
+    };
+    let mut members = info.children().map_err(encoding)?;
     let mut types = Vec::new();
-    while let Some(member) = members.next_value().map_err(|_| syntax.clone())? {
+    while let Some(member) = members.next_value().map_err(encoding)? {
         spend()?;
         if member.identifier != OBJECT_IDENTIFIER {
             return Err(syntax);
@@ -239,9 +270,13 @@ fn countries(
     let info = info
         .filter(|value| value.identifier == SEQUENCE)
         .ok_or_else(|| syntax.clone())?;
-    let mut members = info.children().map_err(|_| syntax.clone())?;
+    let encoding = |cause| QcStatementError::Encoding {
+        within: "QcCClegislation",
+        cause,
+    };
+    let mut members = info.children().map_err(encoding)?;
     let mut countries = Vec::new();
-    while let Some(member) = members.next_value().map_err(|_| syntax.clone())? {
+    while let Some(member) = members.next_value().map_err(encoding)? {
         spend()?;
         match member.contents {
             &[first, second]

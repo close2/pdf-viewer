@@ -474,7 +474,8 @@ fn text<'a>(
     if value.identifier != tag {
         return Err(malformed(member));
     }
-    std::str::from_utf8(value.contents).map_err(|_| malformed(member))
+    std::str::from_utf8(value.contents)
+        .map_err(|cause| PolicyDocumentError::ComponentNotUtf8 { member, cause })
 }
 
 /// `SEQUENCE OF` a character string, each entry charged to the budget; `non_empty` for a

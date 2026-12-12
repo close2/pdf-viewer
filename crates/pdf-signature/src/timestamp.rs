@@ -61,7 +61,7 @@ use std::collections::BTreeMap;
 
 use pdf_syntax::{Document, FileBytes, xref::Location};
 
-use crate::cms::{Digest, ID_CT_TST_INFO, SignedData};
+use crate::cms::{CmsError, Digest, ID_CT_TST_INFO, SignedData};
 use crate::der::{
     self, DerError, INTEGER, NotCanonical, OBJECT_IDENTIFIER, OCTET_STRING, Reader, SEQUENCE,
 };
@@ -100,6 +100,10 @@ pub enum TokenRefusal {
     /// The signature value is not a CMS object at all, or carries no encapsulated content.
     #[error("the timestamp carries no RFC 3161 TSTInfo")]
     NoEncapsulatedContent,
+    /// The token is not a CMS `SignedData` RFC 3161 section 2.4.2 makes it, for the reason the
+    /// CMS reader gives.
+    #[error("the timestamp is not a CMS SignedData: {0}")]
+    NotSignedData(CmsError),
     /// `eContentType` is not `id-ct-TSTInfo`.
     ///
     /// RFC 3161 section 2.4.2 names it: "For a time-stamp token it is defined as: id-ct-TSTInfo".
@@ -488,10 +492,13 @@ pub(crate) fn signature_timestamp_token<'a>(
 ) -> Option<Result<(SignedData<'a>, TstInfo<'a>), Unestablished>> {
     let attribute = cms.signature_timestamp?;
     // Step 1.
-    let Ok(token) = crate::cms::signed_data(attribute.encoding()) else {
-        return Some(Err(Unestablished::TokenUnreadable(
-            TokenRefusal::NoEncapsulatedContent,
-        )));
+    let token = match crate::cms::signed_data(attribute.encoding()) {
+        Ok(token) => token,
+        Err(cause) => {
+            return Some(Err(Unestablished::TokenUnreadable(
+                TokenRefusal::NotSignedData(cause),
+            )));
+        }
     };
     let info = match token_of(&token) {
         Ok(info) => info,
@@ -526,8 +533,8 @@ fn read_signature_timestamp(
     cms: &SignedData<'_>,
     attribute: der::Value<'_>,
 ) -> Result<SignatureTimestamp, TokenRefusal> {
-    let inner = crate::cms::signed_data(attribute.encoding())
-        .map_err(|_| TokenRefusal::NoEncapsulatedContent)?;
+    let inner =
+        crate::cms::signed_data(attribute.encoding()).map_err(TokenRefusal::NotSignedData)?;
     let info = token_of(&inner)?;
     Ok(SignatureTimestamp {
         covers_the_signature: info.imprint_digest.compute(&[cms.signature]) == info.imprint,
@@ -542,6 +549,7 @@ fn accuracy(value: &der::Value<'_>) -> Result<Accuracy, TokenRefusal> {
     for field in std::iter::from_fn(|| fields.next_value().transpose()) {
         let field = field?;
         let number = small_integer(field.contents).ok_or(TokenRefusal::AccuracyOutOfRange)?;
+        // A conversion refused is a count out of the grammar's range, which the variant names.
         if field.identifier == INTEGER {
             accuracy.seconds =
                 u64::try_from(number).map_err(|_| TokenRefusal::AccuracyOutOfRange)?;
@@ -831,10 +839,13 @@ pub fn established(
     if !timestamp.timestamp {
         return Time::Unknown(Unestablished::NotADocumentTimestamp);
     }
-    let Ok(cms) = timestamp.signed_data() else {
-        return Time::Unknown(Unestablished::TokenUnreadable(
-            TokenRefusal::NoEncapsulatedContent,
-        ));
+    let cms = match timestamp.signed_data() {
+        Ok(cms) => cms,
+        Err(cause) => {
+            return Time::Unknown(Unestablished::TokenUnreadable(TokenRefusal::NotSignedData(
+                cause,
+            )));
+        }
     };
     let info = match token_of(&cms) {
         Ok(info) => info,
@@ -1109,7 +1120,7 @@ pub fn chain(
             ends_a_revision,
             claim: signature
                 .signed_data()
-                .map_err(|_| TokenRefusal::NoEncapsulatedContent)
+                .map_err(TokenRefusal::NotSignedData)
                 .and_then(|cms| token_of(&cms).map(|info| Claim::from(&info))),
             integrity: signature.integrity(&file),
             // Filled in below, outermost first.

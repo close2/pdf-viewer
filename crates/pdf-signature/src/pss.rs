@@ -58,7 +58,7 @@
 //! runs in constant time and nothing needs to.
 
 use crate::cms::Digest;
-use crate::der::{INTEGER, SEQUENCE, Value};
+use crate::der::{DerError, INTEGER, SEQUENCE, Value};
 use crate::pkcs1::{Pkcs1Error, PublicKey, rsavp1};
 
 /// RFC 8017 Appendix A.2.3's `id-RSASSA-PSS`, `1.2.840.113549.1.1.10` — "{ pkcs-1 10 }".
@@ -102,7 +102,7 @@ pub struct Parameters {
 /// Every variant that involves an algorithm carries the object identifier the file wrote, so the
 /// refusal reaches a person as a number they can check rather than as a shrug —
 /// [`crate::signature::Authenticity`] is the channel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ParameterProblem<'a> {
     /// The parameters are absent, or are not RFC 8017 Appendix A.2.3's `RSASSA-PSS-params`.
     ///
@@ -110,19 +110,32 @@ pub enum ParameterProblem<'a> {
     /// value of type RSASSA-PSS-params", so a `SignerInfo` stating `id-RSASSA-PSS` with no
     /// parameters at all has not said which hash, mask or salt length it means, and defaulting
     /// on its behalf would be this program guessing three algorithms at once.
+    #[error("the parameters are not RFC 8017's RSASSA-PSS-params")]
     Malformed,
+    /// A value of the parameters could not be read as tag-length-value, for the reason carried.
+    #[error("the RSASSA-PSS-params could not be read: {0}")]
+    Encoding(DerError),
     /// `hashAlgorithm` (or MGF1's underlying hash) names a digest this program does not compute.
+    #[error("the PSS hash algorithm {} is none this program computes", oid_name(.0))]
     HashNotComputed(&'a [u8]),
     /// `hashAlgorithm` (or MGF1's underlying hash) is computed by this program but is outside
     /// RFC 8017 Appendix A.2.1's `OAEP-PSSDigestAlgorithms` set — MD5 or RIPEMD-160, which
     /// [`Digest`] has for Table 256's sake and the PSS scheme does not admit.
+    #[error("the PSS hash algorithm {} is outside RFC 8017's OAEP-PSSDigestAlgorithms", oid_name(.0))]
     HashNotAdmitted(&'a [u8]),
     /// `maskGenAlgorithm` is not `id-mgf1`, which is the whole of `PKCS1MGFAlgorithms`:
     /// Appendix A.2.1 says the set "for this version SHALL consist of id-mgf1".
+    #[error("the mask generation function {} is not MGF1", oid_name(.0))]
     MaskGenerationNotMgf1(&'a [u8]),
     /// `trailerField` is not 1 — Appendix A.2.3: "\[i]t SHALL be 1 for this version of the
     /// document".
+    #[error("the trailer field is not the 1 RFC 8017 requires")]
     TrailerFieldNotOne,
+}
+
+/// An object identifier as dotted decimal, or a phrase where it does not decode as one.
+fn oid_name(oid: &[u8]) -> String {
+    crate::x509::dotted(oid).unwrap_or_else(|| "an unreadable object identifier".to_owned())
 }
 
 /// Reads RFC 8017 Appendix A.2.3's `RSASSA-PSS-params` out of an `AlgorithmIdentifier`'s
@@ -145,20 +158,17 @@ pub fn parameters(value: Option<Value<'_>>) -> Result<Parameters, ParameterProbl
     let mut hash = None;
     let mut mgf_hash = None;
     let mut salt_length: usize = 20;
-    let mut members = value.children().map_err(|_| ParameterProblem::Malformed)?;
-    while let Some(member) = members
-        .next_value()
-        .map_err(|_| ParameterProblem::Malformed)?
-    {
+    let mut members = value.children().map_err(ParameterProblem::Encoding)?;
+    while let Some(member) = members.next_value().map_err(ParameterProblem::Encoding)? {
         if member.is_context(0) {
             hash = Some(pss_digest(algorithm_identifier(member)?)?);
         } else if member.is_context(1) {
             // MaskGenAlgorithm ::= AlgorithmIdentifier { OID id-mgf1, parameters HashAlgorithm }.
             let mgf = explicit_child(member)?;
-            let mut parts = mgf.children().map_err(|_| ParameterProblem::Malformed)?;
+            let mut parts = mgf.children().map_err(ParameterProblem::Encoding)?;
             let oid = parts
                 .next_value()
-                .map_err(|_| ParameterProblem::Malformed)?
+                .map_err(ParameterProblem::Encoding)?
                 .and_then(|value| value.object_identifier())
                 .ok_or(ParameterProblem::Malformed)?;
             if oid != ID_MGF1 {
@@ -166,7 +176,7 @@ pub fn parameters(value: Option<Value<'_>>) -> Result<Parameters, ParameterProbl
             }
             let inner = parts
                 .next_value()
-                .map_err(|_| ParameterProblem::Malformed)?
+                .map_err(ParameterProblem::Encoding)?
                 .ok_or(ParameterProblem::Malformed)?;
             mgf_hash = Some(pss_digest(digest_identifier(inner)?)?);
         } else if member.is_context(2) {
@@ -191,10 +201,11 @@ pub fn parameters(value: Option<Value<'_>>) -> Result<Parameters, ParameterProbl
 }
 
 /// What RFC 4055 section 3.3 found between a signature's parameters and its key's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum KeyParameterProblem<'a> {
     /// The key's own `RSASSA-PSS-params` are not ones this program can act on, so there is no
     /// restriction it could check a signature against.
+    #[error("the key's own parameters: {0}")]
     Key(ParameterProblem<'a>),
     /// The signature's parameters are not the ones the key was restricted to.
     ///
@@ -202,6 +213,9 @@ pub enum KeyParameterProblem<'a> {
     /// MUST match the parameters in the key structure algorithm identifier except the saltLength
     /// field. The saltLength field in the signature parameters MUST be greater or equal to that
     /// in the key parameters field."
+    #[error(
+        "the signature's parameters are not the ones the key is restricted to (RFC 4055 section 3.3)"
+    )]
     Differs {
         /// What the certificate restricted its key to.
         key: Parameters,
@@ -740,6 +754,11 @@ pub(crate) mod tests {
         assert_eq!(
             parameters(first_value(&[0x05, 0x00])),
             Err(ParameterProblem::Malformed)
+        );
+        // A member whose header runs past its sequence is the reader's refusal, carried.
+        assert_eq!(
+            parameters(first_value(&[0x30, 0x02, 0xA0, 0x05])),
+            Err(ParameterProblem::Encoding(crate::der::DerError::Truncated))
         );
 
         // A trailer field other than 1 is outside the RFC and says so.

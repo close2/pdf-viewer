@@ -1407,6 +1407,7 @@ impl Signature {
             return Err(RangeProblem::NotInThisFile);
         }
         for &(start, length) in &self.byte_range {
+            // A count past the address space is past this file's end, which the variant says.
             let start = usize::try_from(start).map_err(|_| RangeProblem::NotInThisFile)?;
             let length = usize::try_from(length).map_err(|_| RangeProblem::NotInThisFile)?;
             let end = start
@@ -1472,6 +1473,7 @@ impl Signature {
         }
         let mut pieces = Vec::with_capacity(self.byte_range.len());
         for &(start, length) in &self.byte_range {
+            // A count past the address space is past this file's end, which the variant says.
             let start = usize::try_from(start).map_err(|_| RangeProblem::NotInThisFile)?;
             let length = usize::try_from(length).map_err(|_| RangeProblem::NotInThisFile)?;
             let end = start
@@ -3006,6 +3008,12 @@ fn pss_parameter_answer(problem: pss::ParameterProblem<'_>) -> Authenticity {
         },
         ParameterProblem::TrailerFieldNotOne => Authenticity::PssParametersNotVerifiable {
             statement: "a trailer field other than the 1 RFC 8017 requires".to_owned(),
+        },
+        ParameterProblem::Encoding(cause) => Authenticity::PssParametersNotVerifiable {
+            statement: format!(
+                "RSASSA-PSS-params whose encoding could not be read ({cause}), which RFC 8017 \
+                 Appendix A.2.3 requires of this algorithm identifier"
+            ),
         },
         ParameterProblem::Malformed => Authenticity::PssParametersNotVerifiable {
             statement: "no readable RSASSA-PSS-params, which RFC 8017 Appendix A.2.3 requires \

@@ -740,6 +740,7 @@ impl<'t> Reader<'t> {
                     this.optional(constraints, local)?
                         .map(|value| {
                             let value = this.integer(value, local)?;
+                            // A negative count, which the variant names; no other value refuses.
                             usize::try_from(value).map_err(|_| malformed(local))
                         })
                         .transpose()
@@ -814,7 +815,10 @@ impl<'t> Reader<'t> {
             .strip_prefix('+')
             .unwrap_or(self.text(index)?)
             .parse()
-            .map_err(|_| malformed(member))
+            .map_err(|cause| PolicyDocumentError::ElementNotAnInteger {
+                element: member,
+                cause,
+            })
     }
 
     fn instant(&self, index: usize, member: &'static str) -> Result<Stated, PolicyDocumentError> {

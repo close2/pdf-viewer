@@ -360,7 +360,9 @@ says choosing them is a matter of policy (ADR 1039). **That sentence is this sta
    or `Candidates { named }` — and the first refusal kept beside it: a cut wins over `Refused`,
    because what the bound left unexamined may hold a path that validates. A path longer than
    `MAX_PATH_LENGTH` is not a cut; it is the shape of a path (ADR 6054). Each certificate is checked in section 6.1.3's lettering — its signature under
-   the working key (the same five families as stage 2), its validity period at the instant asked,
+   the working key (the same five families as stage 2, through
+   `crates/pdf-signature/src/certificate_signature.rs::verify`, which also checks every OCSP
+   response's and CRL's signature), its validity period at the instant asked,
    its issuer name, `basicConstraints`, path length, `keyUsage` — and **a critical extension this
    reader does not recognise is a refusal** (step (o)). The policy tree of sections 6.1.2 to 6.1.5
    is processed too (`crates/pdf-signature/src/trust/policies.rs`), and so are the name constraints
@@ -433,7 +435,7 @@ flowchart TD
 
 **Maintenance note.** Depends on: `crates/pdf-signature/src/trust.rs` (`validate_constrained`,
 `issuers_by_name`, `reach`, `SearchBound`), `crates/pdf-signature/src/trust/policies.rs`, `crates/pdf-signature/src/trust/names.rs`,
-`crates/pdf-signature/src/revocation.rs`,
+`crates/pdf-signature/src/revocation.rs`, `crates/pdf-signature/src/certificate_signature.rs`,
 `crates/pdf-signature/src/signature/security_store.rs`, `crates/pdf-signature/src/timestamp.rs`,
 `crates/pdf-signature/src/trusted_list.rs` (`listed_anchors`),
 `crates/pdf-signature/src/signature.rs` (`trust`, `trust_beside`, `StoredCertificates`,

@@ -36,7 +36,7 @@ use super::revocation_checks::{Requirement, Timing};
 use super::ts_119_172_3::Identifier;
 use super::{Constraint, Finding, SignerFacts, Verdict};
 use crate::cms::{self, SignedData};
-use crate::der::{SEQUENCE, Value};
+use crate::der::{DerError, SEQUENCE, Value};
 use crate::saml;
 use crate::signature::name;
 use crate::trust::names::Match;
@@ -144,31 +144,25 @@ impl SignedAssertion<'_> {
 }
 
 /// Why a signature's signer attributes were not read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Unreadable {
     /// A signed signer-attributes attribute does not hold exactly one value, which both clauses
     /// require.
+    #[error("a signer-attributes attribute holds other than one value")]
     NotOneValue,
     /// A value is not the syntax its attribute's clause defines.
+    #[error("a signer-attributes value is not its clause's syntax")]
     Malformed,
+    /// A value's tag-length-value encoding could not be read, for the reason the reader gives.
+    #[error("a signer-attributes value could not be read: {0}")]
+    Der(DerError),
     /// More than [`MAX_SIGNER_ATTRIBUTES`] entries.
+    #[error("they are more than this program reads")]
     TooMany,
     /// The signature states more attributes than [`crate::cms`] keeps, so a signer-attributes
     /// attribute may be among those not kept.
+    #[error("the signature states more attributes than this program keeps")]
     AttributesTruncated,
-}
-
-impl Unreadable {
-    const fn words(self) -> &'static str {
-        match self {
-            Self::NotOneValue => "a signer-attributes attribute holds other than one value",
-            Self::Malformed => "a signer-attributes value is not its clause's syntax",
-            Self::TooMany => "they are more than this program reads",
-            Self::AttributesTruncated => {
-                "the signature states more attributes than this program keeps"
-            }
-        }
-    }
 }
 
 /// The signer attributes of the first signer's signed `signer-attributes-v2` and
@@ -226,7 +220,7 @@ fn charge(out: &Carried<'_>) -> Result<(), Unreadable> {
 
 /// The one value an `EXPLICIT` context tag wraps, of this universal identifier.
 fn wrapped<'a>(tagged: &Value<'a>, identifier: u8) -> Result<Value<'a>, Unreadable> {
-    let mut inner = tagged.children().map_err(|_| Unreadable::Malformed)?;
+    let mut inner = tagged.children().map_err(Unreadable::Der)?;
     match (inner.next_value(), inner.next_value()) {
         (Ok(Some(value)), Ok(None)) if value.identifier == identifier => Ok(value),
         _ => Err(Unreadable::Malformed),
@@ -238,9 +232,9 @@ fn entries<'a>(list: &Value<'a>) -> Result<Vec<Value<'a>>, Unreadable> {
     if list.identifier != SEQUENCE {
         return Err(Unreadable::Malformed);
     }
-    let mut reader = list.children().map_err(|_| Unreadable::Malformed)?;
+    let mut reader = list.children().map_err(Unreadable::Der)?;
     let mut out = Vec::new();
-    while let Some(entry) = reader.next_value().map_err(|_| Unreadable::Malformed)? {
+    while let Some(entry) = reader.next_value().map_err(Unreadable::Der)? {
         if out.len() > MAX_SIGNER_ATTRIBUTES {
             return Err(Unreadable::TooMany);
         }
@@ -306,7 +300,7 @@ fn read_v2<'a>(value: &Value<'a>, out: &mut Carried<'a>) -> Result<(), Unreadabl
                         .then(|| assertion.children().ok())
                         .flatten()
                         .ok_or(Unreadable::Malformed)?;
-                    let mut next = || members.next_value().map_err(|_| Unreadable::Malformed);
+                    let mut next = || members.next_value().map_err(Unreadable::Der);
                     let identifier = next()?
                         .and_then(|kind| kind.object_identifier())
                         .ok_or(Unreadable::Malformed)?;
@@ -448,8 +442,7 @@ impl Check {
         match self {
             Self::Unreadable(why) => write!(
                 f,
-                "the policy's constraints on signer attributes are {verdict}: {}",
-                why.words()
+                "the policy's constraints on signer attributes are {verdict}: {why}"
             ),
             Self::Mandated { accepted } => write!(
                 f,

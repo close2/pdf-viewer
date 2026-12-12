@@ -20,7 +20,7 @@
 //! path and at most [`MAX_POLICIES`] policies or mappings read from one extension; past either the
 //! path is refused as this program's limit.
 
-use crate::der::{INTEGER, OBJECT_IDENTIFIER, Reader, SEQUENCE, Value};
+use crate::der::{DerError, INTEGER, OBJECT_IDENTIFIER, Reader, SEQUENCE, Value};
 
 use super::names::Tagging;
 
@@ -41,11 +41,16 @@ pub const MAX_POLICIES: usize = 32;
 pub type Oid = Vec<u8>;
 
 /// Why one of the four extensions could not be read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Unreadable {
     /// The encoding is not the type's.
+    #[error("the extension is not encoded as its type")]
     Malformed,
+    /// A value's tag-length-value encoding could not be read, for the reason the reader gives.
+    #[error("{0}")]
+    Der(DerError),
     /// More entries than [`MAX_POLICIES`].
+    #[error("more entries than this program reads")]
     PastBound,
 }
 
@@ -609,7 +614,7 @@ pub fn read_policy_set(value: &Value<'_>) -> Result<Vec<Oid>, Unreadable> {
 }
 
 fn single(encoded: &[u8]) -> Result<Value<'_>, Unreadable> {
-    let mut reader = Reader::new(encoded).map_err(|_| Unreadable::Malformed)?;
+    let mut reader = Reader::new(encoded).map_err(Unreadable::Der)?;
     let value = next(&mut reader)?.ok_or(Unreadable::Malformed)?;
     if next(&mut reader)?.is_some() {
         return Err(Unreadable::Malformed);
@@ -618,11 +623,11 @@ fn single(encoded: &[u8]) -> Result<Value<'_>, Unreadable> {
 }
 
 fn children<'a>(value: &Value<'a>) -> Result<Reader<'a>, Unreadable> {
-    value.children().map_err(|_| Unreadable::Malformed)
+    value.children().map_err(Unreadable::Der)
 }
 
 fn next<'a>(reader: &mut Reader<'a>) -> Result<Option<Value<'a>>, Unreadable> {
-    reader.next_value().map_err(|_| Unreadable::Malformed)
+    reader.next_value().map_err(Unreadable::Der)
 }
 
 #[cfg(test)]

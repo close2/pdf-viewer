@@ -47,7 +47,7 @@ impl State {
         if let Some(constraints) = &inputs.name_constraints {
             names
                 .admit(constraints.clone())
-                .map_err(|_| PathRefusal::ExtensionPastBound("nameConstraints"))?;
+                .map_err(|why| unreadable_name("nameConstraints", why))?;
         }
         Ok(Self {
             tree: Some(PolicyTree::new()),
@@ -83,7 +83,7 @@ impl State {
                 if let Some(tree) = &mut self.tree {
                     let any_allowed = self.inhibit_any_policy > 0 || (i < n && self_issued);
                     tree.grow(i, &stated, any_allowed)
-                        .map_err(|_| PathRefusal::PolicyTreeTooLarge)?;
+                        .map_err(|policies::TooLarge| PathRefusal::PolicyTreeTooLarge)?;
                     if tree.is_null() {
                         self.tree = None;
                     }
@@ -116,7 +116,7 @@ impl State {
             }
             if let Some(tree) = &mut self.tree {
                 tree.map(i, &mappings, self.policy_mapping > 0)
-                    .map_err(|_| PathRefusal::PolicyTreeTooLarge)?;
+                    .map_err(|policies::TooLarge| PathRefusal::PolicyTreeTooLarge)?;
                 if tree.is_null() {
                     self.tree = None;
                 }
@@ -128,7 +128,7 @@ impl State {
                 .map_err(|why| unreadable_name("nameConstraints", why))?;
             self.names
                 .admit(constraints)
-                .map_err(|_| PathRefusal::ExtensionPastBound("nameConstraints"))?;
+                .map_err(|why| unreadable_name("nameConstraints", why))?;
         }
         // (h).
         if certificate.subject != certificate.issuer {
@@ -181,7 +181,7 @@ impl State {
         let authorities_constrained = self.tree.as_ref().map_or_default(|tree| tree.admitted(n));
         if let (Some(tree), Some(user)) = (&mut self.tree, &inputs.policy_set) {
             tree.intersect(n, user)
-                .map_err(|_| PathRefusal::PolicyTreeTooLarge)?;
+                .map_err(|policies::TooLarge| PathRefusal::PolicyTreeTooLarge)?;
             if tree.is_null() {
                 self.tree = None;
             }
@@ -202,6 +202,7 @@ impl State {
 fn unreadable_policy(extension: &'static str, why: policies::Unreadable) -> PathRefusal {
     match why {
         policies::Unreadable::Malformed => PathRefusal::ExtensionUnreadable(extension),
+        policies::Unreadable::Der(cause) => PathRefusal::ExtensionEncoding(extension, cause),
         policies::Unreadable::PastBound => PathRefusal::ExtensionPastBound(extension),
     }
 }
@@ -209,6 +210,7 @@ fn unreadable_policy(extension: &'static str, why: policies::Unreadable) -> Path
 fn unreadable_name(extension: &'static str, why: names::Unreadable) -> PathRefusal {
     match why {
         names::Unreadable::Malformed => PathRefusal::ExtensionUnreadable(extension),
+        names::Unreadable::Der(cause) => PathRefusal::ExtensionEncoding(extension, cause),
         names::Unreadable::PastBound => PathRefusal::ExtensionPastBound(extension),
         names::Unreadable::DistanceStated => PathRefusal::SubtreeDistanceStated,
     }

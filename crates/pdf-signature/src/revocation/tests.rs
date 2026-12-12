@@ -787,13 +787,21 @@ fn a_non_critical_issuing_distribution_point_is_still_a_scope() {
     let list = certificate_list(&scoped).expect("the rewritten list reads");
     assert!(list.issuing_distribution_point.is_some());
     assert_eq!(list.unrecognised_critical, None);
-    assert_eq!(list.scope(), Err(MaterialRefusal::ScopeUnreadable));
+    // The value is an INTEGER where RFC 5280 section 5.2.5 gives a SEQUENCE, and the refusal says so.
+    assert_eq!(
+        list.scope(),
+        Err(MaterialRefusal::ScopeUnreadable(
+            crate::x509::X509Error::MalformedLocations
+        ))
+    );
     let (ca, leaf) = (hex(fixtures::CA), hex(fixtures::GOOD_LEAF));
     let (ca, leaf) = (certificate(&ca), certificate(&leaf));
     assert_eq!(
         status(&subject(&leaf, &ca), &Material::read(&[&scoped], &[]), AT),
         Revocation::Unknown {
-            why: Undetermined::Unreadable(MaterialRefusal::ScopeUnreadable),
+            why: Undetermined::Unreadable(MaterialRefusal::ScopeUnreadable(
+                crate::x509::X509Error::MalformedLocations
+            )),
             position: 0
         }
     );

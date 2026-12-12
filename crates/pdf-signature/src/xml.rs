@@ -79,7 +79,7 @@ pub(crate) fn read_tree(octets: &[u8], remaining: &mut usize) -> Result<Tree, Xm
     // requires it of a trusted list — and XML 1.0 section 4.3.3 makes UTF-8 one every processor
     // reads, so a document in another is refused by name rather than misread.
     let text = std::str::from_utf8(body)
-        .map_err(|_| XmlError::Unreadable("the document is not UTF-8".to_owned()))?;
+        .map_err(|cause| XmlError::Unreadable(format!("the document is not UTF-8: {cause}")))?;
     let mut elements: Vec<Element> = Vec::new();
     let mut open: Vec<usize> = Vec::new();
     let mut scope = Declarations {

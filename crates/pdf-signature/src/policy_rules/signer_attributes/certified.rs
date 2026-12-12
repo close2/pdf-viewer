@@ -82,8 +82,9 @@ pub enum Undecided {
     SignerPath,
     /// No carried certificate bears the issuer's name.
     NoIssuerCertificate,
-    /// Its signature algorithm, as dotted decimal, is one this program does not verify.
-    Algorithm(String),
+    /// Its signature could not be verified: the algorithm is none this program computes, or the
+    /// scheme stopped before its arithmetic, for the reason carried.
+    Algorithm(trust::Unverified),
     /// The set of constraints states no trust trees for attribute authorities.
     NoTrustTrees,
     /// The issuer's path to the trust trees is not decided. Boxed as [`Invalid::Path`] is.
@@ -176,10 +177,7 @@ impl Outcome {
                 Undecided::NoIssuerCertificate => f.write_str(
                     "the signature carries no certificate of its issuer's name",
                 ),
-                Undecided::Algorithm(id) => write!(
-                    f,
-                    "its signature algorithm {id} is one this program does not verify"
-                ),
+                Undecided::Algorithm(why) => write!(f, "its signature algorithm is {why}"),
                 Undecided::NoTrustTrees => f.write_str(
                     "the set of constraints states no trust trees for attribute authorities",
                 ),

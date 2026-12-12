@@ -151,6 +151,8 @@ pub fn verify(key: PublicKey<'_>, signature: &[u8], message: &[&[u8]]) -> Result
 
 /// The Ed25519 arm, over `ed25519-dalek`'s specification-conforming `multipart_verify`.
 fn verify_ed25519(key: &[u8], signature: &[u8], message: &[&[u8]]) -> Result<bool, EdDsaError> {
+    // A width is the whole of what a slice's conversion can refuse, and `ed25519-dalek`'s key error
+    // is the `signature` crate's opaque one: each variant says all there is.
     let key: &[u8; ED25519_KEY_OCTETS] = key.try_into().map_err(|_| EdDsaError::MalformedKey)?;
     let key = VerifyingKey::from_bytes(key).map_err(|_| EdDsaError::MalformedKey)?;
     if key.is_weak() {

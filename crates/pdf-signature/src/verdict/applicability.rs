@@ -596,14 +596,14 @@ pub fn signer(certificate: &x509::Certificate<'_>) -> Result<Signer, Unreadable>
         .map(|attribute| attribute.text.clone().unwrap_or_default());
     let mut alternative_names = Vec::new();
     if let Some(encoded) = certificate.extensions.subject_alt_name {
-        let mut reader = crate::der::Reader::new(encoded).map_err(|_| Unreadable::Malformed)?;
+        let mut reader = crate::der::Reader::new(encoded).map_err(Unreadable::Der)?;
         let list = reader
             .next_value()
             .ok()
             .flatten()
             .ok_or(Unreadable::Malformed)?;
-        let mut entries = list.children().map_err(|_| Unreadable::Malformed)?;
-        while let Some(entry) = entries.next_value().map_err(|_| Unreadable::Malformed)? {
+        let mut entries = list.children().map_err(Unreadable::Der)?;
+        while let Some(entry) = entries.next_value().map_err(Unreadable::Der)? {
             if alternative_names.len() == MAX_ALTERNATIVE_NAMES {
                 return Err(Unreadable::PastBound);
             }

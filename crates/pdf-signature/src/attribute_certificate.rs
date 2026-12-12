@@ -23,7 +23,7 @@
 //! with seconds and no fraction. A certificate that breaks one of these is [`Unreadable::Malformed`]:
 //! it is not the profile's attribute certificate, so nothing here can call it valid.
 
-use crate::der::{OBJECT_IDENTIFIER, OCTET_STRING, SEQUENCE, SET, Value};
+use crate::der::{DerError, OBJECT_IDENTIFIER, OCTET_STRING, SEQUENCE, SET, Value};
 use crate::x509::{self, Validity};
 
 /// At most this many attributes are read out of one attribute certificate.
@@ -134,6 +134,9 @@ pub enum Unreadable {
     /// The named member is not section 4.1's syntax as section 4.2 profiles it.
     #[error("its {0} is not RFC 5755's syntax")]
     Malformed(&'static str),
+    /// A value in the named member could not be read as tag-length-value, for the reason carried.
+    #[error("its {0} could not be read: {1}")]
+    Encoding(&'static str, DerError),
     /// The named list holds more entries than this program reads.
     #[error("its {0} hold more entries than this program reads")]
     TooMany(&'static str),
@@ -147,7 +150,8 @@ fn member<'a>(
 ) -> Result<Value<'a>, Unreadable> {
     match reader.next_value() {
         Ok(Some(value)) if value.identifier == identifier => Ok(value),
-        _ => Err(Unreadable::Malformed(name)),
+        Ok(_) => Err(Unreadable::Malformed(name)),
+        Err(cause) => Err(Unreadable::Encoding(name, cause)),
     }
 }
 
@@ -157,11 +161,13 @@ fn entries<'a>(
     bound: usize,
     name: &'static str,
 ) -> Result<Vec<Value<'a>>, Unreadable> {
-    let mut reader = value.children().map_err(|_| Unreadable::Malformed(name))?;
+    let mut reader = value
+        .children()
+        .map_err(|cause| Unreadable::Encoding(name, cause))?;
     let mut out = Vec::new();
     while let Some(entry) = reader
         .next_value()
-        .map_err(|_| Unreadable::Malformed(name))?
+        .map_err(|cause| Unreadable::Encoding(name, cause))?
     {
         if out.len() == bound {
             return Err(Unreadable::TooMany(name));
@@ -206,12 +212,12 @@ fn read_holder<'a>(holder: &Value<'a>) -> Result<Holder<'a>, Unreadable> {
                 // its own tag replaced by `[0]`.
                 let mut members = option
                     .children()
-                    .map_err(|_| Unreadable::Malformed("holder"))?;
+                    .map_err(|cause| Unreadable::Encoding("holder", cause))?;
                 let issuer = member(&mut members, SEQUENCE, "holder")?;
                 let serial = member(&mut members, crate::der::INTEGER, "holder")?;
                 let issuer_uid = members
                     .next_value()
-                    .map_err(|_| Unreadable::Malformed("holder"))?
+                    .map_err(|cause| Unreadable::Encoding("holder", cause))?
                     .is_some();
                 out.base = Some(IssuerSerial {
                     issuer: one_directory_name(&entries(&issuer, MAX_ENTRIES, "holder")?),
@@ -237,7 +243,7 @@ fn read_issuer<'a>(issuer: &Value<'a>) -> Result<&'a [u8], Unreadable> {
     }
     let mut members = issuer
         .children()
-        .map_err(|_| Unreadable::Malformed("issuer"))?;
+        .map_err(|cause| Unreadable::Encoding("issuer", cause))?;
     let names = member(&mut members, SEQUENCE, "issuer")?;
     if !matches!(members.next_value(), Ok(None)) {
         return Err(Unreadable::Malformed("issuer"));
@@ -283,13 +289,13 @@ fn read_extensions<'a>(extensions: &Value<'a>) -> Result<Extensions<'a>, Unreada
         let id = member(&mut members, OBJECT_IDENTIFIER, "extensions")?.contents;
         let next = members
             .next_value()
-            .map_err(|_| Unreadable::Malformed("extensions"))?;
+            .map_err(|cause| Unreadable::Encoding("extensions", cause))?;
         let (critical, value) = match next {
             Some(flag) if flag.identifier == 0x01 && flag.contents.len() == 1 => (
                 flag.contents != [0],
                 members
                     .next_value()
-                    .map_err(|_| Unreadable::Malformed("extensions"))?,
+                    .map_err(|cause| Unreadable::Encoding("extensions", cause))?,
             ),
             other => (false, other),
         };
@@ -332,18 +338,18 @@ pub fn read(certificate: Value<'_>) -> Result<AttributeCertificate<'_>, Unreadab
     }
     let mut outer = certificate
         .children()
-        .map_err(|_| Unreadable::Malformed("structure"))?;
+        .map_err(|cause| Unreadable::Encoding("structure", cause))?;
     let info = member(&mut outer, SEQUENCE, "acinfo")?;
     let algorithm = member(&mut outer, SEQUENCE, "signatureAlgorithm")?;
     let signature = member(&mut outer, 0x03, "signatureValue")?;
     let (signature_algorithm, signature_parameters) = {
         let mut parts = algorithm
             .children()
-            .map_err(|_| Unreadable::Malformed("signatureAlgorithm"))?;
+            .map_err(|cause| Unreadable::Encoding("signatureAlgorithm", cause))?;
         let oid = member(&mut parts, OBJECT_IDENTIFIER, "signatureAlgorithm")?.contents;
         let parameters = parts
             .next_value()
-            .map_err(|_| Unreadable::Malformed("signatureAlgorithm"))?;
+            .map_err(|cause| Unreadable::Encoding("signatureAlgorithm", cause))?;
         (oid, parameters)
     };
     let Some((0, signature)) = signature.contents.split_first() else {
@@ -352,7 +358,7 @@ pub fn read(certificate: Value<'_>) -> Result<AttributeCertificate<'_>, Unreadab
 
     let mut members = info
         .children()
-        .map_err(|_| Unreadable::Malformed("acinfo"))?;
+        .map_err(|cause| Unreadable::Encoding("acinfo", cause))?;
     // Section 4.2.1: `AttCertVersion ::= INTEGER { v2(1) }`, and v2 it must be.
     if member(&mut members, crate::der::INTEGER, "version")?.contents != [1] {
         return Err(Unreadable::Malformed("version"));
@@ -361,8 +367,7 @@ pub fn read(certificate: Value<'_>) -> Result<AttributeCertificate<'_>, Unreadab
     let issuer = read_issuer(
         &members
             .next_value()
-            .ok()
-            .flatten()
+            .map_err(|cause| Unreadable::Encoding("issuer", cause))?
             .ok_or(Unreadable::Malformed("issuer"))?,
     )?;
     member(&mut members, SEQUENCE, "signature")?;
@@ -371,7 +376,7 @@ pub fn read(certificate: Value<'_>) -> Result<AttributeCertificate<'_>, Unreadab
         let period = member(&mut members, SEQUENCE, "attrCertValidityPeriod")?;
         let mut instants = period
             .children()
-            .map_err(|_| Unreadable::Malformed("attrCertValidityPeriod"))?;
+            .map_err(|cause| Unreadable::Encoding("attrCertValidityPeriod", cause))?;
         let mut instant = || {
             member(&mut instants, 0x18, "attrCertValidityPeriod")
                 .ok()
@@ -389,7 +394,7 @@ pub fn read(certificate: Value<'_>) -> Result<AttributeCertificate<'_>, Unreadab
     let mut unsupported_critical = None;
     while let Some(optional) = members
         .next_value()
-        .map_err(|_| Unreadable::Malformed("acinfo"))?
+        .map_err(|cause| Unreadable::Encoding("acinfo", cause))?
     {
         match optional.identifier {
             // `issuerUniqueID UniqueIdentifier` is a `BIT STRING`, carrying nothing a verifier

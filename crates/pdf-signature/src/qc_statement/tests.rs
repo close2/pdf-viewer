@@ -161,6 +161,14 @@ fn a_statement_without_its_syntax_is_refused_by_its_clause() {
         Err(QcStatementError::Malformed)
     );
     assert_eq!(QcStatements::read(&[]), Err(QcStatementError::Malformed));
+    // A header whose length runs past the input is the reader's refusal, carried.
+    assert_eq!(
+        QcStatements::read(&[0x30, 0x05, 0x30]),
+        Err(QcStatementError::Encoding {
+            within: "qcStatements",
+            cause: pdf_pki::der::DerError::Truncated,
+        })
+    );
 }
 
 /// The walk is bounded: one statement past [`super::MAX_ENTRIES`] is refused, not allocated.

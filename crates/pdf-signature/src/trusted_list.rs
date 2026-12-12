@@ -116,6 +116,15 @@ pub enum TrustedListError {
     /// element is named.
     #[error("the trusted list's {0} is missing or not what ETSI TS 119 612 clause 5 gives it")]
     Malformed(&'static str),
+    /// A field TS 119 612 clause 5 gives as an integer does not read as one; the element is named
+    /// and the parser's reason carried.
+    #[error("the trusted list's {element} is not an integer: {cause}")]
+    NotAnInteger {
+        /// The element's local name.
+        element: &'static str,
+        /// What the integer parser refused.
+        cause: std::num::ParseIntError,
+    },
     /// ETSI TS 119 615 clause 4.2 did not authenticate it, or clause 4.1 did not authenticate the
     /// list of trusted lists it would have been authenticated under; the indications are said.
     #[error("ETSI TS 119 615 did not authenticate the list: {0}")]
@@ -909,8 +918,12 @@ impl<'t> Reader<'t> {
     /// Clause 5.1.4's multilingual names: the first `Name` child of the element.
     fn name(&self, parent: &Element, local: &'static str) -> Result<String, TrustedListError> {
         let names = self.required(parent, local)?;
-        self.text(names, "Name")
-            .map_err(|_| TrustedListError::Malformed(local))
+        // `text` refuses a missing or empty `Name` by that name, which every multilingual element
+        // holds: the element asked for is the one to name, and any other refusal passes through.
+        self.text(names, "Name").map_err(|refusal| match refusal {
+            TrustedListError::Malformed(_) => TrustedListError::Malformed(local),
+            other => other,
+        })
     }
 
     fn list(&self, root: &Element) -> Result<TrustedList, TrustedListError> {
@@ -918,7 +931,10 @@ impl<'t> Reader<'t> {
         let sequence_number = self
             .text(scheme, "TSLSequenceNumber")?
             .parse::<u64>()
-            .map_err(|_| TrustedListError::Malformed("TSLSequenceNumber"))?;
+            .map_err(|cause| TrustedListError::NotAnInteger {
+                element: "TSLSequenceNumber",
+                cause,
+            })?;
         let next = self.required(scheme, "NextUpdate")?;
         let next_update = match self.first(next, "dateTime") {
             Some(value) if !value.text.trim().is_empty() => Some(

@@ -1215,7 +1215,7 @@ fn assemble<'a>(
     protect: Option<&Protect>,
     warnings: &mut Vec<Warning>,
 ) -> Result<(Assembly<'a>, Settlement), Refusal> {
-    /// The one sentence every numbering failure gets, since they all mean the same thing.
+    /// The sentence every numbering failure opens with, the assembly's own reason after it.
     const TOO_MANY: &str = "the merge needs more objects than one file can number";
 
     let contributing = contributing(order);
@@ -1254,11 +1254,11 @@ fn assemble<'a>(
     let catalog = merge
         .assembly
         .reserve()
-        .map_err(|_| Refusal::Assembly(TOO_MANY.to_owned()))?;
+        .map_err(|error| Refusal::Assembly(format!("{TOO_MANY}: {error}")))?;
     let tree = merge
         .assembly
         .reserve()
-        .map_err(|_| Refusal::Assembly(TOO_MANY.to_owned()))?;
+        .map_err(|error| Refusal::Assembly(format!("{TOO_MANY}: {error}")))?;
 
     // §12.3.3's splice: the outline root and every source's top-level items are numbered before
     // anything is walked, so that each item's `/Prev` and `/Next` can name its new neighbours.
@@ -1270,7 +1270,7 @@ fn assemble<'a>(
             merge
                 .assembly
                 .reserve()
-                .map_err(|_| Refusal::Assembly(TOO_MANY.to_owned()))?,
+                .map_err(|error| Refusal::Assembly(format!("{TOO_MANY}: {error}")))?,
         )
     };
     let mut placed_tops: Vec<(usize, ObjectId, ObjectId)> = Vec::new();

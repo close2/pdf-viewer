@@ -55,7 +55,7 @@
 //! no dependency at all.
 
 use crate::bigint::{Integer, MAX_BITS, Modulus, modpow};
-use crate::der::{INTEGER, Reader, SEQUENCE};
+use crate::der::{DerError, INTEGER, Reader, SEQUENCE};
 
 /// The widest `p` this module will exponentiate, in bits.
 ///
@@ -124,6 +124,9 @@ pub enum DsaError {
     /// The signature value is not RFC 3279 section 2.2.2's `Dss-Sig-Value`.
     #[error("the signature is not a DER Dss-Sig-Value of two integers")]
     SignatureMalformed,
+    /// The signature value's tag-length-value encoding could not be read, for the reason carried.
+    #[error("the signature value could not be read: {0}")]
+    SignatureEncoding(DerError),
     /// `r` or `s` is wider than [`MAX_MODULUS_BITS`].
     ///
     /// A signature value merely larger than `q` is not this: FIPS 186-4 section 4.7 step 1 rejects
@@ -144,19 +147,19 @@ pub use pdf_pki::x509::DsaPublicKey as PublicKey;
 /// these two values as one signature, they SHALL be ASN.1 encoded using the following ASN.1
 /// structure".
 fn signature_values(signature: &[u8]) -> Result<(&[u8], &[u8]), DsaError> {
-    let mut reader = Reader::new(signature).map_err(|_| DsaError::SignatureMalformed)?;
+    let mut reader = Reader::new(signature).map_err(DsaError::SignatureEncoding)?;
     let value = reader
         .next_value()
-        .map_err(|_| DsaError::SignatureMalformed)?
+        .map_err(DsaError::SignatureEncoding)?
         .ok_or(DsaError::SignatureMalformed)?;
     if value.identifier != SEQUENCE {
         return Err(DsaError::SignatureMalformed);
     }
-    let mut members = value.children().map_err(|_| DsaError::SignatureMalformed)?;
+    let mut members = value.children().map_err(DsaError::SignatureEncoding)?;
     let mut next = || -> Result<&[u8], DsaError> {
         let member = members
             .next_value()
-            .map_err(|_| DsaError::SignatureMalformed)?
+            .map_err(DsaError::SignatureEncoding)?
             .ok_or(DsaError::SignatureMalformed)?;
         if member.identifier != INTEGER {
             return Err(DsaError::SignatureMalformed);
@@ -494,6 +497,11 @@ mod tests {
                 "a Dss-Sig-Value is a SEQUENCE of two INTEGERs"
             );
         }
+        assert_eq!(
+            verify(key, &[0x30, 0x05, 0x02], &digest),
+            Err(DsaError::SignatureEncoding(crate::der::DerError::Truncated)),
+            "a header whose length runs past the value says so"
+        );
     }
 
     /// The identifiers, decoded by this tree's own reader rather than trusted as written.

@@ -280,6 +280,7 @@ fn verify_with(
     context: &[u8],
     message: &[&[u8]],
 ) -> Result<bool, EdDsaError> {
+    // A width is the whole of what a slice's conversion can refuse, and each variant names it.
     let key: &[u8; KEY_OCTETS] = key.try_into().map_err(|_| EdDsaError::MalformedKey)?;
     let a = Point::decode(key).ok_or(EdDsaError::MalformedKey)?;
     // A key no section 5.2.5 key pair has, under which every message has a signature anybody can

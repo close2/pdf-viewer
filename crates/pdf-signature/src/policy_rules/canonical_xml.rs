@@ -279,7 +279,8 @@ pub(crate) fn canonicalize_subset(
     out: &mut dyn FnMut(&[u8]),
 ) -> Result<bool, PolicyDocumentError> {
     let body = octets.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(octets);
-    let text = std::str::from_utf8(body).map_err(|_| refused("the document is not UTF-8"))?;
+    let text = std::str::from_utf8(body)
+        .map_err(|cause| refused(&format!("the document is not UTF-8: {cause}")))?;
     let mut budget = Budget(entries);
     let mut inclusive = HashSet::new();
     if method.algorithm == Algorithm::Exclusive10 {

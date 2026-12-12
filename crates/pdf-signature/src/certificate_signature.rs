@@ -10,6 +10,51 @@ use pdf_pki::x509::{PublicKey, dotted};
 
 use crate::{dsa, ecdsa, eddsa, pkcs1, pss};
 
+/// Why the arithmetic certificates, CRLs and OCSP responses share gave no answer.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unverified {
+    /// The algorithm and key pair is none this program computes, named by the algorithm
+    /// identifier as dotted decimal.
+    #[error("{0}, which this program does not verify")]
+    NotComputed(String),
+    /// The pair is computed, and the scheme stopped before its arithmetic ran — on the
+    /// parameters, the key or the signature value — for the reason carried.
+    #[error("{algorithm}, whose verification stopped: {cause}")]
+    Stopped {
+        /// The algorithm identifier as dotted decimal.
+        algorithm: String,
+        /// What the scheme refused.
+        cause: Stopped,
+    },
+}
+
+/// What stopped a computed scheme before its arithmetic, as the scheme's own module says it.
+///
+/// None of these depends on a secret: the key, the signature and the parameters are all public,
+/// so the cause is carried whole.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Stopped {
+    /// RSASSA-PKCS1-v1_5's or RSASSA-PSS's refusal of the key or the signature value.
+    #[error(transparent)]
+    Rsa(pkcs1::Pkcs1Error),
+    /// RSASSA-PSS's parameters, or their agreement with the key's (RFC 4055 section 3.3), as the
+    /// sentence [`pss::ParameterProblem`] or [`pss::KeyParameterProblem`] gives: both borrow
+    /// the file's bytes.
+    #[error("{0}")]
+    PssParameters(String),
+    /// DSA's refusal.
+    #[error(transparent)]
+    Dsa(dsa::DsaError),
+    /// ECDSA's refusal.
+    #[error(transparent)]
+    Ecdsa(ecdsa::EcdsaError),
+    /// `EdDSA`'s refusal.
+    #[error(transparent)]
+    EdDsa(eddsa::EdDsaError),
+}
+
 /// Which digest a combined signature algorithm identifier names.
 ///
 /// A certificate, a CRL and an OCSP response all differ from a CMS `SignerInfo` here, and the
@@ -58,47 +103,57 @@ pub(crate) fn digest(oid: &[u8]) -> Option<crate::cms::Digest> {
 ///
 /// # Errors
 ///
-/// The algorithm identifier, as the dotted decimal a report can print, where this program does not
-/// compute that pair. `Ok(false)` is the arithmetic saying no.
+/// [`Unverified`], naming the algorithm identifier as the dotted decimal a report can print, where
+/// this program does not compute that pair or the scheme stopped before its arithmetic.
+/// `Ok(false)` is the arithmetic saying no.
 pub(crate) fn verify(
     message: &[u8],
     algorithm: &[u8],
     parameters: Option<Value<'_>>,
     signature: &[u8],
     key: PublicKey<'_>,
-) -> Result<bool, String> {
+) -> Result<bool, Unverified> {
     use crate::cms::SignatureAlgorithm;
-    let named =
-        || dotted(algorithm).unwrap_or_else(|| "an unreadable object identifier".to_owned());
+    let name = || dotted(algorithm).unwrap_or_else(|| "an unreadable object identifier".to_owned());
+    let named = || Unverified::NotComputed(name());
+    let stopped = |cause| Unverified::Stopped {
+        algorithm: name(),
+        cause,
+    };
     let key_parameters = key.pss_parameters();
     match (SignatureAlgorithm::from_oid(algorithm), key) {
         (SignatureAlgorithm::RsaPkcs1V15, PublicKey::Rsa(key)) => {
             let digest = digest(algorithm).ok_or_else(named)?;
             let computed = digest.compute(&[message]);
-            pkcs1::verify(key, signature, digest, &computed).map_err(|_| named())
+            pkcs1::verify(key, signature, digest, &computed)
+                .map_err(|cause| stopped(Stopped::Rsa(cause)))
         }
         // RFC 4055 section 1.2: an `id-RSASSA-PSS` key verifies this scheme only, and under its
         // own parameters where it states any (section 3.3).
         (SignatureAlgorithm::RsaPss, PublicKey::Rsa(key) | PublicKey::RsaPss { key, .. }) => {
-            let parameters = pss::parameters(parameters).map_err(|_| named())?;
-            pss::admitted_by_key(parameters, key_parameters).map_err(|_| named())?;
+            let parameters = pss::parameters(parameters)
+                .map_err(|cause| stopped(Stopped::PssParameters(cause.to_string())))?;
+            pss::admitted_by_key(parameters, key_parameters)
+                .map_err(|cause| stopped(Stopped::PssParameters(cause.to_string())))?;
             let computed = parameters.hash.compute(&[message]);
-            pss::verify(key, signature, parameters, &computed).map_err(|_| named())
+            pss::verify(key, signature, parameters, &computed)
+                .map_err(|cause| stopped(Stopped::Rsa(cause)))
         }
         (SignatureAlgorithm::Dsa, PublicKey::Dsa(key)) => {
             let digest = digest(algorithm).ok_or_else(named)?;
             let computed = digest.compute(&[message]);
-            dsa::verify(key, signature, &computed).map_err(|_| named())
+            dsa::verify(key, signature, &computed).map_err(|cause| stopped(Stopped::Dsa(cause)))
         }
         (SignatureAlgorithm::Ecdsa, PublicKey::Ec(key)) => {
             let digest = digest(algorithm).ok_or_else(named)?;
             let computed = digest.compute(&[message]);
-            ecdsa::verify(key, signature, &computed).map_err(|_| named())
+            ecdsa::verify(key, signature, &computed).map_err(|cause| stopped(Stopped::Ecdsa(cause)))
         }
         (SignatureAlgorithm::EdDsa(stated), PublicKey::EdDsa(key)) if stated == key.curve => {
             // RFC 8032 signs the message rather than a digest of it, which is why this arm has no
             // `digest` call and why a structure signed with EdDSA states no hash.
-            eddsa::verify(key, signature, &[message]).map_err(|_| named())
+            eddsa::verify(key, signature, &[message])
+                .map_err(|cause| stopped(Stopped::EdDsa(cause)))
         }
         _ => Err(named()),
     }
@@ -126,6 +181,41 @@ mod tests {
         assert_eq!(
             pkcs1::verify(key, &signature, crate::cms::Digest::Sha256, &digest),
             Ok(true)
+        );
+    }
+
+    /// A refusal names what stopped it: a pair this program does not compute by the algorithm
+    /// alone, and a computed one by the algorithm and the scheme's own reason — here a signature
+    /// shorter than the modulus, which RFC 8017 section 8.2.2 step 1 refuses before any
+    /// arithmetic.
+    #[test]
+    fn a_signature_not_verified_says_whether_the_pair_or_the_scheme_stopped_it() {
+        let bytes = hex(CERTIFICATE);
+        let certificate = parse(&bytes).expect("a certificate");
+        let algorithm =
+            pdf_pki::x509::dotted(certificate.signature_algorithm).expect("a readable identifier");
+        assert_eq!(
+            super::verify(
+                certificate.tbs,
+                certificate.signature_algorithm,
+                certificate.signature_parameters,
+                &[0x01, 0x02, 0x03],
+                certificate.public_key,
+            ),
+            Err(super::Unverified::Stopped {
+                algorithm,
+                cause: super::Stopped::Rsa(pkcs1::Pkcs1Error::SignatureLength),
+            })
+        );
+        assert_eq!(
+            super::verify(
+                certificate.tbs,
+                &[0x2A, 0x03],
+                None,
+                certificate.signature,
+                certificate.public_key,
+            ),
+            Err(super::Unverified::NotComputed("1.2.3".to_owned()))
         );
     }
 }

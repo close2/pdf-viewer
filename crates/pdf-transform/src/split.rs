@@ -919,7 +919,7 @@ fn assemble<'a>(
     name: &str,
     warnings: &mut Vec<Warning>,
 ) -> Result<(Assembly<'a>, pdfua::Settlement), String> {
-    /// The one sentence every numbering failure gets, since they all mean the same thing.
+    /// The sentence every numbering failure opens with, the assembly's own reason after it.
     const TOO_MANY: &str = "the piece needs more objects than one file can number";
 
     let mut piece = Piece {
@@ -940,8 +940,9 @@ fn assemble<'a>(
     // The catalog and the page tree take the first two numbers, so that a piece's numbering
     // starts where a reader looking at it would expect and does not depend on how many objects
     // the pages happened to reach.
-    let catalog = piece.assembly.reserve().map_err(|_| TOO_MANY.to_owned())?;
-    let tree = piece.assembly.reserve().map_err(|_| TOO_MANY.to_owned())?;
+    let numbered = |error: AssemblyError| format!("{TOO_MANY}: {error}");
+    let catalog = piece.assembly.reserve().map_err(numbered)?;
+    let tree = piece.assembly.reserve().map_err(numbered)?;
 
     // Every page is given its number before any of them is built, so that a reference from one
     // page's annotation to another page of the same piece maps to a page rather than to null.

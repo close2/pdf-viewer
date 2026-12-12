@@ -76,4 +76,9 @@ fn policy_constraints_read_in_both_taggings() {
         read_policy_constraints(&[0x30, 0x00], Tagging::Implicit),
         Err(Unreadable::Malformed)
     );
+    // A header whose length runs past the input is the reader's refusal, carried.
+    assert_eq!(
+        read_policy_constraints(&[0x30, 0x05], Tagging::Implicit),
+        Err(Unreadable::Der(DerError::Truncated))
+    );
 }
