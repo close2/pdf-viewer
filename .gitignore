@@ -69,6 +69,12 @@ __pycache__/
 # the tree rather than in it.
 /doc/qpdf
 
+# RFC 2315 (PKCS #7 version 1.5), the text ISO 19005-2 Annex B.1 names, fetched at the owner's
+# request (A2310) and read beside the tree like the specifications above: cited by section and
+# paraphrased, never carried. `/doc/*.pdf` does not reach a plain-text RFC, so it is named here
+# (doc/third-party-data.md, ADR 7037).
+/doc/rfc2315.txt
+
 # A worktree round names its build directory here rather than exporting CARGO_TARGET_DIR
 # (ADR 0344: an exported CARGO_* empties the sccache cache). The file is the round's own.
 .cargo/config.toml

@@ -2953,7 +2953,11 @@ fn type3_glyph_procedures_state_their_width(exam: &Examination<'_>, findings: &m
 ///   already failing [`no_notdef_glyph_shown`], under the clause that is about it. A code whose
 ///   Type 1 encoding selects `.notdef` *by name*, the program's own fill among them, is not
 ///   passed over: that is the glyph referenced for rendering, the program states its width, and
-///   section 6.2.11.5 puts no condition on which glyph (ADR 6678).
+///   section 6.2.11.5 puts no condition on which glyph (ADR 6678). A code a bare CFF's own
+///   encoding leaves without a glyph is the first kind, not the second: Technical Note #5176
+///   makes glyph 0 unencoded by definition (its section 11) and every glyph no encoding specifies
+///   unencoded (its section 12), and Appendix B's `.notdef` rows are a predefined table's spelling
+///   of that, so the program names no glyph for such a code (ADR 7038).
 /// - **A code the program states no advance for.** That is a fact about this reader — a Type 1
 ///   charstring its evaluator refuses, a repaired CFF — and naming the file for it would report
 ///   our gap as the producer's fault.

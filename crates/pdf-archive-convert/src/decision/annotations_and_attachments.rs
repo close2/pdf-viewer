@@ -79,6 +79,13 @@ pub(super) const REMEDIES: &[Remedy] = &[
         requirement: "signatures/signature-is-a-single-signer-cms-object",
         answer: Answer::Loses(Loss::SignatureAssertion, Rewrite::SignatureValueRemoved),
     },
+    // ISO 19005-2 Annex B.1: a signature value that is not the RFC 2315 object the annex names.
+    // Rewriting it as PKCS #7 version 1.5's is re-signing, the signer's act, so the answer is the
+    // single-signer row's above (ADR 7037).
+    Remedy {
+        requirement: "signatures/signature-object-conforms-to-pkcs7",
+        answer: Answer::Loses(Loss::SignatureAssertion, Rewrite::SignatureValueRemoved),
+    },
     // ISO 19005-2 Annex B.1 with ISO 32000-1:2008, 12.8.3.3.2: revocation information written as
     // an unsigned attribute. Moving it under the signature is the signer's act, so the answer is
     // the two rows' above (ADR 6438).

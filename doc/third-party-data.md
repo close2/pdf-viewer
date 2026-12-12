@@ -1067,6 +1067,27 @@ values are unmodified but for joining the lines they were printed on, each file 
 none is near a fifth of its document. Prose from the three is paraphrased in source, never quoted,
 because the quotation gate reads quotation marks as ISO 32000-2's.
 
+## The texts fetched for the unchecked rows: RFC 2315, Adobe's four font notes, ICC.1:2010-12
+
+The owner's answer `doc/questions/A2310` fetched six free texts on 2026-12-12 into the main checkout's `doc/`, where
+they stay: none is in this tree, and a worktree reads them there by absolute path. `/doc/*.pdf` ignores the five PDFs
+and `.gitignore` names `doc/rfc2315.txt` (ADR 7037). What each one's publisher states about its terms is Q2310's
+reading of the publishers' pages on 2026-12-11, recorded here and not reread.
+
+| text | from | SHA-256 | terms, as Q2310 records them | read for |
+|---|---|---|---|---|
+| **RFC 2315**, PKCS #7: Cryptographic Message Syntax, version 1.5 (1998) | `https://www.rfc-editor.org/rfc/rfc2315` | `154610a11c76a8b499d8453c0190d4ff8ee354dd6a203f40d8252840747cb4e0` | the Internet Society's 1998 notice permits copying the document unmodified with its notice | `signatures/signature-object-conforms-to-pkcs7` (ADR 7037) |
+| **Adobe Type 1 Font Format**, version 1.1 (1993) | `https://adobe-type-tools.github.io/font-tech-notes/pdfs/T1_SPEC.pdf` | `1ca29a1f6d49ae129463c03aa6a51bc247ef94b36c7ee9a3c04d8694c67dae32` | the page states CC BY-ND 4.0; whether it covers the documents' text and not only the repository is not stated | the Type 1 third of `fonts/font-programs-conform-to-their-own-specifications` (not yet started) |
+| **Technical Note #5015**, the Type 1 font format supplement | the same page, `pdfs/5015.Type1_Supp.pdf` | `1f56c69e80c4ee04e02c5b04944fda7f06a84a526947fa7c13a8a8b5932f7227` | the same | the same |
+| **Technical Note #5176**, the Compact Font Format specification (4 December 2003) | the same page, `pdfs/5176.CFF.pdf` | `60e0696c4fac326de597722af37bcdbbd688e0337a548709a287405ff3b3996a` | the same | the bare-CFF reading ADR 6678 left (ADR 7038); the CFF third of the font row |
+| **Technical Note #5177**, the Type 2 charstring format | the same page, `pdfs/5177.Type2.pdf` | `74e77442e63e38f03f2be5a41d2dafb3076260d2b6cd9b9d14f3990d6e17102b` | the same | the CFF third of the font row |
+| **ICC.1:2010-12**, technically identical to ISO 15076-1:2010 | `https://archive.color.org/specification/ICC1v43_2010-12.pdf` | `cbb26a01abcf55fb6741d710a2e9aee2fd03de1b99af8a1b6baca2299234322d` | no licence grant is printed in the ICC's texts, as for ICC.1:2022 above | `graphics/icc-profiles-conform-to-a-permitted-edition` |
+
+ICC.1:2003-09, the sixth Q2310 asked for, was not obtained: the ICC's request page offered no form to submit
+(A2310). **Each is cited by section and paraphrased, never quoted**: none states terms that would let this tree
+reproduce its prose under a modification of the kind a code comment is, and the quotation gate reads a quotation
+mark as ISO 32000-2's. RFC 2315's own notice allows copying it unmodified, which a paraphrase does not need.
+
 ## NIST CAVP's one-pass MQV vectors, the known answers for 1-Pass ECMQV
 
 `crates/pdf-pki/src/ec/tests.rs` holds three vectors — `dsIUT`, `QsCAVS`, `QeCAVS` and `Z` of one

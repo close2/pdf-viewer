@@ -70,6 +70,8 @@ use crate::requirement::{Applies, Check, Clauses, Requirement};
 use crate::table::{stated_keys, states};
 use crate::target::{Flavour, Part, Target};
 
+mod pkcs7;
+
 /// The rows this module contributes, which `super::TRANCHES` concatenates.
 pub(super) static REQUIREMENTS: &[Requirement] = &[
     Requirement {
@@ -350,15 +352,7 @@ pub(super) static REQUIREMENTS: &[Requirement] = &[
                annex names.",
         clauses: Clauses::only_two("B.1"),
         applies: Applies::Always,
-        check: Check::Unchecked(
-            "unimplemented, and a separate sentence of the annex from the single-signer one \
-             above — split out of that row's reason so that the half this tree can count is not \
-             held hostage to the half it cannot. The annex names **RFC 2315**, which is a \
-             narrower object than the RFC 5652 `SignedData` `pdf_signature::cms` reads, and nothing \
-             in this tree holds that document; judging a signature against the later RFC and \
-             citing the annex would be this crate deciding the two are the same object, which \
-             is the claim that would have to be argued first",
-        ),
+        check: Check::Implemented(signature_object_conforms_to_pkcs7),
     },
     Requirement {
         id: "signatures/revocation-information-is-a-signed-attribute",
@@ -2409,6 +2403,28 @@ fn single_signer_departure(contents: &[u8]) -> Option<String> {
     None
 }
 
+/// ISO 19005-2 Annex B.1: the signature value is a PKCS #7 object conforming to RFC 2315, the
+/// specification the annex names — judged on that document's grammar by [`pkcs7`], since the RFC
+/// 5652 object `pdf_signature::cms` reads admits more (ADR 7037).
+fn signature_object_conforms_to_pkcs7(exam: &Examination<'_>, findings: &mut Findings) {
+    let document = exam.document;
+    for_each_field(document, |place, field| {
+        if inherited(document, field, "FT").as_deref() != Some("Sig") {
+            return;
+        }
+        let value = document.get_key(field, "V");
+        let Some(dict) = value.as_dict() else {
+            return;
+        };
+        let Some(signature) = pdf_signature::signature::read(document, dict) else {
+            return;
+        };
+        if let Some(departure) = pkcs7::pkcs7_departure(&signature.contents) {
+            findings.record(place.clone().named("Contents"), departure);
+        }
+    });
+}
+
 /// ISO 19005-2 Annex B.1: the revocation information a signature value carries is a signed
 /// attribute of it.
 ///
@@ -2994,9 +3010,9 @@ mod tests {
     };
     use super::{
         digest_covers_the_whole_file, first_signed_data, no_deprecated_set_state_or_no_op_actions,
-        no_optional_content_or_view_action, revocation_information_is_a_signed_attribute,
-        signature_is_a_single_signer_cms_object, signatures_use_signature_fields,
-        single_signer_departure, three_dimensional_stream_format,
+        no_optional_content_or_view_action, pkcs7, revocation_information_is_a_signed_attribute,
+        signature_is_a_single_signer_cms_object, signature_object_conforms_to_pkcs7,
+        signatures_use_signature_fields, single_signer_departure, three_dimensional_stream_format,
     };
     use super::{range_departures, timestamped_file_follows_the_base_standard};
 
@@ -4240,6 +4256,298 @@ mod tests {
         );
         assert_eq!(
             faults(&signed_with(&[]), signature_is_a_single_signer_cms_object),
+            1
+        );
+    }
+
+    /// The children of the one value `encoding` holds, each as its whole encoding.
+    fn members_of(encoding: &[u8]) -> Vec<Vec<u8>> {
+        let mut reader = pdf_signature::der::Reader::new(encoding).expect("small");
+        let value = reader.next_value().expect("readable").expect("one value");
+        let mut members = value.children().expect("constructed");
+        let mut kept = Vec::new();
+        while let Some(member) = members.next_value().expect("readable") {
+            kept.push(member.encoding().to_vec());
+        }
+        kept
+    }
+
+    /// [`ONE_SIGNER`] with its one `SignerInfo`'s members — RFC 2315 section 9.2's version,
+    /// `issuerAndSerialNumber`, `digestAlgorithm`, `authenticatedAttributes`, `digestEncryptionAlgorithm`
+    /// and `encryptedDigest` — passed through `change`.
+    fn signer_rebuilt(change: impl Fn(Vec<Vec<u8>>) -> Vec<Vec<u8>>) -> Vec<u8> {
+        rebuilt(|members| {
+            let last = members.len().saturating_sub(1);
+            members
+                .into_iter()
+                .enumerate()
+                .map(|(index, member)| {
+                    if index != last {
+                        return member;
+                    }
+                    let info = members_of(&member).concat();
+                    tlv(0x31, &tlv(0x30, &change(members_of(&info)).concat()))
+                })
+                .collect()
+        })
+    }
+
+    /// `members` with the one at `at` replaced by `with`.
+    fn replaced(members: Vec<Vec<u8>>, at: usize, with: &[u8]) -> Vec<Vec<u8>> {
+        members
+            .into_iter()
+            .enumerate()
+            .map(|(index, member)| if index == at { with.to_vec() } else { member })
+            .collect()
+    }
+
+    /// RFC 8017's `sha256WithRSAEncryption`, `1.2.840.113549.1.1.11`, with its NULL parameters.
+    fn sha256_with_rsa() -> Vec<u8> {
+        tlv(
+            0x30,
+            &[
+                0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0B, 0x05, 0x00,
+            ],
+        )
+    }
+
+    /// RFC 2315 section 14's `digestedData`, `{ pkcs-7 5 }`, as an encoded identifier.
+    const DIGESTED_DATA: [u8; 11] = [
+        0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x05,
+    ];
+
+    /// [`ONE_SIGNER`] as RFC 2315 writes it: its ECDSA signer's `digestEncryptionAlgorithm`
+    /// replaced by PKCS #1's `sha256WithRSAEncryption`, which section 9.4's note 1 makes the
+    /// digest-encryption the section describes. Nothing is verified by this row, so the octets
+    /// of the signature are left as they are.
+    fn rfc_2315_object() -> Vec<u8> {
+        signer_rebuilt(|members| replaced(members, 4, &sha256_with_rsa()))
+    }
+
+    /// RFC 2315 sections 7, 9.1 and 9.2: version 1 throughout, an `issuerAndSerialNumber`, an X.509
+    /// certificate, data signed detached with the content-type and message-digest attributes, and
+    /// an RSA digest-encryption — the object the annex names — meets the row.
+    #[test]
+    fn an_rfc_2315_signed_data_object_meets_the_annex() {
+        let object = rfc_2315_object();
+        assert_eq!(pkcs7::pkcs7_departure(&object), None);
+        assert_eq!(
+            faults(&signed_with(&object), signature_object_conforms_to_pkcs7),
+            0
+        );
+        let without_attributes = signer_rebuilt(|members| {
+            let members = replaced(members, 4, &sha256_with_rsa());
+            members
+                .into_iter()
+                .filter(|member| member.first() != Some(&0xA0))
+                .collect()
+        });
+        assert_eq!(
+            pkcs7::pkcs7_departure(&without_attributes),
+            None,
+            "section 9.2: authenticatedAttributes is optional when the content signed is data"
+        );
+    }
+
+    /// RFC 2315 sections 6.4 and 9.4: the vector's own ECDSA signer encrypts no `DigestInfo`, so
+    /// the RFC 5652 object `pdf_signature::cms` reads is not RFC 2315's.
+    #[test]
+    fn an_ecdsa_signer_is_not_a_digest_encryption() {
+        let ecdsa = one_signer();
+        assert!(pdf_signature::cms::signed_data(&ecdsa).is_ok());
+        assert!(
+            pkcs7::pkcs7_departure(&ecdsa)
+                .is_some_and(|why| why.contains("9.4") && why.contains("ECDSA"))
+        );
+        assert_eq!(
+            faults(&signed_with(&ecdsa), signature_object_conforms_to_pkcs7),
+            1
+        );
+    }
+
+    /// RFC 2315 section 9.1: `SignedData`'s version "shall be 1"; RFC 5652's 3, and PKCS #7
+    /// version 1.4's 0, are not.
+    #[test]
+    fn a_signed_data_version_other_than_one_departs() {
+        for (stated, says) in [(3, "states 3"), (0, "version 1.4")] {
+            let changed = rebuilt(|members| {
+                let members = replaced(members, 0, &tlv(0x02, &[stated]));
+                let last = members.len().saturating_sub(1);
+                replaced(members, last, &rfc_2315_signer_infos())
+            });
+            assert!(
+                pkcs7::pkcs7_departure(&changed)
+                    .is_some_and(|why| why.contains("section 9.1") && why.contains(says)),
+                "version {stated}"
+            );
+        }
+    }
+
+    /// The `signerInfos` SET of [`rfc_2315_object`], for splicing into other variations.
+    fn rfc_2315_signer_infos() -> Vec<u8> {
+        signer_infos_of(&rfc_2315_object())
+    }
+
+    /// The last member of `object`'s `SignedData`, its `signerInfos` SET.
+    fn signer_infos_of(object: &[u8]) -> Vec<u8> {
+        let explicit = members_of(object).pop().expect("content [0]");
+        let signed = members_of(&explicit).pop().expect("the SignedData");
+        members_of(&signed).pop().expect("signerInfos")
+    }
+
+    /// RFC 2315 section 9.2: the signer named by RFC 5652's `subjectKeyIdentifier [0]`, and a
+    /// `SignerInfo` version of 3, are choices the older object lacks.
+    #[test]
+    fn a_signer_named_by_key_identifier_or_versioned_three_departs() {
+        let by_key = signer_rebuilt(|members| {
+            let members = replaced(members, 4, &sha256_with_rsa());
+            replaced(members, 1, &tlv(0x80, &[0x11; 20]))
+        });
+        assert!(
+            pkcs7::pkcs7_departure(&by_key)
+                .is_some_and(|why| why.contains("9.2") && why.contains("subjectKeyIdentifier"))
+        );
+        let three = signer_rebuilt(|members| {
+            let members = replaced(members, 4, &sha256_with_rsa());
+            replaced(members, 0, &tlv(0x02, &[3]))
+        });
+        assert!(
+            pkcs7::pkcs7_departure(&three)
+                .is_some_and(|why| why.contains("section 9.2") && why.contains("states 3"))
+        );
+    }
+
+    /// RFC 2315 sections 6.5 and 6.1: an attribute certificate among the certificates, and RFC
+    /// 5652's `other [1]` revocation information among the CRLs, are choices RFC 2315 lacks.
+    #[test]
+    fn certificate_and_revocation_choices_rfc_2315_lacks_depart() {
+        let with_attribute_certificate = rebuilt(|members| {
+            let last = members.len().saturating_sub(1);
+            let members: Vec<Vec<u8>> = members
+                .into_iter()
+                .map(|member| {
+                    if member.first() != Some(&0xA0) {
+                        return member;
+                    }
+                    let mut entries = members_of(&member);
+                    entries.push(tlv(0xA2, &tlv(0x30, &[])));
+                    tlv(0xA0, &entries.concat())
+                })
+                .collect();
+            replaced(members, last, &rfc_2315_signer_infos())
+        });
+        assert!(
+            pkcs7::pkcs7_departure(&with_attribute_certificate)
+                .is_some_and(|why| why.contains("6.5") && why.contains("attribute certificate"))
+        );
+        let with_other_revocation = rebuilt(|members| {
+            let last = members.len().saturating_sub(1);
+            let mut members = replaced(members, last, &rfc_2315_signer_infos());
+            let other = tlv(0xA1, &[0x06, 0x01, 0x2A, 0x30, 0x00]);
+            members.insert(last, tlv(0xA1, &other));
+            members
+        });
+        assert!(
+            pkcs7::pkcs7_departure(&with_other_revocation)
+                .is_some_and(|why| why.contains("6.1") && why.contains("other [1]"))
+        );
+    }
+
+    /// RFC 2315 sections 7 and 8: content of type data is the OCTET STRING itself, and content of
+    /// another section 14 type is its SEQUENCE — so RFC 5652's `eContent` OCTET STRING under
+    /// `digestedData` is not RFC 2315's encoding.
+    #[test]
+    fn the_signed_content_is_its_type_s_own_value() {
+        let inner = |kind: &[u8], content: &[u8]| {
+            rebuilt(|members| {
+                let last = members.len().saturating_sub(1);
+                let members = replaced(members, last, &rfc_2315_signer_infos());
+                replaced(
+                    members,
+                    2,
+                    &tlv(0x30, &[kind, &tlv(0xA0, content)].concat()),
+                )
+            })
+        };
+        let data = [
+            0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x01,
+        ];
+        assert_eq!(
+            pkcs7::pkcs7_departure(&inner(&data, &tlv(0x04, b"twelve bytes"))),
+            None,
+            "section 8's Data is an OCTET STRING"
+        );
+        assert!(
+            pkcs7::pkcs7_departure(&inner(&data, &tlv(0x0C, b"twelve bytes")))
+                .is_some_and(|why| why.contains("section 8"))
+        );
+        assert!(
+            pkcs7::pkcs7_departure(&inner(&DIGESTED_DATA, &tlv(0x04, b"twelve bytes")))
+                .is_some_and(|why| why.contains("eContent"))
+        );
+    }
+
+    /// RFC 2315 section 9.2: with content of a type other than data signed, the
+    /// `authenticatedAttributes` must be present, and their content-type attribute must state that
+    /// type.
+    #[test]
+    fn content_other_than_data_needs_its_authenticated_attributes() {
+        let detached_digested = |signer: Vec<u8>| {
+            rebuilt(move |members| {
+                let last = members.len().saturating_sub(1);
+                let members = replaced(members, last, &signer);
+                replaced(members, 2, &tlv(0x30, &DIGESTED_DATA))
+            })
+        };
+        let stated_data = detached_digested(rfc_2315_signer_infos());
+        assert!(
+            pkcs7::pkcs7_departure(&stated_data)
+                .is_some_and(|why| why.contains("content-type attribute's value"))
+        );
+        let bare_infos = signer_infos_of(&signer_rebuilt(|members| {
+            replaced(members, 4, &sha256_with_rsa())
+                .into_iter()
+                .filter(|member| member.first() != Some(&0xA0))
+                .collect()
+        }));
+        assert!(
+            pkcs7::pkcs7_departure(&detached_digested(bare_infos))
+                .is_some_and(|why| why.contains("must be present"))
+        );
+    }
+
+    /// RFC 2315 section 3: an Attribute holds "one or more attribute values", so an empty SET of
+    /// values among the `authenticatedAttributes` departs.
+    #[test]
+    fn an_attribute_without_a_value_departs() {
+        let empty = signer_rebuilt(|members| {
+            let members = replaced(members, 4, &sha256_with_rsa());
+            let attribute = tlv(
+                0x30,
+                &[
+                    &[
+                        0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x05,
+                    ][..],
+                    &tlv(0x31, &[]),
+                ]
+                .concat(),
+            );
+            replaced(members, 3, &tlv(0xA0, &attribute))
+        });
+        assert!(
+            pkcs7::pkcs7_departure(&empty)
+                .is_some_and(|why| why.contains("section 3") && why.contains("no value"))
+        );
+    }
+
+    /// RFC 2315 section 7: a value that is not a `ContentInfo` of type `signedData` — a PKCS #1
+    /// signature in an OCTET STRING — is no PKCS #7 signed-data object at all.
+    #[test]
+    fn a_value_that_is_no_content_info_departs() {
+        let pkcs1 = tlv(0x04, &[0x5A; 256]);
+        assert!(pkcs7::pkcs7_departure(&pkcs1).is_some_and(|why| why.contains("section 7")));
+        assert_eq!(
+            faults(&signed_with(&pkcs1), signature_object_conforms_to_pkcs7),
             1
         );
     }

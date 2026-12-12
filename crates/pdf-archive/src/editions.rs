@@ -815,6 +815,10 @@ pub static READ_IN_BOTH: &[Reading] = &[
         finding: "ISO 32000-1:2008, 9.10.3, 9.6.6.1 and Annex D state the sentences behind the repair classes it reports (a ToUnicode that is no stream or is damaged, a malformed Differences, an unknown base encoding); ISO 32000-2's added one-byte sentence is 2008's one-byte codespace and has no class",
     },
     Reading {
+        row: "signatures/signature-object-conforms-to-pkcs7",
+        finding: "read against ISO 32000-1:2008, 12.7.3.1 and 12.8.3.3.1: the field tree, FT, V and Contents are the same entries; what the row judges in Contents is RFC 2315's grammar, which neither edition restates",
+    },
+    Reading {
         row: "signatures/signature-is-a-single-signer-cms-object",
         finding: "read against ISO 32000-1:2008, 12.7.3.1 (the `SHIFTS` row for ISO 32000-2's 12.7.4.1) and 12.8.3.3.1: the field tree, FT, V and Contents are the same entries, and DER, the signer's certificate and the zero padding are stated in the same terms",
     },
