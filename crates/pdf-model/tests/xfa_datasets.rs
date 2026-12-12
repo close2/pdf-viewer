@@ -1080,4 +1080,224 @@ mod calculations {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].script, "1 + 1");
     }
+
+    /// Each question a form refuses is refused by its variant, in the sentence a script is handed
+    /// (ADRs 6565, 6694): first a SOM expression in a string.
+    #[test]
+    fn a_refused_expression_is_its_variant_in_the_sentence_it_said() {
+        use pdf_model::xfa::PathError;
+
+        let refused = |text: &str| Step::path(text).expect_err("the expression is refused");
+        for (text, variant, sentence) in [
+            (
+                "a..b",
+                PathError::DescendantSeparator,
+                "the descendant separator `..` (page 104)",
+            ),
+            (
+                "a.#field",
+                PathError::ClassSeparator,
+                "the class separator `.#` (page 96)",
+            ),
+            ("a.[b]", PathError::Predicate, "a predicate (page 105)"),
+            (
+                "a\\b",
+                PathError::EscapedCharacter,
+                "an escaped character (page 105)",
+            ),
+            (
+                "a[2",
+                PathError::UnclosedIndex {
+                    name: "a".to_owned(),
+                },
+                "the index of a is not closed",
+            ),
+            (
+                "a[two]",
+                PathError::NotANumber {
+                    index: "two".to_owned(),
+                },
+                "the index [two] is not a number",
+            ),
+            ("a. .b", PathError::EmptyName, "an empty name"),
+            (
+                &vec!["a"; Step::MAX_STEPS + 1].join("."),
+                PathError::TooManyNames,
+                "an expression of more than 64 names",
+            ),
+            (
+                &"a".repeat(Step::MAX_NAME_BYTES + 1),
+                PathError::NameTooLong,
+                "a name of more than 4096 bytes",
+            ),
+        ] {
+            let error = refused(text);
+            assert_eq!(error.to_string(), sentence, "{error:?}");
+            assert_eq!(error, variant);
+        }
+    }
+
+    /// The form the refusals below are asked of: a field `Units` holding 3, beside a subform.
+    fn units_and_a_group() -> Resource {
+        resource(&[
+            (
+                "Units",
+                "<field name=\"Units\"><value><integer/></value></field>",
+            ),
+            ("Group", "<subform name=\"Group\"/>"),
+        ])
+    }
+
+    /// That `result` is refused as `variant`, in `sentence`.
+    fn said(
+        result: Result<(), pdf_model::xfa::FormError>,
+        variant: &pdf_model::xfa::FormError,
+        sentence: &str,
+    ) {
+        let error = result.expect_err("the question is refused");
+        assert_eq!(error.to_string(), sentence, "{error:?}");
+        assert_eq!(&error, variant);
+    }
+
+    /// A path and an assignment the form refuses, by variant and in its sentence (ADR 6694).
+    #[test]
+    fn a_refused_path_or_assignment_is_its_variant_in_the_sentence_it_said() {
+        use pdf_model::xfa::{Class, EventError, FormError};
+
+        let resource = units_and_a_group();
+        let mut form =
+            resource.form(&[("form1[0].Units[0]".to_owned(), Change::Text("3".to_owned()))]);
+        let units = form
+            .named("form1[0].Units[0]")
+            .expect("the list names Units");
+        let group = form
+            .resolve(units, &[step("Group")])
+            .expect("Group resolves")[0];
+        let event = |name: &str| EventError::NotAProperty {
+            name: name.to_owned(),
+        };
+        said(
+            form.resolve(units, &[step("!x")]).map(drop),
+            &FormError::QualifiedReference {
+                name: "!x".to_owned(),
+            },
+            "the qualified reference !x (page 114) other than $",
+        );
+        said(
+            form.resolve(units, &[step("$"), step("parent")]).map(drop),
+            &FormError::Parent,
+            "the property parent (page 114)",
+        );
+        said(
+            form.resolve(units, &[step("$event")]).map(drop),
+            &FormError::EventObject,
+            "$event: an object, of which a script reads a property (XFA 3.3 page 398)",
+        );
+        said(
+            form.resolve(units, &[step("$event"), step("bogus")])
+                .map(drop),
+            &FormError::Event(event("bogus")),
+            "$event.bogus: not a property of $event (XFA 3.3 pages 402–404)",
+        );
+        said(
+            form.resolve(units, &[step("$event"), step("newText")])
+                .map(drop),
+            &FormError::Event(EventError::NoEvent {
+                name: "newText".to_owned(),
+            }),
+            "$event.newText: no person's action is being handled, so $event has no property set \
+             (XFA 3.3 page 398)",
+        );
+        said(
+            form.set(group, Scalar::Null),
+            &FormError::HoldsNoValue {
+                class: Class::Subform,
+            },
+            "a subform holds no value (page 379)",
+        );
+        said(
+            form.set(10_000, Scalar::Null),
+            &FormError::NoSuchContainer,
+            "the form has no such container",
+        );
+    }
+
+    /// A property of `$event` the form refuses to read or to set, by variant and in its sentence
+    /// (ADR 6694).
+    #[test]
+    fn a_refused_property_of_the_event_is_its_variant_in_the_sentence_it_said() {
+        use pdf_model::xfa::{Event, EventError, FormError, Replaced};
+
+        let resource = units_and_a_group();
+        let mut form =
+            resource.form(&[("form1[0].Units[0]".to_owned(), Change::Text("3".to_owned()))]);
+        let units = form
+            .named("form1[0].Units[0]")
+            .expect("the list names Units");
+        form.set_event(Some(Event::new(
+            "change",
+            units,
+            true,
+            Some(Replaced::commit(Some("ab"), "abc")),
+        )));
+        let property = |form: &pdf_model::xfa::Form<'_>, name: &str| {
+            form.resolve(units, &[step("$event"), step(name)])
+                .expect("the change event sets it")[0]
+        };
+        said(
+            form.resolve(units, &[step("$event"), step("newText"), step("x")])
+                .map(drop),
+            &FormError::EventValue {
+                property: "newText".to_owned(),
+                rest: "x".to_owned(),
+            },
+            "$event.newText: a value, which holds nothing named x",
+        );
+        said(
+            form.resolve(units, &[step("$event"), step("cancelAction")])
+                .map(drop),
+            &FormError::Event(EventError::Unset {
+                name: "cancelAction".to_owned(),
+                event: "change".to_owned(),
+            }),
+            "$event.cancelAction: the change event does not set it, and a script may not use a \
+             property the current event did not set (XFA 3.3 page 398)",
+        );
+        let (start, end) = (property(&form, "selStart"), property(&form, "selEnd"));
+        said(
+            form.set(start, Scalar::Number(5.0)),
+            &FormError::Event(EventError::NotAPosition {
+                name: "selStart".to_owned(),
+                length: 2,
+            }),
+            "$event.selStart: a position in prevText's 2 characters (XFA 3.3 page 403)",
+        );
+        form.set(end, Scalar::Number(1.0))
+            .expect("1 is within prevText");
+        said(
+            form.set(start, Scalar::Number(2.0)),
+            &FormError::Event(EventError::StartPastEnd { at: 2, end: 1 }),
+            "$event.selStart: 2 is past selEnd 1 (XFA 3.3 page 403)",
+        );
+        form.set(start, Scalar::Number(1.0)).expect("1 is selEnd");
+        said(
+            form.set(end, Scalar::Number(0.0)),
+            &FormError::Event(EventError::EndBeforeStart { at: 0, start: 1 }),
+            "$event.selEnd: 0 is before selStart 1 (XFA 3.3 page 403)",
+        );
+        said(
+            form.set(property(&form, "prevText"), Scalar::Null),
+            &FormError::Event(EventError::ReadOnly {
+                name: "prevText".to_owned(),
+            }),
+            "$event.prevText: read-only, since a script may write only change, selStart, selEnd \
+             and cancelAction (XFA 3.3 page 399)",
+        );
+        form.limit_text(1);
+        said(
+            form.set(units, Scalar::Text("12".to_owned())),
+            &FormError::OutOfText,
+            "the activation ran out of room for text",
+        );
+    }
 }

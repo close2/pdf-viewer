@@ -38,7 +38,11 @@ impl Host for Hosted<'_, '_> {
                 },
             });
         }
-        self.form.resolve(self.here, &steps)
+        // FormCalc's host answers in sentences, the words a script's exception carries: a form's
+        // typed refusal ends here, where the language takes it (ADR 6565).
+        self.form
+            .resolve(self.here, &steps)
+            .map_err(|error| error.to_string())
     }
 
     fn value(&self, node: &usize) -> Value {
@@ -50,7 +54,9 @@ impl Host for Hosted<'_, '_> {
     }
 
     fn assign(&mut self, node: &usize, value: Value) -> Result<(), String> {
-        self.form.set(*node, scalar(value))
+        self.form
+            .set(*node, scalar(value))
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -77,7 +83,7 @@ pub(crate) fn calculate(form: &mut Form<'_>, calculation: &Calculation) -> Resul
     if calculation.sets_value {
         host.form
             .set(calculation.node, scalar(value.clone()))
-            .map_err(Stop::Exception)?;
+            .map_err(|error| Stop::Exception(error.to_string()))?;
     }
     Ok(value)
 }

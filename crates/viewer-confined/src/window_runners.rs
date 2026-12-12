@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use confined_transport::Host;
 use pdf_model::view::{ScriptResult, ScriptRunner};
-use pdf_model::xfa::{FormAnswers, Ran, Scalar, Step};
+use pdf_model::xfa::{FormAnswers, FormError, Ran, Scalar, Step};
 use viewer_core::{Command, ScriptAsks, ScriptRunners, Scripting};
 
 use crate::ConfinedError;
@@ -240,13 +240,15 @@ impl<'a> AskedForm<'a> {
 }
 
 impl FormAnswers for AskedForm<'_> {
-    fn resolve(&mut self, here: usize, path: &[Step]) -> Result<Vec<usize>, String> {
+    // The worker's form answers over the wire in its own sentence, and the channel fails in this
+    // crate's: both reach the runner as `FormError::Unasked`, whose words are theirs unchanged.
+    fn resolve(&mut self, here: usize, path: &[Step]) -> Result<Vec<usize>, FormError> {
         let question = FormQuestion::Resolve {
             here: container_number(here),
             path: path.to_vec(),
         };
-        match self.ask(&question)? {
-            FormAnswer::Nodes(nodes) => nodes.map(|nodes| {
+        match self.ask(&question).map_err(FormError::Unasked)? {
+            FormAnswer::Nodes(nodes) => nodes.map_err(FormError::Unasked).map(|nodes| {
                 nodes
                     .into_iter()
                     // not a repair: a number the worker's form issued, widened back; one past
@@ -254,21 +256,27 @@ impl FormAnswers for AskedForm<'_> {
                     .map(|node| usize::try_from(node).unwrap_or(usize::MAX))
                     .collect()
             }),
-            other => Err(other_answer(&other)),
+            other => Err(FormError::Unasked(other_answer(&other))),
         }
     }
 
-    fn value(&mut self, node: usize) -> Result<Scalar, String> {
-        match self.ask(&FormQuestion::Value(container_number(node)))? {
-            FormAnswer::Value(value) => value,
-            other => Err(other_answer(&other)),
+    fn value(&mut self, node: usize) -> Result<Scalar, FormError> {
+        match self
+            .ask(&FormQuestion::Value(container_number(node)))
+            .map_err(FormError::Unasked)?
+        {
+            FormAnswer::Value(value) => value.map_err(FormError::Unasked),
+            other => Err(FormError::Unasked(other_answer(&other))),
         }
     }
 
-    fn set(&mut self, node: usize, value: Scalar) -> Result<(), String> {
-        match self.ask(&FormQuestion::Set(container_number(node), value))? {
-            FormAnswer::Set(set) => set,
-            other => Err(other_answer(&other)),
+    fn set(&mut self, node: usize, value: Scalar) -> Result<(), FormError> {
+        match self
+            .ask(&FormQuestion::Set(container_number(node), value))
+            .map_err(FormError::Unasked)?
+        {
+            FormAnswer::Set(set) => set.map_err(FormError::Unasked),
+            other => Err(FormError::Unasked(other_answer(&other))),
         }
     }
 }

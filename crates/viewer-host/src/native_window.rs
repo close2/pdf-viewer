@@ -70,6 +70,8 @@ pub fn standing(settings: crate::Settings) -> crate::Restrictions {
         .with(crate::ActLevel::ImportedData(settings.import_data))
         .with(crate::ActLevel::FullScreen(settings.full_screen))
         .with(crate::ActLevel::PrintLosses(settings.print_losses))
+        .with(crate::ActLevel::Links(settings.links))
+        .with(crate::ActLevel::RemoteDocuments(settings.remote_documents))
 }
 
 /// What an open sends, in the order it sends it: every policy before the document.
@@ -400,7 +402,10 @@ pub struct WindowState {
     /// [`crate::RESTRICTIONS`] or [`crate::IGNORE_RESTRICTIONS`] was on the command line (ADRs
     /// 0604, 1144), until the menu says otherwise. **Two scopes**: the window's levels, and what
     /// the open document departs from them in — a level set to catch one file would otherwise
-    /// catch every file this window opens afterwards (ADR 1145).
+    /// catch every file this window opens afterwards (ADR 1145). Beside them, the level of each
+    /// act a document asks **this machine** to do — a link handed to an opener, a file opened
+    /// beside this one, a form sent — whose direction runs the other way, each in its own words
+    /// under the same menu (ADRs 1155, 1331, 6693).
     pub restrictions: crate::Restrictions,
     /// §10.8.3: whether this window has asked for the separation simulation.
     ///
@@ -421,20 +426,6 @@ pub struct WindowState {
     /// The annotation author and the document memo's budget, as the command line started them
     /// and the preferences dialogue last set them (ADR 4191).
     pub preferences: crate::Preferences,
-    /// §12.6.4.8: what this window does when a link asks for a URI, per `--links=`.
-    ///
-    /// The other direction from [`Self::restrictions`], and that is why it is a second value
-    /// rather than a seventh operation of the first: what a document *asserts over its reader* is
-    /// one subject, and what a document asks **this machine to start** is the other.
-    /// [`crate::Links`] holds `CLAUDE.md`'s four levels over the second (ADR 1155).
-    pub links: crate::Links,
-    /// §12.6.4.3: what this window does when an action names another file, per
-    /// `--remote-documents=`.
-    ///
-    /// A third value for a third subject, on the entry above's argument: starting another program
-    /// on a URL and opening a PDF beside this one in this reader are two decisions, and one word
-    /// for both would make each of them mean the other (ADR 1227).
-    pub remote_documents: crate::RemoteDocuments,
 }
 
 impl WindowState {
@@ -572,8 +563,6 @@ impl WindowState {
             guidelines: false,
             null_font_substitute: false,
             preferences: crate::Preferences::default(),
-            links: settings.links,
-            remote_documents: settings.remote_documents,
         }
     }
 

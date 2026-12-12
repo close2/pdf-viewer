@@ -350,7 +350,9 @@ fn main() {
         .with(viewer_host::ActLevel::MediaFiles(media_files))
         .with(viewer_host::ActLevel::ImportedData(import_data))
         .with(viewer_host::ActLevel::FullScreen(full_screen))
-        .with(viewer_host::ActLevel::PrintLosses(print_losses));
+        .with(viewer_host::ActLevel::PrintLosses(print_losses))
+        .with(viewer_host::ActLevel::Links(links))
+        .with(viewer_host::ActLevel::RemoteDocuments(remote_documents));
     let archive = reader.archive.clone();
     let trusting = reader.trusting();
     let typing_language = reader.typing_language.clone();
@@ -438,8 +440,6 @@ fn main() {
         backend,
         backend_asked_for,
         standing,
-        links,
-        remote_documents,
         archive,
         trusting,
         typing_language,

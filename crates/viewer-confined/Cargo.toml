@@ -71,7 +71,8 @@ workspace = true
 # ADR 0888's rule is narrowed by: `rustix::io::fcntl_getfd` and `fcntl_setfd` are safe wrappers
 # over exactly one command each, so a probe says which command it asked for rather than depending
 # on what a standard-library operation happens to compile to. Both are already in the tree —
-# `pdf-sandbox` uses `rustix` for the resource limits — so this buys no dependency.
+# `pdf-sandbox` uses `rustix` for the resource limits — so this buys no dependency. `worker`'s test of
+# a preparation refused its thread lowers its own child's `RLIMIT_AS` through it too (ADR 6695).
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 libc.workspace = true
 rustix.workspace = true

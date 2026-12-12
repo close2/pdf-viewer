@@ -160,6 +160,8 @@ fn act_menu(
         viewer_host::Act::ImportingData => "import",
         viewer_host::Act::EnteringFullScreen => "fullscreen",
         viewer_host::Act::PrintingWithLosses => "printlosses",
+        viewer_host::Act::OpeningLinks => "links",
+        viewer_host::Act::OpeningRemote => "remote",
     };
     let action =
         gio::SimpleAction::new_stateful(name, Some(glib::VariantTy::STRING), &chosen.to_variant());

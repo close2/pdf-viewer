@@ -991,7 +991,7 @@ answers in two places"
             // `viewer_host::policy` and not in four `println!`s (ADR 1079).
             Event::OpenUri { uri, .. } => {
                 let uri = viewer_host::resolve_uri(Some(&self.path), &uri);
-                match viewer_host::link(&uri, self.links) {
+                match viewer_host::link(&uri, self.restrictions.links()) {
                     viewer_host::Link::Say(note) => println!("{}", crate::said(&note)),
                     viewer_host::Link::Ask(words) => {
                         self.put_a_question(crate::app::Pending::Link { uri }, &words);
@@ -1906,7 +1906,7 @@ impl App {
         match viewer_host::remote(
             self.directory.as_deref(),
             name,
-            self.remote_documents,
+            self.restrictions.remote_documents(),
             purpose,
             beside,
         ) {

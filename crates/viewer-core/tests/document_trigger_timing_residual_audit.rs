@@ -74,10 +74,12 @@ impl ScriptRunner for RecordingRunner {
             "cancel" => {
                 self.0.push("XFA-preSave");
                 let set = Step::path("$event.cancelAction")
-                    .and_then(|path| form.resolve(node, &path))
+                    .map_err(|error| error.to_string())
+                    .and_then(|path| form.resolve(node, &path).map_err(|error| error.to_string()))
                     .and_then(|nodes| {
                         let flag = *nodes.first().ok_or("no action is under way")?;
                         form.set(flag, Scalar::Number(1.0))
+                            .map_err(|error| error.to_string())
                     });
                 Ran {
                     steps: 1,
@@ -90,6 +92,7 @@ impl ScriptRunner for RecordingRunner {
                     steps: 1,
                     outcome: form
                         .set(node, Scalar::Number(9.0))
+                        .map_err(|error| error.to_string())
                         .map(|()| Scalar::Number(9.0)),
                 }
             }

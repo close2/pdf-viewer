@@ -108,9 +108,11 @@ fn launched(
         coverage: crate::arguments::CoverageChoice::Auto,
         backend: None,
         backend_asked_for: false,
-        standing: viewer_host::Restrictions::new(RestrictionPolicy::uniform(RestrictionLevel::Off)),
-        links: viewer_host::Links::Refuse,
-        remote_documents: viewer_host::RemoteDocuments::Refuse,
+        standing: viewer_host::Restrictions::new(RestrictionPolicy::uniform(RestrictionLevel::Off))
+            .with(viewer_host::ActLevel::Links(viewer_host::Links::Refuse))
+            .with(viewer_host::ActLevel::RemoteDocuments(
+                viewer_host::RemoteDocuments::Refuse,
+            )),
         archive: None,
         trusting,
         typing_language: viewer_host::typing::Typing::default(),

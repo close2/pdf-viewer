@@ -332,6 +332,15 @@ impl Viewer {
     }
 }
 
+impl crate::Preparation {
+    /// The document [`Viewer::preparation`] took this for, which a host names when it says
+    /// something about the reading — that no thread could be had for it, say.
+    #[must_use]
+    pub const fn document(&self) -> DocumentId {
+        self.id
+    }
+}
+
 /// Page one's read and its first frame's target, borrowed from the viewer between
 /// [`Viewer::anticipating`] and [`Viewer::anticipated`] (ADR 1855).
 ///

@@ -27,10 +27,12 @@ pub use activate::{
     Ran, Runner, Stimulus,
 };
 pub use event::{Event, Exited, Replaced, Typing};
+pub use refused::{EventError, FormError, PathError};
 pub use validity::{Test, Validity};
 
 mod activate;
 mod event;
+mod refused;
 mod validity;
 
 /// A value a script reads from a container or assigns to one.
@@ -79,48 +81,45 @@ impl Step {
     ///
     /// # Errors
     ///
-    /// The sentence naming the part of SOM this reader does not take in a string: the descendant
-    /// separator `..` (page 104), the class separator `.#` (page 96), a predicate (page 105) and
-    /// an escaped character, each refused by name, and an expression past the bounds.
-    pub fn path(text: &str) -> Result<Vec<Self>, String> {
+    /// The [`PathError`] naming the part of SOM this reader does not take in a string: the
+    /// descendant separator `..` (page 104), the class separator `.#` (page 96), a predicate (page
+    /// 105) and an escaped character, each refused by name, and an expression past the bounds.
+    pub fn path(text: &str) -> Result<Vec<Self>, PathError> {
         if text.contains("..") {
-            return Err("the descendant separator `..` (page 104)".to_owned());
+            return Err(PathError::DescendantSeparator);
         }
         if text.contains(".#") || text.starts_with('#') {
-            return Err("the class separator `.#` (page 96)".to_owned());
+            return Err(PathError::ClassSeparator);
         }
         if text.contains(".[") || text.contains(".(") {
-            return Err("a predicate (page 105)".to_owned());
+            return Err(PathError::Predicate);
         }
         if text.contains('\\') {
-            return Err("an escaped character (page 105)".to_owned());
+            return Err(PathError::EscapedCharacter);
         }
         let mut steps = Vec::new();
         for part in text.split('.') {
             if steps.len() >= Self::MAX_STEPS {
-                return Err(format!(
-                    "an expression of more than {} names",
-                    Self::MAX_STEPS
-                ));
+                return Err(PathError::TooManyNames);
             }
             let (name, occurrence) = match part.split_once('[') {
                 None => (part, Occurrence::Same),
                 Some((name, index)) => {
-                    let index = index
-                        .strip_suffix(']')
-                        .ok_or_else(|| format!("the index of {name} is not closed"))?;
+                    let index =
+                        index
+                            .strip_suffix(']')
+                            .ok_or_else(|| PathError::UnclosedIndex {
+                                name: name.to_owned(),
+                            })?;
                     (name, Occurrence::of(index.trim())?)
                 }
             };
             let name = name.trim();
             if name.is_empty() {
-                return Err("an empty name".to_owned());
+                return Err(PathError::EmptyName);
             }
             if name.len() > Self::MAX_NAME_BYTES {
-                return Err(format!(
-                    "a name of more than {} bytes",
-                    Self::MAX_NAME_BYTES
-                ));
+                return Err(PathError::NameTooLong);
             }
             steps.push(Self {
                 name: name.to_owned(),
@@ -133,14 +132,14 @@ impl Step {
 
 impl Occurrence {
     /// An index of a SOM step, the text between its brackets (page 94).
-    fn of(index: &str) -> Result<Self, String> {
+    fn of(index: &str) -> Result<Self, PathError> {
         if index == "*" {
             return Ok(Self::Every);
         }
         let parsed = |digits: &str| {
-            digits
-                .parse::<i64>()
-                .map_err(|_| format!("the index [{index}] is not a number"))
+            digits.parse::<i64>().map_err(|_| PathError::NotANumber {
+                index: index.to_owned(),
+            })
         };
         if let Some(by) = index.strip_prefix('+') {
             return Ok(Self::Relative(parsed(by)?));
@@ -205,34 +204,34 @@ pub trait FormAnswers {
     ///
     /// # Errors
     ///
-    /// [`Form::resolve`]'s, or the sentence saying why the form could not be asked.
-    fn resolve(&mut self, here: usize, path: &[Step]) -> Result<Vec<usize>, String>;
+    /// [`Form::resolve`]'s, or [`FormError::Unasked`] where the form could not be asked.
+    fn resolve(&mut self, here: usize, path: &[Step]) -> Result<Vec<usize>, FormError>;
 
     /// [`Form::value`]: the value the container `node` holds.
     ///
     /// # Errors
     ///
-    /// The sentence saying why the form could not be asked; [`Form`] itself never refuses.
-    fn value(&mut self, node: usize) -> Result<Scalar, String>;
+    /// [`FormError::Unasked`] where the form could not be asked; [`Form`] itself never refuses.
+    fn value(&mut self, node: usize) -> Result<Scalar, FormError>;
 
     /// [`Form::set`]: assigns `value` to the container `node`.
     ///
     /// # Errors
     ///
-    /// [`Form::set`]'s, or the sentence saying why the form could not be asked.
-    fn set(&mut self, node: usize, value: Scalar) -> Result<(), String>;
+    /// [`Form::set`]'s, or [`FormError::Unasked`] where the form could not be asked.
+    fn set(&mut self, node: usize, value: Scalar) -> Result<(), FormError>;
 }
 
 impl FormAnswers for Form<'_> {
-    fn resolve(&mut self, here: usize, path: &[Step]) -> Result<Vec<usize>, String> {
+    fn resolve(&mut self, here: usize, path: &[Step]) -> Result<Vec<usize>, FormError> {
         Form::resolve(self, here, path)
     }
 
-    fn value(&mut self, node: usize) -> Result<Scalar, String> {
+    fn value(&mut self, node: usize) -> Result<Scalar, FormError> {
         Ok(Form::value(self, node))
     }
 
-    fn set(&mut self, node: usize, value: Scalar) -> Result<(), String> {
+    fn set(&mut self, node: usize, value: Scalar) -> Result<(), FormError> {
         Form::set(self, node, value)
     }
 }
@@ -305,9 +304,9 @@ impl<'a> Form<'a> {
     ///
     /// # Errors
     ///
-    /// A sentence naming the part of SOM this form does not follow: a qualified reference other
-    /// than `$`, or the `parent` property.
-    pub fn resolve(&self, here: usize, path: &[Step]) -> Result<Vec<usize>, String> {
+    /// The [`FormError`] naming the part of SOM this form does not follow: a qualified reference
+    /// other than `$`, the `parent` property, and a property of `$event` refused.
+    pub fn resolve(&self, here: usize, path: &[Step]) -> Result<Vec<usize>, FormError> {
         let found = self.resolve_path(here, path)?;
         // A property of `$event` is no container, so nothing that reads it depends on it.
         let containers = self.template.container_count();
@@ -318,7 +317,7 @@ impl<'a> Form<'a> {
     }
 
     /// The containers `resolve` records and returns.
-    fn resolve_path(&self, here: usize, path: &[Step]) -> Result<Vec<usize>, String> {
+    fn resolve_path(&self, here: usize, path: &[Step]) -> Result<Vec<usize>, FormError> {
         let Some((first, rest)) = path.split_first() else {
             return Ok(Vec::new());
         };
@@ -333,13 +332,12 @@ impl<'a> Form<'a> {
             return self.resolve_event(here, rest);
         }
         if !qualified && (first.name.starts_with(['$', '!']) || first.name == "xfa") {
-            return Err(format!(
-                "the qualified reference {} (page 114) other than $",
-                first.name
-            ));
+            return Err(FormError::QualifiedReference {
+                name: first.name.clone(),
+            });
         }
-        if let Some(step) = rest.iter().find(|step| step.name == "parent") {
-            return Err(format!("the property {} (page 114)", step.name));
+        if rest.iter().any(|step| step.name == "parent") {
+            return Err(FormError::Parent);
         }
         let current = if qualified {
             vec![here]
@@ -376,24 +374,21 @@ impl<'a> Form<'a> {
     /// What a path after `$event` or `xfa.event` names (XFA 3.3 pages 398–404): `target` is the
     /// container the event happened on, the rest of the path continuing from it, and any other
     /// property the node it is, which is a value and has nothing within it.
-    fn resolve_event(&self, here: usize, rest: &[Step]) -> Result<Vec<usize>, String> {
+    fn resolve_event(&self, here: usize, rest: &[Step]) -> Result<Vec<usize>, FormError> {
         let Some((property, rest)) = rest.split_first() else {
-            return Err(
-                "$event: an object, of which a script reads a property (XFA 3.3 page 398)"
-                    .to_owned(),
-            );
+            return Err(FormError::EventObject);
         };
         let containers = self.template.container_count();
         match event::property(self.event.as_ref(), containers, &property.name)? {
             event::Named::Target(target) => Ok(self.descend(vec![target], rest, here, false)),
-            event::Named::Property(_) if !rest.is_empty() => Err(format!(
-                "$event.{}: a value, which holds nothing named {}",
-                property.name,
-                rest.iter()
+            event::Named::Property(_) if !rest.is_empty() => Err(FormError::EventValue {
+                property: property.name.clone(),
+                rest: rest
+                    .iter()
                     .map(|step| step.name.as_str())
                     .collect::<Vec<_>>()
-                    .join(".")
-            )),
+                    .join("."),
+            }),
             event::Named::Property(node) => Ok(vec![node]),
         }
     }
@@ -461,9 +456,10 @@ impl<'a> Form<'a> {
     ///
     /// # Errors
     ///
-    /// A sentence naming why the container takes no value: it is not a field or an exclusion
-    /// group.
-    pub fn set(&mut self, node: usize, value: Scalar) -> Result<(), String> {
+    /// The [`FormError`] naming why the container takes no value: it is not a field or an
+    /// exclusion group, no container has the number, the activation's text is spent, or a property
+    /// of `$event` refused the assignment.
+    pub fn set(&mut self, node: usize, value: Scalar) -> Result<(), FormError> {
         let containers = self.template.container_count();
         if event::is_property(containers, node) {
             if let Scalar::Text(text) = &value
@@ -472,7 +468,7 @@ impl<'a> Form<'a> {
                 && u64::try_from(text.len()).unwrap_or(u64::MAX) > self.text_room
             {
                 self.text_exhausted = true;
-                return Err("the activation ran out of room for text".to_owned());
+                return Err(FormError::OutOfText);
             }
             let cost = event::assign(self.event.as_mut(), containers, node, value)?;
             self.text_room = self.text_room.saturating_sub(cost);
@@ -482,9 +478,9 @@ impl<'a> Form<'a> {
             .template
             .get(node)
             .map(|container| container.class)
-            .ok_or_else(|| "the form has no such container".to_owned())?;
+            .ok_or(FormError::NoSuchContainer)?;
         if !matches!(class, Class::Field | Class::ExclGroup) {
-            return Err(format!("a {} holds no value (page 379)", class.name()));
+            return Err(FormError::HoldsNoValue { class });
         }
         if let Scalar::Text(text) = &value {
             // not a repair: a length of this reader's own text against its own budget, not a value
@@ -492,7 +488,7 @@ impl<'a> Form<'a> {
             let cost = u64::try_from(text.len()).unwrap_or(u64::MAX);
             if cost > self.text_room {
                 self.text_exhausted = true;
-                return Err("the activation ran out of room for text".to_owned());
+                return Err(FormError::OutOfText);
             }
             self.text_room = self.text_room.saturating_sub(cost);
         }

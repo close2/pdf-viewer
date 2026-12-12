@@ -207,11 +207,16 @@ pub enum Act {
     /// A print job one of whose pages would leave out a mark the document specifies — ADR 4337
     /// point 5's losses, held before the first page (`crate::printing::PRINT_LOSSES`, ADR 4797).
     PrintingWithLosses,
+    /// §12.6.4.8's URI handed to this machine's opener — `crate::policy::LINKS` (ADRs 1155, 6693).
+    OpeningLinks,
+    /// §12.6.4.3's other PDF file, opened beside the one that names it —
+    /// `crate::policy::REMOTE_DOCUMENTS` (ADRs 1227, 6693).
+    OpeningRemote,
 }
 
 impl Act {
     /// Every act, in the order the menu offers them.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Submitting,
         Self::OpeningEmbedded,
         Self::RunningScripts,
@@ -220,6 +225,8 @@ impl Act {
         Self::ImportingData,
         Self::EnteringFullScreen,
         Self::PrintingWithLosses,
+        Self::OpeningLinks,
+        Self::OpeningRemote,
     ];
 
     /// The act's name, which heads its levels and begins the sentence about each.
@@ -234,6 +241,8 @@ impl Act {
             Self::ImportingData => "reading a file beside the document into its form",
             Self::EnteringFullScreen => "taking the whole screen when a document opens",
             Self::PrintingWithLosses => "printing a job that would leave out one of its marks",
+            Self::OpeningLinks => "handing a link's address to another program",
+            Self::OpeningRemote => "opening another document a document names",
         }
     }
 
@@ -266,6 +275,14 @@ impl Act {
                 "ISO 32000-2 §6.3.2.2's page contents and §12.5.5's appearance streams; counted \
                  before the first page is spooled"
             }
+            Self::OpeningLinks => {
+                "ISO 32000-2 §12.6.4.8's URI action, given to this machine's opener; a scheme no \
+                 window hands over is always refused"
+            }
+            Self::OpeningRemote => {
+                "ISO 32000-2 §12.6.4.3's remote go-to action and the files other actions name; \
+                 only a file in or below the document's directory"
+            }
         }
     }
 }
@@ -292,6 +309,10 @@ pub enum ActLevel {
     FullScreen(crate::FullScreen),
     /// A level of [`Act::PrintingWithLosses`].
     PrintLosses(crate::printing::PrintLosses),
+    /// A level of [`Act::OpeningLinks`].
+    Links(crate::Links),
+    /// A level of [`Act::OpeningRemote`].
+    RemoteDocuments(crate::RemoteDocuments),
 }
 
 impl ActLevel {
@@ -307,6 +328,8 @@ impl ActLevel {
             Self::ImportedData(_) => Act::ImportingData,
             Self::FullScreen(_) => Act::EnteringFullScreen,
             Self::PrintLosses(_) => Act::PrintingWithLosses,
+            Self::Links(_) => Act::OpeningLinks,
+            Self::RemoteDocuments(_) => Act::OpeningRemote,
         }
     }
 
@@ -322,6 +345,8 @@ impl ActLevel {
             Self::ImportedData(level) => level.as_str(),
             Self::FullScreen(level) => level.as_str(),
             Self::PrintLosses(level) => level.as_str(),
+            Self::Links(level) => level.as_str(),
+            Self::RemoteDocuments(level) => level.as_str(),
         }
     }
 }
@@ -504,7 +529,8 @@ pub fn declined(operation: Operation) -> String {
 /// What the viewer must be told when a person picks a level of an act under [`MACHINE`], or
 /// `None` where the level is the host's alone.
 ///
-/// Sending a form, opening an embedded file and handing a launched document to a handler are
+/// Sending a form, opening an embedded file, handing a launched document to a handler or a link to
+/// an opener, and opening a file a document names beside it are
 /// the host's own acts: their levels are read where the host does them (ADRs 1291, 1331, 2185).
 /// A script runs inside the view state the viewer holds, so its level reaches it as a runner,
 /// and a window sends what this answers right after [`Restrictions::set`] (ADR 1616).
@@ -517,7 +543,9 @@ pub fn told(level: ActLevel) -> Option<Command> {
         | ActLevel::MediaFiles(_)
         | ActLevel::ImportedData(_)
         | ActLevel::FullScreen(_)
-        | ActLevel::PrintLosses(_) => None,
+        | ActLevel::PrintLosses(_)
+        | ActLevel::Links(_)
+        | ActLevel::RemoteDocuments(_) => None,
         ActLevel::Scripts(level) => Some(Command::Scripts(crate::policy::scripting(level))),
     }
 }
@@ -581,6 +609,10 @@ pub struct Restrictions {
     import_data: crate::ImportedData,
     full_screen: crate::FullScreen,
     print_losses: crate::printing::PrintLosses,
+    /// What §12.6.4.8's URI is handed over at — `ask` until a person picks another (ADR 1155).
+    links: crate::Links,
+    /// What §12.6.4.3's other file is opened at — `ask` until a person picks another (ADR 1227).
+    remote_documents: crate::RemoteDocuments,
 }
 
 impl Restrictions {
@@ -605,6 +637,8 @@ impl Restrictions {
             import_data: crate::ImportedData::Ask,
             full_screen: crate::FullScreen::Ask,
             print_losses: crate::printing::PrintLosses::Ask,
+            links: crate::Links::Ask,
+            remote_documents: crate::RemoteDocuments::Ask,
         }
     }
 
@@ -658,6 +692,18 @@ impl Restrictions {
         self.print_losses
     }
 
+    /// The level `crate::policy::link` is asked at — the one place a window reads it.
+    #[must_use]
+    pub const fn links(self) -> crate::Links {
+        self.links
+    }
+
+    /// The level `crate::policy::remote` is asked at — the one place a window reads it.
+    #[must_use]
+    pub const fn remote_documents(self) -> crate::RemoteDocuments {
+        self.remote_documents
+    }
+
     /// Sets one act's level, which is what a [`Row::ActLevel`] comes to. What the viewer is told
     /// of it, where it is told anything, is [`told`]'s.
     pub const fn set(&mut self, level: ActLevel) {
@@ -670,6 +716,8 @@ impl Restrictions {
             ActLevel::ImportedData(level) => self.import_data = level,
             ActLevel::FullScreen(level) => self.full_screen = level,
             ActLevel::PrintLosses(level) => self.print_losses = level,
+            ActLevel::Links(level) => self.links = level,
+            ActLevel::RemoteDocuments(level) => self.remote_documents = level,
         }
     }
 
@@ -685,6 +733,8 @@ impl Restrictions {
             Act::ImportingData => crate::ImportedData::ALL.map(ActLevel::ImportedData),
             Act::EnteringFullScreen => crate::FullScreen::ALL.map(ActLevel::FullScreen),
             Act::PrintingWithLosses => crate::printing::PrintLosses::ALL.map(ActLevel::PrintLosses),
+            Act::OpeningLinks => crate::Links::ALL.map(ActLevel::Links),
+            Act::OpeningRemote => crate::RemoteDocuments::ALL.map(ActLevel::RemoteDocuments),
         };
         let stands = match act {
             Act::Submitting => ActLevel::Submissions(self.submissions),
@@ -695,6 +745,8 @@ impl Restrictions {
             Act::ImportingData => ActLevel::ImportedData(self.import_data),
             Act::EnteringFullScreen => ActLevel::FullScreen(self.full_screen),
             Act::PrintingWithLosses => ActLevel::PrintLosses(self.print_losses),
+            Act::OpeningLinks => ActLevel::Links(self.links),
+            Act::OpeningRemote => ActLevel::RemoteDocuments(self.remote_documents),
         };
         levels
             .into_iter()
@@ -970,6 +1022,61 @@ mod tests {
             assert_eq!(restrictions.act_rows(Act::HandingMedia).len(), 5);
             assert!(told(ActLevel::MediaFiles(level)).is_none());
         }
+    }
+
+    /// `--links=` and `--remote-documents=` are acts under the machine's heading, each followed by
+    /// its four levels in their `ALL` order with `ask` standing at first, so a window that has no
+    /// command line can still choose `refuse`; the level picked is the one the window reads, and
+    /// the viewer is told nothing, because handing a URI over and opening a file beside are the
+    /// host's own acts (ADRs 1155, 1227, 6693).
+    #[test]
+    fn links_and_remote_documents_are_acts_with_their_four_levels() {
+        use super::{Act, ActLevel, told};
+        use crate::{Links, RemoteDocuments};
+
+        let mut restrictions = Restrictions::new(RestrictionPolicy::default());
+        let rows = restrictions.rows();
+        for (act, levels, standing) in [
+            (
+                Act::OpeningLinks,
+                Links::ALL.map(ActLevel::Links),
+                ActLevel::Links(Links::Ask),
+            ),
+            (
+                Act::OpeningRemote,
+                RemoteDocuments::ALL.map(ActLevel::RemoteDocuments),
+                ActLevel::RemoteDocuments(RemoteDocuments::Ask),
+            ),
+        ] {
+            let Some(at) = rows
+                .iter()
+                .position(|row| matches!(row, Row::Act { label, .. } if *label == act.label()))
+            else {
+                panic!("{act:?} heads no row of the menu");
+            };
+            let offered: Vec<(ActLevel, bool)> = rows
+                .iter()
+                .skip(at + 1)
+                .take(4)
+                .filter_map(|row| match row {
+                    Row::ActLevel(entry) => Some((entry.level, entry.chosen)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                offered,
+                levels
+                    .iter()
+                    .map(|&level| (level, level == standing))
+                    .collect::<Vec<_>>(),
+                "{act:?}"
+            );
+            assert!(levels.iter().all(|&level| told(level).is_none()));
+        }
+        restrictions.set(ActLevel::Links(Links::Refuse));
+        restrictions.set(ActLevel::RemoteDocuments(RemoteDocuments::Open));
+        assert_eq!(restrictions.links(), Links::Refuse);
+        assert_eq!(restrictions.remote_documents(), RemoteDocuments::Open);
     }
 
     #[test]

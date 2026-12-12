@@ -197,7 +197,10 @@ fn a_launched_document_is_owed_to_the_host() {
 #[test]
 fn a_link_is_owed_to_the_host_and_a_scheme_not_handed_over_is_refused() {
     let (mut window, pdf) = window("link", MediaFiles::Ask);
-    window.state.links = viewer_host::Links::Open;
+    window
+        .state
+        .restrictions
+        .set(ActLevel::Links(viewer_host::Links::Open));
     window.follow_the_link("https://example.org/a%20page");
     let records = owed(&mut window);
     assert!(
@@ -224,6 +227,47 @@ fn a_link_is_owed_to_the_host_and_a_scheme_not_handed_over_is_refused() {
             && text.contains("ftp://example.org/file")
             && text.contains("declined")),
         "{refused:?}"
+    );
+    let _ = std::fs::remove_file(pdf);
+}
+
+/// A link's level is a row of the window's shared restrictions menu: `refuse` picked there makes
+/// the next link refused without a question, and hands nothing to the host's opener (review 2316
+/// finding R05, ADR 6693).
+#[test]
+fn refuse_picked_in_the_menu_refuses_the_next_link_without_a_question() {
+    let (mut window, pdf) = window("link-menu", MediaFiles::Ask);
+    let rows = window.restriction_rows();
+    let wanted = ActLevel::Links(viewer_host::Links::Refuse);
+    let index = rows
+        .iter()
+        .position(|row| matches!(row, viewer_host::Row::ActLevel(entry) if entry.level == wanted))
+        .expect("every level of the act is a row");
+    assert!(
+        rows[..index].iter().any(|row| matches!(
+            row,
+            viewer_host::Row::Act { label, .. } if *label == viewer_host::Act::OpeningLinks.label()
+        )),
+        "under the act's own heading"
+    );
+    window.choose_restriction(index).expect("a level");
+    let _ = owed(&mut window);
+    window.follow_the_link("https://example.org/a%20page");
+    let records = owed(&mut window);
+    assert!(
+        !records.iter().any(|(kind, _)| *kind == OwedKind::Question),
+        "refuse asks nothing: {records:?}"
+    );
+    assert!(
+        !records.iter().any(|(kind, _)| *kind == OwedKind::OpenUri),
+        "refuse hands nothing over: {records:?}"
+    );
+    assert!(
+        records
+            .iter()
+            .any(|(kind, text)| *kind == OwedKind::Said
+                && text.contains("https://example.org/a%20page")),
+        "the refusal is said: {records:?}"
     );
     let _ = std::fs::remove_file(pdf);
 }

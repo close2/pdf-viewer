@@ -1,5 +1,6 @@
 //! The machine-side policies — a launched document and a media clip handed to this machine's own
-//! program — adjustable without a round trip to the worker.
+//! program, a link's address handed to its opener, and a file a document names opened beside it —
+//! adjustable without a round trip to the worker.
 
 use viewer_host::{Act, ActLevel, Restrictions};
 use winit::keyboard::{Key, NamedKey};
@@ -10,9 +11,13 @@ impl Host {
     fn permissions_rows(&self) -> Vec<viewer_host::Row> {
         let standing = Restrictions::new(viewer_core::RestrictionPolicy::default())
             .with(ActLevel::LaunchedDocuments(self.launched_documents))
-            .with(ActLevel::MediaFiles(self.media_files));
+            .with(ActLevel::MediaFiles(self.media_files))
+            .with(ActLevel::Links(self.links))
+            .with(ActLevel::RemoteDocuments(self.remote_documents));
         let mut rows = standing.act_rows(Act::LaunchedDocuments);
         rows.extend(standing.act_rows(Act::HandingMedia));
+        rows.extend(standing.act_rows(Act::OpeningLinks));
+        rows.extend(standing.act_rows(Act::OpeningRemote));
         rows
     }
 
@@ -49,7 +54,9 @@ impl Host {
         match chosen {
             ActLevel::LaunchedDocuments(level) => self.launched_documents = level,
             ActLevel::MediaFiles(level) => self.media_files = level,
-            // The two acts this menu offers are the two this window performs itself.
+            ActLevel::Links(level) => self.links = level,
+            ActLevel::RemoteDocuments(level) => self.remote_documents = level,
+            // The four acts this menu offers are the four this window performs itself.
             ActLevel::Submissions(_)
             | ActLevel::EmbeddedDocuments(_)
             | ActLevel::Scripts(_)
@@ -112,11 +119,26 @@ mod tests {
             assert_eq!(host.media_files, level);
             host.permissions_key(&Key::Named(NamedKey::ArrowDown));
         }
+        // A link's four and a file beside's four follow, each `ask` until one is chosen, so a
+        // window started with no command line can still refuse either (ADR 6693).
+        assert_eq!(host.links, viewer_host::Links::Ask);
+        for level in viewer_host::Links::ALL {
+            assert!(host.permissions_key(&Key::Named(NamedKey::Enter)));
+            assert_eq!(host.links, level);
+            host.permissions_key(&Key::Named(NamedKey::ArrowDown));
+        }
+        assert_eq!(host.remote_documents, viewer_host::RemoteDocuments::Ask);
+        for level in viewer_host::RemoteDocuments::ALL {
+            assert!(host.permissions_key(&Key::Named(NamedKey::Enter)));
+            assert_eq!(host.remote_documents, level);
+            host.permissions_key(&Key::Named(NamedKey::ArrowDown));
+        }
         assert_eq!(
             host.launched_documents,
             viewer_host::LaunchedDocuments::Open,
             "choosing a media level leaves the launch's"
         );
+        assert_eq!(host.media_files, viewer_host::MediaFiles::Open);
         host.permissions_key(&Key::Named(NamedKey::Escape));
         assert!(!host.permissions.shown);
     }

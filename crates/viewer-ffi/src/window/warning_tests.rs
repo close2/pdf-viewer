@@ -135,7 +135,10 @@ fn a_clip_handed_over_at_warn_shows_the_hidden_status_line() {
 #[test]
 fn a_remote_document_supplied_at_warn_shows_the_hidden_status_line() {
     let (mut window, pdf) = window("remote", ActLevel::MediaFiles(MediaFiles::Open));
-    window.state.remote_documents = RemoteDocuments::Warn;
+    window
+        .state
+        .restrictions
+        .set(ActLevel::RemoteDocuments(RemoteDocuments::Warn));
     let other = format!("quorra-warning-{}-other.pdf", std::process::id());
     hiding(&std::env::temp_dir().join(&other));
     let document = window.state.documents.focused();
@@ -160,7 +163,10 @@ fn a_launched_document_handed_over_at_warn_shows_the_hidden_status_line() {
         "launched",
         ActLevel::LaunchedDocuments(LaunchedDocuments::Warn),
     );
-    window.state.remote_documents = RemoteDocuments::Open;
+    window
+        .state
+        .restrictions
+        .set(ActLevel::RemoteDocuments(RemoteDocuments::Open));
     let notes = format!("quorra-warning-{}-notes.txt", std::process::id());
     std::fs::write(std::env::temp_dir().join(&notes), "plain words\n").expect("fixture");
     let document = window.state.documents.focused();

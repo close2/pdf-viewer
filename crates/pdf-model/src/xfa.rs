@@ -97,9 +97,9 @@ mod submit;
 mod validate;
 
 pub use calculate::{
-    Activation, Calculation, Ended, Event, Exited, Form, FormAnswers, FormLanguage, FormSubmit,
-    Invalid, Level, Limits, MAX_SUBMITS, Occurrence, Overridden, Ran, Replaced, Runner, Scalar,
-    Step, Stimulus, Test, Typing, Validity,
+    Activation, Calculation, Ended, Event, EventError, Exited, Form, FormAnswers, FormError,
+    FormLanguage, FormSubmit, Invalid, Level, Limits, MAX_SUBMITS, Occurrence, Overridden,
+    PathError, Ran, Replaced, Runner, Scalar, Step, Stimulus, Test, Typing, Validity,
 };
 pub use package::{Packaged, Packaging};
 pub use redaction::{Redacted, Rewritten, Unclearable, redacted};
@@ -108,7 +108,7 @@ pub use xfa_form::config::Config;
 pub use xfa_form::datasets::{Change, Datasets, Kept};
 pub use xfa_form::locale::LocaleSet;
 pub use xfa_form::merge::{Declined, FormDom, MAX_FORM_NODES, Matched, MergeError};
-pub use xfa_form::template::{Content, Language, Override, Presence, Template};
+pub use xfa_form::template::{Class, Content, Language, Override, Presence, Template};
 pub use xfa_form::xml::XmlError;
 pub use xfa_form::{MAX_PACKET_BYTES, PacketError};
 

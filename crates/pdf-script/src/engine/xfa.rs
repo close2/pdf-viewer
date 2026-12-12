@@ -893,7 +893,8 @@ fn list_item(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResul
 ///
 /// # Errors
 ///
-/// [`Step::path`]'s sentence naming the part of SOM this reader does not take in a string.
+/// [`Step::path`]'s refusal, as the sentence a script is thrown: the part of SOM this reader does
+/// not take in a string.
 pub fn som(text: &str) -> Result<Vec<Step>, String> {
-    Step::path(text)
+    Step::path(text).map_err(|error| error.to_string())
 }

@@ -246,7 +246,7 @@ struct Host {
     /// off a launch. `viewer_host::report::Due` holds the rule for every host. ADR 1044.
     report_due: viewer_host::report::Due,
     /// §12.6.4.8's and §12.6.4.3's levels, read off the command line as the other three windows
-    /// read them (ADR 2040).
+    /// read them (ADR 2040), and changed on the permissions card (ADR 6693).
     links: viewer_host::Links,
     remote_documents: viewer_host::RemoteDocuments,
     /// §12.7.6.2's level, read off the command line as the other three windows read it, and the

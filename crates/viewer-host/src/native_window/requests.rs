@@ -557,7 +557,7 @@ fn start_revocation_fetch<W: NativeWindow + ?Sized>(
 /// person, at the level the window holds (ADR 1155).
 pub(super) fn link<W: NativeWindow + ?Sized>(window: &mut W, uri: &str) {
     let uri = crate::resolve_uri(Some(&window.state().showing.path), uri);
-    let level = window.state().links;
+    let level = window.state().restrictions.links();
     match crate::link_through(&uri, level, |uri| window.hand_link_over(uri)) {
         crate::Link::Say(note) => window.tell(&note),
         crate::Link::Ask(words) => window.ask(Asked::Link { uri }, &words),
@@ -833,7 +833,7 @@ fn read_and_supply<W: NativeWindow + ?Sized>(
     queue.push_back(Command::Supply { purpose, bytes });
 }
 
-/// §12.6.4.3's file, under the level the window was started at.
+/// §12.6.4.3's file, under the level the window holds now (ADR 6693).
 ///
 /// The policy is `crate::remote`'s, so a level a reader sets is a value there rather than three
 /// windows' worth of editing — ADR 1079's shape and ADR 1155's, one clause along (ADR 1227).
@@ -847,7 +847,7 @@ fn remote<W: NativeWindow + ?Sized>(
     let decided = crate::remote(
         window.state().showing.directory.as_deref(),
         name,
-        window.state().remote_documents,
+        window.state().restrictions.remote_documents(),
         purpose,
         beside,
     );

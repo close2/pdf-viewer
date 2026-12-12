@@ -43,6 +43,13 @@ use crate::{Decoded, SandboxError, decode};
 /// and it may not end. Two is enough that one slow but finite image does not stop a document's
 /// other images from decoding, and few enough that a document of hostile images costs two cores
 /// rather than one per image.
+///
+/// **It bounds what starts, not what was already running** (ADR 6696). The check is made as a
+/// decode starts and the count as one overruns, so decodes started together — a page's images on
+/// `rayon`'s pool — may all overrun and all be abandoned: the most left running is this plus the
+/// callers that were waiting at once, less one, and every decode after them is refused. Reserving
+/// a slot before each decode would make the bound exact and would also cap every in-process
+/// decode, a page's ordinary JPEGs among them, at two at a time and refuse the third.
 pub const MAX_ABANDONED: usize = 2;
 
 /// Abandoned decodes whose threads have not yet returned, process-wide.

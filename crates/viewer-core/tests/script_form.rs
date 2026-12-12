@@ -159,10 +159,12 @@ impl ScriptRunner for Calculator {
         // else.
         if script.trim() == "cancel" {
             let set = Step::path("$event.cancelAction")
-                .and_then(|path| form.resolve(node, &path))
+                .map_err(|error| error.to_string())
+                .and_then(|path| form.resolve(node, &path).map_err(|error| error.to_string()))
                 .and_then(|nodes| {
                     let flag = *nodes.first().ok_or("no action is under way")?;
                     form.set(flag, Scalar::Number(1.0))
+                        .map_err(|error| error.to_string())
                 });
             return Ran {
                 steps: 1,
@@ -172,13 +174,15 @@ impl ScriptRunner for Calculator {
         // A script that is a path into `$event` sets its field to what the path reads.
         if script.trim().starts_with("$event.") {
             let read = Step::path(script.trim())
-                .and_then(|path| form.resolve(node, &path))
+                .map_err(|error| error.to_string())
+                .and_then(|path| form.resolve(node, &path).map_err(|error| error.to_string()))
                 .and_then(|nodes| {
                     let value = nodes
                         .first()
                         .map(|&at| form.value(at))
                         .ok_or_else(|| format!("{script} resolves to nothing"))?;
-                    form.set(node, value.clone())?;
+                    form.set(node, value.clone())
+                        .map_err(|error| error.to_string())?;
                     Ok(value)
                 });
             return Ran {
@@ -195,7 +199,7 @@ impl ScriptRunner for Calculator {
         if let Err(sentence) = form.set(node, Scalar::Number(number)) {
             return Ran {
                 steps: 1,
-                outcome: Err(sentence),
+                outcome: Err(sentence.to_string()),
             };
         }
         Ran {

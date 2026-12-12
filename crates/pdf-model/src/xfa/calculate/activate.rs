@@ -116,13 +116,26 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Calculation, Event, Exited, Form, Replaced, Scalar, Step, Test, Validity};
+use super::{
+    Calculation, Event, Exited, Form, FormError, PathError, Replaced, Scalar, Step, Test, Validity,
+};
 use crate::view::{CommitKey, Keys};
 use crate::xfa::{Resource, Template, validate};
 use xfa_form::datasets::Change;
 use xfa_form::template::{
     Bound, Class, Container, Entry, Language, Override, Performs, Script, ScriptTest,
 };
+
+/// Why an event's `ref` names no container: the expression, or the form's answer to it.
+#[derive(Debug, thiserror::Error)]
+enum Unresolved {
+    /// The expression is SOM this reader does not take in a string.
+    #[error(transparent)]
+    Path(PathError),
+    /// The form refused the path.
+    #[error(transparent)]
+    Form(FormError),
+}
 
 /// What a [`Runner`] says of one script.
 #[derive(Debug, Clone, PartialEq)]
@@ -1889,6 +1902,30 @@ impl<'f, 'a, 'r> Session<'f, 'a, 'r> {
         }
     }
 
+    /// The fields, subforms and exclusion groups `path` names from `holder`, which are what an
+    /// event's `ref` binds it to (page 706).
+    fn bindable(
+        &self,
+        holder: usize,
+        path: Result<Vec<Step>, Unresolved>,
+    ) -> Result<Vec<usize>, Unresolved> {
+        let found = self
+            .form
+            .resolve_path(holder, &path?)
+            .map_err(Unresolved::Form)?;
+        Ok(found
+            .into_iter()
+            .filter(|&node| {
+                self.template.get(node).is_some_and(|container| {
+                    matches!(
+                        container.class,
+                        Class::Field | Class::Subform | Class::ExclGroup
+                    )
+                })
+            })
+            .collect())
+    }
+
     /// The template's events bound to objects, read once an activation: an event whose `ref` is
     /// `$` or absent is bound to its own container, and one whose `ref` is another SOM expression
     /// to each field, subform and exclusion group the expression names from the event's container
@@ -1925,7 +1962,7 @@ impl<'f, 'a, 'r> Session<'f, 'a, 'r> {
                         Bound::Other(reference) => reference,
                         Bound::Form | Bound::Host | Bound::Layout => continue,
                     };
-                    let path = Step::path(reference);
+                    let path = Step::path(reference).map_err(Unresolved::Path);
                     // `$form`, `$layout` and the other qualified names are refused before any
                     // search, and cost nothing.
                     let searches = path.as_ref().is_ok_and(|path| {
@@ -1944,22 +1981,7 @@ impl<'f, 'a, 'r> Session<'f, 'a, 'r> {
                         }
                         self.steps_left = self.steps_left.saturating_sub(cost);
                     }
-                    let resolved = path
-                        .and_then(|path| self.form.resolve_path(holder, &path))
-                        .map(|found| {
-                            found
-                                .into_iter()
-                                .filter(|&node| {
-                                    self.template.get(node).is_some_and(|c| {
-                                        matches!(
-                                            c.class,
-                                            Class::Field | Class::Subform | Class::ExclGroup
-                                        )
-                                    })
-                                })
-                                .collect::<Vec<_>>()
-                        });
-                    let why = match resolved {
+                    let why = match self.bindable(holder, path) {
                         Ok(sources) if sources.is_empty() => {
                             "which names no field, subform or exclusion group of the form"
                                 .to_owned()

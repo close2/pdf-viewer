@@ -523,21 +523,11 @@ pub(crate) struct App {
     pub(crate) menu: viewer_ui::chrome::RestrictionsCard,
     /// The two policies that menu edits: this window's levels, and what the open document departs
     /// from them in.
+    ///
+    /// The menu's third group, what a document asks this machine to do, is held here too: §12.6.4.8's
+    /// link at `--links=`'s level and §12.6.4.3's file beside at `--remote-documents=`'s, each read
+    /// where this window does the act (ADRs 1155, 1227, 6693).
     pub(crate) restrictions: viewer_host::Restrictions,
-    /// §12.6.4.8: what this window does when a link asks for a URI, per `--links=`.
-    ///
-    /// The other direction from the field above, and that is why it is a second value rather than
-    /// a seventh operation of the first: what a document *asserts over its reader* is one subject,
-    /// and what a document asks **this machine to start** is the other (ADR 1155).
-    pub(crate) links: viewer_host::Links,
-    /// §12.6.4.3: what this window does when an action names another file, per
-    /// `--remote-documents=`.
-    ///
-    /// A third value for a third subject, on the field above's argument: a document asking this
-    /// machine to *start another program* and a document asking this reader to *open a file
-    /// beside the one it is in* are two decisions, and one word for both would make each of them
-    /// mean the other (ADR 1227).
-    pub(crate) remote_documents: viewer_host::RemoteDocuments,
     /// §12.7.6.2's submissions on the wire, each on a thread of its own, and the answers that have
     /// come back — collected when the thread wakes this loop (ADR 1291).
     pub(crate) submitter: viewer_host::submit::Submitter,
@@ -865,10 +855,6 @@ pub(crate) struct Launching {
     pub(crate) backend_asked_for: bool,
     /// The restriction levels the reader set, which the menu edits.
     pub(crate) standing: viewer_host::Restrictions,
-    /// [`App::links`]' value.
-    pub(crate) links: viewer_host::Links,
-    /// [`App::remote_documents`]' value.
-    pub(crate) remote_documents: viewer_host::RemoteDocuments,
     /// [`App::archive`]'s value.
     pub(crate) archive: Option<viewer_core::Archiving>,
     /// [`App::trusting`]'s value.
@@ -910,8 +896,6 @@ impl App {
             backend,
             backend_asked_for,
             standing,
-            links,
-            remote_documents,
             archive,
             trusting,
             typing_language,
@@ -1011,8 +995,6 @@ impl App {
             question: viewer_ui::chrome::QuestionCard::default(),
             menu: viewer_ui::chrome::RestrictionsCard::default(),
             restrictions: standing,
-            links,
-            remote_documents,
             submitter: viewer_host::submit::Submitter::new(),
             archive,
             archive_card: viewer_ui::chrome::ArchiveCard::default(),

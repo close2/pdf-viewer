@@ -1203,13 +1203,14 @@ fn answer_form(
                     "the value is {} bytes, past the {MAX_VALUE_BYTES} a script is told",
                     text.len()
                 )),
-                value => value,
+                value => value.map_err(|error| error.to_string()),
             }
         }),
         FormQuestion::Write(node, value) => FormAnswer::Ack(if exhausted {
             Err(too_many())
         } else {
             form.set(usize::try_from(*node).unwrap_or(usize::MAX), value.clone())
+                .map_err(|error| error.to_string())
         }),
         // The caller returns on `Done` before it asks.
         FormQuestion::Done(_) => FormAnswer::Ack(Err("a run's end is not a question".to_owned())),
@@ -1219,7 +1220,10 @@ fn answer_form(
 /// The containers `path` names from `from`, as the numbers a worker is told, held to
 /// [`MAX_NODES`].
 fn told(form: &mut dyn FormAnswers, from: usize, path: &[Step]) -> Result<Vec<u32>, String> {
-    let nodes = form.resolve(from, path)?;
+    // The wire carries a refusal as its sentence: the worker composes it into the script's error.
+    let nodes = form
+        .resolve(from, path)
+        .map_err(|error| error.to_string())?;
     if nodes.len() > MAX_NODES {
         return Err(format!(
             "the reference names {} objects, past the {MAX_NODES} a script is told",

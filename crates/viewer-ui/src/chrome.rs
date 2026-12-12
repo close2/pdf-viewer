@@ -4811,8 +4811,9 @@ mod tests {
         let operations = viewer_core::RestrictionPolicy::OPERATIONS.len();
         assert_eq!(chosen.len(), operations * 4 + operations * 5);
         // And the machine's acts, last: §12.7.6.2's four, §O.2.1's, a document's scripts, a launched
-        // document, a media clip, §12.7.6.4's import, Table 29's full screen and a print job's
-        // losses (ADRs 1291, 1331, 1616, 2185, 3201, 3991, 4829).
+        // document, a media clip, §12.7.6.4's import, Table 29's full screen, a print job's
+        // losses, §12.6.4.8's link and §12.6.4.3's file beside (ADRs 1291, 1331, 1616, 2185, 3201,
+        // 3991, 4829, 6693).
         let expected: Vec<viewer_host::ActLevel> = viewer_host::Submissions::ALL
             .map(viewer_host::ActLevel::Submissions)
             .into_iter()
@@ -4827,6 +4828,8 @@ mod tests {
             .chain(viewer_host::ImportedData::ALL.map(viewer_host::ActLevel::ImportedData))
             .chain(viewer_host::FullScreen::ALL.map(viewer_host::ActLevel::FullScreen))
             .chain(viewer_host::printing::PrintLosses::ALL.map(viewer_host::ActLevel::PrintLosses))
+            .chain(viewer_host::Links::ALL.map(viewer_host::ActLevel::Links))
+            .chain(viewer_host::RemoteDocuments::ALL.map(viewer_host::ActLevel::RemoteDocuments))
             .collect();
         assert_eq!(acts, expected);
         assert!(

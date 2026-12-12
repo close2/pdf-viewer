@@ -15,7 +15,7 @@
 //! `$event.target` is the container itself. Nothing on the wire between a host and a script
 //! worker changes.
 
-use super::Scalar;
+use super::{EventError, Scalar};
 use crate::view::CommitKey;
 
 /// The properties of `$event` this reader carries, in the order page 402 lists them, with the
@@ -306,31 +306,27 @@ pub(super) enum Named {
 ///
 /// # Errors
 ///
-/// The sentence for a property no event is running for, one the event did not set, one this reader
-/// is not told of, and a name that is not a property of `$event`.
+/// The [`EventError`] for a property no event is running for, one the event did not set, one this
+/// reader is not told of, and a name that is not a property of `$event`.
 pub(super) fn property(
     event: Option<&Event>,
     containers: usize,
     name: &str,
-) -> Result<Named, String> {
+) -> Result<Named, EventError> {
     let known = CARRIED.contains(&name) || name == "target" || ELSEWHERE.contains(&name);
     if !known {
-        return Err(format!(
-            "$event.{name}: not a property of $event (XFA 3.3 pages 402–404)"
-        ));
+        return Err(EventError::NotAProperty {
+            name: name.to_owned(),
+        });
     }
     let Some(event) = event else {
-        return Err(format!(
-            "$event.{name}: no person's action is being handled, so $event has no property set \
-             (XFA 3.3 page 398)"
-        ));
+        return Err(EventError::NoEvent {
+            name: name.to_owned(),
+        });
     };
-    let unset = || {
-        format!(
-            "$event.{name}: the {} event does not set it, and a script may not use a property \
-             the current event did not set (XFA 3.3 page 398)",
-            event.name
-        )
+    let unset = || EventError::Unset {
+        name: name.to_owned(),
+        event: event.name.clone(),
     };
     // Page 399's row for a field's `full` sets `change`, `fullText`, the two content types,
     // `newText`, `prevText` and `target`, and page 400 adds `selStart` and `selEnd` "[w]hen a
@@ -346,12 +342,9 @@ pub(super) fn property(
         };
     }
     if name == "reenter" && event.reenter.is_none() {
-        return Err(format!(
-            "$event.reenter: the {} event does not set it, since page 403 defines it for a field \
-             that is no choice list and for a choice list's enter event (XFA 3.3 pages 398 and \
-             403)",
-            event.name
-        ));
+        return Err(EventError::NoReenter {
+            event: event.name.clone(),
+        });
     }
     // not a repair: the position in this reader's own list of event properties, not a value the
     // file states.
@@ -362,22 +355,17 @@ pub(super) fn property(
     if name == "commitKey" {
         return match event.commit {
             Commit::Told(_) => Ok(Named::Property(containers.saturating_add(at))),
-            Commit::Untold => Err(
-                "$event.commitKey: the window did not say how the value was committed as the \
-                 focus left the field, so it is not offered (XFA 3.3 page 402)"
-                    .to_owned(),
-            ),
+            Commit::Untold => Err(EventError::CommitUntold),
             Commit::NotSet => Err(unset()),
         };
     }
     if HELD.contains(&name) {
         return match event.held {
             Held::Told { .. } => Ok(Named::Property(containers.saturating_add(at))),
-            Held::Untold => Err(format!(
-                "$event.{name}: the window did not say which keys it held during the {} event, \
-                 so it is not offered (XFA 3.3 page 403)",
-                event.name
-            )),
+            Held::Untold => Err(EventError::HeldUntold {
+                name: name.to_owned(),
+                event: event.name.clone(),
+            }),
             Held::NotSet => Err(unset()),
         };
     }
@@ -386,10 +374,9 @@ pub(super) fn property(
             return Err(unset());
         };
         if replaced.typing.is_none() {
-            return Err(format!(
-                "$event.{name}: the window did not say what the person typed before the commit, \
-                 so it is not offered (XFA 3.3 page 402)"
-            ));
+            return Err(EventError::TypingUntold {
+                name: name.to_owned(),
+            });
         }
         return Ok(Named::Property(containers.saturating_add(at)));
     }
@@ -410,10 +397,9 @@ pub(super) fn property(
             return Err(unset());
         };
         if replaced.previous.is_none() && matches!(name, "prevText" | "selStart" | "selEnd") {
-            return Err(format!(
-                "$event.{name}: the window did not say what the field held before the entry, so \
-                 it is not offered"
-            ));
+            return Err(EventError::PreviousUntold {
+                name: name.to_owned(),
+            });
         }
     }
     Ok(Named::Property(containers.saturating_add(at)))
@@ -463,14 +449,14 @@ pub(super) fn is_property(containers: usize, node: usize) -> bool {
 ///
 /// # Errors
 ///
-/// The sentence for a read-only property, a value of the wrong kind, and a span outside
+/// The [`EventError`] for a read-only property, a value of the wrong kind, and a span outside
 /// `prevText` or reversed (page 403: `selStart` is never past `selEnd`).
 pub(super) fn assign(
     event: Option<&mut Event>,
     containers: usize,
     node: usize,
     value: Scalar,
-) -> Result<u64, String> {
+) -> Result<u64, EventError> {
     let name = node
         // not a repair: the name of an event property from this reader's own list, a label for a
         // message only.
@@ -480,27 +466,18 @@ pub(super) fn assign(
         .unwrap_or("?");
     if name == "cancelAction" {
         let Some(flag) = event.and_then(|event| event.cancel.as_mut()) else {
-            return Err(
-                "$event.cancelAction: no action such as a save or a submit is under way, so the \
-                 current event did not set it (XFA 3.3 pages 398 and 402)"
-                    .to_owned(),
-            );
+            return Err(EventError::NothingToCancel);
         };
         if !super::activate::true_value(&value) {
-            return Err(
-                "$event.cancelAction: a script may set it and must not attempt to clear it (XFA \
-                 3.3 page 402)"
-                    .to_owned(),
-            );
+            return Err(EventError::CancelCleared);
         }
         *flag = true;
         return Ok(0);
     }
     let Some(replaced) = event.and_then(|event| event.replaced.as_mut()) else {
-        return Err(format!(
-            "$event.{name}: read-only, since a script may write only change, selStart, selEnd and \
-             cancelAction, and only where the event set them (XFA 3.3 page 399)"
-        ));
+        return Err(EventError::NotSetHere {
+            name: name.to_owned(),
+        });
     };
     let length = replaced
         .previous
@@ -521,9 +498,10 @@ pub(super) fn assign(
         {
             Ok(n.trunc() as usize)
         }
-        _ => Err(format!(
-            "$event.{name}: a position in prevText's {length} characters (XFA 3.3 page 403)"
-        )),
+        _ => Err(EventError::NotAPosition {
+            name: name.to_owned(),
+            length,
+        }),
     };
     match name {
         "change" => {
@@ -538,17 +516,16 @@ pub(super) fn assign(
             replaced.change = text;
             Ok(cost)
         }
-        "selStart" | "selEnd" if replaced.previous.is_none() => Err(format!(
-            "$event.{name}: the window did not say what the field held before the entry, so \
-             there is no span to move"
-        )),
+        "selStart" | "selEnd" if replaced.previous.is_none() => Err(EventError::NoSpan {
+            name: name.to_owned(),
+        }),
         "selStart" => {
             let at = position(&value)?;
             if at > replaced.end {
-                return Err(format!(
-                    "$event.selStart: {at} is past selEnd {} (XFA 3.3 page 403)",
-                    replaced.end
-                ));
+                return Err(EventError::StartPastEnd {
+                    at,
+                    end: replaced.end,
+                });
             }
             replaced.start = at;
             Ok(0)
@@ -556,17 +533,16 @@ pub(super) fn assign(
         "selEnd" => {
             let at = position(&value)?;
             if at < replaced.start {
-                return Err(format!(
-                    "$event.selEnd: {at} is before selStart {} (XFA 3.3 page 403)",
-                    replaced.start
-                ));
+                return Err(EventError::EndBeforeStart {
+                    at,
+                    start: replaced.start,
+                });
             }
             replaced.end = at;
             Ok(0)
         }
-        _ => Err(format!(
-            "$event.{name}: read-only, since a script may write only change, selStart, selEnd and \
-             cancelAction (XFA 3.3 page 399)"
-        )),
+        _ => Err(EventError::ReadOnly {
+            name: name.to_owned(),
+        }),
     }
 }

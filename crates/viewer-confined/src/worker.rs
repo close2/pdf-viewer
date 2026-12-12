@@ -70,6 +70,18 @@ const ARENA_LIMIT_VARIABLE: &str = "MALLOC_ARENA_MAX";
 /// process's main thread.
 const RASTERISING_STACK: usize = 2 << 20;
 
+/// The stack of each thread this process starts beside the pool — the preparation and the read
+/// ahead — stated rather than defaulted, for [`RASTERISING_STACK`]'s reason: it is what each costs
+/// the address-space ceiling, and [`message_budget`] counts it (ADR 6695). The standard library's
+/// own default, which is what they ran on before it was stated.
+const BESIDE_STACK: usize = 2 << 20;
+
+/// What the threads beside the pool claim at most: a turn's drawer on [`RASTERISING_STACK`], and
+/// one preparation and one read ahead on [`BESIDE_STACK`] each — one of each, because
+/// [`Turning::turn`] joins its drawer, [`Preparing::start`] starts none while one runs, and
+/// [`ReadingAhead::start`] none while one is out.
+const BESIDE_STACKS: usize = RASTERISING_STACK + 2 * BESIDE_STACK;
+
 /// How many copies of a message live at once, at the moment the peak is reached.
 ///
 /// **Two, measured rather than assumed** (ADR 0597). A frame's payload is read into a buffer,
@@ -122,13 +134,18 @@ pub struct WorkerLimits {
 /// - [`viewer_core::MAX_PIXELS`] × 4 is what a page's pixels may claim, in RGBA. It is subtracted
 ///   because the document is still held when the raster is allocated, and it is the same
 ///   arithmetic `INTERPRETER_ADDRESS_SPACE_LIMIT` was itself derived from.
-/// - `threads` × [`RASTERISING_STACK`] is what the pool's stacks claim. The pool is built after
-///   `already` was read, since it has to be built inside the confinement, so its stacks are not
-///   in that figure; the allocator adds no arena for them, because `MALLOC_ARENA_MAX` is one
-///   ([`ARENA_LIMIT_VARIABLE`]).
+/// - `threads` × [`RASTERISING_STACK`] is what the pool's stacks claim, and [`BESIDE_STACKS`] what
+///   the threads beside it do. Both are started after `already` was read, since they have to be
+///   started inside the confinement, so their stacks are not in that figure; the allocator adds no
+///   arena for them, because `MALLOC_ARENA_MAX` is one ([`ARENA_LIMIT_VARIABLE`]).
 /// - [`COPIES_OF_A_MESSAGE`] is how many copies of it live at once at the peak.
 fn message_budget(ceiling: u64, already: u64, threads: usize) -> u64 {
-    let stacks = u64::try_from(threads.saturating_mul(RASTERISING_STACK)).unwrap_or(u64::MAX);
+    let stacks = u64::try_from(
+        threads
+            .saturating_mul(RASTERISING_STACK)
+            .saturating_add(BESIDE_STACKS),
+    )
+    .unwrap_or(u64::MAX);
     confined_transport::ceiling::message_budget(
         ceiling,
         already,
@@ -854,6 +871,8 @@ fn draw_beside(
 struct Preparing {
     /// The thread's answer, until it has been taken.
     answer: Option<std::sync::mpsc::Receiver<viewer_core::Prepared>>,
+    /// The thread reading, until another start finds it finished.
+    running: Option<std::thread::JoinHandle<()>>,
     /// What taking it raised, waiting for the next events frame.
     owed: Vec<Event>,
     /// Whether an open has been answered and its host may still ask for page one's
@@ -876,16 +895,49 @@ impl Preparing {
     /// Starts the thread for the document now in front, where it has anything left to read.
     ///
     /// An earlier document's answer still out is dropped with its receiver: the viewer would drop
-    /// it anyway, because a `Prepared` names its file.
+    /// it anyway, because a `Prepared` names its file. Wherever no thread reads it, the outline
+    /// and the page tree are read where they are first used, as they were before there was a
+    /// thread (ADR 6695):
+    ///
+    /// - **while an earlier document's preparation still reads**, because a thread cannot be
+    ///   stopped and only one preparation's stack is in [`message_budget`];
+    /// - **where this process is refused a thread**, which is said as a report about the document,
+    ///   in the next events frame, and the worker goes on.
     fn start(&mut self, viewer: &Viewer) {
-        self.answer = viewer.preparation().map(|preparation| {
-            let (send, answer) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
+        self.answer = None;
+        let Some(preparation) = viewer.preparation() else {
+            return;
+        };
+        if self
+            .running
+            .as_ref()
+            .is_some_and(|running| !running.is_finished())
+        {
+            return;
+        }
+        let document = preparation.document();
+        let (send, answer) = std::sync::mpsc::channel();
+        // Unnamed: naming a thread is a `prctl` the confinement forbids.
+        let started = std::thread::Builder::new()
+            .stack_size(BESIDE_STACK)
+            .spawn(move || {
                 // A worker whose loop has ended has nobody to give the answer to.
                 let _ = send.send(preparation.run());
             });
-            answer
-        });
+        match started {
+            Ok(running) => {
+                self.running = Some(running);
+                self.answer = Some(answer);
+            }
+            Err(refused) => self.owed.push(Event::Reported {
+                document,
+                page: None,
+                notes: vec![format!(
+                    "the outline and the page tree are read where they are first used: this \
+                     process was refused a thread to read them on beside page one ({refused})"
+                )],
+            }),
+        }
     }
 
     /// Interprets the page an open stands at, once, and starts the thread that reads the rest: what
@@ -1003,7 +1055,10 @@ impl ReadingAhead {
         } else if let Some(ahead) = viewer.read_ahead() {
             // Unnamed: naming a thread is a `prctl` the confinement forbids, and the worker dies
             // of it (`SIGSYS`).
-            match std::thread::Builder::new().spawn(move || ahead.read()) {
+            match std::thread::Builder::new()
+                .stack_size(BESIDE_STACK)
+                .spawn(move || ahead.read())
+            {
                 Ok(thread) => {
                     self.thread = Some(thread);
                     crate::Ahead::Started
@@ -1031,7 +1086,9 @@ fn refuse(detail: &str) -> (u8, Vec<u8>) {
 mod tests {
     use confined_transport::ceiling::SETTLING_ALLOWANCE;
 
-    use super::{COPIES_OF_A_MESSAGE, Incoming, RASTERISING_STACK, message_budget, read_frame};
+    use super::{
+        BESIDE_STACKS, COPIES_OF_A_MESSAGE, Incoming, RASTERISING_STACK, message_budget, read_frame,
+    };
     use crate::protocol;
 
     /// A ceiling of four gibibytes and a worker eighty mebibytes into it.
@@ -1042,7 +1099,8 @@ mod tests {
     const CEILING: u64 = 4 << 30;
     const ALREADY: u64 = 82_040 * 1024;
 
-    /// The budget is the ceiling less what is spent, a page and the pool's stacks, halved.
+    /// The budget is the ceiling less what is spent, a page, the pool's stacks and those beside
+    /// it, halved.
     ///
     /// Written as the arithmetic rather than as a number, because a number here would be a second
     /// copy of the derivation and the two would drift. What the test pins is that all five terms
@@ -1051,7 +1109,7 @@ mod tests {
     #[test]
     fn a_message_budget_leaves_room_for_two_copies_a_page_and_the_pools_stacks() {
         let raster = viewer_core::MAX_PIXELS * 4;
-        let stacks = 24 * RASTERISING_STACK as u64;
+        let stacks = (24 * RASTERISING_STACK + BESIDE_STACKS) as u64;
         assert_eq!(
             message_budget(CEILING, ALREADY, 24),
             (CEILING - ALREADY - SETTLING_ALLOWANCE - raster - stacks) / COPIES_OF_A_MESSAGE
@@ -1137,6 +1195,90 @@ mod tests {
             }
             other => panic!("the frame was {other:?}"),
         }
+    }
+
+    /// Set in the child process [`a_preparation_refused_its_thread_is_said_and_the_worker_goes_on`]
+    /// starts, which lowers its own address-space limit.
+    #[cfg(target_os = "linux")]
+    const LOWERED: &str = "VIEWER_CONFINED_TEST_LOWERED_ADDRESS_SPACE";
+
+    /// A preparation this process is refused a thread for is said, as a report about the document,
+    /// and the worker goes on: the outline and the page tree are read where they are first used,
+    /// and a later start has its thread (review 2317 finding C08, ADR 6695).
+    ///
+    /// In a child process of its own, because the refusal is the kernel's: `RLIMIT_AS` lowered to
+    /// just above what the process already occupies leaves room for the refusal's sentence and
+    /// none for a thread's stack, which is how a confined worker near its ceiling meets it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_preparation_refused_its_thread_is_said_and_the_worker_goes_on() {
+        if std::env::var_os(LOWERED).is_some() {
+            refused_a_thread();
+            return;
+        }
+        let status = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+            .args([
+                "--exact",
+                "worker::tests::a_preparation_refused_its_thread_is_said_and_the_worker_goes_on",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env(LOWERED, "1")
+            .status()
+            .expect("the child runs");
+        assert!(
+            status.success(),
+            "the child under a lowered RLIMIT_AS: {status}"
+        );
+    }
+
+    /// The child's half: the start under the lowered limit, then the limit restored.
+    #[cfg(target_os = "linux")]
+    fn refused_a_thread() {
+        use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+        use viewer_core::{Command, DocumentId, Event, Viewer};
+
+        let mut viewer = Viewer::new(0, 0, 1.0);
+        viewer
+            .handle(Command::Open {
+                id: DocumentId(1),
+                bytes: a_turn_to_many_marks().into(),
+                password: None,
+                fragment: None,
+            })
+            .for_each(drop);
+        let before = getrlimit(Resource::As);
+        let in_use = confined_transport::ceiling::address_space_in_use();
+        assert!(in_use > 0, "the child reads its own address space");
+        // Half a mebibyte: room for the refusal's allocations, and none for a 2 MiB stack.
+        setrlimit(
+            Resource::As,
+            Rlimit {
+                current: Some(in_use.saturating_add(1 << 19)),
+                maximum: before.maximum,
+            },
+        )
+        .expect("the soft limit lowered");
+        let mut preparing = super::Preparing::default();
+        preparing.start(&viewer);
+        setrlimit(Resource::As, before).expect("the soft limit restored");
+        assert!(
+            preparing.answer.is_none(),
+            "no thread, so no answer to wait on"
+        );
+        assert!(
+            matches!(
+                preparing.owed.as_slice(),
+                [Event::Reported { document: DocumentId(1), page: None, notes }]
+                    if notes.iter().any(|note| note.contains("refused a thread"))
+            ),
+            "{:?}",
+            preparing.owed
+        );
+        preparing.owed.clear();
+        preparing.start(&viewer);
+        assert!(preparing.answer.is_some(), "a later start has its thread");
+        preparing.wait(&mut viewer);
     }
 
     /// A document of two pages, the second of many marks — more than a read hands over in one
