@@ -3759,6 +3759,16 @@ fn end_of_ei(content: &[u8], start: usize, resume: usize) -> usize {
     }
 }
 
+/// The refusal of an inline image entry the writer cannot spell: a real §7.3.3 has no syntax for
+/// (ADR 6925), refused by its key as an indirect value is.
+fn inline_value_unwritten(key: &Name, refused: pdf_syntax::write::NonFinite) -> String {
+    format!(
+        "§8.9.7: an inline image meeting the region states /{}, a value no content stream can \
+         carry ({refused}); the page is refused",
+        String::from_utf8_lossy(key.as_bytes())
+    )
+}
+
 /// Builds an inline image's `BI` … `ID` … `EI` run from a source dictionary and freshly encoded
 /// data (§8.9.7), or refuses where a carried entry cannot be written inline.
 ///
@@ -3797,7 +3807,8 @@ fn build_inline_image(
             // The scan resolved a `/CS` name into the resource it names; the name is what an
             // inline image may carry, and the same resources are in force where it is written.
             out.extend_from_slice(b" /ColorSpace ");
-            pdf_syntax::write::object(&Object::Name(named), &mut out);
+            pdf_syntax::write::object(&Object::Name(named), &mut out)
+                .map_err(|refused| inline_value_unwritten(key, refused))?;
             continue;
         }
         if !inline_safe(value) {
@@ -3809,9 +3820,11 @@ fn build_inline_image(
             ));
         }
         out.push(b' ');
-        pdf_syntax::write::object(&Object::Name(key.clone()), &mut out);
+        pdf_syntax::write::object(&Object::Name(key.clone()), &mut out)
+            .map_err(|refused| inline_value_unwritten(key, refused))?;
         out.push(b' ');
-        pdf_syntax::write::object(value, &mut out);
+        pdf_syntax::write::object(value, &mut out)
+            .map_err(|refused| inline_value_unwritten(key, refused))?;
     }
     out.extend_from_slice(b" /Filter /FlateDecode /Length ");
     let mut length = String::new();

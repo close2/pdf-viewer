@@ -4057,8 +4057,12 @@ fn write(out: &mut String, token: &Token<'_>) {
             let _ = write!(out, "{value} ");
         }
         Token::Real(value) => {
-            out.push_str(&real_operand(*value));
-            out.push(' ');
+            // The lexer holds every literal at a finite double (ADR 3683), so a real it read is
+            // never refused; were one refused, the operand would be dropped, not respelled.
+            if let Ok(text) = real_operand(*value) {
+                out.push_str(&text);
+                out.push(' ');
+            }
         }
         // The other name this module writes, and it had the same two defects as the `Tf`
         // operand: a `/DA` may set a colour space with `cs`, a graphics state with `gs` or a
@@ -4094,14 +4098,13 @@ fn write(out: &mut String, token: &Token<'_>) {
 /// token rather than a number. The formatter writes the shortest decimal that reads back as the
 /// same double and never an exponent, so every finite value is written as itself. A literal past
 /// `f64`'s own range reaches here already finite — the lexer holds it at the nearest double,
-/// `f64::MAX` with its sign — and is written as that many digits; the formatter's `0` for a value
-/// §7.3.3 cannot spell is reached only by a caller's infinity or NaN, which a script's `textSize`
-/// can supply (ADR 3683).
-pub(crate) fn real_operand(value: f64) -> String {
-    let mut written = Vec::new();
-    pdf_syntax::write::object(&Object::Real(value), &mut written);
-    // §7.3.3's syntax is digits, a sign and a PERIOD, so the bytes are ASCII and each is its char.
-    written.into_iter().map(char::from).collect()
+/// `f64::MAX` with its sign — and is written as that many digits (ADR 3683).
+///
+/// # Errors
+///
+/// An infinity or a NaN, which §7.3.3 cannot spell (ADR 6925).
+pub(crate) fn real_operand(value: f64) -> Result<String, NonFinite> {
+    pdf_syntax::write::real_number(value)
 }
 
 /// A token's value as a number, for an operand.

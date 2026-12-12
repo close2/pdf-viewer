@@ -512,9 +512,10 @@ flowchart TD
 `crates/pdf-archive-convert/src/prepare/metadata.rs`, `crates/pdf-archive-convert/src/transfer.rs`,
 `crates/pdf-archive-convert/src/boundaries.rs`, `crates/pdf-archive-convert/src/actions.rs`,
 `crates/pdf-archive-convert/src/report.rs`,
-`crates/pdf-archive-convert/src/prepare/annotations_and_attachments.rs`, ADR 0927, ADR 1014, ADR
-1123, ADR 1285, ADR 2130, ADR 2306, ADR 2394, ADR 2516, ADR 2518, ADR 2562, ADR 2600, ADR 6629,
-ADR 6685, ADR 6686, ADR 6773 and ADR 6797. Redraw it when a page stating a loss may carry text that
+`crates/pdf-archive-convert/src/prepare/annotations_and_attachments.rs`,
+`crates/pdf-model/src/appearance.rs`, ADR 0927, ADR 1014, ADR
+1123, ADR 1285, ADR 2130, ADR 2306, ADR 2394, ADR 2516, ADR 2518, ADR 2562, ADR 2600, ADR 3358, ADR 6629,
+ADR 6685, ADR 6686, ADR 6773, ADR 6797 and ADR 6821. Redraw it when a page stating a loss may carry text that
 is neither a fact computed from the file nor the fixed vocabulary, when a remedy is carried out
 without an `xmpMM:History` entry, or when `rewrite.rs` starts deciding.
 

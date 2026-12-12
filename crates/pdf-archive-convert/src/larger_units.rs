@@ -213,7 +213,7 @@ pub(super) fn restate(
                 let depths = preserve::bracket_depths(document, &content, &page.resources)?;
                 let prepend_at = spare.take(document).ok_or(Because::NotBuiltYet(NO_SPARE))?;
                 let closing_at = spare.take(document).ok_or(Because::NotBuiltYet(NO_SPARE))?;
-                let scale = operand(1.0 / k);
+                let scale = operand(1.0 / k)?;
                 let prepend = format!("q\n{scale} 0 0 {scale} 0 0 cm\n");
                 out.written.push((prepend_at, stream(prepend.as_bytes())?));
                 out.written.push((
@@ -479,11 +479,11 @@ fn walk(
     }
 }
 
-/// A number as `pdf_syntax::write` spells a real: the shortest decimal that reads back the same.
-fn operand(value: f64) -> String {
-    let mut written = Vec::new();
-    pdf_syntax::write::object(&Object::Real(value), &mut written);
-    String::from_utf8_lossy(&written).into_owned()
+/// A number as `pdf_syntax::write` spells a real: the shortest decimal that reads back the same,
+/// refused where §7.3.3 has no spelling for it.
+fn operand(value: f64) -> Result<String, Because> {
+    pdf_syntax::write::real_number(value)
+        .map_err(|_| Because::NotBuiltYet(super::statement::UNWRITABLE_REAL))
 }
 
 /// A flate-encoded content stream holding exactly `data`.

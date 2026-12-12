@@ -694,7 +694,7 @@ fn read_back_against(source: &[u8], page: &str) -> usize {
             .get(key)
             .unwrap_or_else(|| panic!("the source's object {number} states no {key}: {page}"));
         let mut written = Vec::new();
-        pdf_syntax::write::object(stated, &mut written);
+        pdf_syntax::write::object(stated, &mut written).expect("a parsed value is finite");
         assert_eq!(
             value,
             String::from_utf8_lossy(&written),
@@ -1105,7 +1105,8 @@ fn a_private_use_actual_text_is_stated_and_reads_back_against_the_source() {
     let written = Document::open_with_limits(output.clone(), Limits::DEFAULT).expect("it opens");
     let states_it = written.xref().object_numbers().any(|number| {
         let mut bytes = Vec::new();
-        pdf_syntax::write::object(&written.get(written.defined_id(number)), &mut bytes);
+        pdf_syntax::write::object(&written.get(written.defined_id(number)), &mut bytes)
+            .expect("a parsed value is finite");
         bytes
             .windows(b"/ActualText".len())
             .any(|w| w == b"/ActualText")

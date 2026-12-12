@@ -78,7 +78,7 @@ fn program(dict: &Dictionary, read: &CMap) -> Option<Vec<u8>> {
             out.push(b'/');
             out.extend_from_slice(key.as_bytes());
             out.push(b' ');
-            pdf_syntax::write::object(value, &mut out);
+            pdf_syntax::write::object(value, &mut out).ok()?;
             out.extend_from_slice(b" def\n");
         }
     }

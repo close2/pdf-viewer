@@ -112,28 +112,32 @@ fn name_escapes_are_expanded_before_binary_identity_is_compared() {
 #[test]
 fn object_writer_emits_hand_expected_hex_string_and_name_bytes() {
     let mut output = Vec::new();
-    write::object(&Object::String(Arc::from(&b"\0/\xff"[..])), &mut output);
+    write::object(&Object::String(Arc::from(&b"\0/\xff"[..])), &mut output)
+        .expect("every value here is finite");
     assert_eq!(
         output, b"<002FFF>",
         "the writer uses the hexadecimal string form"
     );
 
     output.clear();
-    write::object(&Object::String(Arc::from(&b""[..])), &mut output);
+    write::object(&Object::String(Arc::from(&b""[..])), &mut output)
+        .expect("every value here is finite");
     assert_eq!(
         output, b"<>",
         "the empty string has an empty hex representation"
     );
 
     output.clear();
-    write::object(&Object::Name(Name::new(&b"Lime Green"[..])), &mut output);
+    write::object(&Object::Name(Name::new(&b"Lime Green"[..])), &mut output)
+        .expect("every value here is finite");
     assert_eq!(
         output, b"/Lime#20Green",
         "the slash introduces the name and space is escaped"
     );
 
     output.clear();
-    write::object(&Object::Name(Name::new(&b"A\xf4"[..])), &mut output);
+    write::object(&Object::Name(Name::new(&b"A\xf4"[..])), &mut output)
+        .expect("every value here is finite");
     assert_eq!(
         output, b"/A#F4",
         "the writer uses ASCII hex for a high byte"

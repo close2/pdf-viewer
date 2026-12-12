@@ -126,6 +126,7 @@ use crate::serialize::{
 };
 use crate::version::Version;
 use crate::write;
+use crate::write::NonFinite;
 use crate::xref::Location;
 
 /// The lowest version a linearised file may state: §F.3.2 as Errata Collection 3 Issue #331
@@ -265,6 +266,10 @@ pub enum LinearizeError {
     /// The serializer's own refusals: no catalog, an unplaced slot, an offset too large.
     #[error(transparent)]
     Serialize(#[from] SerializeError),
+    /// An object of the assembly holds an infinity or a NaN, which §7.3.3 has no syntax for
+    /// ([`crate::write::object`], ADR 6925).
+    #[error(transparent)]
+    NonFinite(#[from] NonFinite),
 }
 
 /// What [`serialize_linearized`] wrote, beyond [`Written`]'s tallies.
@@ -2295,7 +2300,10 @@ impl Packer<'_> {
     /// would have, a member only ever moves earlier, and a run's items stay a run — which is what
     /// keeps each hint table's group contiguous, and §F.3.7 (d)'s "each resource object shall
     /// precede the stream in which it is first referenced" true of a resource that moved.
-    fn run(&mut self, objects: &[usize]) -> Span {
+    ///
+    /// A run is measured by writing each candidate, so it refuses an object holding a real
+    /// §7.3.3 cannot spell, as writing it would ([`write::object`]).
+    fn run(&mut self, objects: &[usize]) -> Result<Span, NonFinite> {
         let start = self.sequence.len();
         self.filling = None;
         for index in objects {
@@ -2308,7 +2316,7 @@ impl Packer<'_> {
             // of a reference, and §7.5.7 NOTE 4 asks for a limit, not an exact one.
             let mut text = Vec::new();
             if let Some(object) = self.graph.objects.get(*index) {
-                write::object(object, &mut text);
+                write::object(object, &mut text)?;
             }
             let size = text.len().saturating_add(1);
             match self.filling {
@@ -2329,10 +2337,10 @@ impl Packer<'_> {
             }
         }
         self.filling = None;
-        Span {
+        Ok(Span {
             start,
             count: self.sequence.len().saturating_sub(start),
-        }
+        })
     }
 }
 
@@ -2385,7 +2393,7 @@ fn lay_out(
         sequence: Vec::with_capacity(count),
         filling: None,
     };
-    packer.run(&placement.part4);
+    packer.run(&placement.part4)?;
     if protected.is_some() {
         packer.sequence.push(Item::Encrypt);
     }
@@ -2396,13 +2404,13 @@ fn lay_out(
     let (own, outline) = placement
         .first_private
         .split_at(placement.first_private.len().saturating_sub(outline_len));
-    packer.run(own);
-    let outline_span = packer.run(outline);
+    packer.run(own)?;
+    let outline_span = packer.run(outline)?;
     let first_private = Span {
         start: first_page_start,
         count: packer.sequence.len().saturating_sub(first_page_start),
     };
-    let first_shared = packer.run(&placement.first_shared);
+    let first_shared = packer.run(&placement.first_shared)?;
     let first_page = Span {
         start: first_page_start,
         count: packer.sequence.len().saturating_sub(first_page_start),
@@ -2412,9 +2420,9 @@ fn lay_out(
     packer.ceilings = ceilings;
     let mut sections = Vec::new();
     for (at, objects) in &placement.sections {
-        sections.push((*at, packer.run(objects)));
+        sections.push((*at, packer.run(objects)?));
     }
-    let shared = packer.run(&placement.shared);
+    let shared = packer.run(&placement.shared)?;
 
     let mut groups = Vec::new();
     let mut thumbnails = None;
@@ -2425,21 +2433,21 @@ fn lay_out(
         {
             let mut spans = Vec::new();
             for (page, objects) in images {
-                spans.push((*page, packer.run(objects)));
+                spans.push((*page, packer.run(objects)?));
             }
             thumbnails = Some(Thumbnails {
                 images: spans,
-                shared: packer.run(common),
+                shared: packer.run(common)?,
             });
         }
         if at == placement.embedded_at {
             for objects in &placement.embedded {
                 if let Some(file) = objects.first() {
-                    embedded.push((*file, packer.run(objects)));
+                    embedded.push((*file, packer.run(objects)?));
                 }
             }
         }
-        let span = packer.run(objects);
+        let span = packer.run(objects)?;
         if let Some(category) = category {
             groups.push(Group {
                 category: *category,
@@ -2585,7 +2593,7 @@ fn lay_out(
                 Object::Dictionary(handler.dictionary.clone())
             }),
         };
-        let item = rendered_of(&object, number, tally);
+        let item = rendered_of(&object, number, tally)?;
         <md5::Md5 as md5::Digest>::update(&mut digest, &item.head);
         if let Some(data) = &item.data {
             <md5::Md5 as md5::Digest>::update(&mut digest, data);
@@ -2791,7 +2799,7 @@ fn carrier(
         let object = graph.objects.get(*member).cloned().unwrap_or(Object::Null);
         let number = number_of.get(*member).copied().unwrap_or(0);
         let _ = write!(head, "{number} {} ", payload.len());
-        write::object(&remap(&object, number_of, 0, tally), &mut payload);
+        write::object(&remap(&object, number_of, 0, tally), &mut payload)?;
         payload.push(b'\n');
     }
     head.push('\n');
@@ -2831,7 +2839,7 @@ fn carrier(
 }
 
 /// One object as it will be written, already in the file's numbering.
-fn rendered_of(object: &Object, number: u32, tally: &mut Written) -> Rendered {
+fn rendered_of(object: &Object, number: u32, tally: &mut Written) -> Result<Rendered, NonFinite> {
     let mut head = Vec::new();
     let _ = writeln!(Text(&mut head), "{number} 0 obj");
     match object {
@@ -2842,21 +2850,21 @@ fn rendered_of(object: &Object, number: u32, tally: &mut Written) -> Rendered {
                 tally.relengthed = tally.relengthed.saturating_add(1);
             }
             dict.insert(Name::new(&b"Length"[..]), Object::Integer(actual));
-            write::object(&Object::Dictionary(dict), &mut head);
+            write::object(&Object::Dictionary(dict), &mut head)?;
             head.extend_from_slice(b"\nstream\n");
-            Rendered {
+            Ok(Rendered {
                 head,
                 data: Some(stream.data.clone()),
                 tail: b"\nendstream\nendobj\n",
-            }
+            })
         }
         other => {
-            write::object(other, &mut head);
-            Rendered {
+            write::object(other, &mut head)?;
+            Ok(Rendered {
                 head,
                 data: None,
                 tail: b"\nendobj\n",
-            }
+            })
         }
     }
 }
@@ -3065,7 +3073,11 @@ fn stream_rows(rows: &[Row]) -> Result<Vec<u8>, SerializeError> {
 
 /// One §7.5.8 cross-reference stream: its dictionary stated by the caller, `/Type`, `/W` and
 /// `/Length` added, never encrypted — Table 20's `/StmF` excepts "cross-reference streams".
-fn cross_reference_stream(number: u32, mut dict: Dictionary, data: &[u8]) -> Vec<u8> {
+fn cross_reference_stream(
+    number: u32,
+    mut dict: Dictionary,
+    data: &[u8],
+) -> Result<Vec<u8>, NonFinite> {
     dict.insert(
         Name::new(&b"Type"[..]),
         Object::Name(Name::new(&b"XRef"[..])),
@@ -3080,11 +3092,11 @@ fn cross_reference_stream(number: u32, mut dict: Dictionary, data: &[u8]) -> Vec
     );
     let mut bytes = Vec::new();
     let _ = writeln!(Text(&mut bytes), "{number} 0 obj");
-    write::object(&Object::Dictionary(dict), &mut bytes);
+    write::object(&Object::Dictionary(dict), &mut bytes)?;
     bytes.extend_from_slice(b"\nstream\n");
     bytes.extend_from_slice(data);
     bytes.extend_from_slice(b"\nendstream\nendobj\n");
-    bytes
+    Ok(bytes)
 }
 
 /// Parts 2, 3, 5 and 11, for one guess at the lengths of 2, 3 and 5.
@@ -3151,7 +3163,7 @@ fn variable_parts(
             layout.second_uncompressed.saturating_add(1),
             dict,
             &stream_rows(&main_rows)?,
-        );
+        )?;
         let _ = write!(Text(&mut bytes), "startxref\n{first_xref}\n%%EOF\n");
         // Table F.1's `/T`: "Documents that use cross-reference streams exclusively …, this entry
         // shall represent the offset of the main cross-reference stream object in the PDF file."
@@ -3200,7 +3212,7 @@ fn variable_parts(
     }
     let mut hint_bytes = Vec::new();
     let _ = writeln!(Text(&mut hint_bytes), "{} 0 obj", layout.hint_number);
-    write::object(&Object::Dictionary(stream_dict), &mut hint_bytes);
+    write::object(&Object::Dictionary(stream_dict), &mut hint_bytes)?;
     hint_bytes.extend_from_slice(b"\nstream\n");
     hint_bytes.extend_from_slice(&body);
     hint_bytes.extend_from_slice(b"\nendstream\nendobj\n");
@@ -3298,7 +3310,7 @@ fn variable_parts(
             parameters_number.saturating_add(1),
             trailer,
             &stream_rows(&first_rows)?,
-        )
+        )?
     } else {
         let mut table = String::new();
         let _ = write!(table, "xref\n{parameters_number} {first_count}\n");
@@ -3309,7 +3321,7 @@ fn variable_parts(
         }
         let mut bytes = table.into_bytes();
         bytes.extend_from_slice(b"trailer\n");
-        write::object(&Object::Dictionary(trailer), &mut bytes);
+        write::object(&Object::Dictionary(trailer), &mut bytes)?;
         bytes.push(b'\n');
         bytes
     };

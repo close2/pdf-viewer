@@ -158,6 +158,30 @@ fn an_update_replaces_an_object_and_keeps_the_file_under_it() {
     assert_eq!(read_back(&updated), "yes");
 }
 
+/// §7.3.3 writes a real as "one or more decimal digits with an optional sign and a leading,
+/// trailing, or embedded PERIOD", which no infinity and no NaN is: a replacement holding one, at
+/// any depth, is refused by name rather than written as a number nobody stated (ADR 6925).
+#[test]
+fn an_update_holding_a_real_section_7_3_3_cannot_spell_is_refused() {
+    let document = Document::open(classic()).unwrap();
+    for value in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+        let mut catalog = document.catalog().expect("the fixture states a /Root");
+        catalog.insert(
+            Name::new(&b"Scale"[..]),
+            Object::Array(vec![Object::Integer(1), Object::Real(value)].into()),
+        );
+        let mut replacements = BTreeMap::new();
+        replacements.insert(root_id(&document), Object::Dictionary(catalog));
+        let refused = incremental_update(&document, &replacements)
+            .expect_err("§7.3.3 has no spelling for the value");
+        assert_eq!(
+            refused,
+            UpdateError::NonFinite(pdf_syntax::write::NonFinite { value }),
+            "{value}"
+        );
+    }
+}
+
 #[test]
 fn an_update_chains_onto_an_update() {
     // §7.5.6's `/Prev` is a chain rather than a pair, and a second save has to find the first.

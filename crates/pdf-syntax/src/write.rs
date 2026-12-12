@@ -125,13 +125,25 @@ pub enum UpdateError {
          has one or more subsections (§7.5.4)"
     )]
     TrailerOnly,
+    /// A replacement or a trailer entry the caller supplied holds an infinity or a NaN, which
+    /// §7.3.3 has no syntax for ([`object`], ADR 6925).
+    #[error(transparent)]
+    NonFinite(#[from] NonFinite),
 }
 
 /// Writes one object in the syntax of clause 7.
 ///
 /// Not a formatter for a whole file: this is what an indirect object's body looks like, and
 /// [`incremental_update`] is what puts `N G obj` … `endobj` around it.
-pub fn object(value: &Object, out: &mut Vec<u8>) {
+///
+/// # Errors
+///
+/// [`NonFinite`] where the value holds an infinity or a NaN at any depth (ADR 6925). An
+/// `Object::Real` the parser built is finite — the lexer holds a literal past `f64`'s range at
+/// `±f64::MAX` (ADR 3683) — so this is a value a caller computed, and §7.3.3 has no spelling for
+/// it: writing any number in its place would state a value nobody stated. `out` then holds what
+/// was written before the refused real, and the caller discards it.
+pub fn object(value: &Object, out: &mut Vec<u8>) -> Result<(), NonFinite> {
     match value {
         Object::Null => out.extend_from_slice(b"null"),
         Object::Boolean(true) => out.extend_from_slice(b"true"),
@@ -141,7 +153,7 @@ pub fn object(value: &Object, out: &mut Vec<u8>) {
             let _ = write!(text, "{value}");
             out.extend_from_slice(text.as_bytes());
         }
-        Object::Real(value) => out.extend_from_slice(real(*value).as_bytes()),
+        Object::Real(value) => out.extend_from_slice(real_number(*value)?.as_bytes()),
         Object::String(bytes) => string(bytes, out),
         Object::Name(name) => write_name(name, out),
         Object::Array(items) => {
@@ -150,11 +162,11 @@ pub fn object(value: &Object, out: &mut Vec<u8>) {
                 if index > 0 {
                     out.push(b' ');
                 }
-                object(item, out);
+                object(item, out)?;
             }
             out.push(b']');
         }
-        Object::Dictionary(dict) => dictionary(dict, out),
+        Object::Dictionary(dict) => dictionary(dict, out)?,
         Object::Stream(stream) => {
             // §7.3.8.2's `/Length` is the count of the bytes between the keywords, and this
             // writer is what puts them there, so it states the count of the bytes it writes —
@@ -165,7 +177,7 @@ pub fn object(value: &Object, out: &mut Vec<u8>) {
                 Name::new(&b"Length"[..]),
                 Object::Integer(i64::try_from(stream.data.len()).unwrap_or(i64::MAX)),
             );
-            dictionary(&dict, out);
+            dictionary(&dict, out)?;
             out.extend_from_slice(b"\nstream\n");
             out.extend_from_slice(&stream.data);
             out.extend_from_slice(b"\nendstream");
@@ -176,18 +188,20 @@ pub fn object(value: &Object, out: &mut Vec<u8>) {
             out.extend_from_slice(text.as_bytes());
         }
     }
+    Ok(())
 }
 
 /// §7.3.7's dictionary: `<<` key value … `>>`.
-fn dictionary(dict: &Dictionary, out: &mut Vec<u8>) {
+fn dictionary(dict: &Dictionary, out: &mut Vec<u8>) -> Result<(), NonFinite> {
     out.extend_from_slice(b"<<");
     for (key, value) in dict.iter() {
         out.push(b' ');
         write_name(key, out);
         out.push(b' ');
-        object(value, out);
+        object(value, out)?;
     }
     out.extend_from_slice(b" >>");
+    Ok(())
 }
 
 /// §7.3.5's name: the SOLIDUS the clause requires, and [`Name::escaped`] for the rest.
@@ -227,7 +241,34 @@ impl std::fmt::Write for HexSink<'_> {
     }
 }
 
-/// §7.3.3's real number, written so that it reads back as itself.
+/// A real value §7.3.3 has no syntax for: an infinity or a NaN.
+///
+/// §7.3.3 writes a real as "one or more decimal digits optionally preceded by a sign and
+/// containing a period", which no infinity and no NaN can be; written as Rust prints them, `inf`
+/// and `NaN` would be read back as names or as nothing. A writer that meets one has a value its
+/// own arithmetic produced, and says so rather than writing a number nobody stated (ADR 3686).
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+#[error("§7.3.3 has no syntax for the real value {value}")]
+pub struct NonFinite {
+    /// The value, as the writer held it.
+    pub value: f64,
+}
+
+/// Two refusals are equal when they refused the same bits, so that a refusal of a NaN equals
+/// itself and an error holding one can still be `Eq` ([`UpdateError`]); IEEE 754's comparison,
+/// under which no NaN equals anything, answers a question about numbers, not about refusals.
+impl PartialEq for NonFinite {
+    fn eq(&self, other: &Self) -> bool {
+        self.value.to_bits() == other.value.to_bits()
+    }
+}
+
+impl Eq for NonFinite {}
+
+/// §7.3.3's real number for an operand or an entry this program builds, written so that it reads
+/// back as itself — the one formatter every writer of a number it computed goes through.
+///
+/// It is also what [`object`] writes for an `Object::Real`.
 ///
 /// Two rules, and both are the clause's:
 ///
@@ -251,34 +292,6 @@ impl std::fmt::Write for HexSink<'_> {
 /// What is written instead is the **shortest decimal that reads back as the same double**,
 /// which is what Rust's `Display` for `f64` produces and which never uses an exponent — so the
 /// clause's prohibition is met by the same formatting that fixes the precision.
-fn real(value: f64) -> String {
-    // §7.3.3 has no spelling for an infinity or a NaN, and a file containing one would be a file
-    // this program wrote and could not read. An `Object::Real` the parser built is finite — the
-    // lexer holds a literal past `f64`'s range at `±f64::MAX` (ADR 3683) — so this is a value a
-    // caller synthesised, and zero is the only one certainly writable; a writer that builds
-    // operands itself goes through [`real_number`], which refuses instead.
-    real_number(value).unwrap_or_else(|_| "0".to_owned())
-}
-
-/// A real value §7.3.3 has no syntax for: an infinity or a NaN.
-///
-/// §7.3.3 writes a real as "one or more decimal digits optionally preceded by a sign and
-/// containing a period", which no infinity and no NaN can be; written as Rust prints them, `inf`
-/// and `NaN` would be read back as names or as nothing. A writer that meets one has a value its
-/// own arithmetic produced, and says so rather than writing a number nobody stated (ADR 3686).
-#[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
-#[error("§7.3.3 has no syntax for the real value {value}")]
-pub struct NonFinite {
-    /// The value, as the writer held it.
-    pub value: f64,
-}
-
-/// §7.3.3's real number for an operand or an entry this program builds, written so that it reads
-/// back as itself — the one formatter every writer of a number it computed goes through.
-///
-/// An integral value is written as an integer, which §7.3.3 permits "\[w]herever a real number is
-/// expected", and any other as the shortest decimal that reads back as the same `f64`, which is
-/// what [`object`] writes for an `Object::Real` and never uses the exponent the clause forbids.
 ///
 /// # Errors
 ///
@@ -492,7 +505,7 @@ pub fn incremental_update_extending(
         let mut header = String::new();
         let _ = writeln!(header, "{} {} obj", id.number, id.generation);
         out.extend_from_slice(header.as_bytes());
-        object(&value, &mut out);
+        object(&value, &mut out)?;
         out.extend_from_slice(b"\nendobj\n");
     }
 
@@ -981,7 +994,7 @@ fn cross_reference_table(
     identify(document, &mut trailer, out);
 
     out.extend_from_slice(b"trailer\n");
-    object(&Object::Dictionary(trailer), out);
+    object(&Object::Dictionary(trailer), out)?;
     let mut tail = String::new();
     let _ = write!(tail, "\nstartxref\n{at}\n%%EOF\n");
     out.extend_from_slice(tail.as_bytes());
@@ -1072,7 +1085,7 @@ fn cross_reference_stream(
             decryption_failed: false,
         })),
         out,
-    );
+    )?;
     let mut tail = String::new();
     let _ = write!(tail, "\nendobj\nstartxref\n{at}\n%%EOF\n");
     out.extend_from_slice(tail.as_bytes());

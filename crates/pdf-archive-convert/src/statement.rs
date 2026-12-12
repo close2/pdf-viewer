@@ -72,6 +72,12 @@ pub(super) const STATEMENT_TOO_LONG: &str = "the statement of what this conversi
      be longer than the 64 KiB of text one statement is laid out from (MOST_STATEMENT_BYTES), so \
      no statement page is composed";
 
+/// Why a value holding a real number §7.3.3 cannot spell is not stated: an infinity or a NaN,
+/// which `pdf_syntax::write::object` refuses rather than write a number nobody stated (ADR 6925).
+pub(super) const UNWRITABLE_REAL: &str = "a value this conversion would state holds a real \
+     number ISO 32000-2 \u{a7}7.3.3 has no syntax for (an infinity or a NaN), so it is not \
+     written";
+
 /// Why a statement taking more pages than the bound is refused.
 pub(super) const STATEMENT_TOO_MANY_PAGES: &str = "the statement of what this conversion removed \
      would take more than the sixteen pages one statement may append (MOST_STATEMENT_PAGES), so no \
@@ -877,7 +883,7 @@ fn graphics_entry(
     // The value is the source's own object, already held whole, so writing it costs what the
     // file already cost; the bound is checked before it joins the text.
     let mut written = Vec::new();
-    pdf_syntax::write::object(value, &mut written);
+    pdf_syntax::write::object(value, &mut written).map_err(|_| UNWRITABLE_REAL)?;
     if written.len() > MOST_STATEMENT_BYTES {
         return Err(STATEMENT_TOO_LONG);
     }

@@ -739,7 +739,7 @@ fn whole_file(document: &Document, at: &BTreeMap<ObjectId, Object>) -> Option<Ve
         let mut header = String::new();
         let _ = writeln!(header, "{} {} obj", id.number, id.generation);
         out.extend_from_slice(header.as_bytes());
-        pdf_syntax::write::object(&object, &mut out);
+        pdf_syntax::write::object(&object, &mut out).ok()?;
         out.extend_from_slice(b"\nendobj\n");
         if out.len() > MOST_BYTES_WRITTEN_WHOLE {
             return None;
@@ -767,7 +767,7 @@ fn whole_file(document: &Document, at: &BTreeMap<ObjectId, Object>) -> Option<Ve
         }
     }
     out.extend_from_slice(b"trailer\n");
-    pdf_syntax::write::object(&Object::Dictionary(trailer), &mut out);
+    pdf_syntax::write::object(&Object::Dictionary(trailer), &mut out).ok()?;
     let mut tail = String::new();
     let _ = write!(tail, "\nstartxref\n{table}\n%%EOF\n");
     out.extend_from_slice(tail.as_bytes());
@@ -1740,7 +1740,7 @@ fn six_numbers(span: &[u8]) -> Option<Vec<u8>> {
             return None;
         }
         out.push(b' ');
-        pdf_syntax::write::object(&value, &mut out);
+        pdf_syntax::write::object(&value, &mut out).ok()?;
     }
     lexer.skip_whitespace();
     lexer.next_token().is_none().then_some(out)
@@ -2046,7 +2046,7 @@ fn number_drawn(token: &Token<'_>) -> Option<Vec<u8>> {
     // non-decimal radices (such as 16#FFFE) or in exponential format (such as 6.02E23)."
     // `write::object` writes the shortest decimal that reads back as the same value, which
     // never uses an exponent.
-    pdf_syntax::write::object(&value, &mut number);
+    pdf_syntax::write::object(&value, &mut number).ok()?;
     Some(number)
 }
 

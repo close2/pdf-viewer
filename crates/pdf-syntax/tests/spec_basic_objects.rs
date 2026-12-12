@@ -110,11 +110,29 @@ fn indirect_object_definition_example_is_parsed_with_its_identifier() {
     assert_eq!(value, Object::String(b"Brillig".to_vec().into()));
 }
 
+/// §7.3.3: "A real value shall be written as one or more decimal digits with an optional sign and
+/// a leading, trailing, or embedded PERIOD (2Eh) (decimal point)" — no spelling for an infinity or
+/// a NaN, so the writer refuses one, nested or not, and names it (ADR 6925).
+#[test]
+fn real_writer_refuses_a_value_section_7_3_3_cannot_spell() {
+    for value in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+        let nested = Object::Array(vec![Object::Real(1.5), Object::Real(value)].into());
+        for object in [Object::Real(value), nested] {
+            let mut bytes = Vec::new();
+            assert_eq!(
+                write::object(&object, &mut bytes),
+                Err(write::NonFinite { value }),
+                "{object:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn real_writer_uses_fixed_decimal_and_round_trips_extreme_values() {
     for value in [f64::MAX, 6.02e23, 1e-21, -1e-21] {
         let mut bytes = Vec::new();
-        write::object(&Object::Real(value), &mut bytes);
+        write::object(&Object::Real(value), &mut bytes).expect("every value here is finite");
         assert!(
             !bytes.iter().any(|byte| matches!(byte, b'e' | b'E' | b'#')),
             "a PDF real must not use exponent or radix notation: {}",
@@ -234,7 +252,7 @@ fn a_stream_nested_in_a_value_is_written_with_the_length_of_its_data() {
         panic!("the dictionary reads: {read:?}");
     };
     let mut written = Vec::new();
-    write::object(&outer, &mut written);
+    write::object(&outer, &mut written).expect("every value here is finite");
     let text = String::from_utf8_lossy(&written);
     assert!(text.contains("/Length 8"), "{text}");
     assert!(!text.contains("/Length 3"), "{text}");

@@ -97,7 +97,7 @@ flowchart TD
     ONCE -->|"notes::about, then signatures"| FIND
     FIND -->|"Integrity"| CMS
     CMS -->|"Authenticity"| VERDICT
-    CMS -->|"only where a host named an anchor"| PATH
+    CMS -->|"only where a host named an anchor or a trusted list"| PATH
     PATH -->|"Trust, at a BestSignatureTime"| VERDICT
     CMS -->|"a signature-policy-identifier"| POLICY
     POLICY -->|"a broken constraint: Reservation::PolicyConstraintBroken"| VERDICT
@@ -325,8 +325,8 @@ says choosing them is a matter of policy (ADR 1039). **That sentence is this sta
    `crates/viewer-host/src/policy.rs::trust_anchors` — and hands `viewer-core` a `TrustPolicy` by
    `Command::Trust`. Beside the anchors a host may hand over ETSI TS 119 612 trusted lists
    (`TrustPolicy::lists`, the window's `--trusted-lists`, ADR 2834), the second source of anchors.
-   With neither, `Signature::trust` answers `Trust::NoAnchorSupplied` and `verdicts` in `notes.rs`
-   returns before asking anything further. That is the example's case, and why its output has no
+   With neither, `verdicts` in `notes.rs` returns before the path is asked at all —
+   `Signature::trust` would answer `Trust::NoAnchorSupplied`. That is the example's case, and why its output has no
    verdict line. With either, `notes.rs`'s `listed_or_local` first asks
    `crates/pdf-signature/src/trusted_list.rs::listed_anchors` for each listed service's identities
    and builds a path to them — a path that ends there is an `Anchored::listed`, reported as listed —
@@ -368,8 +368,11 @@ says choosing them is a matter of policy (ADR 1039). **That sentence is this sta
    is processed too (`crates/pdf-signature/src/trust/policies.rs`), and so are the name constraints
    on directory names, `rfc822Name`, `dNSName`, URIs and IP addresses
    (`crates/pdf-signature/src/trust/names.rs`), under the initial inputs `PathInputs` carries.
-   The signer's path is asked under section 6.1.1's defaults — `any-policy`, every flag clear, no
-   initial subtrees, `PathInputs::default`, which `validate_for` and `validate_path` pass too — so a path no certificate on it constrains validates exactly as before; a signature
+   The signer's path is asked under section 6.1.1's defaults for its inputs (c) and (e) to (i) —
+   `any-policy`, every flag clear, no initial subtrees, as `validate_for` and `validate_path` pass
+   them — with only the revocation issuance's basis and the treatment of a signer that is itself
+   an anchor set by the caller (`notes.rs`'s `trust_as_of`), so a path no certificate on it
+   constrains validates as one asked with no inputs at all; a signature
    policy's trust point supplies inputs of its own (stage 4, ADR 2724). Names are *chained* by
    comparing their encoded bytes, so a mistake fails a path that should chain and never joins one
    that should not.
@@ -403,8 +406,9 @@ says choosing them is a matter of policy (ADR 1039). **That sentence is this sta
    then the earliest proven moment, which is ETSI EN 319 102-1 clause 5.5.4's rule. A token's
    `genTime` becomes an instant only when its own signature verifies and its own path reaches an
    anchor — a document timestamp's through `crates/pdf-signature/src/timestamp.rs::established`,
-   the signature's own through `timestamp.rs::signature_timestamp_established`, which must also
-   cover this signature's value (`SignatureTimestamp::covers_the_signature`) — and §12.8.5's chain of document
+   the signature's own through `timestamp.rs::signature_timestamp_established`, which
+   `notes.rs`'s `signature_timestamps_instant` asks only of a token whose imprint covers this
+   signature's value (`SignatureTimestamp::covers_the_signature`) — and §12.8.5's chain of document
    timestamps is established from the outside in, each earlier token asked about at the instant the
    one over it established (`crates/pdf-signature/src/timestamp.rs::chain`, ADR 1071).
 
@@ -440,7 +444,7 @@ flowchart TD
 `crates/pdf-signature/src/trusted_list.rs` (`listed_anchors`),
 `crates/pdf-signature/src/signature.rs` (`trust`, `trust_beside`, `StoredCertificates`,
 `with_stored`), `crates/viewer-core/src/notes.rs`
-(`signatures`, `verdicts`, `BestSignatureTime`'s use, `listed_or_local`, `candidates`),
+(`signatures`, `verdicts`, `BestSignatureTime`'s use, `listed_or_local`, `candidates`, `trust_as_of`, `signature_timestamps_instant`),
 `crates/viewer-core/src/command.rs` (`Trust`), `crates/viewer-host/src/policy.rs`,
 `crates/pdf-signature/src/verdict.rs` (`Anchored::listed`), ADR 1039, ADR 1067, ADR 1071, ADR 2724,
 ADR 2834, ADR 3939, ADR 4059, ADR 4160, ADR 6005, ADR 6006, ADR 6007, ADR 6008 and ADR 6054. Redraw
@@ -558,7 +562,7 @@ flowchart TD
 `crates/pdf-signature/src/policy_rules/revocation_checks.rs`,
 `crates/pdf-signature/src/policy_rules/signer_attributes.rs`, `crates/pdf-pki/src/der.rs`,
 `crates/pdf-signature/src/trust.rs` (`validate_constrained`), `crates/viewer-core/src/command.rs`
-(`PolicyCopy`), `crates/viewer-core/src/viewer/navigation.rs`, ADR 1219, ADR 1738, ADR 2560,
+(`PolicyCopy`), `crates/viewer-core/src/viewer/navigation.rs`, ADR 1076, ADR 1219, ADR 1738, ADR 2560,
 ADR 2580, ADR 2604, ADR 2624, ADR 2644, ADR 2710, ADR 2714, ADR 2720, ADR 2724, ADR 2787,
 ADR 6054 and ADR 6117. Redraw
 it when a fourth syntax is read, when a fetched copy stops being held to the stored copy's binding,
@@ -620,7 +624,7 @@ or when a broken constraint stops withholding the verdict of stage 5.
    `crates/viewer-core/src/notes.rs::about_one` words one signature: who signed, why and when; what
    the range leaves out; the direct-object rule for a signature dictionary; then `verdicts`, which
    words `Integrity` (`changed`) and `Authenticity` (`verifies`), and — only where a host named an
-   anchor — the verdict with the instant it was asked at and on whose word; then the revocation
+   anchor or a trusted list — the verdict with the instant it was asked at and on whose word; then the revocation
    attribute, the signature's own timestamp, §12.8.3.4's PAdES departures, and stage 4's policy.
    After every signature, `signatures` adds what the security store, the document timestamps, the
    trusted lists, the fetched material and the anchors came to, and a closing paragraph naming the three questions and which of them were asked —
@@ -685,6 +689,7 @@ flowchart TD
 `signatures`),
 `crates/viewer-core/src/open/deferred.rs`, `crates/viewer-core/src/viewer/navigation.rs`,
 `crates/viewer-core/src/viewer.rs` (`Command::Trust`'s `forget_about`),
+`crates/viewer-core/src/command.rs` (`TrustPolicy`'s `SuiteConstraint`),
 `crates/viewer-host/src/report.rs`, `crates/viewer-ui/src/bin/quorra/surface.rs`,
 `crates/viewer-ui/src/bin/quorra/dispatch.rs`, `crates/viewer-host/src/native_window.rs`,
 `crates/pdf-signature/src/verdict/binding.rs`, `crates/pdf-signature/src/revision.rs`

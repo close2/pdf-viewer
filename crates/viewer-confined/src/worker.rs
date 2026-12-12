@@ -871,7 +871,7 @@ fn draw_beside(
 struct Preparing {
     /// The thread's answer, until it has been taken.
     answer: Option<std::sync::mpsc::Receiver<viewer_core::Prepared>>,
-    /// The thread reading, until another start finds it finished.
+    /// The thread reading, until another start finds it finished and joins it.
     running: Option<std::thread::JoinHandle<()>>,
     /// The running preparation's flag, raised when its answer is dropped (ADR 6805).
     stop: Option<viewer_core::PreparationStop>,
@@ -927,6 +927,15 @@ impl Preparing {
             self.waiting = true;
             return;
         }
+        // `is_finished` says the closure has returned, not that the thread has exited: its
+        // thread-local destructors and the exit itself still run, and a handle dropped here would
+        // leave that tail unobserved while a second preparation's stack is claimed beside it —
+        // the one-at-a-time that `BESIDE_STACKS` counts. Joining a finished thread waits only for
+        // that tail. Its `Err` is a panic inside a preparation whose answer this start has already
+        // dropped, so nothing is owed for it: its document's first use reads what it would have.
+        if let Some(ended) = self.running.take() {
+            let _ = ended.join();
+        }
         let document = preparation.document();
         let stop = preparation.stopper();
         let (send, answer) = std::sync::mpsc::channel();
@@ -934,6 +943,8 @@ impl Preparing {
         let started = std::thread::Builder::new()
             .stack_size(BESIDE_STACK)
             .spawn(move || {
+                #[cfg(test)]
+                tests::linger_after_the_answer();
                 // A worker whose loop has ended has nobody to give the answer to.
                 let _ = send.send(preparation.run());
             });
@@ -1304,6 +1315,36 @@ mod tests {
         preparing.wait(&mut viewer);
     }
 
+    /// How long, in milliseconds, the next preparation thread to start stays alive after its
+    /// answer is sent; taken by that thread, so the threads after it do not linger.
+    #[cfg(target_os = "linux")]
+    static LINGER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    /// Keeps the calling preparation thread alive for [`LINGER`] after its closure returns, in a
+    /// thread-local destructor: the window in which `JoinHandle::is_finished` already says done
+    /// and the thread is still in `/proc/self/task`, widened from microseconds to a second so the
+    /// count that reads it does not depend on how loaded the machine is.
+    pub(super) fn linger_after_the_answer() {
+        #[cfg(target_os = "linux")]
+        {
+            /// Sleeps for its milliseconds when the thread's locals are destroyed.
+            struct Lingering(u64);
+            impl Drop for Lingering {
+                fn drop(&mut self) {
+                    std::thread::sleep(std::time::Duration::from_millis(self.0));
+                }
+            }
+            thread_local! {
+                static LINGERING: std::cell::Cell<Option<Lingering>> =
+                    const { std::cell::Cell::new(None) };
+            }
+            let milliseconds = LINGER.swap(0, std::sync::atomic::Ordering::Relaxed);
+            if milliseconds > 0 {
+                LINGERING.set(Some(Lingering(milliseconds)));
+            }
+        }
+    }
+
     /// Set in the child process [`a_superseded_preparation_stops_and_the_next_is_prepared_after_it`]
     /// starts, which counts its own threads.
     #[cfg(target_os = "linux")]
@@ -1362,6 +1403,9 @@ mod tests {
         let mut viewer = Viewer::new(200, 200, 1.0);
         open(&mut viewer, 1, a_turn_to_many_marks());
         let before = threads();
+        // The first preparation's thread outlives its answer by a second, so a start that took
+        // `is_finished` for gone would count it beside the second's.
+        LINGER.store(1_000, std::sync::atomic::Ordering::Relaxed);
         let mut preparing = super::Preparing::default();
         preparing.start(&viewer);
         assert!(

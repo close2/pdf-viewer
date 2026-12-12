@@ -1973,11 +1973,12 @@ fn scripted_appearance(
         // gives a `Tf` size of 0 the meaning "auto-sized".
         let size = size.or(stated.size_as_stated).unwrap_or(0.0);
         if let Some(resource) = resource {
-            appended.push(format!(
-                "/{} {} Tf",
-                resource.escaped(),
-                variable_text::real_operand(size)
-            ));
+            // not a repair: §7.3.3 has no spelling for an infinity or a NaN, and a script's
+            // `textSize` is refused outside 0 to 32 767 and a stated size is the lexer's, so the
+            // size is finite; a refusal builds no appearance rather than one with a size nobody
+            // stated (ADR 6925).
+            let size = variable_text::real_operand(size).ok()?;
+            appended.push(format!("/{} {size} Tf", resource.escaped()));
         }
     }
     if appended.is_empty() {

@@ -77,6 +77,7 @@ use std::io::Write;
 use crate::crypt::{self, Encryption};
 use crate::object::{Dictionary, Name, Object, ObjectId, Stream};
 use crate::version::Version;
+use crate::write::NonFinite;
 use crate::{Document, write};
 
 pub use crate::crypt::{Entropy, SystemEntropy};
@@ -420,6 +421,10 @@ pub enum SerializeError {
         /// Which source and which object there, where the slot stands for one.
         origin: Option<(usize, ObjectId)>,
     },
+    /// An object of the assembly holds an infinity or a NaN, which §7.3.3 has no syntax for
+    /// ([`crate::write::object`], ADR 6925).
+    #[error(transparent)]
+    NonFinite(#[from] NonFinite),
 }
 
 /// What §7.5.5's `/Root` finds at the end of its chain, in the file about to be written.
@@ -1517,15 +1522,17 @@ struct Group {
 
 impl Group {
     /// Appends one object, recording where it starts.
-    fn push(&mut self, number: u32, slot: usize, value: &Object) {
+    fn push(&mut self, number: u32, slot: usize, value: &Object) -> Result<(), NonFinite> {
+        let start = self.payload.len();
+        write::object(value, &mut self.payload)?;
         self.members.push((number, slot));
-        self.offsets.push(self.payload.len());
-        write::object(value, &mut self.payload);
+        self.offsets.push(start);
         // NOTE 7's 2020 correction makes an object end "prior to the byte offset of the next
         // object", so nothing separates two members but the next one's offset. The newline is
         // written anyway, because the clause also requires the *first* object to follow the
         // header "separated by white-space" and a uniform rule is one rule.
         self.payload.push(b'\n');
+        Ok(())
     }
 
     /// Whether either of §7.5.7 NOTE 4's ceilings has been reached.
@@ -1659,7 +1666,7 @@ pub(crate) fn write_file<W: Write>(
         {
             // §7.6.2's third exception: a compressed object's own strings are not encrypted,
             // because the object stream carrying them is. `flush` encrypts the carrier.
-            group.push(number, index, &value);
+            group.push(number, index, &value)?;
             if group.full(max_objects, max_bytes) {
                 flush(
                     &mut group,
@@ -1861,14 +1868,14 @@ fn write_body<W: Write>(
                 tally.relengthed = tally.relengthed.saturating_add(1);
             }
             dict.insert(Name::new(&b"Length"[..]), Object::Integer(actual));
-            write::object(&Object::Dictionary(dict), buffer);
+            write::object(&Object::Dictionary(dict), buffer)?;
             buffer.extend_from_slice(b"\nstream\n");
             sink.put(buffer)?;
             sink.put(&stream.data)?;
             sink.put(b"\nendstream\nendobj\n")
         }
         other => {
-            write::object(other, buffer);
+            write::object(other, buffer)?;
             buffer.extend_from_slice(b"\nendobj\n");
             sink.put(buffer)
         }
@@ -2291,7 +2298,7 @@ fn cross_reference_table<W: Write>(
     sink.put(b"trailer\n")?;
     let trailer = trailer_dictionary(size, roots, sink.digest());
     let mut buffer = Vec::new();
-    write::object(&Object::Dictionary(trailer), &mut buffer);
+    write::object(&Object::Dictionary(trailer), &mut buffer)?;
     buffer.push(b'\n');
     sink.put(&buffer)
 }
@@ -2393,7 +2400,7 @@ fn cross_reference_stream<W: Write>(
             decryption_failed: false,
         })),
         &mut buffer,
-    );
+    )?;
     buffer.extend_from_slice(b"\nendobj\n");
     sink.put(&buffer)
 }

@@ -76,13 +76,13 @@ fn comments_separate_tokens_and_stop_at_each_eol_form() {
 fn binary_string_values_are_written_as_ascii_pdf_syntax() {
     let value = Object::String(vec![0x00, 0xff].into());
     let mut output = Vec::new();
-    pdf_syntax::write::object(&value, &mut output);
+    pdf_syntax::write::object(&value, &mut output).expect("every value here is finite");
     assert_eq!(output, b"<00FF>");
     assert!(output.is_ascii());
 
     let name = Object::Name(Name::new(&b"key/value"[..]));
     output.clear();
-    pdf_syntax::write::object(&name, &mut output);
+    pdf_syntax::write::object(&name, &mut output).expect("every value here is finite");
     assert_eq!(output, b"/key#2Fvalue");
     assert!(output.is_ascii());
 }

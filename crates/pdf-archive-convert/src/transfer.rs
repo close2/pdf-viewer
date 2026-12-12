@@ -326,7 +326,7 @@ fn statement(
     value: &Object,
     budget: &mut Budget,
 ) -> Result<String, Because> {
-    let mut out = format!("/{key} {}", written(value));
+    let mut out = format!("/{key} {}", written(value)?);
     let mut queue = VecDeque::new();
     let mut seen = BTreeSet::new();
     references(value, &mut queue);
@@ -356,14 +356,14 @@ fn statement(
             for container in ["Length", "Filter", "DecodeParms", "DL"] {
                 dict.remove(container);
             }
-            out.push_str(&written(&Object::Dictionary(dict)));
+            out.push_str(&written(&Object::Dictionary(dict))?);
             out.push_str(" decoded data <");
             for byte in data.iter() {
                 let _ = write!(out, "{byte:02X}");
             }
             out.push('>');
         } else {
-            out.push_str(&written(&object));
+            out.push_str(&written(&object)?);
         }
     }
     Ok(out)
@@ -395,11 +395,13 @@ fn references(value: &Object, queue: &mut VecDeque<ObjectId>) {
 /// One value in clause 7's syntax, as `pdf_syntax::write` puts it in a file.
 ///
 /// That writer escapes every name and writes every string in hexadecimal, so its output is
-/// ASCII; the lossy conversion is the type's, and replaces nothing.
-fn written(value: &Object) -> String {
+/// ASCII; the lossy conversion is the type's, and replaces nothing. A real it cannot spell is
+/// refused as it refuses it.
+fn written(value: &Object) -> Result<String, Because> {
     let mut bytes = Vec::new();
-    pdf_syntax::write::object(value, &mut bytes);
-    String::from_utf8_lossy(&bytes).into_owned()
+    pdf_syntax::write::object(value, &mut bytes)
+        .map_err(|_| Because::NotBuiltYet(super::statement::UNWRITABLE_REAL))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 #[cfg(test)]

@@ -1923,7 +1923,16 @@ fn fdf(
         let mut header = String::new();
         let _ = writeln!(header, "{} 0 obj", index.saturating_add(1));
         out.extend_from_slice(header.as_bytes());
-        pdf_syntax::write::object(object, &mut out);
+        let start = out.len();
+        if let Err(refused) = pdf_syntax::write::object(object, &mut out) {
+            // A §7.3.10 null in the object's place, said, rather than a number nobody stated.
+            out.truncate(start);
+            out.extend_from_slice(b"null");
+            owed.push(format!(
+                "object {} of the file is sent as null: {refused}",
+                index.saturating_add(1)
+            ));
+        }
         out.extend_from_slice(b"\nendobj\n");
     }
     let table_at = out.len();

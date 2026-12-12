@@ -532,8 +532,9 @@ flowchart TD
 `crates/pdf-model/src/annotation.rs`, `crates/pdf-model/src/view/annotations.rs`,
 `crates/pdf-model/src/appearance.rs`, `crates/pdf-model/src/variable_text.rs`,
 `crates/pdf-model/src/content/font.rs`, `crates/viewer-core/src/open/interpretation.rs`,
-`crates/pdf-model/src/view.rs`, `crates/pdf-model/src/content.rs`, ADR 0112, ADR 1579,
-ADR 1604, ADR 1956 and ADR 1974. Redraw it when an edited value stops making the stored stream stale,
+`crates/pdf-model/src/view.rs`, `crates/pdf-model/src/content.rs`,
+`crates/pdf-font/src/loading/findings.rs`, ADR 0112, ADR 1579, ADR 1604, ADR 1956, ADR 1974,
+ADR 6093 and ADR 6261. Redraw it when an edited value stops making the stored stream stale,
 when the splice gives way to a whole reconstruction, when the layout's font cache moves, or when a
 toolkit host starts drawing the widget's appearance under its control.
 
@@ -547,8 +548,9 @@ signature's signed revision refuses the save first, as it refused the edit in st
 the level (ADR 3992). Then `before_save` runs Table 200's `/WS` document script and an XFA form's
 `preSave`, so that whatever they write into a field is in the update; a `preSave` that declines the
 save is the document's restriction on its reader, asked at the reader's level for
-`Operation::Save` (ADR 2763). Then the reader's level for `Operation::Save` gives its verdict on
-every save: proceed or warn writes, ask holds the save for an answer, refuse writes nothing. Then
+`Operation::Save` (ADR 2763): the level judges only that declining — proceed or warn writes, ask
+holds the save for an answer, refuse writes nothing — and a save no `preSave` declined is written
+at every level (`crates/pdf-model/src/restriction.rs::verdict`). Then
 `crates/pdf-model/src/view/writing.rs::save`, then `/DS` after a save that was written.
 
 1. **One replacement object per field typed into.** `ViewState::save` walks the view state's
@@ -629,8 +631,9 @@ flowchart TD
 `crates/pdf-syntax/src/write.rs`, `crates/pdf-syntax/src/xref.rs`,
 `crates/viewer-ui/src/bin/quorra/files.rs`, `crates/viewer-host/src/native_window.rs`,
 `crates/viewer-host/src/saving.rs`, `crates/viewer-core/src/viewer/signed_revision.rs`,
-`crates/pdf-model/src/view/script_model.rs`, ADR 0100, ADR 1159, ADR 2396, ADR 2763, ADR 3953,
-ADR 3954, ADR 3992, ADR 4021, ADR 4031, ADR 6110 and ADR 6157. Redraw it when a save stops being an incremental update, when the appearance stops being
+`crates/pdf-model/src/view/script_model.rs`, `crates/pdf-model/src/restriction.rs`,
+`crates/pdf-model/src/view/writing/template_widgets.rs`, ADR 0100, ADR 1159, ADR 2396, ADR 2763, ADR 3953,
+ADR 3954, ADR 3992, ADR 4021, ADR 4031, ADR 6110, ADR 6157 and ADR 6205. Redraw it when a save stops being an incremental update, when the appearance stops being
 written as a new object beside the value, when the document scripts around a save move, or when a host's writing of
 `Event::Saved` changes.
 
