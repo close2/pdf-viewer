@@ -300,6 +300,22 @@ pub(super) fn encrypted(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
+#[test]
+fn an_encrypted_pdf_two_source_reaches_part_two_behind_the_encryption_loss() {
+    // The handler this tree writes is ISO 32000-2 §7.6.4.4's, whose `/AESV3` is "(PDF 2.0)".
+    // ISO 19005-2 section 6.1.3 forbids the trailer's `/Encrypt`, so no PDF/A-2 file holds the
+    // encryption dictionary, and the header does not answer for what is in it; the encryption's
+    // own row does (doc/adr/6853).
+    let source = encrypted(&Conforming::part_two().build());
+    let target = Target::Two(Level::B);
+    let (report, output) =
+        attempt(&source, target, authorised_with(&[Loss::Encryption])).expect("applies");
+    assert_eq!(conversion(&report).past_iso_32000_1, Vec::<String>::new());
+    let output = written(&report, output);
+    assert!(output.starts_with(b"%PDF-1.7\n"));
+    assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
+}
+
 /// The loss of the structure and `more`, authorised.
 fn authorised_with(more: &[Loss]) -> Authorisations {
     let mut authorised = authorised();
@@ -320,8 +336,8 @@ fn an_encrypted_source_is_rebuilt_behind_the_encryption_loss_and_the_claim_is_th
             .expect("opens")
             .is_encrypted()
     );
-    // Part 4 alone: the only handler this tree writes is §7.6.4.4's, a PDF 2.0 construct, and at
-    // part 2 the file-header row refuses a 2.0 header, which is a different requirement's answer.
+    // Part 4 here; a part 2 target is `an_encrypted_pdf_two_source_reaches_part_two_behind_the_
+    // encryption_loss`'s, since the handler this tree writes is §7.6.4.4's, under a 2.0 header.
     let target = Target::Four(Flavour::Plain);
     let (report, output) =
         attempt(&source, target, authorised_with(&[Loss::Encryption])).expect("applies");

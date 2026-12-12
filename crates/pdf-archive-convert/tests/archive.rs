@@ -790,6 +790,42 @@ fn a_pdf_two_source_holding_a_construct_past_iso_32000_1_is_refused_naming_it() 
 }
 
 #[test]
+fn a_pdf_two_source_whose_annotation_part_two_keeps_out_is_decided_by_the_annotation_s_row() {
+    // ISO 32000-2 Table 171 lists `RichMedia` as "(PDF 2.0)", and ISO 19005-2 section 6.3.1
+    // admits no annotation type ISO 32000-1 does not define, so no PDF/A-2 file holds this one.
+    // The header therefore does not answer for it: section 6.3.1's row does, and once its loss
+    // is authorised the file is written as 1.7 (doc/adr/6853).
+    let source = Conforming {
+        header: Some("%PDF-2.0"),
+        page: "/Annots [6 0 R]".to_owned(),
+        objects: vec!["<< /Type /Annot /Subtype /RichMedia /Rect [0 0 10 10] /F 4 >>".to_owned()],
+        ..Conforming::part_two()
+    }
+    .build();
+    let target = Target::Two(Level::B);
+    let (report, output) = convert(&source, target, Authorisations::default());
+    assert!(output.is_none(), "no file is written");
+    assert_eq!(
+        decision(&report, "file-structure/file-header"),
+        Decision::Mechanical(Rewrite::FileHeader)
+    );
+    assert_eq!(conversion(&report).past_iso_32000_1, Vec::<String>::new());
+    assert_eq!(
+        decision(&report, "annotations/subtype-defined-in-iso-32000-1"),
+        Decision::Unauthorised {
+            losses: Losses::one(Loss::ForbiddenAnnotation),
+            rewrite: Rewrite::ForbiddenAnnotationRemoved,
+        }
+    );
+    let mut authorised = Authorisations::default();
+    authorised.authorise(Loss::ForbiddenAnnotation);
+    let (report, output) = convert(&source, target, authorised);
+    let output = written(&report, output);
+    assert!(output.starts_with(b"%PDF-1.7\n"));
+    assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
+}
+
+#[test]
 fn a_pdf_two_source_holding_nothing_past_iso_32000_1_is_written_as_one_point_seven() {
     // ISO 19005-2 section 5.1 says the version number decides nothing about conformance, so a
     // source whose header and catalog state 2.0 over constructs ISO 32000-1 all defines is an ISO

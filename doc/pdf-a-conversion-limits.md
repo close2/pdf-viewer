@@ -1243,7 +1243,10 @@ loss `unmapped-structure-type`, which a PDF 1.7 reader pays, and refused at 2a, 
 that loss (ADR 4919), and `no-data-loss` and `state-every-loss` take it and list each type on the
 appended page, by its name and how many elements are of it (ADR 4942). An element a PDF 1.7 reader reads as
 another standard type, and anything else the survey finds, is refused by name and listed in the
-report's `past_iso_32000_1`.
+report's `past_iso_32000_1`. The survey reads what a PDF/A-2 file may hold, not the whole source:
+the encryption dictionary (section 6.1.3) and an annotation section 6.3.1 keeps out, of which only
+the appearance is read, are left to their own rows, which refuse them or write the file without
+them (ADR 6853).
 
 ---
 

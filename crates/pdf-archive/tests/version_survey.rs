@@ -169,3 +169,70 @@ fn an_inline_images_length_is_found_in_the_content() {
     let (_, named) = found(&document);
     assert_eq!(named, [Construct::InlineImageLength.to_string()]);
 }
+
+/// What the survey finds in what a PDF/A-2 file may hold, as the report names each construct.
+fn found_in_part_two(document: &Document) -> Vec<String> {
+    let exam = Examination::new(document, Target::Two(Level::B));
+    VersionSurvey::of_what_part_two_admits(&exam)
+        .constructs()
+        .map(|(construct, _)| construct.to_string())
+        .collect()
+}
+
+#[test]
+fn an_annotation_part_two_does_not_admit_is_not_read_for_part_two_but_its_appearance_is() {
+    // ISO 32000-2 Table 171 lists `RichMedia` as "(PDF 2.0)", and ISO 19005-2 section 6.3.1
+    // admits only the annotation types ISO 32000-1 defines, so no PDF/A-2 file holds this
+    // annotation. Its normal appearance can stay in the archive on a page of its own, so the
+    // appearance stream is still read, and Table 93's `/AF` in it is "(PDF 2.0)".
+    let document = document(
+        "%PDF-2.0",
+        "",
+        "/Annots [5 0 R]",
+        "",
+        "5 0 obj\n<< /Type /Annot /Subtype /RichMedia /Rect [0 0 10 10] /F 4 \
+         /AP << /N 6 0 R >> /RichMediaContent << /Assets << /Names [] >> >> >>\nendobj\n\
+         6 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /AF [] /Length 0 >>\n\
+         stream\n\nendstream\nendobj\n",
+    );
+    let (_, whole) = found(&document);
+    assert!(
+        whole
+            .iter()
+            .any(|named| named == "a AnnotRichMedia, reached through a ArrayOfAnnots's /*"),
+        "{whole:?}"
+    );
+    let in_part_two = found_in_part_two(&document);
+    assert!(
+        in_part_two.iter().all(|named| !named.contains("RichMedia")),
+        "{in_part_two:?}"
+    );
+    assert!(
+        in_part_two
+            .iter()
+            .any(|named| named.starts_with("the key /AF in a ")),
+        "{in_part_two:?}"
+    );
+}
+
+#[test]
+fn an_annotation_part_two_admits_is_read_for_part_two_as_it_is_for_the_file() {
+    // Table 166's `/BM` on an annotation is "(PDF 2.0)", and a `Square` annotation is one ISO
+    // 19005-2 section 6.3.1 admits, so the key is in what a PDF/A-2 file would hold.
+    let document = document(
+        "%PDF-2.0",
+        "",
+        "/Annots [5 0 R]",
+        "",
+        "5 0 obj\n<< /Type /Annot /Subtype /Square /Rect [0 0 10 10] /F 4 /BM /Multiply >>\n\
+         endobj\n",
+    );
+    let (_, whole) = found(&document);
+    assert_eq!(found_in_part_two(&document), whole);
+    assert!(
+        whole
+            .iter()
+            .any(|named| named.starts_with("the key /BM in a ")),
+        "{whole:?}"
+    );
+}

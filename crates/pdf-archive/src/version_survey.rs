@@ -54,6 +54,19 @@
 //! the extension's and not the standard's. A property list a content stream writes inline is no
 //! object and the model types none, so its entries are not read.
 //!
+//! # What a PDF/A-2 file cannot hold
+//!
+//! [`VersionSurvey::of_what_part_two_admits`] asks the question for the file a conversion to
+//! PDF/A-2 writes rather than for the source, and two requirements of that part decide what no
+//! such file holds, whatever else the conversion does: section 6.1.3 forbids the trailer's
+//! `/Encrypt`, and section 6.3.1 admits only the annotation types ISO 32000-1 defines, less `3D`,
+//! `Sound`, `Screen` and `Movie` ([`annotation_subtype_permitted`]). So the walk does not enter the
+//! encryption dictionary, and of an annotation a page names that section 6.3.1 keeps out it reads
+//! only the appearance dictionary, since the normal appearance may stay on a page of its own. A
+//! source holding either is still refused, or written at a stated loss, by the requirement whose
+//! subject it is; this walk only stops the header from answering for it as well
+//! (`doc/adr/6853`).
+//!
 //! # The budget
 //!
 //! A walk past [`VISITS`] reads stops, and the survey says it is incomplete
@@ -69,6 +82,8 @@ use pdf_spec::{
 use pdf_syntax::{Dictionary, Document, Object, ObjectId};
 
 use crate::examination::Examination;
+use crate::table::interaction::annotation_subtype_permitted;
+use crate::target::Part;
 
 /// How many values the walk reads before it stops and calls itself incomplete.
 ///
@@ -142,6 +157,11 @@ impl VersionSurvey {
     /// Walks one document, from its trailer, and reads its inline images off the content survey.
     #[must_use]
     pub fn of(exam: &Examination<'_>) -> Self {
+        Self::walk(exam, false)
+    }
+
+    /// The walk both readings share; `part_two` passes over what no PDF/A-2 file holds.
+    fn walk(exam: &Examination<'_>, part_two: bool) -> Self {
         let mut walk = Walk {
             exam,
             seen: BTreeSet::new(),
@@ -150,6 +170,7 @@ impl VersionSurvey {
             inside: false,
             gates: HashMap::new(),
             links: HashMap::new(),
+            part_two,
         };
         if let Some(trailer) = pdf_spec::object("FileTrailer") {
             walk.tasks.push(Task::Typed {
@@ -170,6 +191,14 @@ impl VersionSurvey {
             survey.found.insert(Construct::InlineImageLength, lengths);
         }
         survey
+    }
+
+    /// Walks what a PDF/A-2 file may hold of one document: [`Self::of`], less what section 6.1.3
+    /// and section 6.3.1 of ISO 19005-2 keep out of every such file (the module comment's
+    /// *What a PDF/A-2 file cannot hold*).
+    #[must_use]
+    pub fn of_what_part_two_admits(exam: &Examination<'_>) -> Self {
+        Self::walk(exam, true)
     }
 
     /// Every construct past ISO 32000-1 the walk met, with how many places hold it, in order.
@@ -207,6 +236,13 @@ enum Task {
         spec: &'static ObjectSpec,
         inside: bool,
     },
+    /// An annotation ISO 19005-2 section 6.3.1 keeps out of a PDF/A-2 file, of which only the
+    /// appearance dictionary is read.
+    Appearance {
+        value: Object,
+        spec: &'static ObjectSpec,
+        inside: bool,
+    },
     /// A name or number tree node, each leaf value read as the tree's links name.
     Tree {
         node: Object,
@@ -224,6 +260,7 @@ enum Task {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Reading {
     Object(&'static str, bool),
+    Appearance(&'static str, bool),
     Tree(&'static [&'static str], bool),
 }
 
@@ -242,6 +279,9 @@ struct Walk<'x, 'd> {
     /// The types each key of each type links a value of each shape to, with whether the link is
     /// gated past ISO 32000-1, by the definitions' addresses and [`shape`].
     links: HashMap<(usize, usize, u8), Vec<Candidate>>,
+    /// Whether the walk passes over what no PDF/A-2 file holds
+    /// ([`VersionSurvey::of_what_part_two_admits`]).
+    part_two: bool,
 }
 
 impl Walk<'_, '_> {
@@ -261,6 +301,17 @@ impl Walk<'_, '_> {
                     self.inside = inside;
                     if let Some(value) = self.arrive(value, Reading::Object(spec.name, inside)) {
                         self.read_typed(&value, spec);
+                    }
+                }
+                Task::Appearance {
+                    value,
+                    spec,
+                    inside,
+                } => {
+                    self.inside = inside;
+                    if let Some(value) = self.arrive(value, Reading::Appearance(spec.name, inside))
+                    {
+                        self.read_appearance(&value, spec);
                     }
                 }
                 Task::Tree {
@@ -314,6 +365,11 @@ impl Walk<'_, '_> {
             let Some(key) = spec.key(key_text) else {
                 continue;
             };
+            // ISO 19005-2 section 6.1.3 forbids the trailer's `/Encrypt`, so no PDF/A-2 file
+            // holds the encryption dictionary or anything only it reaches.
+            if self.part_two && spec.name == "FileTrailer" && key_text == "Encrypt" {
+                continue;
+            }
             let later = matches!(key.pattern, KeyPattern::Name(_)) && past(key);
             if later {
                 self.found(Construct::Key {
@@ -323,6 +379,45 @@ impl Walk<'_, '_> {
             }
             self.read_entry(spec, key_text, key, item, later);
         }
+    }
+
+    /// Reads the appearance dictionary of an annotation no PDF/A-2 file holds, and nothing else
+    /// of it.
+    ///
+    /// The annotation's own entries leave the file with it, but its normal appearance stream may
+    /// stay, held on a page of its own, so what that stream holds is still read.
+    fn read_appearance(&mut self, value: &Object, spec: &'static ObjectSpec) {
+        let (Some(dict), Some(key)) = (value.as_dict(), spec.key("AP")) else {
+            return;
+        };
+        if let Some(item) = dict.get("AP") {
+            self.read_entry(spec, "AP", key, item, false);
+        }
+    }
+
+    /// Whether a value reached through `owner` and read as `spec` is an annotation on a page that
+    /// ISO 19005-2 section 6.3.1 keeps out of every PDF/A-2 file, where the walk passes over
+    /// what no such file holds.
+    ///
+    /// Only an annotation a page's `/Annots` names: one a structure element or a field also names
+    /// stays in the file through that, so it is read as any other object is.
+    fn kept_out_of_part_two(
+        &self,
+        owner: &ObjectSpec,
+        spec: &ObjectSpec,
+        resolved: &Object,
+    ) -> bool {
+        if !self.part_two || owner.name != "ArrayOfAnnots" || !spec.name.starts_with("Annot") {
+            return false;
+        }
+        let Some(dict) = resolved.as_dict() else {
+            return false;
+        };
+        let subtype = self.exam.document.get_key(dict, "Subtype");
+        let subtype = subtype
+            .as_name()
+            .and_then(|name| std::str::from_utf8(&name.0).ok());
+        !annotation_subtype_permitted(subtype, Part::Two)
     }
 
     /// Reads one entry's value: its name against the key's values, its object through the key's
@@ -402,6 +497,14 @@ impl Walk<'_, '_> {
             candidates
         };
         for (spec, gated) in choose(self.exam.document, &candidates, resolved) {
+            if self.kept_out_of_part_two(owner, spec, resolved) {
+                self.tasks.push(Task::Appearance {
+                    value: item.clone(),
+                    spec,
+                    inside,
+                });
+                continue;
+            }
             if gated {
                 self.found(Construct::Object {
                     object: spec.name,

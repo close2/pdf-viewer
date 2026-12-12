@@ -23,6 +23,9 @@
 //!   gains it where the entry changes no other element's reading (ADR 4814). An element a PDF 1.7
 //!   reader still reads as no standard type is kept at the loss `unmapped-structure-type` at 2b
 //!   and 2u and refused at 2a (ADR 4815); one it reads as another standard type is refused.
+//! - **What no PDF/A-2 file holds** — the encryption dictionary, and an annotation ISO 19005-2
+//!   section 6.3.1 keeps out — is not read at all: its own requirement refuses it or writes the
+//!   file without it, so the header has nothing of it to answer for (ADR 6853).
 //! - **Anything else** is named and refused, the construct rather than the version (ADR 4718's
 //!   fourth decision).
 
@@ -182,9 +185,10 @@ pub(super) fn answers(stated: Version) -> bool {
 
 /// Reads the survey and the structure.
 fn read(document: &Document) -> Lowering {
-    // The target decides nothing the survey reads; the examination only carries it.
+    // The level decides nothing the survey reads; the examination only carries it. The part
+    // does: what no PDF/A-2 file holds is left to the requirement whose subject it is.
     let exam = Examination::new(document, Target::Two(Level::B));
-    let survey = VersionSurvey::of(&exam);
+    let survey = VersionSurvey::of_what_part_two_admits(&exam);
     let mut lowering = Lowering {
         complete: survey.is_complete(),
         ..Lowering::default()

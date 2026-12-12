@@ -2930,7 +2930,9 @@ ISO 19005-2 6.6.2.3.2 · PDF/A-2b, 2u, 2a · today **built**
   category is `external`, which is true of what happened: this converter derived none of the value.
   A property whose value type the serialisation does not show is a structure, whose own custom value
   type would need fields nobody wrote — that stops the run unless the row says
-  `undeterminable = "discard"`, which cuts the property and describes the rest. A packet already
+  `undeterminable = "discard"`, which cuts the property and describes the rest. The fields of such a
+  structure are in the file; its type's name is not, and whether the converter may name it is
+  `doc/questions/Q2332` (ADR 6854). A packet already
   stating a container has the schemas it leaves out described as more items of its own bag rather
   than in a second container, because a packet may state `pdfaExtension:schemas` once (ADR 3339);
   one stating two containers, or one with no bag, is refused by name.
