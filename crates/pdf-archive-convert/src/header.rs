@@ -98,9 +98,19 @@ pub(super) fn history(source: &Document, target: Target) -> Option<String> {
             } else {
                 "but what a PDF 1.7 reader reads alike (doc/adr/4774)"
             };
+            // What the lowering moved or took off is named, as every remedy that writes
+            // something is (doc/adr/6869, doc/adr/6870).
+            let intents = lowering.lifted_intents().map_or("", |_| {
+                "; the output intents every page stated are stated by the catalog, which stated \
+                 none, and taken off the pages (doc/adr/6869)"
+            });
+            let blends = lowering.normal_blends().map_or("", |_| {
+                "; an annotation's /BM /Normal, the blend mode it is painted in without one, is \
+                 taken off (doc/adr/6870)"
+            });
             format!(
                 "the source states PDF {stated}, and ISO 19005-2 section 6.1.2 admits only \
-                 %PDF-1.0 to %PDF-1.7; nothing in it is past ISO 32000-1 {reading}"
+                 %PDF-1.0 to %PDF-1.7; nothing in it is past ISO 32000-1 {reading}{intents}{blends}"
             )
         }
         Some(stated)

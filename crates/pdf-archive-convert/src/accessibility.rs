@@ -89,6 +89,12 @@ pub(super) fn bearing(rewrite: Rewrite, photographed: bool) -> Option<Unshown> {
         // namespace is read through `/RoleMapNS` as before, and the entry gives a PDF 1.7
         // reader the type its producer mapped it to (ADR 4814).
         Rewrite::RoleMapFromNamespaces => None,
+        // The pages' own output intents, stated by the catalog instead: every page is read under
+        // the intents it was read under before (ADR 6869).
+        Rewrite::OutputIntentsFromPages => None,
+        // `/BM /Normal` taken off an annotation, which is painted in `Normal` without it (ADR
+        // 6870).
+        Rewrite::NormalBlendModeRemoved => None,
         // The file's syntax and its streams' encodings: every object and every decoded byte a
         // reader reads is what it was.
         Rewrite::FileHeader

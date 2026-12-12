@@ -122,6 +122,56 @@ impl Rewriter<'_> {
         true
     }
 
+    /// The catalog stating the `/OutputIntents` array every page states, read by
+    /// `super::super::lowering`, before [`Self::write_output_intents`] completes it as it would
+    /// the catalog's own (ADR 6869).
+    fn state_the_pages_intents(
+        &self,
+        catalog: &mut Dictionary,
+        applied: &mut BTreeMap<Rewrite, usize>,
+    ) -> bool {
+        if !self.wants(Rewrite::OutputIntentsFromPages) || catalog.get("OutputIntents").is_some() {
+            return false;
+        }
+        let lowering = super::super::lowering::of(self.document);
+        let Some(lifted) = lowering.lifted_intents() else {
+            return false;
+        };
+        catalog.insert(
+            Name::new(&b"OutputIntents"[..]),
+            Object::Array(lifted.entries.clone().into()),
+        );
+        count(applied, Rewrite::OutputIntentsFromPages);
+        true
+    }
+
+    /// What lowering a PDF 2.0 source takes off one object, read by `super::super::lowering`: a
+    /// page's own `/OutputIntents`, where the catalog states the same array instead
+    /// ([`Self::state_the_pages_intents`], ADR 6869), and an annotation's `/BM /Normal`, the blend
+    /// mode it is painted in without one (ADR 6870).
+    pub(super) fn lowering_edits(
+        &self,
+        id: ObjectId,
+        out: &mut Dictionary,
+        applied: &mut BTreeMap<Rewrite, usize>,
+    ) -> bool {
+        let lowering = super::super::lowering::of(self.document);
+        let intents = self.wants(Rewrite::OutputIntentsFromPages)
+            && lowering
+                .lifted_intents()
+                .is_some_and(|lifted| lifted.pages.contains(&id))
+            && out.remove("OutputIntents").is_some();
+        let blend = self.wants(Rewrite::NormalBlendModeRemoved)
+            && lowering
+                .normal_blends()
+                .is_some_and(|annotations| annotations.contains(&id))
+            && out.remove("BM").is_some();
+        if blend {
+            count(applied, Rewrite::NormalBlendModeRemoved);
+        }
+        intents || blend
+    }
+
     /// ISO 19005 section 6.2.3's `OutputIntents` array: the entries the source holds corrected or
     /// completed, and a PDF/A entry appended where none is.
     fn write_output_intents(
@@ -205,7 +255,13 @@ impl Rewriter<'_> {
             if corrected.is_some() {
                 count(applied, Rewrite::SharedDestinationProfile);
             }
-            if supplied.is_none() {
+            // A PDF/A entry the pages stated, now the catalog's, that names the profile this
+            // conversion's own entry would name already is that entry (`doc/adr/6869`).
+            let stated = self.wants(Rewrite::OutputIntentsFromPages)
+                && entries
+                    .iter()
+                    .any(|entry| names_as_pdfa(self.document, entry, intent.destination));
+            if supplied.is_none() && !stated {
                 entries.push(Object::Dictionary(intent_dictionary(intent)));
             }
             catalog.insert(
@@ -249,6 +305,7 @@ impl Rewriter<'_> {
             count(applied, Rewrite::CatalogVersion);
             changed = true;
         }
+        changed |= self.state_the_pages_intents(catalog, applied);
         changed |= self.write_output_intents(catalog, applied);
         if self.wants_metadata()
             && let Some(metadata) = self.metadata
@@ -560,4 +617,17 @@ impl Rewriter<'_> {
         }
         changed
     }
+}
+
+/// Whether an output intent entry is ISO 19005's own (`/S /GTS_PDFA1`) and names `profile` as
+/// its destination.
+fn names_as_pdfa(document: &pdf_syntax::Document, entry: &Object, profile: ObjectId) -> bool {
+    let entry = document.resolve(entry);
+    let Some(dict) = entry.as_dict() else {
+        return false;
+    };
+    dict.get("S")
+        .and_then(Object::as_name)
+        .is_some_and(|name| name.as_bytes() == b"GTS_PDFA1")
+        && dict.get("DestOutputProfile") == Some(&Object::Reference(profile))
 }

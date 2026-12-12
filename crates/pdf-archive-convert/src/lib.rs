@@ -2057,6 +2057,22 @@ fn apply_the_decisions(
     {
         wanted.insert(Rewrite::RoleMapFromNamespaces);
     }
+    // And the output intents every page states are stated by the catalog, which a PDF 1.7 reader
+    // reads, where it states none (`doc/adr/6869`).
+    if version.major == 1
+        && document.version().is_some_and(lowering::answers)
+        && lowering::of(document).lifted_intents().is_some()
+    {
+        wanted.insert(Rewrite::OutputIntentsFromPages);
+    }
+    // And an annotation's `/BM /Normal` is taken off, which paints as the default it states
+    // (`doc/adr/6870`).
+    if version.major == 1
+        && document.version().is_some_and(lowering::answers)
+        && lowering::of(document).normal_blends().is_some()
+    {
+        wanted.insert(Rewrite::NormalBlendModeRemoved);
+    }
     // The device colour an unreadable profile's alternate brings into the output is licensed by
     // the output intent its preparation asked for (`doc/adr/1990`).
     if wanted.contains(&Rewrite::ProfileAlternateWritten)

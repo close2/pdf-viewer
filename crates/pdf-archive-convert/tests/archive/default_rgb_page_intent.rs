@@ -379,12 +379,24 @@ fn ordinary_rgb_and_part_two_do_not_enter_page_override_preparation() {
     let (report, output) = to_part_four(&fixture.build());
     assert!(output.is_some(), "{}", conversion(&report).render());
     assert!(!has_default_decision(&report));
+    // At part 2 the page-override route is not entered (`default_rgb::page_contexts`). This
+    // 2.0 source's one page states a PDF/A intent over a CMYK profile and its catalog none, so the
+    // lowering states that intent on the catalog (doc/adr/6869). Its RGB marks are then licensed
+    // as under any CMYK catalog intent, by a `/DefaultRGB` (doc/adr/2114), with no page override.
     let (report, _) = convert(
         &synthetic("", "", "", MARKS),
         Target::Two(Level::B),
         Authorisations::default(),
     );
-    assert!(!has_default_decision(&report));
+    assert!(
+        conversion(&report)
+            .past_iso_32000_1
+            .iter()
+            .any(|line| line.contains("written on the catalog")),
+        "{:?}",
+        conversion(&report).past_iso_32000_1
+    );
+    assert!(has_default_decision(&report));
 }
 
 /// An incremental fixture revision, so both pages really share the same Form

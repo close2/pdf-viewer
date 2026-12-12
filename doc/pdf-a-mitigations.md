@@ -290,6 +290,9 @@ ISO 19005-2 6.1.7.2, ISO 19005-4 6.1.6.2 · all six · **built for Table 92's ab
   space in where the profile is not understood — the assumed inks for `/N 4`, sRGB for `/N 3`
   (ADR 3211); one component, or an `/Alternate` other than that device space, stays refused by
   name.
+- **An object that does not parse** — the reader reads it as §7.3.10's null, so the row reads the
+  filters its bytes name under `/Filter` before its `stream` keyword, and the converter refuses it
+  by its own sentence: with no dictionary read there is no role to write it absent in (ADR 6871).
 - **Mitigation** — **none, for a stream anything draws under a name that is no abbreviation**,
   and the argument is short: re-encoding
   needs the decoded bytes and the decoded bytes need a decoder nobody specifies. There is no tool

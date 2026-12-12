@@ -23,6 +23,15 @@
 //!   gains it where the entry changes no other element's reading (ADR 4814). An element a PDF 1.7
 //!   reader still reads as no standard type is kept at the loss `unmapped-structure-type` at 2b
 //!   and 2u and refused at 2a (ADR 4815); one it reads as another standard type is refused.
+//! - **A page's `/OutputIntents`** (ISO 32000-2 Table 31, PDF 2.0) is written on the catalog,
+//!   whose `/OutputIntents` ISO 32000-1 defines, where every page states the same array and the
+//!   catalog states none, and taken off the pages: §14.11.5 has a page's own intent used for that
+//!   page, so an intent every page states is the one every page is read under either way. Where
+//!   the pages differ, or the catalog states an array of its own, moving it would change what some
+//!   page means, and the key is refused with that reason (ADR 6869).
+//! - **An annotation's `/BM /Normal`** (ISO 32000-2 Table 166, PDF 2.0) is taken off: the same
+//!   row makes `Normal` the blend mode of an annotation stating none, so nothing drawn changes.
+//!   Any other blend mode is refused, since a PDF 1.7 reader would paint it as `Normal` (ADR 6870).
 //! - **What no PDF/A-2 file holds** — the encryption dictionary, and an annotation ISO 19005-2
 //!   section 6.3.1 keeps out — is not read at all: its own requirement refuses it or writes the
 //!   file without it, so the header has nothing of it to answer for (ADR 6853).
@@ -33,9 +42,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
 use pdf_archive::version_survey::{Construct, VersionSurvey};
-use pdf_archive::{Examination, Level, Target};
+use pdf_archive::{Examination, Level, Part, Target};
 use pdf_model::structure::{Child, StandardNamespace, StandardType, Tree};
-use pdf_syntax::object::{Object, ObjectId};
+use pdf_syntax::object::{Dictionary, Name, Object, ObjectId};
 use pdf_syntax::{Document, Version};
 
 /// Why a source stating PDF 2.0 is not written at PDF/A-2 where the survey stopped at its bound.
@@ -75,8 +84,19 @@ pub(super) struct NamespaceRoles {
     pub(super) entries: BTreeMap<String, String>,
 }
 
+/// The output intents every page states, written on a catalog that states none (ADR 6869).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct LiftedIntents {
+    /// The array every page states, each entry as the pages write it.
+    pub(super) entries: Vec<Object>,
+    /// The page objects whose own `/OutputIntents` is taken off.
+    pub(super) pages: BTreeSet<ObjectId>,
+    /// How many pages state it, for the report.
+    places: usize,
+}
+
 /// What the survey and the structure reading found, for one document.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct Lowering {
     /// Whether the survey read the whole file and the structure walk every element.
     complete: bool,
@@ -91,6 +111,11 @@ pub(super) struct Lowering {
     /// bring to one: the loss `unmapped-structure-type` at 2b and 2u, refused at 2a (ADR 4718's
     /// third decision, ADR 4815).
     unmapped: Vec<(String, usize)>,
+    /// The pages' output intents, written on the catalog (ADR 6869).
+    lifted: Option<LiftedIntents>,
+    /// The annotations whose `/BM /Normal` is taken off, with how many places the survey read
+    /// it at (ADR 6870).
+    normal_blends: Option<(BTreeSet<ObjectId>, usize)>,
     /// Constructs past ISO 32000-1 no restatement here reaches.
     refused: Vec<(String, usize)>,
 }
@@ -125,6 +150,18 @@ impl Lowering {
     /// The role map entries the document's namespaces state, where any are written.
     pub(super) fn namespace_roles(&self) -> Option<&NamespaceRoles> {
         self.roles.as_ref()
+    }
+
+    /// The output intents every page states, where the catalog is to state them instead.
+    pub(super) fn lifted_intents(&self) -> Option<&LiftedIntents> {
+        self.lifted.as_ref()
+    }
+
+    /// The annotations whose `/BM /Normal` is taken off.
+    pub(super) fn normal_blends(&self) -> Option<&BTreeSet<ObjectId>> {
+        self.normal_blends
+            .as_ref()
+            .map(|(annotations, _)| annotations)
     }
 
     /// The report's lines: every construct, how many places hold it, and what was done.
@@ -163,7 +200,28 @@ impl Lowering {
                  define and {reading}"
             )
         });
-        refused.chain(unmapped).chain(mapped).chain(kept).collect()
+        let lifted = self.lifted.iter().map(|lifted| {
+            format!(
+                "{PAGE_OUTPUT_INTENTS} ({}): written on the catalog, which states no OutputIntents \
+                 array of its own, and taken off the pages, since every page states the same array \
+                 and a page's own output intent is the one its page is read under (ISO 32000-2 \
+                 14.11.5)",
+                lifted.places
+            )
+        });
+        let blends = self.normal_blends.iter().map(|(_, places)| {
+            format!(
+                "an annotation's /BM /Normal ({places}): taken off, since an annotation stating no \
+                 /BM is painted in the Normal blend mode (ISO 32000-2 Table 166)"
+            )
+        });
+        refused
+            .chain(unmapped)
+            .chain(mapped)
+            .chain(lifted)
+            .chain(blends)
+            .chain(kept)
+            .collect()
     }
 }
 
@@ -175,6 +233,29 @@ struct Memo(OnceLock<Arc<Lowering>>);
 pub(super) fn of(document: &Document) -> Arc<Lowering> {
     let memo = document.derived::<Memo>();
     Arc::clone(memo.0.get_or_init(|| Arc::new(read(document))))
+}
+
+/// The catalog as a part-2 conversion of a PDF 2.0 source writes it, as far as its output intents
+/// go: stating the pages' array where [`LiftedIntents`] lifts one, so that the output intent a
+/// conversion prepares reads the profile those entries already name, as it would the catalog's
+/// own (ADR 6869).
+pub(super) fn catalog_as_lowered(
+    document: &Document,
+    target: Target,
+    catalog: &Dictionary,
+) -> Dictionary {
+    let mut lowered = catalog.clone();
+    if target.part() == Part::Two
+        && document.version().is_some_and(answers)
+        && catalog.get("OutputIntents").is_none()
+        && let Some(lifted) = of(document).lifted_intents()
+    {
+        lowered.insert(
+            Name::new(&b"OutputIntents"[..]),
+            Object::Array(lifted.entries.clone().into()),
+        );
+    }
+    lowered
 }
 
 /// Whether a version is one this module answers for at part 2: a 2.n, which states what PDF 2.0
@@ -194,11 +275,32 @@ fn read(document: &Document) -> Lowering {
         ..Lowering::default()
     };
     let mut namespaces = Vec::new();
+    let mut blends = Vec::new();
     for (construct, places) in survey.constructs() {
         if is_namespace_key(construct) {
             namespaces.push((construct.to_string(), places));
+        } else if is_annotation_blend_mode(construct) {
+            blends.push((construct.to_string(), places));
+        } else if is_page_output_intents(construct) {
+            match LiftedIntents::of(document) {
+                Ok(lifted) => lowering.lifted = Some(lifted),
+                Err(why) => lowering
+                    .refused
+                    .push((format!("{construct}, {why}"), places)),
+            }
         } else {
             lowering.refused.push((construct.to_string(), places));
+        }
+    }
+    if !blends.is_empty() {
+        let read: usize = blends.iter().map(|(_, places)| *places).sum();
+        match normal_blends(document, read) {
+            Ok(annotations) => lowering.normal_blends = Some((annotations, read)),
+            Err(why) => lowering.refused.extend(
+                blends
+                    .into_iter()
+                    .map(|(construct, places)| (format!("{construct}, {why}"), places)),
+            ),
         }
     }
     if namespaces.is_empty() {
@@ -229,6 +331,157 @@ fn read(document: &Document) -> Lowering {
     }
     lowering
 }
+
+/// Whether a construct is Table 166's annotation `/BM`, which PDF 2.0 added.
+fn is_annotation_blend_mode(construct: &Construct) -> bool {
+    matches!(
+        construct,
+        Construct::Key { object, key } if object.starts_with("Annot") && key == "BM"
+    )
+}
+
+/// The annotations whose `/BM` is taken off, where every one the pages list states `/Normal` and
+/// they are as many as the survey read the key at; otherwise why the key stays.
+///
+/// ISO 32000-2 §12.5.2, Table 166's `/BM` row:
+///
+/// > If this key is not present, blending shall take place using the Normal blend mode.
+///
+/// So an annotation stating `/Normal` is painted as one stating nothing, and taking the key off
+/// changes nothing drawn. Another blend mode is one a PDF 1.7 reader, which knows no annotation
+/// `/BM`, would paint as `Normal`, and it stays refused. The annotations are those the pages'
+/// `/Annots` list; where the survey read the key at more places than that, one it reached
+/// elsewhere would keep it, and the key stays refused rather than half taken off.
+fn normal_blends(document: &Document, read: usize) -> Result<BTreeSet<ObjectId>, &'static str> {
+    let mut annotations = BTreeSet::new();
+    for page in pdf_model::Pages::new(document)
+        .every()
+        .into_iter()
+        .flatten()
+    {
+        let listed = document.get_key(&page.dict, "Annots");
+        for entry in listed.as_array().map_or(&[][..], |entries| entries) {
+            let annotation = document.resolve(entry);
+            let Some(dict) = annotation.as_dict() else {
+                continue;
+            };
+            let Some(mode) = dict.get("BM") else {
+                continue;
+            };
+            let Some(id) = entry.as_reference() else {
+                return Err(BLEND_IN_NO_OBJECT);
+            };
+            if document
+                .resolve(mode)
+                .as_name()
+                .is_none_or(|name| name.as_bytes() != b"Normal")
+            {
+                return Err(BLEND_NOT_NORMAL);
+            }
+            annotations.insert(id);
+        }
+    }
+    if annotations.len() == read {
+        Ok(annotations)
+    } else {
+        Err(BLEND_NOT_ALL_LISTED)
+    }
+}
+
+/// Why an annotation's `/BM` stays refused where it names a blend mode other than `Normal`.
+const BLEND_NOT_NORMAL: &str = "which names a blend mode other than Normal, and a PDF 1.7 reader, \
+     which reads no blend mode in an annotation, would paint it in Normal (ISO 32000-2 Table 166)";
+
+/// Why an annotation's `/BM` stays refused where the annotation is not an object of its own.
+const BLEND_IN_NO_OBJECT: &str = "in an annotation written inside its page's Annots array rather \
+     than as an object of its own, whose entry this conversion has no object to take off";
+
+/// Why an annotation's `/BM` stays refused where some annotation stating it is listed by no page.
+const BLEND_NOT_ALL_LISTED: &str = "which an annotation no page's Annots array lists states, or \
+     which the survey read under more than one annotation type, so this conversion cannot say it \
+     takes off every one";
+
+/// How the report names a page's `/OutputIntents`, as [`Construct`]'s display writes it.
+const PAGE_OUTPUT_INTENTS: &str = "the key /OutputIntents in a PageObject";
+
+/// Whether a construct is Table 31's page `/OutputIntents`, which PDF 2.0 added.
+fn is_page_output_intents(construct: &Construct) -> bool {
+    matches!(
+        construct,
+        Construct::Key { object: "PageObject", key } if key == "OutputIntents"
+    )
+}
+
+impl LiftedIntents {
+    /// The array every page states, where the catalog states none; otherwise why it stays on the
+    /// pages.
+    ///
+    /// ISO 32000-2 §14.11.5:
+    ///
+    /// > If a PDF processor chooses to respect output intents, then when processing a page that
+    /// > has an associated (page-level) output intent, that page-level output intent shall be
+    /// > used.
+    ///
+    /// So a page reads its own array and the catalog's is read only by a page stating none. Where
+    /// every page states one array and the catalog none, the catalog stating it instead leaves
+    /// every page read under the same intents, which is what the move needs: the producer's
+    /// statement, at the place a PDF 1.7 reader reads one. The arrays are compared as written,
+    /// entry by entry, so two pages naming different objects of equal content are two arrays.
+    fn of(document: &Document) -> Result<Self, &'static str> {
+        let catalog = document.catalog().map_err(|_| NO_CATALOG_TO_STATE_IT)?;
+        if catalog.get("OutputIntents").is_some() {
+            return Err(CATALOG_STATES_ITS_OWN);
+        }
+        let mut entries: Option<Vec<Object>> = None;
+        let mut pages = BTreeSet::new();
+        for page in pdf_model::Pages::new(document).every() {
+            let Some((page, id)) = page.and_then(|page| page.id.map(|id| (page, id))) else {
+                return Err(NOT_EVERY_PAGE_AN_OBJECT);
+            };
+            let Some(array) = document
+                .get_key(&page.dict, "OutputIntents")
+                .as_array()
+                .map(<[Object]>::to_vec)
+            else {
+                return Err(NOT_EVERY_PAGE_STATES_IT);
+            };
+            match &entries {
+                Some(first) if *first != array => return Err(PAGES_STATE_DIFFERENT_ARRAYS),
+                Some(_) => {}
+                None => entries = Some(array),
+            }
+            pages.insert(id);
+        }
+        let entries = entries.ok_or(NOT_EVERY_PAGE_STATES_IT)?;
+        Ok(Self {
+            entries,
+            places: pages.len(),
+            pages,
+        })
+    }
+}
+
+/// Why a page's `/OutputIntents` stays refused where the catalog states an array of its own.
+const CATALOG_STATES_ITS_OWN: &str = "which the catalog's own OutputIntents array would replace \
+     for that page if it were taken off it, since a page's array is used for its page in place \
+     of the catalog's (ISO 32000-2 14.11.5)";
+
+/// Why a page's `/OutputIntents` stays refused where a page states none.
+const NOT_EVERY_PAGE_STATES_IT: &str = "which not every page states, so a catalog stating it \
+     would give the pages stating none an output intent their producer did not give them \
+     (ISO 32000-2 14.11.5)";
+
+/// Why a page's `/OutputIntents` stays refused where the pages state different arrays.
+const PAGES_STATE_DIFFERENT_ARRAYS: &str = "whose arrays differ from page to page, and the \
+     catalog states one array for every page (ISO 32000-2 14.11.5)";
+
+/// Why a page's `/OutputIntents` stays refused where a page is not an object of its own.
+const NOT_EVERY_PAGE_AN_OBJECT: &str = "on pages one of which is not an object of its own, \
+     whose entry this conversion has no object to take off";
+
+/// Why a page's `/OutputIntents` stays refused where the catalog cannot be read.
+const NO_CATALOG_TO_STATE_IT: &str = "in a document whose catalog this reader cannot read, so \
+     there is no catalog to state it on";
 
 /// Whether a construct is one of the two keys §14.8.6 adds for structure namespaces.
 fn is_namespace_key(construct: &Construct) -> bool {

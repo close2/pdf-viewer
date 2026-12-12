@@ -1236,7 +1236,11 @@ the header and the catalog's `/Version` are written 1.7, the namespace keys are 
 header is kept in `xmpMM:History` (ADRs 4774, 4775), and a PDF/UA-2 claim goes with the version,
 named (`doc/questions/Q2069`). Where a namespace's own `/RoleMapNS` maps a type to one ISO
 32000-1 defines and `/RoleMap` does not, the entry is written into `/RoleMap` where it changes no
-other element's reading (ADR 4814). A structure type no mapping in the file reaches — MathML's
+other element's reading (ADR 4814). A page's `/OutputIntents` is written on the catalog, and taken
+off the pages, where every page states the same array and the catalog none, since §14.11.5 reads a
+page under its own; where the pages differ or the catalog states one it stays refused, the reason
+named (ADR 6869). An annotation's `/BM /Normal`, Table 166's default, is taken off, and any other
+blend mode refused (ADR 6870). A structure type no mapping in the file reaches — MathML's
 `math`, a PDF 2.0 type its namespace maps nowhere — is kept with its namespace at 2b and 2u at the
 loss `unmapped-structure-type`, which a PDF 1.7 reader pays, and refused at 2a, where section
 6.7.3.4's mapping cannot be met from the file (ADR 4815); `as-shown` and `as-if-printed` take

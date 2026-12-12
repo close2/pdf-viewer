@@ -825,6 +825,192 @@ fn a_pdf_two_source_whose_annotation_part_two_keeps_out_is_decided_by_the_annota
     assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
 }
 
+/// A PDF 2.0 source painting in `DeviceRGB` whose page states `/OutputIntents [6 0 R]`, object 6
+/// an output intent of subtype `subtype` naming object 7, the shipped sRGB profile; `catalog` is
+/// added to the catalog.
+fn a_page_stating_an_output_intent(subtype: &str, catalog: &str) -> Vec<u8> {
+    let profile = stream(&format!("/N 3 /Length {}", SRGB.len()), SRGB);
+    Conforming {
+        header: Some("%PDF-2.0"),
+        catalog: catalog.to_owned(),
+        page: "/OutputIntents [6 0 R]".to_owned(),
+        objects: vec![format!(
+            "<< /Type /OutputIntent /S /{subtype} /OutputConditionIdentifier (Custom) \
+             /DestOutputProfile 7 0 R >>"
+        )],
+        binary_objects: vec![profile],
+        contents: Some(paints_in_device_rgb()),
+        ..Conforming::part_two()
+    }
+    .build()
+}
+
+#[test]
+fn an_output_intent_every_page_states_is_written_on_a_catalog_that_states_none() {
+    // ISO 32000-2 Table 31's page `/OutputIntents` is "(PDF 2.0)", and §14.11.5 has a page read
+    // under its own array. Every page states this one and the catalog none, so the catalog
+    // stating it leaves every page read as before, and the pages' key is taken off: the file is
+    // written as 1.7 (doc/adr/6869). A PDF/A entry is the catalog's PDF/A entry and no second one
+    // is added; a PDF/X entry gets a PDF/A one beside it naming the same profile, which ISO
+    // 19005-2 section 6.2.3 requires of two entries.
+    for (subtype, entries) in [("GTS_PDFA1", 1), ("GTS_PDFX", 2)] {
+        let source = a_page_stating_an_output_intent(subtype, "");
+        let target = Target::Two(Level::B);
+        let (report, output) = convert(&source, target, Authorisations::default());
+        let output =
+            output.unwrap_or_else(|| panic!("{subtype}: {}", conversion(&report).render()));
+        assert!(output.starts_with(b"%PDF-1.7\n"), "{subtype}");
+        assert_eq!(
+            holds(&output, target).verdict(),
+            Verdict::Conforms,
+            "{subtype}"
+        );
+        assert_eq!(
+            conversion(&report).past_iso_32000_1,
+            [
+                "the key /OutputIntents in a PageObject (1): written on the catalog, which states \
+                 no OutputIntents array of its own, and taken off the pages, since every page \
+                 states the same array and a page's own output intent is the one its page is \
+                 read under (ISO 32000-2 14.11.5)"
+            ],
+            "{subtype}"
+        );
+        let document = Document::open_with_limits(output, Limits::DEFAULT).expect("it opens");
+        let catalog = document.catalog().expect("a catalog");
+        let stated = document.get_key(&catalog, "OutputIntents");
+        let stated = stated.as_array().expect("an array").to_vec();
+        assert_eq!(stated.len(), entries, "{subtype}: {stated:?}");
+        let profiles: BTreeSet<_> = stated
+            .iter()
+            .filter_map(|entry| document.resolve(entry).as_dict().cloned())
+            .filter_map(|entry| {
+                entry
+                    .get("DestOutputProfile")
+                    .and_then(pdf_syntax::Object::as_reference)
+            })
+            .collect();
+        assert_eq!(profiles.len(), 1, "{subtype}: one profile object");
+        let page = pdf_model::Pages::new(&document).get(0).expect("one page");
+        assert!(
+            page.dict.get("OutputIntents").is_none(),
+            "{subtype}: the page's is taken off"
+        );
+        assert!(
+            the_packet_of(&document).contains(
+                "the output intents every page stated are stated by the catalog, which stated \
+                 none, and taken off the pages (doc/adr/6869)"
+            ),
+            "{subtype}: the file's history names the move"
+        );
+    }
+}
+
+#[test]
+fn a_page_output_intent_over_a_catalog_stating_its_own_stays_refused_naming_why() {
+    // §14.11.5 reads the page under its own array in place of the catalog's, so taking the page's
+    // off would put the page under the catalog's: the key stays refused, and says so.
+    let source = a_page_stating_an_output_intent(
+        "GTS_PDFX",
+        "/OutputIntents [<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (Other) \
+         /DestOutputProfile 7 0 R >>]",
+    );
+    let (report, output) = convert(&source, Target::Two(Level::B), Authorisations::default());
+    assert!(output.is_none(), "no file is written");
+    assert_eq!(
+        conversion(&report).past_iso_32000_1,
+        [
+            "the key /OutputIntents in a PageObject, which the catalog's own OutputIntents array \
+             would replace for that page if it were taken off it, since a page's array is used \
+             for its page in place of the catalog's (ISO 32000-2 14.11.5) (1): no restatement \
+             reaches it"
+        ]
+    );
+}
+
+/// A PDF 2.0 source whose page lists one square annotation, object 6, stating `/BM /{mode}`,
+/// with its normal appearance, object 7.
+fn an_annotation_blending_in(mode: &str) -> Vec<u8> {
+    Conforming {
+        header: Some("%PDF-2.0"),
+        page: "/Annots [6 0 R]".to_owned(),
+        objects: vec![
+            format!(
+                "<< /Type /Annot /Subtype /Square /Rect [10 10 50 50] /F 4 /BM /{mode} \
+                 /AP << /N 7 0 R >> >>"
+            ),
+            String::from_utf8_lossy(&stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 40 40] /Length 0",
+                b"",
+            ))
+            .into_owned(),
+        ],
+        ..Conforming::part_two()
+    }
+    .build()
+}
+
+#[test]
+fn an_annotation_s_normal_blend_mode_is_taken_off_and_any_other_stays_refused() {
+    // ISO 32000-2 Table 166's `/BM` is "(PDF 2.0)", and the row paints an annotation stating none
+    // in the Normal blend mode: `/Normal` taken off is drawn alike, and the file is written as 1.7
+    // (doc/adr/6870). `/Multiply` is one a PDF 1.7 reader would paint as Normal, and stays refused.
+    let target = Target::Two(Level::B);
+    let (report, output) = convert(
+        &an_annotation_blending_in("Normal"),
+        target,
+        Authorisations::default(),
+    );
+    let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
+    assert!(output.starts_with(b"%PDF-1.7\n"));
+    assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
+    assert_eq!(
+        conversion(&report).past_iso_32000_1,
+        [
+            "an annotation's /BM /Normal (1): taken off, since an annotation stating no /BM is \
+             painted in the Normal blend mode (ISO 32000-2 Table 166)"
+        ]
+    );
+    let document = Document::open_with_limits(output, Limits::DEFAULT).expect("it opens");
+    let page = pdf_model::Pages::new(&document).get(0).expect("one page");
+    let annots = document.get_key(&page.dict, "Annots");
+    let annotation = document.resolve(
+        annots
+            .as_array()
+            .expect("annotations")
+            .first()
+            .expect("one"),
+    );
+    assert!(
+        annotation
+            .as_dict()
+            .expect("a dictionary")
+            .get("BM")
+            .is_none()
+    );
+    assert!(
+        the_packet_of(&document).contains(
+            "an annotation's /BM /Normal, the blend mode it is painted in without one, is taken \
+             off (doc/adr/6870)"
+        ),
+        "the file's history names the removal"
+    );
+
+    let (report, output) = convert(
+        &an_annotation_blending_in("Multiply"),
+        target,
+        Authorisations::default(),
+    );
+    assert!(output.is_none(), "no file is written");
+    assert_eq!(
+        conversion(&report).past_iso_32000_1,
+        [
+            "the key /BM in a AnnotSquare, which names a blend mode other than Normal, and a PDF \
+             1.7 reader, which reads no blend mode in an annotation, would paint it in Normal \
+             (ISO 32000-2 Table 166) (1): no restatement reaches it"
+        ]
+    );
+}
+
 #[test]
 fn a_pdf_two_source_holding_nothing_past_iso_32000_1_is_written_as_one_point_seven() {
     // ISO 19005-2 section 5.1 says the version number decides nothing about conformance, so a

@@ -778,7 +778,8 @@ impl Prepared {
             // beside them must name too.
             (Ok(replaced), _, _) => Ok(replaced.intent()),
             (Err(_), true, Some(catalog)) => {
-                prepare_intent(plan, document, catalog, &failed, &mut spare)
+                let catalog = super::lowering::catalog_as_lowered(document, plan.target, catalog);
+                prepare_intent(plan, document, &catalog, &failed, &mut spare)
             }
             (Err(_), true, None) => Err(Because::NotBuiltYet(NO_CATALOG)),
             // Nothing failed that an output intent answers, so nothing is prepared and the

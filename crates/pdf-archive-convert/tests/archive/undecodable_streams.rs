@@ -190,6 +190,30 @@ fn an_image_another_names_as_its_mask_keeps_the_refusal() {
     ));
 }
 
+#[test]
+fn a_filter_named_in_an_object_that_does_not_parse_is_refused_on_the_filter_row() {
+    // Object 6's dictionary closes with one `>`, so the reader reads it as ISO 32000-2 §7.3.10's
+    // null; the filter its bytes name is reported on the filter row, which has no dictionary to
+    // find a role in and refuses by saying so (`doc/adr/6871`).
+    for target in TARGETS {
+        let source = Conforming {
+            objects: vec![
+                "<<\n/Length 3\n/Filter /XXXDecode\n>\nstream\nxyz\nendstream".to_owned(),
+            ],
+            resources: "/XObject << /X0 6 0 R >>".to_owned(),
+            contents: Some((String::new(), b"q 10 0 0 10 0 0 cm /X0 Do Q".to_vec())),
+            ..base(target)
+        }
+        .build();
+        let (report, output) = convert(&source, target, authorised_by("as-if-printed", target));
+        assert!(output.is_none(), "{target}: nothing is written");
+        let Decision::Refused(Because::NotBuiltYet(because)) = decision(&report, ROW) else {
+            panic!("{target}: {:?}", decision(&report, ROW));
+        };
+        assert!(because.contains("does not parse"), "{because}");
+    }
+}
+
 /// The profile of this renderer's assumed inks, which the archive writes for an uncharacterised
 /// `DeviceCMYK` (ADR 2700), and the sRGB profile it writes for `DeviceRGB`.
 const ASSUMED_INKS: &[u8] = include_bytes!("../../../../data/icc/quorra-assumed-inks.icc");

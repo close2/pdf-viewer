@@ -1478,6 +1478,19 @@ pub enum Rewrite {
     /// file's header addresses, knows only the second. So the producer's own mapping is restated
     /// where that reader looks, every entry the producer wrote kept, and nothing is chosen.
     RoleMapFromNamespaces,
+    /// The catalog states the `/OutputIntents` array every page of a PDF 2.0 source states, where
+    /// it states none of its own, and the pages' own entries are taken off (ADR 6869).
+    ///
+    /// ISO 32000-2 Table 31's page `/OutputIntents` is PDF 2.0's, and §14.11.5 has a page read
+    /// under its own array in place of the catalog's. Where every page states one array and the
+    /// catalog none, the catalog stating it leaves every page read under the same intents, in the
+    /// place a PDF 1.7 reader, which the lowered file's header addresses, reads one.
+    OutputIntentsFromPages,
+    /// An annotation's `/BM /Normal`, which a PDF 2.0 source states, is taken off (ADR 6870).
+    ///
+    /// ISO 32000-2 Table 166's `/BM` is PDF 2.0's, and the same row paints an annotation stating
+    /// none in the `Normal` blend mode, so an annotation stating `Normal` is drawn as before.
+    NormalBlendModeRemoved,
     /// The catalog's `/Lang`, where it is not a language identifier, states the empty identifier
     /// for an unknown language, or the operator's tag.
     ///
@@ -2139,6 +2152,15 @@ impl Rewrite {
                  RoleMap as well, where a PDF 1.7 reader reads it, every entry the producer \
                  wrote kept"
             }
+            Self::NormalBlendModeRemoved => {
+                "an annotation's /BM /Normal is taken off, since an annotation stating none is \
+                 painted in the Normal blend mode, so it is drawn as before"
+            }
+            Self::OutputIntentsFromPages => {
+                "the output intents every page of a PDF 2.0 source states are stated by the \
+                 catalog, which stated none, and taken off the pages, so every page is read under \
+                 the same intents as before"
+            }
             Self::CatalogLanguageRestated => {
                 "the catalog's Lang, which was not a language identifier, states the empty \
                  identifier ISO 32000-2 \u{a7}14.9.2.2 gives an unknown language, or the tag the \
@@ -2333,6 +2355,8 @@ impl Rewrite {
             Self::IccComponentCountRestated => "icc-component-count-restated",
             Self::RoleMapSupplied => "role-map-supplied",
             Self::RoleMapFromNamespaces => "role-map-from-namespaces",
+            Self::OutputIntentsFromPages => "output-intents-from-pages",
+            Self::NormalBlendModeRemoved => "normal-blend-mode-removed",
             Self::CatalogLanguageRestated => "catalog-language-restated",
             Self::MarkedLanguagesRestated => "marked-languages-restated",
         }
@@ -3992,6 +4016,11 @@ impl Rewriter<'_> {
         true
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one call per concern, each concern's body a method of its own; the list is the \
+                  order the edits to one dictionary are made in, which splitting it would hide"
+    )]
     fn rewrite_dictionary(
         &self,
         id: ObjectId,
@@ -4004,6 +4033,7 @@ impl Rewriter<'_> {
             changed |= self.rewrite_catalog(&mut out, applied);
         }
         changed |= self.extend_the_role_maps(id, &mut out, applied);
+        changed |= self.lowering_edits(id, &mut out, applied);
         changed |= self.restate_languages(id, &mut out);
         changed |= self.preserve(id, &mut out, applied);
         changed |= self.remove_the_actions(id, &mut out);

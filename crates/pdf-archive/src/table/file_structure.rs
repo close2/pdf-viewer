@@ -43,7 +43,10 @@
 //! issue 626 recording that section 6.1.13 was dropped rather than renumbered.
 
 use pdf_model::content::reader::PartLexing;
-use pdf_syntax::{Dictionary, Document, Lexer, Location, Name, Object, ObjectId, Stream, Token};
+use pdf_syntax::repair::OBJECT_UNPARSABLE;
+use pdf_syntax::{
+    Dictionary, Document, Lexer, Location, Name, Object, ObjectId, Site, Stream, Token,
+};
 
 use crate::Examination;
 use crate::table::{stated_keys, states, states_name};
@@ -1075,6 +1078,69 @@ fn stream_filters_are_standard(exam: &Examination<'_>, findings: &mut Findings) 
             }
         }
     });
+    // An object the reader could not parse is §7.3.10's null to every row that reads objects, so
+    // a filter its stream dictionary names would reach section 5.1's repair alone. The filter is
+    // still the file's, written in its bytes, and this row reads it there as section 6.1.7.1's
+    // rows read the stream keywords (`doc/adr/6871`).
+    exam.read_whole();
+    for repair in document.repairs() {
+        let Site::Object(id) = repair.at else {
+            continue;
+        };
+        if repair.class.name != OBJECT_UNPARSABLE.name {
+            continue;
+        }
+        for name in filters_the_bytes_name(document, id) {
+            if !STANDARD_FILTERS.contains(&name.as_str()) {
+                findings.record(
+                    Where::object(id).named(name),
+                    "an object that does not parse names, in its stream dictionary's bytes, a \
+                     filter the base standard does not define",
+                );
+            }
+        }
+    }
+}
+
+/// The filters an indirect object's bytes name under `/Filter` before its `stream` keyword, read
+/// token by token from its offset: what the stream dictionary of an object that does not parse
+/// states, which no parsed object carries.
+///
+/// A name is taken as the value where it follows the key, and an array's names up to its close.
+/// The lexer reads past a delimiter that closes nothing (§7.2.3) as a one-byte keyword, so the
+/// damage that stopped the parser does not stop this reading.
+fn filters_the_bytes_name(document: &Document, id: ObjectId) -> Vec<String> {
+    let Some(Location::Offset(start)) = document.xref().location(id.number) else {
+        return Vec::new();
+    };
+    let head = document
+        .bytes()
+        .read(start..start.saturating_add(WIDE_STREAM_HEADER_WINDOW));
+    let mut lexer = Lexer::new(&head);
+    let opened = matches!(lexer.next_token(), Some(Token::Integer(stated)) if stated == i64::from(id.number))
+        && matches!(lexer.next_token(), Some(Token::Integer(_)))
+        && lexer.next_token() == Some(Token::Keyword(b"obj"));
+    if !opened {
+        return Vec::new();
+    }
+    let named = |name: &[u8]| String::from_utf8_lossy(name).into_owned();
+    let mut found = Vec::new();
+    while let Some(token) = lexer.next_token() {
+        match token {
+            Token::Keyword(b"stream" | b"endobj") => break,
+            Token::Name(key) if key == b"Filter" => match lexer.next_token() {
+                Some(Token::Name(name)) => found.push(named(&name)),
+                Some(Token::ArrayOpen) => {
+                    while let Some(Token::Name(name)) = lexer.next_token() {
+                        found.push(named(&name));
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    found
 }
 
 /// ISO 19005-2 section 6.1.7.2, ISO 19005-4 section 6.1.6.2.
@@ -3320,8 +3386,8 @@ mod tests {
         integer_values, name_lengths, nothing_after_the_end, page_object_states_type_page,
         page_tree_holds_a_page_it_counts, page_tree_kids_name_dictionaries,
         page_tree_node_count_is_an_integer, page_tree_node_kids_is_an_array,
-        page_tree_root_states_no_parent, real_values, shortened, stream_keyword_line_endings,
-        stream_length_matches_the_data, string_lengths,
+        page_tree_root_states_no_parent, real_values, shortened, stream_filters_are_standard,
+        stream_keyword_line_endings, stream_length_matches_the_data, string_lengths,
     };
 
     /// Builds a dictionary from pairs, for the small hand-made objects the tests walk.
@@ -3674,6 +3740,40 @@ mod tests {
             let found = judged(&stream(failing), crypt_filter_is_identity).seen();
             assert_eq!(found, 1, "{failing}");
         }
+    }
+
+    /// ISO 19005-2 section 6.1.7.2 and ISO 19005-4 section 6.1.6.2 over a stream dictionary closed
+    /// by one `>` (ISO 32000-2 §7.3.7 asks for `>>`): the object does not parse and is §7.3.10's
+    /// null to the reader, but the filter its bytes name is the file's, and the row names it. A
+    /// standard filter in the same damaged dictionary is not reported.
+    #[test]
+    fn a_filter_named_in_an_object_that_does_not_parse_is_reported() {
+        let damaged = |filter: &str| {
+            document_of(&[
+                "<< /Type /Catalog >>",
+                &format!("<<\n/Length 3\n/Filter {filter}\n>\nstream\nxyz\nendstream"),
+            ])
+        };
+        let unknown = damaged("/XXXDecode");
+        assert_eq!(
+            unknown.get(ObjectId::new(2, 0)),
+            Object::Null,
+            "the reader reads null"
+        );
+        let found = judged(&unknown, stream_filters_are_standard);
+        let named: Vec<(Option<ObjectId>, Option<String>)> = found
+            .kept()
+            .iter()
+            .map(|finding| (finding.place.object, finding.place.name.clone()))
+            .collect();
+        assert_eq!(
+            named,
+            vec![(Some(ObjectId::new(2, 0)), Some("XXXDecode".to_owned()))]
+        );
+        let chain = damaged("[/FlateDecode /XXXDecode]");
+        assert_eq!(judged(&chain, stream_filters_are_standard).seen(), 1);
+        let standard = damaged("/FlateDecode");
+        assert_eq!(judged(&standard, stream_filters_are_standard).seen(), 0);
     }
 
     /// ISO 19005-2 section 6.1.9 and ISO 19005-4 section 6.1.8: one white-space character between

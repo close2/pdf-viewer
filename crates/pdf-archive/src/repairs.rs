@@ -90,7 +90,9 @@ pub static MAPPING: &[Mapped] = &[
         &["file-structure/indirect-object-syntax"],
     ),
     base("syntax/generation-out-of-range"),
-    // Objects.
+    // Objects. Section 6.1.7.2's filter row reads the bytes of an object that does not parse on
+    // its own, for the filter its stream dictionary names (`doc/adr/6871`), so the log adds only
+    // section 5.1.
     base("syntax/object-unparsable"),
     base("syntax/reference-cycle"),
     no_row("syntax/reference-chain-too-deep", A_BOUND_OF_THIS_READER),

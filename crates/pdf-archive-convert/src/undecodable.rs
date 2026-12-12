@@ -215,6 +215,15 @@ const ROLE_NOT_DECIDED: &str = "a stream in this file names a filter that is nei
      names as its mask), the roles for which what this viewer drew without it is decided (ADR 2689), so what writing it absent would \
      mean is not decided and the conversion is refused";
 
+/// Why a filter named in the bytes of an object that does not parse is refused: the reader read
+/// the object as ISO 32000-2 §7.3.10's null, so it has no dictionary to find a role in, and what
+/// writing it absent would mean is not decided (`doc/adr/6871`).
+const UNPARSED_NOT_DECIDED: &str = "an object in this file does not parse, so this viewer read it \
+     as null (ISO 32000-2 7.3.10), and the stream dictionary its bytes hold names a filter that is \
+     neither one of the base standard's standard filters nor the abbreviation ISO 32000-2 8.9.7's \
+     Table 92 gives one; with no dictionary read there is no role to write it absent in (ADR \
+     2689), so the conversion is refused";
+
 /// The streams the requirement's findings name under a filter that is no abbreviation, each
 /// with its role, or the refusal where one has a role [`Role`] does not name.
 ///
@@ -255,8 +264,10 @@ pub(super) fn survey(
             known.unknown.push(name);
             continue;
         }
-        let Object::Stream(stream) = document.get(at) else {
-            return Err(Because::NotBuiltYet(ROLE_NOT_DECIDED));
+        let stream = match document.get(at) {
+            Object::Stream(stream) => stream,
+            Object::Null => return Err(Because::NotBuiltYet(UNPARSED_NOT_DECIDED)),
+            _ => return Err(Because::NotBuiltYet(ROLE_NOT_DECIDED)),
         };
         let role = role_of(document, &stream.dict, at, &holders)?;
         streams.push(UndecodableStream {
