@@ -104,9 +104,9 @@ is started under `Profile::Interpreter` (ADR 5477). What is left:
    name, and a copy into `attachments/` and its delete reach the core (ADR 6749), and so do a copy
    onto an existing page's name, A1532's replacement, and an overwrite of `meta/info.json`
    (ADR 6781), and a name spelled in another case past the pages the document now holds is
-   found, `Vfs::names` naming what a binding holds (ADR 6789). Left: whether a refused
-   replacement's full file should be discarded rather than shadow the page until `clear` (ADR
-   6781's cost).
+   found, `Vfs::names` naming what a binding holds (ADR 6789). A replacement the core refuses
+   at its close is discarded from the folder at once, so the name reads its page again rather
+   than shadowing it until `clear` (ADR 6829).
 2. **`Client-ProjFS` is the face's one install step** (A2160): `quorrafs-projected --install`
    turns it on as an administrator, the first run's refusal names it, the Windows snapshot ships
    the program with `pdf-vfs-worker` and its README says the step, and CI's Windows job takes the

@@ -35,7 +35,7 @@ use windows::Win32::System::LibraryLoader::{
 };
 use windows::core::{GUID, HRESULT, PCWSTR, s, w};
 
-use crate::{Entry, Listing, Operation, ProjectionError, Provider, Refusal};
+use crate::{Entry, Listing, Operation, ProjectionError, Provider, Refusal, Unwritten};
 
 /// `FILE_ATTRIBUTE_DIRECTORY`, which a directory's basic information carries beside its flag.
 const DIRECTORY: u32 = 0x10;
@@ -344,23 +344,34 @@ impl Running {
 
     /// `PrjDeleteFile` with what every forgetting allows, and `more`.
     fn delete(&self, path: &str, more: PRJ_UPDATE_TYPES) -> (HRESULT, PRJ_UPDATE_FAILURE_CAUSES) {
-        let name = wide(path);
-        let mut cause = PRJ_UPDATE_FAILURE_CAUSES::default();
-        // SAFETY: a terminated path and a cause to write, both alive across the call, on a
-        // context that is running.
-        let result = unsafe {
-            (self.functions.delete)(
-                self.context,
-                PCWSTR(name.as_ptr()),
-                PRJ_UPDATE_ALLOW_DIRTY_METADATA
-                    | PRJ_UPDATE_ALLOW_READ_ONLY
-                    | PRJ_UPDATE_ALLOW_TOMBSTONE
-                    | more,
-                &raw mut cause,
-            )
-        };
-        (result, cause)
+        delete(self.functions, self.context, path, more)
     }
+}
+
+/// `PrjDeleteFile` of `path` on `context`, with what every forgetting allows, and `more`: the
+/// running projection's call, and a written file's discard from inside its close notification.
+fn delete(
+    functions: &Functions,
+    context: PRJ_NAMESPACE_VIRTUALIZATION_CONTEXT,
+    path: &str,
+    more: PRJ_UPDATE_TYPES,
+) -> (HRESULT, PRJ_UPDATE_FAILURE_CAUSES) {
+    let name = wide(path);
+    let mut cause = PRJ_UPDATE_FAILURE_CAUSES::default();
+    // SAFETY: a terminated path and a cause to write, both alive across the call, on a context
+    // that is running: the projection's own, or the one a callback was handed while it runs.
+    let result = unsafe {
+        (functions.delete)(
+            context,
+            PCWSTR(name.as_ptr()),
+            PRJ_UPDATE_ALLOW_DIRTY_METADATA
+                | PRJ_UPDATE_ALLOW_READ_ONLY
+                | PRJ_UPDATE_ALLOW_TOMBSTONE
+                | more,
+            &raw mut cause,
+        )
+    };
+    (result, cause)
 }
 
 impl Drop for Running {
@@ -620,12 +631,24 @@ unsafe extern "system" fn notification(
     _parameters: *mut PRJ_NOTIFICATION_PARAMETERS,
 ) -> HRESULT {
     // SAFETY: ProjFS's callback data.
-    let (_, inner, path) = unsafe { arrived(data) };
+    let (data, inner, path) = unsafe { arrived(data) };
     if notification == PRJ_NOTIFICATION_FILE_HANDLE_CLOSED_FILE_MODIFIED {
-        // Reported after the close, so the answer undoes nothing: the provider says what it
+        // Reported after the close, so the answer undoes no write: the provider has said what it
         // could not take in its own words, and Windows is told the notification was received.
-        if !is_directory {
-            let _ = inner.provider.written(&path, &inner.root.join(&path));
+        // What it still decides is whether the file stays, and a discard is made here, before
+        // the next question, so that nothing serves the written file in the provider's place.
+        if !is_directory
+            && let Err(Unwritten::Discarded(_)) =
+                inner.provider.written(&path, &inner.root.join(&path))
+        {
+            // A discard Windows refuses leaves the file as `Kept` would have; the provider has
+            // logged the refusal of the bytes, and nothing here has a log of its own to add to.
+            let _ = delete(
+                inner.functions,
+                data.NamespaceVirtualizationContext,
+                &path,
+                PRJ_UPDATE_ALLOW_DIRTY_DATA,
+            );
         }
         return S_OK;
     }

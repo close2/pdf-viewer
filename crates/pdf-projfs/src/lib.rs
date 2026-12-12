@@ -47,10 +47,12 @@
 //!   §14.3.3 entries the file states (ADR 6781).
 //!
 //! A copy's answer cannot reach the program that copied: Windows reports it after the fact. So
-//! what the core refuses is written to the face's log with its sentence, and the file stays in
-//! the folder as the person's — never written into the document, deletable again, and removed by
-//! [`Projected::clear`] when the projection stops. A write into a projected file is asked first,
-//! so a name the core would not replace is refused to the program that writes.
+//! what the core refuses is written to the face's log with its sentence, and a new name's file
+//! stays in the folder as the person's — never written into the document, deletable again, and
+//! removed by [`Projected::clear`] when the projection stops. A write into a projected file is
+//! asked first, so a name the core would not replace is refused to the program that writes; a
+//! replacement the core refuses only at its close is discarded from the folder at once, so the
+//! name reads the document's page again rather than the file it did not take (ADR 6829).
 //!
 //! Every other operation Windows asks about is refused before it happens, with a sentence: a
 //! rename or a link by RFC 0003 section 5.3, and a write into any projected file but a page and
@@ -66,7 +68,7 @@ use pdf_vfs::generation::Generation;
 use pdf_vfs::layout::{Kind, Write};
 use pdf_vfs::{Committed, Errno, Handle, StagedId, Vfs, VfsError};
 use windows_projection::{
-    Entry, Listing, Operation, Projection, ProjectionError, Provider, Refusal,
+    Entry, Listing, Operation, Projection, ProjectionError, Provider, Refusal, Unwritten,
 };
 
 /// Where a refusal's sentence goes.
@@ -367,10 +369,19 @@ impl Provider for Projected {
         }
     }
 
-    fn written(&self, path: &str, file: &std::path::Path) -> Result<(), Refusal> {
+    fn written(&self, path: &str, file: &std::path::Path) -> Result<(), Unwritten> {
         if let Some((name, id)) = self.take_replacing(path) {
-            return self.replaced(&name, id, file);
+            return self.replaced(&name, id, file).map_err(Unwritten::Discarded);
         }
+        self.copied(path, file).map_err(Unwritten::Kept)
+    }
+}
+
+impl Projected {
+    /// The close of a file a person made: its bytes copied into the document, and the name then
+    /// the core's to answer once [`Projected::forget_all`] discards the file. A refusal leaves it
+    /// the person's, removed by [`Projected::clear`].
+    fn copied(&self, path: &str, file: &std::path::Path) -> Result<(), Refusal> {
         let made = self
             .created
             .lock()
@@ -526,22 +537,23 @@ impl Projected {
     }
 
     /// The close of a projected file whose write was allowed: its bytes into the replacement
-    /// staged for it, committed. Committed or not, the file in the root is no longer the
-    /// projection's: a commit is discarded by the next [`Projected::forget_all`], and a refusal
-    /// leaves it the person's, removed by [`Projected::clear`].
+    /// staged for it, committed, and the file discarded by the next [`Projected::forget_all`].
+    ///
+    /// A refusal is discarded at once by the projection, whose caller this answer reaches as
+    /// [`Unwritten::Discarded`]: the name held the document's page before the write, and a file
+    /// the document did not take would otherwise be served in that page's place until the
+    /// projection stops. The core's sentence is in the log, and the bytes are still wherever the
+    /// person copied them from (ADR 6829).
     fn replaced(&self, name: &str, id: StagedId, file: &std::path::Path) -> Result<(), Refusal> {
         let core = core_path(name);
-        let committed = self.write_staged(id, &core, file);
+        let committed = self.write_staged(id, &core, file, Fate::Discarded);
         drop(self.vfs.release(id));
-        let set = if committed.is_ok() {
-            &self.committed
-        } else {
-            &self.created
-        };
-        set.lock()
+        let committed = committed?;
+        self.committed
+            .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(name.to_owned());
-        for warning in &committed?.warnings {
+        for warning in &committed.warnings {
             (self.sink)(&format!("{core}: {warning}"));
         }
         Ok(())
@@ -553,8 +565,8 @@ impl Projected {
         let id = self
             .vfs
             .create(path)
-            .map_err(|error| self.refused_copy(path, &error))?;
-        let committed = self.write_staged(id, path, file);
+            .map_err(|error| self.refused_copy(path, &error, Fate::Kept))?;
+        let committed = self.write_staged(id, path, file, Fate::Kept);
         // `None` is the ordinary case, a commit; a refusal above has already said why.
         drop(self.vfs.release(id));
         committed
@@ -567,6 +579,7 @@ impl Projected {
         id: StagedId,
         path: &str,
         file: &std::path::Path,
+        fate: Fate,
     ) -> Result<Committed, Refusal> {
         let mut source = std::fs::File::open(file).map_err(|error| {
             (self.sink)(&format!(
@@ -576,7 +589,7 @@ impl Projected {
             ));
             Refusal::Failed
         })?;
-        self.stage_copy(id, path, file, &mut source)
+        self.stage_copy(id, path, file, &mut source, fate)
     }
 
     /// The bytes of `source` into the staged write `id`, then its commit.
@@ -586,6 +599,7 @@ impl Projected {
         path: &str,
         file: &std::path::Path,
         source: &mut std::fs::File,
+        fate: Fate,
     ) -> Result<Committed, Refusal> {
         use std::io::Read as _;
 
@@ -605,23 +619,41 @@ impl Projected {
             };
             self.vfs
                 .write_at(id, offset, bytes)
-                .map_err(|error| self.refused_copy(path, &error))?;
+                .map_err(|error| self.refused_copy(path, &error, fate))?;
             offset = offset.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
         }
         self.vfs
             .flush(id)
-            .map_err(|error| self.refused_copy(path, &error))
+            .map_err(|error| self.refused_copy(path, &error, fate))
     }
 
     /// The refusal a core error is for a copy, whose sentence is always logged: nobody else will
     /// ever see it, because Windows reported the copy after it was made.
-    fn refused_copy(&self, path: &str, error: &VfsError) -> Refusal {
+    fn refused_copy(&self, path: &str, error: &VfsError, fate: Fate) -> Refusal {
+        let after = match fate {
+            Fate::Kept => {
+                "the file is in the projection's folder only, and is removed when the projection \
+                 stops"
+            }
+            Fate::Discarded => {
+                "the file is removed from the projection's folder, and the name reads what the \
+                 document holds"
+            }
+        };
         (self.sink)(&format!(
-            "{path}: the copy was not written into the document — {error}; the file is in the \
-             projection's folder only, and is removed when the projection stops"
+            "{path}: the copy was not written into the document — {error}; {after}"
         ));
         refusal_for(error.errno())
     }
+}
+
+/// What becomes of a copied file the document does not take, which its refusal's sentence says.
+#[derive(Debug, Clone, Copy)]
+enum Fate {
+    /// A new name a person made: it stays theirs until the projection stops.
+    Kept,
+    /// A write into a projected file: removed at once, so the name is the document's again.
+    Discarded,
 }
 
 /// What Windows is told for a core refusal's number.

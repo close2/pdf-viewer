@@ -25,7 +25,7 @@ mod support;
 use pdf_projfs::Projected;
 use pdf_vfs::worker::InProcessWorkers;
 use pdf_vfs::{Config, MemoryBacking, Vfs};
-use windows_projection::{Listing, Operation, Provider, Refusal};
+use windows_projection::{Listing, Operation, Provider, Refusal, Unwritten};
 
 /// Everything the face logged.
 type Journal = Arc<Mutex<Vec<String>>>;
@@ -104,15 +104,17 @@ fn only_deletions_warned(journal: &Journal) {
 }
 
 /// A copy as Windows reports it: the new name, then the close after its bytes were written.
-fn copy(face: &Projected, path: &str, file: &Copied) -> Result<(), Refusal> {
-    face.allow(path, Operation::Create)?;
+fn copy(face: &Projected, path: &str, file: &Copied) -> Result<(), Unwritten> {
+    face.allow(path, Operation::Create)
+        .map_err(Unwritten::Kept)?;
     face.written(path, &file.0)
 }
 
 /// A copy onto a projected file as Windows reports it: the first write into it, asked before it
 /// is made, then the close after its bytes were written.
-fn overwrite(face: &Projected, path: &str, file: &Copied) -> Result<(), Refusal> {
-    face.allow(path, Operation::Modify)?;
+fn overwrite(face: &Projected, path: &str, file: &Copied) -> Result<(), Unwritten> {
+    face.allow(path, Operation::Modify)
+        .map_err(Unwritten::Discarded)?;
     face.written(path, &file.0)
 }
 
@@ -151,7 +153,7 @@ fn a_deleted_name_answers_not_found_to_every_verb() {
     let copied = Copied::new("tombstone", &sixth);
     assert_eq!(
         copy(&face, "pages\\0002.pdf", &copied),
-        Err(Refusal::NotFound),
+        Err(Unwritten::Kept(Refusal::NotFound)),
         "a copy onto the name is no insertion either"
     );
     let journal = journal.lock().expect("journal");
@@ -219,7 +221,10 @@ fn a_copy_the_core_refuses_is_refused_by_name_and_stays_the_persons() {
         6
     );
     let not_a_document = Copied::new("not-a-document", b"plain text, not a PDF\n");
-    assert!(copy(&face, "pages\\0007.pdf", &not_a_document).is_err());
+    assert!(matches!(
+        copy(&face, "pages\\0007.pdf", &not_a_document),
+        Err(Unwritten::Kept(_))
+    ));
     assert_eq!(
         face.list("pages", Listing::Whole).expect("the pages").len(),
         6
@@ -357,6 +362,43 @@ fn a_replacement_keeps_the_names_after_it_on_their_pages() {
     assert!(read(&face, "pages\\0006.pdf") == sixth, "and the sixth");
     assert_eq!(words(&face), ["two", "six", "four", "five", "six"]);
     only_deletions_warned(&journal);
+}
+
+/// A replacement the core refuses only at the close — bytes that are not a document — is
+/// discarded from the folder at once, so the name reads the page the document still holds there
+/// rather than the file it did not take; the core's sentence is in the log (ADR 6829).
+#[test]
+fn a_replacement_the_core_refuses_at_the_close_is_discarded() {
+    let (face, journal) = projected();
+    assert_eq!(
+        face.list("pages", Listing::Whole).expect("the pages").len(),
+        6
+    );
+    let second = read(&face, "pages\\0002.pdf");
+    let not_a_document = Copied::new("not-a-page", b"plain text, not a PDF\n");
+    assert!(matches!(
+        overwrite(&face, "pages\\0002.pdf", &not_a_document),
+        Err(Unwritten::Discarded(_))
+    ));
+    assert_eq!(
+        words(&face),
+        ["one", "two", "three", "four", "five", "six"],
+        "nothing was replaced"
+    );
+    assert!(
+        read(&face, "pages\\0002.pdf") == second,
+        "the name reads its page"
+    );
+    assert!(
+        journal.lock().expect("journal").iter().any(|line| line
+            .starts_with("/pages/0002.pdf: the copy was not written")
+            && line.contains("removed from the projection's folder")),
+        "{:?}",
+        journal.lock().expect("journal")
+    );
+    // Not the person's: a delete of the name is the page's, asked of the core.
+    assert_eq!(face.allow("pages\\0002.pdf", Operation::Delete), Ok(()));
+    assert_eq!(words(&face), ["one", "three", "four", "five", "six"]);
 }
 
 /// RFC 0003 section 5.2's tombstone answers "`ENOENT` to every verb", a replacement's among them:

@@ -92,6 +92,29 @@ pub enum Refusal {
     Failed,
 }
 
+/// Bytes a provider did not take from a written file, and what becomes of the file.
+///
+/// Windows reports a close after the fact, so the refusal itself reaches nobody: it is the
+/// provider's to say in its own words. What the answer still decides is whether the file stays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unwritten {
+    /// The file stays in the projection's folder as it is, the person's to keep or delete.
+    Kept(Refusal),
+    /// The file is removed from the folder at once, whatever was written into it, and the name
+    /// is the provider's to answer again.
+    Discarded(Refusal),
+}
+
+impl Unwritten {
+    /// Why the bytes were not taken, whichever becomes of the file.
+    #[must_use]
+    pub fn refusal(self) -> Refusal {
+        match self {
+            Self::Kept(refusal) | Self::Discarded(refusal) => refusal,
+        }
+    }
+}
+
 /// The questions a projection asks, from Windows' threads.
 ///
 /// Windows asks nothing about what the provider's own process does in the root: its reads are
@@ -134,13 +157,15 @@ pub trait Provider: Send + Sync {
     /// The file at `path` was closed by a program that had written into it; `file` is where its
     /// bytes are on disk, which the provider's own process reads without a question.
     ///
-    /// Windows reports this after the handle is closed, so nothing can be undone by the answer:
-    /// a provider that cannot take the bytes says so in its own words, and the file stays.
+    /// Windows reports this after the handle is closed, so the write itself cannot be undone by
+    /// the answer: a provider that cannot take the bytes says so in its own words, and says
+    /// whether the file stays.
     ///
     /// # Errors
     ///
-    /// A [`Refusal`], which Windows does not report to anybody; it is the provider's to say.
-    fn written(&self, path: &str, file: &Path) -> Result<(), Refusal>;
+    /// An [`Unwritten`]: its refusal Windows does not report to anybody, and where it is
+    /// [`Unwritten::Discarded`] the projection removes the file before the next question.
+    fn written(&self, path: &str, file: &Path) -> Result<(), Unwritten>;
 }
 
 /// Why a projection could not be started or told something.

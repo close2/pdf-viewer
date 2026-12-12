@@ -433,3 +433,46 @@ fn a_copy_onto_a_page_replaces_it_and_one_onto_the_information_sets_it() {
         "{journal:?}"
     );
 }
+
+/// A copy onto a page whose bytes are no document is refused only at its close, and the file is
+/// discarded from the folder there and then: the name reads the page the document still holds,
+/// not the file it did not take, without waiting for the projection to stop (ADR 6829).
+#[test]
+fn a_replacement_refused_at_its_close_leaves_the_page_readable() {
+    let (root, face, projection, journal) =
+        started_over("refused", support::six_pages(), Box::new(InProcessWorkers));
+    assert_eq!(
+        words_through(&root),
+        ["one", "two", "three", "four", "five", "six"]
+    );
+    let second = core_bytes(&face, "/pages/0002.pdf");
+    let source =
+        std::env::temp_dir().join(format!("quorrafs-not-a-page-{}.txt", std::process::id()));
+    std::fs::write(&source, b"plain text, not a PDF\n").expect("the copy's source");
+    let onto = root.join("pages").join("0002.pdf");
+    elsewhere(&format!(
+        "copy /B /Y \"{}\" \"{}\"",
+        source.display(),
+        onto.display()
+    ));
+    let _ = std::fs::remove_file(&source);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !journal_says(&journal, "removed from the projection's folder") {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the refusal never reached the log: {:?}",
+            journal.lock().expect("journal")
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let read = std::fs::read(&onto).expect("the name reads");
+    let words = words_through(&root);
+    let journal = journal.lock().expect("journal").clone();
+    stopped(&root, &face, projection);
+    assert!(read == second, "the name reads its page: {journal:?}");
+    assert_eq!(
+        words,
+        ["one", "two", "three", "four", "five", "six"],
+        "{journal:?}"
+    );
+}
