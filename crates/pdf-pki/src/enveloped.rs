@@ -33,7 +33,9 @@
 //! enveloped under one of the four is still a document this reader is asked to open (ADR 2809).
 
 use aes::cipher::block_padding::Pkcs7;
-use aes::cipher::{BlockCipherDecrypt, BlockModeDecrypt, InnerIvInit, KeyInit, StreamCipher};
+use aes::cipher::{
+    BlockCipherDecrypt, BlockModeDecrypt, InnerIvInit, InvalidLength, KeyInit, StreamCipher,
+};
 use aes::{Aes128, Aes192, Aes256};
 use des::{Des, TdesEde2, TdesEde3};
 use rc2::Rc2;
@@ -138,6 +140,17 @@ pub enum EnvelopeError {
     /// envelope. One error for every case, as RFC 8017 section 7.2.2 asks of the key's decoding.
     #[error("the CMS object did not decrypt under this private key")]
     Decryption,
+    /// RFC 5753's agreement with the originator's key was refused: its point is not on the key's
+    /// curve, the agreement's product is the identity, or the key is restricted to the other
+    /// scheme. Each is decided by what the envelope carries in the clear or by what the key
+    /// declares, never by its secret scalar, so the cause is carried.
+    #[error("the originator's key does not agree with this private key: {0}")]
+    Agreement(crate::ec::EcError),
+    /// The recipient's wrapped key is not a length its key wrap unwraps, or the key-encryption key
+    /// is not a length it takes: both public, and told apart from the integrity check's failure,
+    /// which is [`Self::Decryption`].
+    #[error("the recipient's wrapped key is not one its key wrap takes: {0}")]
+    Unwrap(crate::key_wrap::KeyWrapError),
 }
 
 impl From<DerError> for EnvelopeError {
@@ -390,11 +403,16 @@ impl<'a> EnvelopedData<'a> {
                                 ))
                             }
                             OaepParameterError::Malformed(what) => EnvelopeError::Malformed(what),
+                            OaepParameterError::Der(error) => EnvelopeError::Der(error),
                         })?;
                     key.decrypt_oaep(encrypted_key, &parameters)
                 }
                 other => return Err(EnvelopeError::KeyTransport(dotted(other))),
             }
+            // **Not carried, and that is the point**: an opponent must not "distinguish the
+            // different error conditions in Step 3, whether by error message or timing" (RFC 8017
+            // section 7.2.2's note, and section 7.1.2's for OAEP), and a refusal that told them
+            // apart would be Bleichenbacher's and Manger's oracle.
             .map_err(|_| EnvelopeError::Decryption)?,
             (RecipientInfo::KeyAgreement(agreement), PrivateKey::Ec(key)) => {
                 agreement.content_key(encrypted_key, key, &self.originator_certificates)?
@@ -415,7 +433,10 @@ impl<'a> EnvelopedData<'a> {
     ///
     /// Each of §7.6.5.3's seven ciphers is named by the identifier its own specification gives it
     /// ([`ContentCipher::of`]); a key of a length that cipher does not take is the one
-    /// [`EnvelopeError::Decryption`], like any other key that does not open the envelope.
+    /// [`EnvelopeError::Decryption`], like any other key that does not open the envelope. **Its
+    /// length is not carried**: the key is what the private-key operation recovered, and a refusal
+    /// naming its length would tell an opponent something of a plaintext RFC 8017 section 7.2.2
+    /// keeps them from distinguishing.
     fn decrypt_content(&self, content_key: &[u8]) -> Result<Vec<u8>, EnvelopeError> {
         let body = self.encrypted_content.as_slice();
         match ContentCipher::of(self.content_algorithm, self.content_parameters)? {
@@ -426,19 +447,19 @@ impl<'a> EnvelopedData<'a> {
                 match width {
                     16 => cbc_decrypt(
                         Aes128::new_from_slice(content_key)
-                            .map_err(|_| EnvelopeError::Decryption)?,
+                            .map_err(|InvalidLength| EnvelopeError::Decryption)?,
                         iv,
                         body,
                     ),
                     24 => cbc_decrypt(
                         Aes192::new_from_slice(content_key)
-                            .map_err(|_| EnvelopeError::Decryption)?,
+                            .map_err(|InvalidLength| EnvelopeError::Decryption)?,
                         iv,
                         body,
                     ),
                     _ => cbc_decrypt(
                         Aes256::new_from_slice(content_key)
-                            .map_err(|_| EnvelopeError::Decryption)?,
+                            .map_err(|InvalidLength| EnvelopeError::Decryption)?,
                         iv,
                         body,
                     ),
@@ -446,7 +467,8 @@ impl<'a> EnvelopedData<'a> {
             }
             // FIPS 46-3's DES takes "a 64-bit key", eight octets with their parity bits ignored.
             ContentCipher::Des { iv } => cbc_decrypt(
-                Des::new_from_slice(content_key).map_err(|_| EnvelopeError::Decryption)?,
+                Des::new_from_slice(content_key)
+                    .map_err(|InvalidLength| EnvelopeError::Decryption)?,
                 iv,
                 body,
             ),
@@ -456,12 +478,14 @@ impl<'a> EnvelopedData<'a> {
             // both — so the key's length, 24 octets or 16, is what tells them apart.
             ContentCipher::TripleDes { iv } => match content_key.len() {
                 24 => cbc_decrypt(
-                    TdesEde3::new_from_slice(content_key).map_err(|_| EnvelopeError::Decryption)?,
+                    TdesEde3::new_from_slice(content_key)
+                        .map_err(|InvalidLength| EnvelopeError::Decryption)?,
                     iv,
                     body,
                 ),
                 16 => cbc_decrypt(
-                    TdesEde2::new_from_slice(content_key).map_err(|_| EnvelopeError::Decryption)?,
+                    TdesEde2::new_from_slice(content_key)
+                        .map_err(|InvalidLength| EnvelopeError::Decryption)?,
                     iv,
                     body,
                 ),
@@ -489,7 +513,7 @@ impl<'a> EnvelopedData<'a> {
                 }
                 let mut out = body.to_vec();
                 Rc4::new_from_slice(content_key)
-                    .map_err(|_| EnvelopeError::Decryption)?
+                    .map_err(|InvalidLength| EnvelopeError::Decryption)?
                     .apply_keystream(&mut out);
                 Ok(out)
             }
@@ -665,8 +689,15 @@ fn cbc_decrypt<C: BlockCipherDecrypt>(
         return Err(EnvelopeError::Decryption);
     }
     let mut out = vec![0u8; body.len()];
-    let length = cbc::Decryptor::<C>::inner_iv_slice_init(cipher, iv)
-        .map_err(|_| EnvelopeError::Decryption)?
+    // The vector is the parameters' and in the clear: one that is not a block long is the
+    // envelope's fault, said as such.
+    let decryptor =
+        cbc::Decryptor::<C>::inner_iv_slice_init(cipher, iv).map_err(|InvalidLength| {
+            EnvelopeError::Malformed("a content-encryption IV that is not one block of its cipher")
+        })?;
+    // **The padding's failure is not carried**: a refusal that told a bad pad from a good one
+    // would be Vaudenay's padding oracle on the content key's every byte.
+    let length = decryptor
         .decrypt_padded_b2b::<Pkcs7>(body, &mut out)
         .map(<[u8]>::len)
         .map_err(|_| EnvelopeError::Decryption)?;

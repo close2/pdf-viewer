@@ -125,7 +125,7 @@ impl Host {
         };
         // And for the launch document's outline while it is read beside page one (ADR 1553), at
         // the interval chosen for a page's own latency.
-        let interval = match (interval, self.preparing.is_some()) {
+        let interval = match (interval, self.state.preparing.is_some()) {
             (Some(interval), true) => Some(interval.min(viewer_host::drawing::POLL)),
             (None, true) => Some(viewer_host::drawing::POLL),
             (interval, false) => interval,

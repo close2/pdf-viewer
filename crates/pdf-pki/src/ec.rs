@@ -375,8 +375,9 @@ fn secret<C: CurveArithmetic>(octets: &[u8]) -> Result<SecretKey<C>, EcError> {
         .filter(|_| !octets.is_empty())
         .ok_or(EcError::Scalar)?;
     bytes[at..].copy_from_slice(octets);
-    // `from_bytes` refuses zero and every value not below the order.
-    SecretKey::<C>::from_bytes(&bytes).map_err(|_| EcError::Scalar)
+    // `from_bytes` refuses zero and every value not below the order. Its error is a unit struct,
+    // so `Scalar` is the whole of what it says; the pattern stops compiling if it ever says more.
+    SecretKey::<C>::from_bytes(&bytes).map_err(|p256::elliptic_curve::Error| EcError::Scalar)
 }
 
 /// The primitive, once the curve is a type: one function rather than five copies.
@@ -387,7 +388,9 @@ where
         FromSec1Point<C> + ToSec1Point<C> + AffineCoordinates<FieldRepr = FieldBytes<C>>,
     FieldBytesSize<C>: ModulusSize,
 {
-    let public = PublicKey::<C>::from_sec1_bytes(point).map_err(|_| EcError::Point)?;
+    // A unit error, as for the scalar: `Point` is the whole of what it says.
+    let public = PublicKey::<C>::from_sec1_bytes(point)
+        .map_err(|p256::elliptic_curve::Error| EcError::Point)?;
     #[expect(
         clippy::arithmetic_side_effects,
         reason = "a scalar multiplication on the curve's group, which has no overflow to side-effect"
@@ -415,9 +418,11 @@ where
         FromSec1Point<C> + ToSec1Point<C> + AffineCoordinates<FieldRepr = FieldBytes<C>>,
     FieldBytesSize<C>: ModulusSize,
 {
-    let other_static = PublicKey::<C>::from_sec1_bytes(static_point).map_err(|_| EcError::Point)?;
-    let other_ephemeral =
-        PublicKey::<C>::from_sec1_bytes(ephemeral_point).map_err(|_| EcError::Point)?;
+    // Unit errors, as for the scalar: `Point` is the whole of what each says.
+    let other_static = PublicKey::<C>::from_sec1_bytes(static_point)
+        .map_err(|p256::elliptic_curve::Error| EcError::Point)?;
+    let other_ephemeral = PublicKey::<C>::from_sec1_bytes(ephemeral_point)
+        .map_err(|p256::elliptic_curve::Error| EcError::Point)?;
     let d: C::Scalar = *secret.to_nonzero_scalar();
     // Steps 2 and 3, with this key as the second pair: `Q2,U` is this key's own public point.
     let own_bar = associate::<C>(&secret.public_key().as_affine().x());

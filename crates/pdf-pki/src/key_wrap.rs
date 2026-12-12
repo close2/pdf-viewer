@@ -17,7 +17,7 @@
 //! [`unwrap_triple_des`] is its section 3.2, pinned by the section 3.4 example (ADR 2827).
 
 use aes::cipher::consts::U16;
-use aes::cipher::{BlockCipherDecrypt, KeyInit};
+use aes::cipher::{BlockCipherDecrypt, InvalidLength, KeyInit};
 use aes::{Aes128, Aes192, Aes256, Block};
 use des::TdesEde3;
 use sha1::{Digest, Sha1};
@@ -59,17 +59,19 @@ pub enum KeyWrapError {
 /// check fails: a wrong key-encryption key or a damaged ciphertext, which the RFC does not tell
 /// apart.
 pub fn unwrap(kek: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, KeyWrapError> {
+    // `new_from_slice`'s error is a unit struct, so `KeyLength` is the whole of what it says; the
+    // pattern stops compiling if it ever says more.
     match kek.len() {
         16 => unwrap_with(
-            &Aes128::new_from_slice(kek).map_err(|_| KeyWrapError::KeyLength)?,
+            &Aes128::new_from_slice(kek).map_err(|InvalidLength| KeyWrapError::KeyLength)?,
             ciphertext,
         ),
         24 => unwrap_with(
-            &Aes192::new_from_slice(kek).map_err(|_| KeyWrapError::KeyLength)?,
+            &Aes192::new_from_slice(kek).map_err(|InvalidLength| KeyWrapError::KeyLength)?,
             ciphertext,
         ),
         32 => unwrap_with(
-            &Aes256::new_from_slice(kek).map_err(|_| KeyWrapError::KeyLength)?,
+            &Aes256::new_from_slice(kek).map_err(|InvalidLength| KeyWrapError::KeyLength)?,
             ciphertext,
         ),
         _ => Err(KeyWrapError::KeyLength),
@@ -95,6 +97,7 @@ fn unwrap_with<C: BlockCipherDecrypt<BlockSize = U16>>(
     // "1) Initialize variables. Set A = C\[0]; For i = 1 to n R\[i] = C\[i]" — `check` is A,
     // `registers` is R, `blocks` is n.
     let mut check = *first;
+    // A count, which no target this builds for holds past 64 bits: the sentence is all there is.
     let blocks = u64::try_from(registers.len()).map_err(|_| KeyWrapError::Length)?;
     // "2) Compute intermediate values. For j = 5 to 0, For i = n to 1: B = AES-1(K, (A ^ t) |
     // R\[i]) where t = n*j+i; A = MSB(64, B); R\[i] = LSB(64, B)" — `pass` is j, `index` is i,
@@ -156,7 +159,7 @@ pub const TRIPLE_DES_WRAPPED: usize = 40;
 /// [`KeyWrapError::Integrity`] where step 7's checksum or step 8's parity fails — a wrong
 /// key-encryption key or a damaged ciphertext, which the RFC does not tell apart.
 pub fn unwrap_triple_des(kek: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, KeyWrapError> {
-    let cipher = TdesEde3::new_from_slice(kek).map_err(|_| KeyWrapError::KeyLength)?;
+    let cipher = TdesEde3::new_from_slice(kek).map_err(|InvalidLength| KeyWrapError::KeyLength)?;
     // Step 1.
     if ciphertext.len() != TRIPLE_DES_WRAPPED {
         return Err(KeyWrapError::Length);

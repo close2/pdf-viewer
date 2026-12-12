@@ -1569,8 +1569,9 @@ impl Preparation {
 /// next of its parts rather than read to its end ([`Preparation::run`]).
 ///
 /// A thread cannot be stopped from outside; this is the flag the work looks at instead. A host
-/// raises it where it drops the answer — a confined worker whose next document has opened — and
-/// a preparation nobody stops runs to its end, as it always did.
+/// raises it where it drops the answer — a confined worker whose next document has opened, a
+/// window whose document is closed or replaced, or a window that closes — and a preparation
+/// nobody stops runs to its end, as it always did.
 #[derive(Debug, Clone, Default)]
 pub struct PreparationStop(Arc<AtomicBool>);
 
@@ -1580,6 +1581,13 @@ impl PreparationStop {
         // `Relaxed`: the flag publishes nothing but itself, and a part begun a moment late is
         // within the bound `Preparation::run` states.
         self.0.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the flag has been raised: what a host's test reads to see that it stopped what it
+    /// no longer wanted.
+    #[must_use]
+    pub fn raised(&self) -> bool {
+        !self.wanted()
     }
 
     /// Whether the answer is still wanted.

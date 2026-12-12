@@ -1136,17 +1136,12 @@ impl App {
         // this one draws. Taken before `receive`, so that the panel's lists do not ask for
         // the outline on this thread first.
         self.preparing = self.viewer.preparation().map(|preparation| {
-            let (send, answer) = std::sync::mpsc::channel();
             let waker = self.waker.clone();
-            std::thread::spawn(move || {
-                // A window that has closed has nobody to give the answer to.
-                if send.send(preparation.run()).is_ok()
-                    && let Some(waker) = waker
-                {
+            viewer_host::Preparing::start(preparation, move || {
+                if let Some(waker) = waker {
                     let _ = waker.send_event(());
                 }
-            });
-            answer
+            })
         });
         self.receive(events);
     }

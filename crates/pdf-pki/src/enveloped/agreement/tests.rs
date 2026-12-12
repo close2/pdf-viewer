@@ -252,6 +252,49 @@ fn a_damaged_wrapped_key_is_the_one_decryption_error() {
     assert_eq!(open(&damaged, "p256"), Err(EnvelopeError::Decryption));
 }
 
+/// What the envelope carries in the clear is refused with its cause (ADR 6846): an originator
+/// point moved off P-256 is SEC 1's refusal, `EcError::Point`, and a wrapped key one octet short of
+/// RFC 3394 section 2's whole 64-bit blocks is the key wrap's `Length`. Neither is decided by the
+/// private key's secret, so neither is the one decryption error.
+#[test]
+fn an_originator_point_off_the_curve_and_a_wrapped_key_of_no_block_length_say_why() {
+    let original = fixture!("kari-p256-sha256-aes256.der");
+    let envelope = parse(original).unwrap();
+    let RecipientInfo::KeyAgreement(agreement) = &envelope.recipients[0] else {
+        panic!("a kari");
+    };
+    let super::Originator::Key { point, .. } = agreement.originator else {
+        panic!("the generator writes the ephemeral key as originatorKey");
+    };
+    assert_eq!(
+        point.first(),
+        Some(&0x04),
+        "an uncompressed point: x, then y"
+    );
+    let at = original
+        .windows(point.len())
+        .position(|window| window == point)
+        .unwrap();
+    let mut moved = original.to_vec();
+    // The last bit of y: the same x with a y of the other parity is no point of P-256.
+    moved[at + point.len() - 1] ^= 1;
+    assert_eq!(
+        open(&moved, "p256"),
+        Err(EnvelopeError::Agreement(crate::ec::EcError::Point))
+    );
+
+    let (_, _, key) = recipient("p256");
+    let PrivateKey::Ec(key) = PrivateKey::from_der(key).unwrap() else {
+        panic!("a P-256 key");
+    };
+    let wrapped = agreement.recipients[0].encrypted_key;
+    let short = wrapped.split_last().map(|(_, rest)| rest).unwrap();
+    assert_eq!(
+        agreement.content_key(short, &key, &envelope.originator_certificates),
+        Err(EnvelopeError::Unwrap(crate::key_wrap::KeyWrapError::Length))
+    );
+}
+
 /// RFC 5753 section 7.2's `ECC-CMS-SharedInfo`, encoded by hand from its ASN.1 for
 /// `id-aes256-wrap`: `keyInfo` the wrap's identifier with absent parameters, and `suppPubInfo`
 /// "the length of the generated KEK, in bits, represented as a 32-bit number ... (For example, for

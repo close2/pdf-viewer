@@ -152,6 +152,45 @@ fn a_panic_opening_the_document_is_said_and_the_window_stays_up() {
     });
 }
 
+/// **A reopen of the document in front stops the preparation the join started for it** (ADR
+/// 6845): the core replaces what was open under the identity, so the outline and page tree being
+/// read are of a document nobody will be shown, and the window drops the answer and raises its flag
+/// before the core handles the open.
+#[test]
+fn a_reopen_stops_the_preparation_of_the_document_it_replaces() {
+    let path = temporary("reopen-stops-the-preparation.pdf");
+    std::fs::write(
+        &path,
+        file_of(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+        ]),
+    )
+    .expect("the temporary directory takes a test's document");
+    let mut app = window_on(&path, viewer_host::ReaderWords::default());
+    let stop = app
+        .preparing
+        .as_ref()
+        .map(viewer_host::Preparing::stopper)
+        .expect("the join starts the preparation, and nothing has taken its answer");
+    app.dispatch(Command::Close(viewer_core::DocumentId(99)));
+    assert!(
+        !stop.raised(),
+        "a close of another document leaves it running"
+    );
+    let bytes = pdf_syntax::FileBytes::on_disk(&path).expect("the document is still on disk");
+    app.dispatch(Command::Open {
+        id: crate::DOCUMENT,
+        bytes,
+        password: None,
+        fragment: None,
+    });
+    let _ = std::fs::remove_file(&path);
+    assert!(app.preparing.is_none(), "the answer is dropped");
+    assert!(stop.raised(), "and the preparation is told");
+}
+
 /// The core's point for page point `(x, y)` on page one, as the window's pointer arrives there.
 fn at(app: &App, x: f32, y: f32) -> (f32, f32) {
     let Answer::Geometry(geometry) = app.viewer.query(Query::PageGeometry(0)) else {

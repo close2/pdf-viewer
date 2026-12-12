@@ -218,10 +218,10 @@ impl App {
     /// The caption's section comes back as an `Event::PageChanged` and the panel's outline is
     /// asked for now, on this thread, from what has already been read (ADR 1543).
     pub(crate) fn take_the_preparation(&mut self) {
-        let Some(answer) = self.preparing.as_ref() else {
+        let Some(preparing) = self.preparing.as_ref() else {
             return;
         };
-        let prepared = match answer.try_recv() {
+        let prepared = match preparing.try_take() {
             Ok(prepared) => prepared,
             Err(std::sync::mpsc::TryRecvError::Empty) => return,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -255,6 +255,8 @@ impl App {
             // waits would be handled before it. A tick waits as a turn does, because §12.4.4.1's
             // `/Dur` turns the page inside one (ADR 2360). Before the clock below, which is read
             // for the command when it is handled.
+            // A preparation whose document this closes or replaces is stopped (ADR 6845).
+            viewer_host::Preparing::forget_if_superseded(&mut self.preparing, &command);
             let turn = viewer_host::loading::may_turn(&command);
             if self.turning.is_some() && (turn || !self.behind_the_turn.is_empty()) {
                 if self.trace.on(Topic::Events) {

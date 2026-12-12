@@ -413,12 +413,14 @@ impl KeyAgreement<'_> {
         }
         let kek_octets = wrap.kek_octets();
         let point = self.originator_point(key.curve(), originator_certificates)?;
-        // A point that is not on the key's curve is a key that does not open this recipient, the
-        // one error every such failure is.
+        // A point that is not on the key's curve, an agreement whose product is the identity, and
+        // a key restricted to the other scheme are decided by what the envelope carries in the
+        // clear and by the key's own declared restriction, never by its secret scalar, so the
+        // curve's own refusal is carried.
         let (z, entity_info) = match scheme {
             // SEC 1 section 3.3.1, and "the entityUInfo field contains the octet string ukm".
             Scheme::DiffieHellman => (
-                key.agree(point).map_err(|_| EnvelopeError::Decryption)?,
+                key.agree(point).map_err(EnvelopeError::Agreement)?,
                 self.ukm.clone(),
             ),
             // Section 3.2.3: the receiving agent "retrieves the static and ephemeral EC public
@@ -431,7 +433,7 @@ impl KeyAgreement<'_> {
                 let material = mqv_user_keying_material(ukm, key.curve())?;
                 (
                     key.agree_one_pass_mqv(point, &material.ephemeral)
-                        .map_err(|_| EnvelopeError::Decryption)?,
+                        .map_err(EnvelopeError::Agreement)?,
                     material.added_ukm,
                 )
             }
@@ -453,7 +455,14 @@ impl KeyAgreement<'_> {
             KeyWrap::Aes(_) => key_wrap::unwrap(&kek, encrypted_key),
             KeyWrap::TripleDes => key_wrap::unwrap_triple_des(&kek, encrypted_key),
         }
-        .map_err(|_| EnvelopeError::Decryption)
+        .map_err(|error| match error {
+            // **The integrity check's failure is not carried**: it is decided by the key-encryption
+            // key, which is the secret scalar's own output, so it stays the one refusal any key
+            // that does not open the envelope is, and says nothing of what the agreement made.
+            key_wrap::KeyWrapError::Integrity => EnvelopeError::Decryption,
+            // The two lengths are the envelope's and the algorithm's, in the clear.
+            public => EnvelopeError::Unwrap(public),
+        })
     }
 
     /// The sender's public point: carried in `originatorKey`, or read from the certificate the

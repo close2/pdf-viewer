@@ -178,6 +178,7 @@ pub mod password;
 pub mod policy;
 pub mod popup;
 pub mod preferences;
+pub mod preparing;
 pub mod presentation;
 pub mod presentation_pump;
 pub mod print_submission;
@@ -274,6 +275,7 @@ pub use policy::{
 };
 pub use popup::Window;
 pub use preferences::Preferences;
+pub use preparing::Preparing;
 pub use presentation::{Chrome, Placing, Presenting, centred, fitted};
 pub use presentation_pump::{PresentationPump, Turned};
 pub use printing::Defaults as PrintDefaults;

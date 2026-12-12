@@ -574,9 +574,6 @@ pub struct Host {
     /// frame every sixtieth of a second and a still page wants a tick every tenth, and a repeating
     /// source cannot change its mind.
     armed: Option<glib::SourceId>,
-    /// The launch document's outline and placed page tree, being read on a thread of their own
-    /// from the join until they are handed back ([`viewer_core::Preparation`], ADR 1553).
-    preparing: Option<std::sync::mpsc::Receiver<viewer_core::Prepared>>,
 }
 
 /// The next of Table 29's six arrangements, in the order that table states them.
@@ -676,7 +673,6 @@ impl Host {
                 // Table 147's and Table 29's own defaults, replaced by what the catalog states
                 // the moment the document opens.
                 armed: None,
-                preparing: None,
             })
         })
     }

@@ -823,8 +823,9 @@ pub(crate) struct App {
     /// their own while page one is drawn (`viewer_core::Preparation`, ADR 1543).
     ///
     /// `Some` from the join until the answer is taken; the panel's outline and the caption's
-    /// section arrive with it rather than in front of page one.
-    pub(crate) preparing: Option<std::sync::mpsc::Receiver<viewer_core::Prepared>>,
+    /// section arrive with it rather than in front of page one. A command that closes or replaces
+    /// the document drops it, which stops it (`viewer_host::Preparing`, ADR 6845).
+    pub(crate) preparing: Option<viewer_host::Preparing>,
 }
 
 /// What the launch path hands the window it builds: the command line's answers, the policy the

@@ -1168,3 +1168,34 @@ fn a_document_opened_behind_is_asked_for_its_report_once_its_frame_is_shown() {
         "the first document is not asked twice"
     );
 }
+
+/// **A reopen of the document in front stops the preparation started for it** (ADR 6845): the
+/// core replaces what was open under the identity, so the window drops the answer it was waiting
+/// for and raises the preparation's flag before the core handles the open.
+#[test]
+fn a_reopen_stops_the_preparation_of_the_document_it_replaces() {
+    let path = committed();
+    let mut host = opened(&path);
+    let reopen = || viewer_core::Command::Open {
+        id: viewer_host::native_window::DOCUMENT,
+        bytes: pdf_syntax::FileBytes::on_disk(&path).expect("the document is committed"),
+        password: None,
+        fragment: None,
+    };
+    host.dispatch(reopen());
+    host.prepare();
+    let stop = host
+        .state
+        .preparing
+        .as_ref()
+        .map(viewer_host::Preparing::stopper)
+        .expect("a document just opened has its outline and page tree to read");
+    host.dispatch(viewer_core::Command::Close(viewer_core::DocumentId(99)));
+    assert!(
+        !stop.raised(),
+        "a close of another document leaves it running"
+    );
+    host.dispatch(reopen());
+    assert!(host.state.preparing.is_none(), "the answer is dropped");
+    assert!(stop.raised(), "and the preparation is told");
+}

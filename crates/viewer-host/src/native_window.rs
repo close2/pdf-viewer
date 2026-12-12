@@ -326,6 +326,10 @@ pub struct WindowState {
     /// it is not ready inside `crate::drawing::WARN`, until the tick that finds it ready (ADR
     /// 1811).
     pub anticipated: Option<crate::Loading<(Viewer, Vec<Event>)>>,
+    /// What page one does not need, read on a thread of its own once the open has joined, until
+    /// its answer is taken — or until a command closes or replaces its document, which drops it and
+    /// so stops it ([`crate::Preparing`], ADR 6845).
+    pub preparing: Option<crate::Preparing>,
     /// What the opening thread's named directories refused, held for the join to say in the
     /// window where [`launch::Refusals::Held`] started it (trap 5): a toolkit window does not
     /// exist while the thread runs, and a sentence only on the terminal is lost to a reader who
@@ -538,6 +542,7 @@ impl WindowState {
             ahead: Some(ahead),
             read_look: None,
             anticipated: None,
+            preparing: None,
             refused: None,
             turning: None,
             behind_the_turn: VecDeque::new(),
@@ -2349,6 +2354,7 @@ pub trait NativeWindow {
     /// waits as a turn does**, because §12.4.4.1's `/Dur` turns the page inside one and its read is
     /// handed out as a turn's is (ADR 2360).
     fn through_the_viewer(&mut self, command: Command) -> Option<Vec<Event>> {
+        crate::Preparing::forget_if_superseded(&mut self.state_mut().preparing, &command);
         let turn = crate::loading::may_turn(&command);
         if self.state().turning.is_some() && (turn || !self.state().behind_the_turn.is_empty()) {
             self.state().trace.say(

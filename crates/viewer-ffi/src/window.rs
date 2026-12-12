@@ -156,8 +156,6 @@ pub struct Window {
     picture_count: u64,
     /// Whether the bar of a document still opening past `WARN` has been said, which it is once.
     bar_said: bool,
-    /// The launch document's outline and placed page tree, read beside page one (ADR 1553).
-    preparing: Option<std::sync::mpsc::Receiver<viewer_core::Prepared>>,
     /// The controls and popups the caller was last told of (ADR 2104).
     shown: shown::Shown,
     /// ISO 19005's chooser while it is out, answered once by [`Self::archive`] (ADR 2121).
@@ -242,7 +240,6 @@ impl Window {
             playing: None,
             picture_count: 0,
             bar_said: false,
-            preparing: None,
             shown: shown::Shown::default(),
             choosing: None,
             script: None,
@@ -380,7 +377,7 @@ impl Window {
             (Some(drawing), Some(looking)) => Some(drawing.min(looking)),
             (drawing, looking) => drawing.or(looking),
         };
-        if self.preparing.is_some() {
+        if self.state.preparing.is_some() {
             let poll = viewer_host::drawing::POLL;
             interval = Some(interval.map_or(poll, |interval| interval.min(poll)));
         }
@@ -1079,16 +1076,16 @@ impl Window {
 
     /// The launch document's outline and page tree, if the thread reading them has answered.
     fn take_the_preparation(&mut self) {
-        let Some(answer) = self.preparing.as_ref() else {
+        let Some(preparing) = self.state.preparing.as_ref() else {
             return;
         };
-        let prepared = match answer.try_recv() {
+        let prepared = match preparing.try_take() {
             Ok(prepared) => Some(prepared),
             Err(std::sync::mpsc::TryRecvError::Empty) => return,
             // The thread ended without an answer; the first use reads it instead.
             Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
         };
-        self.preparing = None;
+        self.state.preparing = None;
         let mut queue = VecDeque::new();
         if let Some(prepared) = prepared {
             let events: Vec<Event> = self.state.viewer.prepared(prepared).collect();
@@ -1558,14 +1555,11 @@ impl NativeWindow for Window {
     }
 
     fn prepare(&mut self) {
-        self.preparing = self.state.viewer.preparation().map(|preparation| {
-            let (send, answer) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                // A window that has closed has nobody to give the answer to.
-                let _ = send.send(preparation.run());
-            });
-            answer
-        });
+        self.state.preparing = self
+            .state
+            .viewer
+            .preparation()
+            .map(|preparation| viewer_host::Preparing::start(preparation, || {}));
     }
 
     fn show_the_opening(&mut self) {

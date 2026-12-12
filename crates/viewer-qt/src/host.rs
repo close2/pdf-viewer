@@ -271,9 +271,6 @@ pub struct Host {
     /// Whether the bar of a document still opening past `WARN` has been said on the terminal,
     /// which it is once, the moment it goes up.
     bar_said: bool,
-    /// The launch document's outline and placed page tree, being read on a thread of their own
-    /// from the join until they are handed back ([`viewer_core::Preparation`], ADR 1553).
-    preparing: Option<std::sync::mpsc::Receiver<viewer_core::Prepared>>,
     /// §14.8.2.5's text between the key that copied it and the C++ side taking it to `QClipboard`.
     ///
     /// Empty at every other moment, because `take_clipboard` clears it: this is a hand-over and
@@ -464,7 +461,6 @@ impl Host {
             fit_magnification: None,
             playing: None,
             bar_said: false,
-            preparing: None,
             // Table 147's and Table 29's own defaults, replaced by what the catalog states the
             // moment the document opens.
             clipboard: String::new(),

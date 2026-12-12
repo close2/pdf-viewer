@@ -34,7 +34,7 @@ use sha2::{Digest, Sha224, Sha256, Sha384, Sha512, Sha512_224, Sha512_256};
 
 use super::{PrivateKey, RsaError};
 use crate::bigint::Integer;
-use crate::der::{NULL, OCTET_STRING, SEQUENCE, Value};
+use crate::der::{DerError, NULL, OCTET_STRING, SEQUENCE, Value};
 
 /// RFC 3560 section 3's `id-RSAES-OAEP`, `{ pkcs-1 7 }`.
 pub const ID_RSAES_OAEP: &[u8] = const_oid::db::rfc5912::ID_RSAES_OAEP.as_bytes();
@@ -145,6 +145,9 @@ pub enum OaepParameterError {
     /// The parameters are not RFC 3560 section 3's syntax; the string names what is wrong.
     #[error("the RSAES-OAEP parameters are malformed: {0}")]
     Malformed(&'static str),
+    /// The parameters are not DER this crate can read, and this is where its reading stopped.
+    #[error("the RSAES-OAEP parameters do not parse as DER: {0}")]
+    Der(DerError),
     /// A member names an algorithm this reader does not run: the member, and the object
     /// identifier in dotted form.
     #[error("the RSAES-OAEP {member} is {algorithm}, which this reader does not run")]
@@ -192,8 +195,8 @@ impl<'a> OaepParameters<'a> {
         // The tag number of the member read last: DER writes a SEQUENCE's members in the order
         // its definition gives them, so a member at or below the last is out of place.
         let mut last: Option<u8> = None;
-        let mut members = parameters.children().map_err(|_| malformed())?;
-        while let Some(member) = members.next_value().map_err(|_| malformed())? {
+        let mut members = parameters.children().map_err(OaepParameterError::Der)?;
+        while let Some(member) = members.next_value().map_err(OaepParameterError::Der)? {
             let number = member.tag_number();
             if !member.is_constructed()
                 || !(member.is_context(0) || member.is_context(1) || member.is_context(2))
@@ -203,13 +206,17 @@ impl<'a> OaepParameters<'a> {
             }
             last = Some(number);
             // Each member is `[n] AlgorithmIdentifier`, explicitly tagged: one `SEQUENCE` inside.
-            let mut inside = member.children().map_err(|_| malformed())?;
+            let mut inside = member.children().map_err(OaepParameterError::Der)?;
             let identifier = inside
                 .next_value()
-                .map_err(|_| malformed())?
+                .map_err(OaepParameterError::Der)?
                 .filter(|value| value.identifier == SEQUENCE)
                 .ok_or_else(malformed)?;
-            if inside.next_value().map_err(|_| malformed())?.is_some() {
+            if inside
+                .next_value()
+                .map_err(OaepParameterError::Der)?
+                .is_some()
+            {
                 return Err(malformed());
             }
             let (oid, algorithm_parameters) = algorithm_identifier(identifier)?;
@@ -257,14 +264,18 @@ fn malformed() -> OaepParameterError {
 fn algorithm_identifier(
     value: Value<'_>,
 ) -> Result<(&[u8], Option<Value<'_>>), OaepParameterError> {
-    let mut parts = value.children().map_err(|_| malformed())?;
+    let mut parts = value.children().map_err(OaepParameterError::Der)?;
     let oid = parts
         .next_value()
-        .map_err(|_| malformed())?
+        .map_err(OaepParameterError::Der)?
         .and_then(|value| value.object_identifier())
         .ok_or_else(malformed)?;
-    let parameters = parts.next_value().map_err(|_| malformed())?;
-    if parts.next_value().map_err(|_| malformed())?.is_some() {
+    let parameters = parts.next_value().map_err(OaepParameterError::Der)?;
+    if parts
+        .next_value()
+        .map_err(OaepParameterError::Der)?
+        .is_some()
+    {
         return Err(malformed());
     }
     Ok((oid, parameters))

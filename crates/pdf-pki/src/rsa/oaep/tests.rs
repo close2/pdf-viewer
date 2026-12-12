@@ -217,6 +217,17 @@ fn absent_members_are_rfc_3560_s_defaults_and_stated_ones_are_read() {
     );
 }
 
+/// Parameters that are not DER at all carry where DER's reading stopped (ADR 6846): a `[0]` member
+/// whose length runs past the parameters' end is `DerError::Truncated`, not a sentence that says
+/// only that the syntax is wrong.
+#[test]
+fn parameters_that_are_not_der_say_where_its_reading_stopped() {
+    assert_eq!(
+        read(&tlv(0x30, &[0xA0, 0x05, 0x30])),
+        Err(OaepParameterError::Der(crate::der::DerError::Truncated))
+    );
+}
+
 #[test]
 fn what_rfc_3560_does_not_state_is_malformed_and_what_is_not_run_is_named() {
     // "The AlgorithmIdentifier parameters field MUST be present".

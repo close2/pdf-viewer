@@ -271,3 +271,34 @@ fn refuse_picked_in_the_menu_refuses_the_next_link_without_a_question() {
     );
     let _ = std::fs::remove_file(pdf);
 }
+
+/// **A reopen of the document in front stops the preparation started for it** (ADR 6845): the
+/// core replaces what was open under the identity, so the window drops the answer it was waiting
+/// for and raises the preparation's flag before the core handles the open.
+#[test]
+fn a_reopen_stops_the_preparation_of_the_document_it_replaces() {
+    let (mut window, pdf) = window("reopen-stops", MediaFiles::Refuse);
+    let reopen = || viewer_core::Command::Open {
+        id: viewer_host::native_window::DOCUMENT,
+        bytes: pdf_syntax::FileBytes::on_disk(&pdf).expect("the document is on disk"),
+        password: None,
+        fragment: None,
+    };
+    window.dispatch(reopen());
+    window.prepare();
+    let stop = window
+        .state
+        .preparing
+        .as_ref()
+        .map(viewer_host::Preparing::stopper)
+        .expect("a document just opened has its outline and page tree to read");
+    window.dispatch(viewer_core::Command::Close(viewer_core::DocumentId(99)));
+    assert!(
+        !stop.raised(),
+        "a close of another document leaves it running"
+    );
+    window.dispatch(reopen());
+    let _ = std::fs::remove_file(pdf);
+    assert!(window.state.preparing.is_none(), "the answer is dropped");
+    assert!(stop.raised(), "and the preparation is told");
+}

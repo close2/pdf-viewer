@@ -113,12 +113,7 @@ impl Host {
         let Some(preparation) = self.state.viewer.preparation() else {
             return;
         };
-        let (send, answer) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            // A window that has closed has nobody to give the answer to.
-            let _ = send.send(preparation.run());
-        });
-        self.preparing = Some(answer);
+        self.state.preparing = Some(viewer_host::Preparing::start(preparation, || {}));
         let me = self.me.clone();
         glib::timeout_add_local(viewer_host::drawing::POLL, move || {
             let Some(host) = me.upgrade() else {
@@ -129,7 +124,7 @@ impl Host {
                 return glib::ControlFlow::Continue;
             };
             host.take_the_preparation();
-            if host.preparing.is_some() {
+            if host.state.preparing.is_some() {
                 glib::ControlFlow::Continue
             } else {
                 glib::ControlFlow::Break
@@ -142,20 +137,20 @@ impl Host {
     /// The caption's section comes back as an `Event::PageChanged`, and the contents panel is
     /// built again from what has now been read.
     fn take_the_preparation(&mut self) {
-        let Some(answer) = self.preparing.as_ref() else {
+        let Some(preparing) = self.state.preparing.as_ref() else {
             return;
         };
-        let prepared = match answer.try_recv() {
+        let prepared = match preparing.try_take() {
             Ok(prepared) => prepared,
             Err(std::sync::mpsc::TryRecvError::Empty) => return,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 // The thread ended without an answer; the first use reads it instead.
-                self.preparing = None;
+                self.state.preparing = None;
                 self.rebuild_panel(Tab::Contents);
                 return;
             }
         };
-        self.preparing = None;
+        self.state.preparing = None;
         self.state
             .trace
             .say(Topic::Launch, format_args!("outline and page tree read"));
