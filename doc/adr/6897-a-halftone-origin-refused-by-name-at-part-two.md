@@ -1,6 +1,6 @@
 # 6897 — A halftone origin refused by name at part 2
 
-Session 2836. Status: **accepted**. Context: ADRs 2034, 4815, 6853. Clauses: ISO 32000-2 Table 57's
+Session 2836. Status: **superseded by ADR 6917**. Context: ADRs 2034, 4815, 6853. Clauses: ISO 32000-2 Table 57's
 `/HTO` "(PDF 2.0)" and §10.6; ISO 19005-2 sections 5.1, 6.1.2 and 6.2.5 (paraphrased, ADR 0187).
 Code: `crates/pdf-archive-convert/src/lowering.rs` (`refused_by_name`). Test: one in
 `crates/pdf-archive-convert/tests/archive.rs`.

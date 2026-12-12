@@ -1037,15 +1037,14 @@ fn decide_every_failure(
             match version_for(document, plan.target) {
                 Ok(stated) => {
                     version = Some(stated);
-                    // A PDF 2.0 source lowered to 1.7 that keeps an element a PDF 1.7 reader
-                    // reads as no standard type does so at the loss `unmapped-structure-type`,
-                    // which `version_for` has already refused at level A (ADR 4815).
-                    if stated.major == 1 && lowered_at_a_loss(document) {
-                        decision = decision::losing(
-                            Losses::one(Loss::UnmappedStructureType),
-                            Rewrite::FileHeader,
-                            plan.authorised,
-                        );
+                    // A PDF 2.0 source lowered to 1.7 takes each loss the lowering names — an
+                    // element a PDF 1.7 reader reads as no standard type, which `version_for` has
+                    // already refused at level A (ADR 4815), and a key whose removal costs one
+                    // (ADR 6917) — and asks them of the operator's authorisations here, the one
+                    // place the header's decision is made.
+                    let losses = lowered_losses(document);
+                    if stated.major == 1 && !losses.is_empty() {
+                        decision = decision::losing(losses, Rewrite::FileHeader, plan.authorised);
                     }
                 }
                 Err(because) => decision = Decision::Refused(because),
@@ -3027,12 +3026,12 @@ const LOWERED_TO_PART_TWO: &str = "this document states a version later than PDF
      section 6 — and nothing here reads a standard later than ISO 32000-2; PDF/A-4 admits its \
      header";
 
-/// Whether a source stating PDF 2.0 is written at part 2 keeping an element a PDF 1.7 reader
-/// reads as no standard type.
-fn lowered_at_a_loss(document: &Document) -> bool {
-    document.version().is_some_and(|stated| {
-        lowering::answers(stated) && lowering::of(document).loses_structure_types()
-    })
+/// The losses a source stating PDF 2.0 takes where it is written at part 2 (ADR 6917).
+fn lowered_losses(document: &Document) -> Losses {
+    match document.version() {
+        Some(stated) if lowering::answers(stated) => lowering::of(document).losses(),
+        _ => Losses::default(),
+    }
 }
 
 /// Whether the header's rewrite at `target` takes the loss `unmapped-structure-type`: the header
@@ -3040,7 +3039,7 @@ fn lowered_at_a_loss(document: &Document) -> bool {
 /// conditions the header's decision reads.
 fn unmapped_types_lost(document: &Document, target: Target) -> bool {
     matches!(version_for(document, target), Ok(written) if written.major == 1)
-        && lowered_at_a_loss(document)
+        && lowered_losses(document).contains(Loss::UnmappedStructureType)
 }
 
 /// The report's account of what a source stating PDF 2.0 holds past ISO 32000-1, at a part 2

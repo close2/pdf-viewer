@@ -91,7 +91,10 @@ pub(super) fn history(source: &Document, target: Target) -> Option<String> {
                 && matches!(target.part(), pdf_archive::Part::Two) =>
         {
             let lowering = super::lowering::of(source);
-            let reading = if lowering.loses_structure_types() {
+            let reading = if lowering
+                .losses()
+                .contains(super::Loss::UnmappedStructureType)
+            {
                 "but what a PDF 1.7 reader reads alike and structure elements whose namespace's \
                  type it reads as no standard type, kept at the loss unmapped-structure-type \
                  (doc/adr/4774, doc/adr/4815)"

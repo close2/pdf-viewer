@@ -45,9 +45,10 @@
 //! - **An output intent's `/DestOutputProfileRef`** (Table 401, PDF 2.0) is taken off where the
 //!   same intent embeds its `/DestOutputProfile`, ADR 2083's statement: the profile its colours
 //!   are referred to is in the file either way (ADR 6896).
-//! - **A graphics state's `/HTO`** (Table 57, PDF 2.0) is refused by name: taking it off is the
-//!   press's loss `halftone` (ADR 2034), and the header's decision takes no loss but
-//!   `unmapped-structure-type` (ADR 6897).
+//! - **A graphics state's `/HTO`** (Table 57, PDF 2.0) is taken off at the loss `halftone`: it
+//!   places a press's screen, and nothing a screen shows moves without it (ADR 2034). The header's
+//!   decision asks the loss of the operator's authorisations as a row asks its own, and refuses the
+//!   file naming it where they do not grant it (ADR 6917).
 //! - **What no PDF/A-2 file holds** — the encryption dictionary, the requirements array, and an
 //!   annotation ISO 19005-2 section 6.3.1 keeps out — is not read at all: its own requirement refuses it or writes the
 //!   file without it, so the header has nothing of it to answer for (ADR 6853, ADR 6895).
@@ -63,6 +64,8 @@ use pdf_model::destination::Destination;
 use pdf_model::structure::{Child, StandardNamespace, StandardType, Tree};
 use pdf_syntax::object::{Dictionary, Name, Object, ObjectId};
 use pdf_syntax::{Document, Version};
+
+use super::{Loss, Losses};
 
 /// Why a source stating PDF 2.0 is not written at PDF/A-2 where the survey stopped at its bound.
 pub(super) const SURVEY_STOPPED: &str = "this document states PDF 2.0, and the survey of what it \
@@ -150,6 +153,8 @@ pub(super) enum Removed {
     DefaultCompensation,
     /// An output intent's `/DestOutputProfileRef` beside its embedded profile (ADR 6896).
     ProfileReference,
+    /// A graphics state's `/HTO`, at the loss `halftone` (ADR 6917).
+    HalftoneOrigin,
 }
 
 /// One [`Removed`] key, and the objects it is taken off.
@@ -165,7 +170,7 @@ pub(super) struct Removal {
 
 impl Lowering {
     /// Why the document cannot be written with a `%PDF-1.7` header at `level`; `None` where it
-    /// can, at no loss or at [`Self::loses_structure_types`]'s.
+    /// can, at no loss or at [`Self::losses`]'s.
     pub(super) fn refusal(&self, level: Level) -> Option<&'static str> {
         if !self.complete {
             Some(SURVEY_STOPPED)
@@ -178,10 +183,20 @@ impl Lowering {
         }
     }
 
-    /// Whether the lowering keeps an element a PDF 1.7 reader reads as no standard type: the
-    /// loss `unmapped-structure-type`.
-    pub(super) fn loses_structure_types(&self) -> bool {
-        self.complete && self.refused.is_empty() && !self.unmapped.is_empty()
+    /// The losses a `%PDF-1.7` header over this document takes, for the header's decision to ask
+    /// of the operator's authorisations (ADR 6917): `unmapped-structure-type` where the lowering
+    /// keeps an element a PDF 1.7 reader reads as no standard type, and each loss a key taken off
+    /// costs. Empty where the header is refused outright, since then no loss is asked.
+    pub(super) fn losses(&self) -> Losses {
+        if !self.complete || !self.refused.is_empty() {
+            return Losses::default();
+        }
+        let unmapped = (!self.unmapped.is_empty()).then_some(Loss::UnmappedStructureType);
+        self.removals
+            .iter()
+            .filter_map(|removal| removal.removed.loss())
+            .chain(unmapped)
+            .fold(Losses::default(), Losses::with)
     }
 
     /// Each type a PDF 1.7 reader reads as no standard type, with how many elements are of it:
@@ -414,6 +429,7 @@ impl Removed {
             ("ActionGoTo", "SD") => Some(Self::StructureDestination),
             ("GraphicsStateParameter", "UseBlackPtComp") => Some(Self::DefaultCompensation),
             ("OutputIntents", "DestOutputProfileRef") => Some(Self::ProfileReference),
+            ("GraphicsStateParameter", "HTO") => Some(Self::HalftoneOrigin),
             _ => None,
         }
     }
@@ -424,6 +440,16 @@ impl Removed {
             Self::StructureDestination => super::Rewrite::StructureDestinationRemoved,
             Self::DefaultCompensation => super::Rewrite::DefaultCompensationRemoved,
             Self::ProfileReference => super::Rewrite::ProfileReferenceBesideEmbeddedRemoved,
+            Self::HalftoneOrigin => super::Rewrite::HalftoneOriginRemoved,
+        }
+    }
+
+    /// What taking the key off loses, where a reader does without it something other than what
+    /// it did with it.
+    fn loss(self) -> Option<Loss> {
+        match self {
+            Self::StructureDestination | Self::DefaultCompensation | Self::ProfileReference => None,
+            Self::HalftoneOrigin => Some(Loss::Halftone),
         }
     }
 
@@ -433,6 +459,7 @@ impl Removed {
             Self::StructureDestination => "SD",
             Self::DefaultCompensation => "UseBlackPtComp",
             Self::ProfileReference => "DestOutputProfileRef",
+            Self::HalftoneOrigin => "HTO",
         }
     }
 
@@ -442,10 +469,11 @@ impl Removed {
             Self::StructureDestination => "a go-to action's /SD",
             Self::DefaultCompensation => "a graphics state's /UseBlackPtComp /Default",
             Self::ProfileReference => "an output intent's /DestOutputProfileRef",
+            Self::HalftoneOrigin => "a graphics state's /HTO",
         }
     }
 
-    /// Why taking it off changes nothing a reader does, for the report.
+    /// Why taking it off changes nothing a reader does, or what it loses, for the report.
     fn why(self) -> &'static str {
         match self {
             Self::StructureDestination => {
@@ -461,6 +489,10 @@ impl Removed {
             Self::ProfileReference => {
                 "taken off, since the same intent embeds its DestOutputProfile, so the profile its \
                  colours are referred to is in the file (doc/adr/2083)"
+            }
+            Self::HalftoneOrigin => {
+                "taken off at the loss halftone, since a halftone origin places a press's screen \
+                 and nothing a screen shows moves without it (doc/adr/2034)"
             }
         }
     }
@@ -479,6 +511,10 @@ impl Removed {
             Self::ProfileReference => {
                 "; an output intent's /DestOutputProfileRef is taken off where the intent embeds \
                  its profile (doc/adr/6896)"
+            }
+            Self::HalftoneOrigin => {
+                "; a graphics state's halftone origin /HTO is taken off at the loss halftone \
+                 (doc/adr/6917)"
             }
         }
     }
@@ -519,7 +555,7 @@ impl Removed {
                 .get_key(dict, "S")
                 .as_name()
                 .is_some_and(|kind| kind.as_bytes() == b"GoTo"),
-            Self::DefaultCompensation | Self::ProfileReference => true,
+            Self::DefaultCompensation | Self::ProfileReference | Self::HalftoneOrigin => true,
         }
     }
 
@@ -553,6 +589,8 @@ impl Removed {
                     Err(NO_PROFILE_EMBEDDED)
                 }
             }
+            // Every value places a press's screen alike: what goes is the loss, not a value.
+            Self::HalftoneOrigin => Ok(()),
         }
     }
 }
@@ -618,9 +656,6 @@ fn refused_by_name(construct: &Construct) -> Option<&'static str> {
         Construct::Object { object, .. } if *object == "Dest0StructArray" => {
             Some(STRUCTURE_DESTINATION_ALONE)
         }
-        Construct::Key { object, key } if *object == "GraphicsStateParameter" && key == "HTO" => {
-            Some(HALFTONE_ORIGIN)
-        }
         _ => None,
     }
 }
@@ -629,11 +664,6 @@ fn refused_by_name(construct: &Construct) -> Option<&'static str> {
 const STRUCTURE_DESTINATION_ALONE: &str = "a structure destination with no page destination \
      beside it: a PDF 1.7 reader reads a destination's first element as a page object (ISO \
      32000-1 12.3.2.2), and this one names a structure element";
-
-/// Why a graphics state's `/HTO` is refused.
-const HALFTONE_ORIGIN: &str = "a halftone origin, which places a press's screen; taking it off \
-     is the loss halftone (doc/adr/2034), which a conversion to PDF/A-2 of a PDF 2.0 source does \
-     not take";
 
 /// Whether a construct is Table 166's annotation `/BM`, which PDF 2.0 added.
 fn is_annotation_blend_mode(construct: &Construct) -> bool {

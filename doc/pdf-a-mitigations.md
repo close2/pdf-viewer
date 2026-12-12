@@ -1208,7 +1208,8 @@ stays refused. **A type other than 1 or 5** is the loss `halftone` (ADR 2034): a
 whole screen, so the graphics states whose `HT` names it are written Table 57's `Default`, the
 device's own halftone, and the halftone leaves the file; one a type 5 names as a colourant's screen
 is refused. A dictionary an `ExtGState` table names is a graphics state, and is judged a halftone
-only where an `HT` or a type 5 names it too. **Part 4's `HTO`** is the same loss, removed. **Part
+only where an `HT` or a type 5 names it too. **Part 4's `HTO`** is the same loss, removed; a PDF 2.0 source written at part 2
+takes it off at the same loss, asked by the file header's decision (ADR 6917). **Part
 2's `HTP`** is a statement (ADR 2035): neither ISO 32000-1 nor ISO 32000-2 defines it, and Annex I.3
 makes an entry the specification does not describe change nothing a processor does. `as-shown`
 answers both losses `discard` (the window does not halftone); `as-if-printed` leaves `halftone` at

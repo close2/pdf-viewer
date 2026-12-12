@@ -1182,23 +1182,68 @@ fn a_default_black_point_compensation_is_taken_off_and_a_stated_one_stays_refuse
 }
 
 #[test]
-fn a_halftone_origin_stays_refused_by_name() {
-    // ISO 32000-2 Table 57's `/HTO` is "(PDF 2.0)": taking it off is a press's loss `halftone`
-    // (doc/adr/2034), which the header's decision does not take (doc/adr/6897).
-    let (report, output) = convert(
-        &a_graphics_state_stating("/HTO [0 1]"),
-        Target::Two(Level::B),
-        Authorisations::default(),
-    );
-    assert!(output.is_none(), "no file is written");
+fn a_halftone_origin_goes_at_the_loss_halftone_where_authorised_and_stays_refused_where_not() {
+    // ISO 32000-2 Table 57's `/HTO` is "(PDF 2.0)" and places a press's screen; nothing a screen
+    // shows moves without it, and taking it off is the loss `halftone` (doc/adr/2034). The header's
+    // decision asks that loss of the operator's authorisations, as the rows do (doc/adr/6917).
+    let source = a_graphics_state_stating("/HTO [0 1]");
+    let line = "a graphics state's /HTO (1): taken off at the loss halftone, since a halftone \
+                origin places a press's screen and nothing a screen shows moves without it \
+                (doc/adr/2034)";
+    let target = Target::Two(Level::B);
+    let (report, output) = convert(&source, target, Authorisations::default());
+    assert!(output.is_none(), "the loss is not authorised");
     assert_eq!(
-        conversion(&report).past_iso_32000_1,
-        [
-            "the key /HTO in a GraphicsStateParameter, a halftone origin, which places a press's \
-             screen; taking it off is the loss halftone (doc/adr/2034), which a conversion to \
-             PDF/A-2 of a PDF 2.0 source does not take (1): no restatement reaches it"
-        ]
+        decision(&report, "file-structure/file-header"),
+        Decision::Unauthorised {
+            losses: Losses::one(Loss::Halftone),
+            rewrite: Rewrite::FileHeader,
+        }
     );
+    assert_eq!(conversion(&report).past_iso_32000_1, [line]);
+
+    let mut authorised = Authorisations::default();
+    authorised.authorise(Loss::Halftone);
+    for level in [Level::B, Level::U] {
+        let target = Target::Two(level);
+        let (report, output) = convert(&source, target, authorised);
+        assert_eq!(
+            decision(&report, "file-structure/file-header"),
+            Decision::Authorised {
+                losses: Losses::one(Loss::Halftone),
+                rewrite: Rewrite::FileHeader,
+            },
+            "{target:?}"
+        );
+        let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
+        assert!(output.starts_with(b"%PDF-1.7\n"));
+        let held = holds(&output, target);
+        assert_eq!(held.verdict(), Verdict::Conforms, "{}", held.render());
+        assert_eq!(conversion(&report).past_iso_32000_1, [line]);
+        if level == Level::B {
+            for_verapdf("halftone-origin-taken-off.pdf", &output);
+        }
+        let document = Document::open_with_limits(output, Limits::DEFAULT).expect("it opens");
+        let page = pdf_model::Pages::new(&document).get(0).expect("one page");
+        let resources = document.get_key(&page.dict, "Resources");
+        let states = document.get_key(resources.as_dict().expect("resources"), "ExtGState");
+        let state = document.get_key(states.as_dict().expect("graphics states"), "G0");
+        assert!(
+            state
+                .as_dict()
+                .expect("a graphics state")
+                .get("HTO")
+                .is_none()
+        );
+    }
+
+    // A shipped profile's `discard` at the part 2 halftone row is the same authorisation.
+    let shipped = pdf_archive_convert::profiles::named("as-shown").expect("shipped");
+    let authorised = pdf_archive_convert::profiles::Contribution::read(shipped.text, target)
+        .expect("it reads")
+        .authorised;
+    let (report, output) = convert(&source, target, authorised);
+    assert!(output.is_some(), "{}", conversion(&report).render());
 }
 
 #[test]
