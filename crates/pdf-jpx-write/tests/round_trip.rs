@@ -414,6 +414,60 @@ fn a_signed_component_differs_from_an_unsigned_one_in_its_sign_bits_alone() {
     assert_reads_back(&decode(&signed), &planes, &depths);
 }
 
+/// A raw codestream of five components, one signed, states each depth and sign in `SIZ` and
+/// reads back exactly (`signed_codestream`, ADR 7053).
+///
+/// It is read inside a JP2 signature, file type and header box with no colour specification box,
+/// which this test adds: the decoder takes a bare codestream for grey under three components and
+/// for sRGB from three, so it refuses five channels there, while a header stating no colour box
+/// leaves the count to the codestream (ISO/IEC 15444-1 I.5.3.1's `NC`). The codestream proved is
+/// byte for byte the one the writer returned.
+#[test]
+fn a_raw_codestream_of_five_components_states_its_signs_and_reads_back() {
+    let depths = [17u8, 24, 20, 32, 9];
+    let flags = [false, false, true, false, false];
+    let planes = planes_of(&depths, 11);
+    let all: Vec<Plane<'_>> = planes
+        .iter()
+        .zip(depths)
+        .map(|(samples, depth)| Plane { depth, samples })
+        .collect();
+    let codestream =
+        pdf_jpx_write::signed_codestream(GRID.0, GRID.1, &all, &flags).expect("the planes fit");
+    assert!(pdf_jpx_write::is_bare_codestream(&codestream));
+    let stated = Headers::parse(&codestream)
+        .expect("it parses")
+        .codestream
+        .expect("a codestream")
+        .depths;
+    assert_eq!(
+        stated
+            .iter()
+            .map(|depth| (depth.bits, depth.signed))
+            .collect::<Vec<_>>(),
+        depths.iter().copied().zip(flags).collect::<Vec<_>>()
+    );
+    let boxed = |kind: &[u8; 4], content: &[u8]| {
+        let mut out = u32::try_from(content.len() + 8)
+            .expect("small")
+            .to_be_bytes()
+            .to_vec();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(content);
+        out
+    };
+    // I.5.3.1: HEIGHT, WIDTH, NC, BPC 255 (the depths differ), C 7, UnkC 0, IPR 0.
+    let mut header = GRID.1.to_be_bytes().to_vec();
+    header.extend_from_slice(&GRID.0.to_be_bytes());
+    header.extend_from_slice(&5u16.to_be_bytes());
+    header.extend_from_slice(&[255, 7, 0, 0]);
+    let mut file = boxed(b"jP  ", &[0x0D, 0x0A, 0x87, 0x0A]);
+    file.extend(boxed(b"ftyp", b"jp2 \0\0\0\0jp2 "));
+    file.extend(boxed(b"jp2h", &boxed(b"ihdr", &header)));
+    file.extend(boxed(b"jp2c", &codestream));
+    assert_reads_back(&decode(&file), &planes, &depths);
+}
+
 /// Flags that do not number the planes, a colour box JPX cannot hold and a channel count a
 /// space does not have are refused by name.
 #[test]

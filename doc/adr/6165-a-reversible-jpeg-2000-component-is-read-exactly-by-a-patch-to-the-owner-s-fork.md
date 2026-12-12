@@ -1,7 +1,7 @@
 # 6165 — A reversible JPEG 2000 component is read exactly by a patch to the owner's fork
 
-Session 2745. Status: **accepted; stages 1 to 3 built — stage 2 the owner's push (A2246), stage 3 ADR
-6581 — and stage 4 staged**.
+Session 2745. Status: **accepted; stages 1 to 4 built — stage 2 the owner's push (A2246), stage 3 ADR
+6581, stage 4 ADR 7053 on the owner's A2308, its five-component half waiting on the decoder**.
 Context: the owner's A668 (3) (end §12.5.6.23's deep `JPXDecode` refusal), ADR 2470 (the writer,
 and the decoder's `f32` as the bound), ADR 6069 (the remaining cost named), ADR 2102 and A514 (the
 fork `close2/hayro` and its patches), ADR 1714 (one source for the three codecs), ADR 1371.
@@ -75,8 +75,11 @@ Q2246's second item. At 37 bits and below every integer has a code.
    Table A.29's guard bits past 31 (`doc/patches/pdf-jpx-write-deep-components.patch`, which wrote the deep fixtures);
    `pdf-transform`'s refusal narrows to Q2246's answer; a 32- and a 38-bit decode → redact →
    encode → decode, red first.
-4. **Then**: the other half of the row's JPEG 2000 refusal, a deep raw codestream of two or five and
-   more colour components with no colour box (ADR 2480). Only then does it leave `departed`.
+4. **Built** (ADR 7053, the owner's A2308 option 1): the other half of the row's JPEG 2000 refusal, a
+   deep raw codestream of two or five and more colour components with no colour box (ADR 2480), goes
+   back as a raw codestream, as it came; five and more components wait on the decoder reading a
+   bare codestream of that many (ADR 7053 §3). The row stays `departed` on the refusals ADR 7053 §3 names
+   (`doc/questions/Q2357`).
 
 ## Consequences
 

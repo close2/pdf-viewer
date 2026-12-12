@@ -433,8 +433,28 @@ fn validate(width: u32, height: u32, planes: &[Plane<'_>], signed: &[bool]) -> R
 ///
 /// [`Error`] where the grid is empty or a plane does not fit it or its depth.
 pub fn codestream(width: u32, height: u32, planes: &[Plane<'_>]) -> Result<Vec<u8>, Error> {
-    validate(width, height, planes, &[])?;
-    Ok(codestream::write(width, height, planes, &[]))
+    signed_codestream(width, height, planes, &[])
+}
+
+/// A raw ISO/IEC 15444-1 codestream for `planes`, as [`codestream()`], with the planes `signed`
+/// flags marked signed in `Ssiz` (Table A-11); `signed` is empty where every plane is unsigned.
+///
+/// A raw codestream has no boxes, so nothing in it names a colour space: it is what a source
+/// that was itself a raw codestream is written back as where no colour specification a JPX
+/// file may hold in a PDF describes its channels (ISO 32000-2 §7.4.9, `doc/questions/A2308`).
+///
+/// # Errors
+///
+/// [`Error`] where the grid is empty, a plane does not fit it or its depth, or the flags do not
+/// number the planes.
+pub fn signed_codestream(
+    width: u32,
+    height: u32,
+    planes: &[Plane<'_>],
+    signed: &[bool],
+) -> Result<Vec<u8>, Error> {
+    validate(width, height, planes, signed)?;
+    Ok(codestream::write(width, height, planes, signed))
 }
 
 /// A JP2 file (ISO/IEC 15444-1 Annex I) holding `colour_planes` in `colour`, and an opacity

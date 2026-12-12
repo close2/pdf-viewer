@@ -617,7 +617,7 @@ impl Walk<'_> {
         }
         // The field the sandbox carried each sample in: one to five bytes (ADR 2470).
         let bits = pdf_sandbox::Raster::field_bytes(samples.precision).saturating_mul(8);
-        let (signed, colour_box) = Self::jpx_statements(shown, codestream, &samples)?;
+        let (signed, container) = Self::jpx_statements(shown, codestream, &samples)?;
         let decode = samples
             .decode
             .iter()
@@ -642,7 +642,7 @@ impl Walk<'_> {
             opacity_depth: samples.opacity_depth,
             pairs: samples.decode.clone(),
             signed,
-            colour_box,
+            container,
         };
         Ok(ImageClear {
             image_id,
@@ -752,7 +752,7 @@ impl Walk<'_> {
         shown: &str,
         codestream: &[u8],
         samples: &pdf_model::image::JpxSamples,
-    ) -> Result<(Vec<bool>, Option<deep::StatedColour>), String> {
+    ) -> Result<(Vec<bool>, deep::Container), String> {
         let headers = pdf_model::jpeg2000::Headers::parse(codestream).map_err(|error| {
             format!(
                 "§7.4.9: the JPEG 2000 image /{shown} does not state its own precision \
@@ -786,25 +786,30 @@ impl Walk<'_> {
             signed.clear();
         }
         if samples.precision <= 16 && signed.is_empty() {
-            return Ok((signed, None));
+            return Ok((signed, deep::Container::File(None)));
         }
-        let colour_box = match Self::jpx_colour_box(shown, &headers, samples.components) {
+        let container = match Self::jpx_container(shown, codestream, &headers, samples.components) {
             Ok(found) => found,
             // A signed image of sixteen bits or fewer whose colour box cannot be written is
             // cleared under `FlateDecode` without the sign statement (ADR 2481).
-            Err(_) if samples.precision <= 16 => return Ok((Vec::new(), None)),
+            Err(_) if samples.precision <= 16 => {
+                return Ok((Vec::new(), deep::Container::File(None)));
+            }
             Err(refusal) => return Err(refusal),
         };
-        Ok((signed, colour_box))
+        Ok((signed, container))
     }
 
-    /// The first colour specification box the file stated, as a writer of a JPX file restates
-    /// it, or a refusal where it cannot be written (ADR 2480).
-    fn jpx_colour_box(
+    /// What the cleared samples go back in: a file under the first colour specification box
+    /// the source stated, as a writer of a JPX file restates it (ADR 2480); a raw codestream
+    /// where the source was a raw codestream of a colour count no enumeration describes (ADR
+    /// 7053); or a refusal where neither can be written.
+    fn jpx_container(
         shown: &str,
+        codestream: &[u8],
         headers: &pdf_model::jpeg2000::Headers<'_>,
         components: usize,
-    ) -> Result<Option<deep::StatedColour>, String> {
+    ) -> Result<deep::Container, String> {
         let colour_box = match headers.colour.first() {
             Some(first) => Some(deep::StatedColour::from_header(first).map_err(|detail| {
                 format!(
@@ -814,16 +819,22 @@ impl Walk<'_> {
             })?),
             None => None,
         };
-        if colour_box.is_none() && !matches!(components, 1 | 3 | 4) {
-            return Err(format!(
-                "§7.4.9: the JPEG 2000 image /{shown} has {components} colour components and \
-                 states no colour specification box, which a space without an enumeration is to \
-                 state as a vendor colour space in the JPX data; this removal writes back the \
-                 box the file stated and invents none (ITU-T T.801 M.11.7.2), so a file that \
-                 departs from §7.4.9's full JPX structure here is refused"
-            ));
+        if colour_box.is_some() || matches!(components, 1 | 3 | 4) {
+            return Ok(deep::Container::File(colour_box));
         }
-        Ok(colour_box)
+        // §7.4.9 has the filter "expect to read a full JPX file structure", and no colour
+        // specification its baseline admits describes this many channels: the source departed
+        // by being a raw codestream, and writing it back as one carries that departure and
+        // makes none (`doc/questions/A2308`).
+        if pdf_jpx_write::is_bare_codestream(codestream) {
+            return Ok(deep::Container::Codestream);
+        }
+        Err(format!(
+            "§7.4.9: the JPEG 2000 image /{shown} is a JP2 or JPX file of {components} colour \
+             components that states no colour specification box, which ISO/IEC 15444-1 I.5.3 \
+             makes required; this removal writes back the box the file stated and invents none \
+             (ITU-T T.801 M.11.7.2), so the page is refused"
+        ))
     }
 
     /// The conditions a `JPXDecode` image's codestream has to meet before its samples are

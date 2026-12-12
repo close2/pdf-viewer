@@ -8562,6 +8562,137 @@ fn a_shallow_two_component_raw_codestream_is_cleared_under_flate() {
     );
 }
 
+/// A deep `JPXDecode` image of two colour components in a raw codestream is cleared and written
+/// back as a raw codestream, as it came (`doc/questions/A2308`, ADR 7053).
+///
+/// The source is the tree's own lossless writer's raw codestream (`pdf_jpx_write::codestream`):
+/// one tile, the reversible 5-3 filter at zero levels, so its decode is the planes exactly, at
+/// twenty and eighteen bits, which Table 87 gives no other filter's sample. §7.4.9 admits no
+/// colour specification of two channels, so the output departs from "a full JPX file
+/// structure" exactly as the source did: a codestream starting `SOC`, `SIZ`, the `/DeviceN`
+/// carried, and the report saying so on the page. Every integer outside the region reads back as
+/// it was and the region reads zero.
+#[test]
+fn a_deep_two_component_raw_codestream_is_written_back_raw() {
+    pdf_sandbox::set_isolation(pdf_sandbox::Isolation::InProcess);
+    let depths = [20u8, 18];
+    let planes: Vec<Vec<u64>> = depths
+        .iter()
+        .zip(71u64..)
+        .map(|(depth, seed)| deep_samples(*depth, 64, seed))
+        .collect();
+    let codestream = pdf_jpx_write::codestream(
+        8,
+        8,
+        &planes
+            .iter()
+            .zip(depths)
+            .map(|(samples, depth)| pdf_jpx_write::Plane { depth, samples })
+            .collect::<Vec<_>>(),
+    )
+    .expect("the fixture's planes fit");
+    let image = stream_object(
+        "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace [/DeviceN [/A /B] \
+         /DeviceGray 7 0 R] /Filter /JPXDecode",
+        &codestream,
+    );
+    let function = stream_object(
+        "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1]",
+        b"{ add 2 div }",
+    );
+    let (report, out) = redact(&masked_page(image, function));
+    assert!(report.refused.is_empty(), "cleared: {:?}", report.refused);
+    assert!(
+        !contains(&out, &codestream),
+        "the original codestream is gone"
+    );
+    assert_eq!(
+        image_entries(&out),
+        ("JPXDecode".to_owned(), "DeviceN".to_owned(), 0),
+        "JPEG 2000 again, the space carried, no /BitsPerComponent"
+    );
+    let written = written_image_data(&out);
+    assert!(
+        pdf_jpx_write::is_bare_codestream(&written),
+        "a raw codestream, as the source was"
+    );
+    let raw: Vec<&Departure> = report
+        .departures
+        .iter()
+        .filter(|departure| departure.detail.contains("raw JPEG 2000 codestream"))
+        .collect();
+    assert_eq!(raw.len(), 1, "{:#?}", report.departures);
+    assert_eq!(raw[0].page, Some(1));
+    assert!(
+        raw[0].detail.contains("2 colour components"),
+        "{}",
+        raw[0].detail
+    );
+    // The decoder takes a bare codestream of two components for grey and an opacity channel,
+    // as it took the source; the image reader reads them back as the `/DeviceN`'s two.
+    let samples = read_through_image_reader(&out);
+    assert_eq!((samples.components, samples.depths), (2, depths.to_vec()));
+    let raster = read_back_deep(&out);
+    assert_eq!(raster.channels(), 2);
+    for (channel, depth) in depths.iter().enumerate() {
+        assert_eq!(raster.depth_of(channel), *depth, "channel {channel}");
+    }
+    assert_region_cleared_and_rest_kept(&raster, &planes);
+}
+
+/// A deep `JPXDecode` image of five colour components in a raw codestream is refused by name, not
+/// passed: the tree's decoder reads no such source, so no sample of it is cleared or kept.
+///
+/// The source is `pdf_jpx_write::signed_codestream`'s five planes of 17 to 32 bits, the third
+/// signed. The decoder takes a bare codestream for grey under three components and for sRGB from
+/// three, and five channels fit neither, so the planning decode fails and the removal refuses the
+/// page rather than write a file that holds the region under an unapplied annotation. The writer
+/// would carry it back raw (ADR 7053, `a_raw_codestream_of_five_components_states_its_signs_and_reads_back`
+/// in `pdf-jpx-write`); the decoder is what is left (`doc/questions/Q2357`).
+#[test]
+fn a_deep_five_component_raw_codestream_the_decoder_cannot_read_is_refused() {
+    pdf_sandbox::set_isolation(pdf_sandbox::Isolation::InProcess);
+    let depths = [17u8, 24, 20, 32, 19];
+    let planes: Vec<Vec<u64>> = depths
+        .iter()
+        .zip(81u64..)
+        .map(|(depth, seed)| deep_samples(*depth, 64, seed))
+        .collect();
+    let codestream = pdf_jpx_write::signed_codestream(
+        8,
+        8,
+        &planes
+            .iter()
+            .zip(depths)
+            .map(|(samples, depth)| pdf_jpx_write::Plane { depth, samples })
+            .collect::<Vec<_>>(),
+        &[false, false, true, false, false],
+    )
+    .expect("the fixture's planes fit");
+    let image = stream_object(
+        "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace [/DeviceN \
+         [/A /B /C /D /E] /DeviceGray 7 0 R] /Filter /JPXDecode",
+        &codestream,
+    );
+    let function = stream_object(
+        "/FunctionType 4 /Domain [0 1 0 1 0 1 0 1 0 1] /Range [0 1]",
+        b"{ add add add add 5 div }",
+    );
+    let (report, _) = redact(&masked_page(image, function));
+    assert!(
+        report
+            .refused
+            .iter()
+            .any(|declined| declined.page == Some(1)
+                && declined.detail.contains("JPEG 2000 image /Im1")
+                && declined
+                    .detail
+                    .contains("was not decoded to its own samples")),
+        "{:#?}",
+        report.refused
+    );
+}
+
 /// A tagged form one page draws once, its first sequence under a redaction. The structure tree's
 /// marked-content references name the form (§14.7.5.2's `/Stm`) and draw nothing, so the page
 /// owns the form and its own stream is edited (ADR 1196, ADR 3849): no stream of the output holds

@@ -11,7 +11,11 @@
 //! JP2 file for one or three colour components, whose colour boxes JP2 enumerates, and a JPX
 //! file otherwise (ADR 2480), because §7.4.9 has the filter "expect to read a full JPX file
 //! structure"; the colour specification box is the one the source file stated, and the
-//! dictionary states the `/ColorSpace` that, by §7.4.9, governs instead.
+//! dictionary states the `/ColorSpace` that, by §7.4.9, governs instead. A source that was a raw
+//! codestream of two, or five and more, colour components stated no box, and no colour
+//! specification §7.4.9's baseline admits describes that many channels, so it goes back as a raw
+//! codestream, as it came: the output departs from §7.4.9 as the producer's file did and in no new
+//! way (`doc/questions/A2308`, ADR 7053).
 
 use pdf_jpx_write::{ColourBox, Opacity, Plane, Space};
 use pdf_model::jpeg2000::ColourSpecification;
@@ -34,6 +38,18 @@ pub(super) fn cleared_floor(depths: &[u8]) -> Option<Vec<u32>> {
             .map(|depth| u32::from(*depth == pdf_jpx_write::MAX_DEPTH))
             .collect()
     })
+}
+
+/// What the cleared samples are written back in (ADRs 2480, 7053).
+#[derive(Clone)]
+pub(super) enum Container {
+    /// A JP2 or JPX file, under the first colour specification box the source stated, or under
+    /// JP2's or T.801's enumeration for one, three or four channels where it stated none.
+    File(Option<StatedColour>),
+    /// A raw codestream, as the source was: a raw codestream of two, or five and more, colour
+    /// components, which states no box and which no box §7.4.9 admits could describe
+    /// (`doc/questions/A2308`).
+    Codestream,
 }
 
 /// A colour specification box of the source file, owned, as T.801 M.11.7.2 lays its fields out
@@ -103,24 +119,26 @@ impl StatedColour {
 }
 
 /// The cleared samples, interleaved in fields of [`OwnRaster::bits`] (three bytes, big-endian),
-/// and the opacity channel in the same fields where one is carried, as one JP2 or JPX file.
+/// and the opacity channel in the same fields where one is carried, as one JP2 or JPX file, or as
+/// one raw codestream where the source was one that no file's colour box could describe
+/// ([`Container::Codestream`]).
 ///
 /// # Errors
 ///
-/// A sentence where the grid is not the samples', a colour count other than four has no stated
-/// box to be described by, or the writer refused the planes.
+/// A sentence where the grid is not the samples', a file of a colour count other than one, three
+/// or four has no stated box to be described by, or the writer refused the planes.
 pub(super) fn encode(
     samples: &[u8],
     opacity: Option<&[u8]>,
     layout: ImageLayout,
     own: &OwnRaster,
 ) -> Result<Vec<u8>, String> {
-    let space = match &own.colour_box {
-        Some(stated) => stated.space(layout.components),
-        None => match layout.components {
-            1 => Space::Greyscale,
-            3 => Space::Srgb,
-            4 => Space::Cmyk,
+    let space = match &own.container {
+        Container::File(Some(stated)) => Some(stated.space(layout.components)),
+        Container::File(None) => match layout.components {
+            1 => Some(Space::Greyscale),
+            3 => Some(Space::Srgb),
+            4 => Some(Space::Cmyk),
             other => {
                 return Err(format!(
                     "a JPEG 2000 image of {other} colour components that states no colour \
@@ -128,6 +146,7 @@ pub(super) fn encode(
                 ));
             }
         },
+        Container::Codestream => None,
     };
     let field = layout.bits / 8;
     let pixels = layout.width.saturating_mul(layout.height);
@@ -181,8 +200,16 @@ pub(super) fn encode(
     });
     let width = u32::try_from(layout.width).map_err(|_| "the image is too wide".to_owned())?;
     let height = u32::try_from(layout.height).map_err(|_| "the image is too tall".to_owned())?;
-    pdf_jpx_write::file((width, height), space, &planes, opacity, &own.signed)
-        .map_err(|error| format!("the cleared samples were not written as JPEG 2000: {error}"))
+    let written = if let Some(space) = space {
+        pdf_jpx_write::file((width, height), space, &planes, opacity, &own.signed)
+    } else {
+        // The opacity channel is the codestream's last component, where the source had it, and
+        // `/SMaskInData` alone says to read it as opacity: a raw codestream has no `cdef` box.
+        let mut every = planes;
+        every.extend(opacity.map(|(plane, _)| plane));
+        pdf_jpx_write::signed_codestream(width, height, &every, &own.signed)
+    };
+    written.map_err(|error| format!("the cleared samples were not written as JPEG 2000: {error}"))
 }
 
 /// What a `JPXDecode` image's dictionary states beyond what [`super::own_dictionary`] carried:

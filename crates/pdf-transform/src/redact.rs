@@ -512,6 +512,7 @@ pub(crate) fn run(
                 departures.extend(
                     raised_images(&images)
                         .into_iter()
+                        .chain(raw_codestream_images(&images))
                         .map(|why| (index.saturating_add(1), why)),
                 );
                 let removed = removed_with(document, &page.dict, &regions, index, &mut removals);
@@ -1269,9 +1270,10 @@ struct OwnRaster {
     /// Which components the codestream's `Ssiz` states signed, the colour components first and
     /// the opacity channel last, or empty where none is (ADR 2481).
     signed: Vec<bool>,
-    /// The first colour specification box the source file stated, which a file of a colour
-    /// count JP2 does not enumerate carries (ADR 2480).
-    colour_box: Option<deep::StatedColour>,
+    /// What the samples go back in where [`Self::written_as_jpx`]: a file carrying the first
+    /// colour specification box the source stated, which a file of a colour count JP2 does not
+    /// enumerate needs (ADR 2480), or a raw codestream as the source was (ADR 7053).
+    container: deep::Container,
 }
 
 impl OwnRaster {
@@ -3547,6 +3549,39 @@ fn raised_images(images: &[ClearedImage]) -> Vec<String> {
                  region were cleared to 1 rather than 0, because a 38-bit JPEG 2000 codestream \
                  states no 0 (its coefficient -2^37 needs 38 magnitude bits, and E-2 gives at \
                  most 37); 1 is 2^-38 of the range from 0 and carries nothing of what was there",
+                id.number
+            )
+        })
+        .collect()
+}
+
+/// The phrase the report gives each image whose cleared samples went back as a raw codestream,
+/// as the source's were ([`deep::Container::Codestream`], ADR 7053), one per image: the written
+/// form departs from §7.4.9's full JPX structure exactly as the producer's did.
+fn raw_codestream_images(images: &[ClearedImage]) -> Vec<String> {
+    let mut written: Vec<(ObjectId, usize)> = images
+        .iter()
+        .filter_map(|image| match &image.written {
+            Described::Own { layout, own }
+                if own.written_as_jpx() && matches!(own.container, deep::Container::Codestream) =>
+            {
+                Some((image.id, layout.components))
+            }
+            _ => None,
+        })
+        .collect();
+    written.sort_by_key(|(id, _)| id.number);
+    written.dedup_by_key(|(id, _)| *id);
+    written
+        .into_iter()
+        .map(|(id, components)| {
+            format!(
+                "§7.4.9: image XObject {}'s cleared samples were written back as a raw JPEG 2000 \
+                 codestream, with no JP2 or JPX boxes, as the source's were: no colour \
+                 specification §7.4.9 admits in a PDF's JPX data describes {components} colour \
+                 components, so the output departs from the full JPX file structure as the \
+                 producer's file did, and the dictionary's /ColorSpace governs \
+                 (doc/questions/A2308)",
                 id.number
             )
         })
