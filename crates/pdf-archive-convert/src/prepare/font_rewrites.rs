@@ -132,7 +132,7 @@ pub(super) fn prepare_fonts(
             let mut fenced =
                 super::super::fenced::pages(document, input, survey, drawn, type3_restated);
             if blended {
-                fenced.blended(survey);
+                fenced.blended(survey, plan.target.part());
             }
             fenced
         }

@@ -10,7 +10,7 @@
 //! which applies the mode to `DeviceCMYK` marks, makes that a press's change and the loss
 //! `doc/adr/1978` names. §11.7.4.3's special blend mode is the one place this reader composites by
 //! the mode, so a mark blended in four components keeps the refusal under every profile but
-//! `as-if-printed`, which photographs its page (`doc/adr/3358`).
+//! `as-if-printed`, which photographs its page at 2b and part 4 alike (`doc/adr/3358`, ADR 6821).
 
 use super::{
     ArchivePlan, Authorisations, Conforming, Decision, Flavour, Level, Loss, Losses, Rewrite, SRGB,
@@ -250,6 +250,12 @@ fn part_two_writes_a_supplied_press_and_the_mode_zero_where_the_mode_is_authoris
     let held = holds(&output, target);
     assert_eq!(held.verdict(), Verdict::Conforms, "{}", held.render());
     assert!(!outside_the_packet(&output).contains("/OPM 1"));
+    // The history cites the part the file was written to: section 6.2.4.2 of ISO 19005-2.
+    let packet = String::from_utf8(document_packet(&output)).expect("the packet is UTF-8");
+    assert!(
+        packet.contains(&HISTORY.replace("ISO 19005-4", "ISO 19005-2")),
+        "{packet}"
+    );
 }
 
 #[test]
@@ -370,4 +376,70 @@ fn part_two_refuses_the_device_n_default_over_a_mark_blended_in_four_components(
         sentence.contains("DeviceN DefaultCMYK makes the current colour space DeviceN"),
         "{sentence}"
     );
+}
+
+#[test]
+fn part_two_photographs_a_page_whose_mark_is_blended_in_four_components_under_as_if_printed() {
+    // ISO 19005-2 section 6.2.4.2 forbids mode 1 for an ICCBased CMYK mark painted with
+    // overprinting on as part 4's does, and §11.7.4.3 composites the DeviceCMYK mark by the mode in
+    // a group blending in DeviceCMYK, so neither the mode written 0 nor the DeviceN default leaves
+    // the window where it was. A694 item 1 grants the photograph at 2b as at part 4: the page is
+    // photographed as drawn, and the ICCBased default answers the rest (ADRs 3358, 6821). The page
+    // is photographed for part 2's own row.
+    let target = Target::Two(Level::B);
+    let (report, output) = convert_with_plan(
+        &source(
+            Conforming::part_two(),
+            "/Group << /S /Transparency /CS /DeviceCMYK >>",
+        ),
+        &planned(AS_IF_PRINTED, target),
+    );
+    let decided = decision(&report, ROW_PART_TWO);
+    let Decision::Authorised { losses, rewrite } = decided else {
+        panic!("{decided:?}");
+    };
+    assert_eq!(rewrite, Rewrite::SuppliedDefaultCmyk);
+    assert!(losses.contains(Loss::PageAsImage), "{losses:?}");
+    assert!(
+        !losses.contains(Loss::OverprintMode) && !losses.contains(Loss::CmykByFormula),
+        "no state is written 0 and no mark drawn by the formula: {losses:?}"
+    );
+    let photographed: Vec<(usize, Vec<String>)> = conversion(&report)
+        .photographed
+        .iter()
+        .map(|page| (page.page, page.requirements.clone()))
+        .collect();
+    assert_eq!(photographed, vec![(1, vec![ROW_PART_TWO.to_owned()])]);
+    let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
+    let held = holds(&output, target);
+    assert_eq!(held.verdict(), Verdict::Conforms, "{}", held.render());
+    let written = outside_the_packet(&output);
+    assert!(
+        !written.contains("/OPM 1"),
+        "the state went with the content: {written}"
+    );
+    assert!(
+        !written.contains("/CS /DeviceCMYK"),
+        "the page group goes: {written}"
+    );
+}
+
+#[test]
+fn part_two_keeps_the_refusal_of_a_mark_blended_in_four_components_under_as_shown() {
+    // `as-shown` grants no photograph (A694 item 1), so at 2b neither default is written.
+    let target = Target::Two(Level::B);
+    let (report, output) = convert_with_plan(
+        &source(
+            Conforming::part_two(),
+            "/Group << /S /Transparency /CS /DeviceCMYK >>",
+        ),
+        &planned(AS_SHOWN, target),
+    );
+    assert!(output.is_none(), "nothing is written");
+    assert!(
+        conversion(&report).photographed.is_empty(),
+        "no page is photographed"
+    );
+    let sentence = not_built_sentence(&report, ROW_PART_TWO);
+    assert!(sentence.contains("overprint mode 1"), "{sentence}");
 }

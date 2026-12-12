@@ -1124,7 +1124,10 @@ fn photographs_beside(
         return Ok(losses);
     }
     let substitutes = prepared.substitutes.as_ref().map_err(Clone::clone)?;
-    if !substitutes.fenced.contains(super::super::fenced::BLENDED) {
+    if !super::super::fenced::BLENDED
+        .iter()
+        .any(|row| substitutes.fenced.contains(row))
+    {
         return Err(Because::NotBuiltYet(BLENDED_NOT_PHOTOGRAPHED));
     }
     Ok(substitutes

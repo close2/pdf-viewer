@@ -93,22 +93,39 @@ pub(super) struct Fenced {
     pub(super) operators: BTreeSet<String>,
 }
 
-/// The row whose pages [`Fenced::blended`] adds: part 4's `DeviceCMYK` row, answered on every
-/// other page by the `/DefaultCMYK` (`doc/adr/3358`).
-pub(super) const BLENDED: &str =
+/// The rows whose pages [`Fenced::blended`] adds: the `DeviceCMYK` row of ISO 19005-2 and of ISO
+/// 19005-4 section 6.2.4.3, answered on every other page by the `/DefaultCMYK` (`doc/adr/3358`,
+/// ADR 6821).
+pub(super) const BLENDED: [&str; 2] = [BLENDED_PART_TWO, BLENDED_PART_FOUR];
+
+/// ISO 19005-2 section 6.2.4.3's `DeviceCMYK` row.
+const BLENDED_PART_TWO: &str = "graphics/device-cmyk-needs-a-default-or-a-cmyk-output-intent";
+
+/// ISO 19005-4 section 6.2.4.3's `DeviceCMYK` row.
+const BLENDED_PART_FOUR: &str =
     "graphics/device-cmyk-needs-a-default-a-blending-space-or-a-cmyk-output-intent";
+
+/// The one of [`BLENDED`] that is `part`'s own row.
+const fn blended_row(part: pdf_archive::Part) -> &'static str {
+    match part {
+        pdf_archive::Part::Two => BLENDED_PART_TWO,
+        pdf_archive::Part::Four => BLENDED_PART_FOUR,
+    }
+}
 
 impl Fenced {
     /// Adds the pages a `DeviceCMYK` mark is blended in four components on under a non-zero
-    /// overprint mode, under [`BLENDED`] (`super::overprint::blended_pages`, `doc/adr/3358`).
+    /// overprint mode, under `part`'s row of [`BLENDED`] (`super::overprint::blended_pages`,
+    /// `doc/adr/3358`, ADR 6821).
     ///
     /// Unlike [`ROWS`], this row is not answered by the photographs alone: they take the pages
     /// where writing the mode 0 would move the window, and the default answers the rest. A mark
     /// in an annotation's appearance on such a page is not taken by the photograph, and the
     /// output, held to the target afterwards, is then refused rather than wrong.
-    pub(super) fn blended(&mut self, survey: &Survey) {
+    pub(super) fn blended(&mut self, survey: &Survey, part: pdf_archive::Part) {
+        let row = blended_row(part);
         for page in super::overprint::blended_pages(survey) {
-            self.pages.entry(page).or_default().insert(BLENDED);
+            self.pages.entry(page).or_default().insert(row);
         }
     }
 }

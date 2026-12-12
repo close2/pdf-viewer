@@ -159,9 +159,9 @@ pub(super) fn zeroed_history(
 /// own `ICCBased` marks, and the pages of the `DeviceCMYK` marks they govern.
 ///
 /// ISO 32000-2 §8.6.5.6 makes every `DeviceCMYK` mark an `ICCBased` one once the default is in
-/// force, and ISO 19005-4 section 6.2.4.2 forbids overprint mode 1 for such a mark painted with
-/// overprinting on; every mark of [`Survey::process_cmyk_overprints`] is one, so each needs the
-/// state that set its mode written 0. The conditions are [`zeroing`]'s for the same reasons: a
+/// force, and section 6.2.4.2 of ISO 19005-2 and of ISO 19005-4 forbids overprint mode 1 for such
+/// a mark painted with overprinting on; every mark of [`Survey::process_cmyk_overprints`] is one,
+/// so each needs the state that set its mode written 0. The conditions are [`zeroing`]'s for the same reasons: a
 /// state that is an object stating `/OPM`, a content walk no bound stopped, and no governed mark
 /// inside a page or group blending in four components, where this reader composites by the mode
 /// and the window would move (`doc/adr/1978`, `doc/adr/2749`). Every state found governs a
@@ -208,7 +208,7 @@ pub(super) fn under_a_default(
 ///
 /// There ISO 32000-2 §11.7.4.3 composites the mark in the group's own components and this reader
 /// composites by the mode, so writing the mode 0 would move the window, and a `/DefaultCMYK` that
-/// left it 1 would make an `ICCBased` mark ISO 19005-4 section 6.2.4.2 forbids it for. What a
+/// left it 1 would make an `ICCBased` mark either part's section 6.2.4.2 forbids it for. What a
 /// company would do with such a page is print it and scan the print: `as-if-printed` photographs
 /// these pages as this reader draws them, the composite by the mode included, and the default and
 /// [`under_a_default`] answer the marks on every other page.
@@ -221,14 +221,20 @@ pub(super) fn blended_pages(survey: &Survey) -> BTreeSet<usize> {
         .collect()
 }
 
-/// The citation of the requirement [`under_a_default`] answers: the `/DefaultCMYK` is written at
-/// part 4 only, so the requirement the output would otherwise fail is that part's.
-const DEFAULT_CITATION: &str = "ISO 19005-4 section 6.2.4.2";
+/// The citation of the requirement [`under_a_default`] answers at `part`: the `ICCBased`
+/// `/DefaultCMYK` is written at 2b and part 4 (`doc/adr/4065`), and each part's section 6.2.4.2
+/// forbids the mode its marks would keep.
+const fn default_citation(part: pdf_archive::Part) -> &'static str {
+    match part {
+        pdf_archive::Part::Four => "ISO 19005-4 section 6.2.4.2",
+        pdf_archive::Part::Two => "ISO 19005-2 section 6.2.4.2",
+    }
+}
 
 /// The `xmpMM:History` parameters recording [`under_a_default`]'s states, in the form
 /// [`zeroed_history`] records the file's own `ICCBased` marks' states; `None` where it found none.
-pub(super) fn default_history(modes: &OverprintModes) -> Option<String> {
-    (!modes.costs_nothing()).then(|| history(modes, DEFAULT_CITATION))
+pub(super) fn default_history(modes: &OverprintModes, part: pdf_archive::Part) -> Option<String> {
+    (!modes.costs_nothing()).then(|| history(modes, default_citation(part)))
 }
 
 /// The one sentence both histories write: how many states, which, and on which pages.

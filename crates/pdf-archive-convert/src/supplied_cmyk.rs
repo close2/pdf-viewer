@@ -73,7 +73,8 @@ pub(super) struct Reach {
     pub(super) zero_modes: bool,
     /// Whether the pages a mark is blended in four components on are photographed
     /// (`super::overprint::blended_pages`, `doc/adr/3358`), so that the default answers the
-    /// marks on every other page. Only part 4 photographs them.
+    /// marks on every other page. Part 2's level B and part 4 photograph them, wherever the
+    /// profile grants the photograph (A694 item 1, ADR 6821).
     pub(super) photographed: bool,
 }
 

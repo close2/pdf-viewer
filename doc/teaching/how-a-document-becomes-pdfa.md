@@ -447,8 +447,10 @@ The remedies come in five shapes, and they differ by what happens to the documen
    (`crates/pdf-archive-convert/src/preserve.rs`, `crates/pdf-archive-convert/src/rewrite/annotations.rs`,
    ADR 1123), an annotation kept where it is with the flags the target asks for
    (`crates/pdf-archive-convert/src/in_place.rs`, ADR 1285), and a page *photographed*
-   as the window draws it where no face can carry its text
-   (`crates/pdf-archive-convert/src/fonts/photographed.rs::photograph`, ADR 2394, ADR 2516).
+   as the window draws it where no face can carry its text, where the fence keeps a fault of its
+   content stream, or where a `DeviceCMYK` mark under overprint mode 1 is blended in four components
+   (`crates/pdf-archive-convert/src/fonts/photographed.rs::photograph`, ADR 2394, ADR 2516, ADR
+   3358, ADR 6821).
 5. **A page stating a loss.** A row whose step is `append-statement` removes what its site
    refuses and appends a page saying so, composed by `crates/pdf-archive-convert/src/statement.rs`
    under the second half of the same amendment (owner's answer A706): its text is only facts

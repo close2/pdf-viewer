@@ -927,7 +927,7 @@ ISO 19005-2 6.2.4.3, ISO 19005-4 6.2.4.3 · all six · today **built**: the outp
   report and the file's history, and keep ADR 2518's refusal elsewhere and where the mark is
   blended in four components (ADR 2750) — except under a profile granting `page-as-image`
   (`as-if-printed`), which photographs that page as drawn and writes the default for the rest
-  (ADR 3358, part 4 only).
+  (ADR 3358 at part 4, ADR 6821 at 2b).
 - **Unauthorised or refused** (ADRs 6741 and 6774) — where every state setting mode 1 could be
   written 0 but nothing authorised `overprint-mode`, the part 4 row is decided as that loss
   unauthorised, beside `press-assumed` where the press is assumed, and the report names

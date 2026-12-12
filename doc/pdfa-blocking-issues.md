@@ -540,8 +540,9 @@ mode 1 an `ICCBased` one, which section 6.2.4.2 forbids, so under a profile that
 named in the report and in its own history entry. (d) **built** (ADR 3358): a governed mark
 blended in a `DeviceCMYK` group, where this reader composites by the mode and ADR 1978 refuses,
 has its page photographed under `as-if-printed` (the print scanned back in), the default answering
-every other page (`363_Risk…`, `response-to-fiber-concerns[1]`); `as-shown` keeps the refusal
-(A694 item 1). Mitigations section 4.2; ADRs 2114, 2130, 2518, 2747, 2749, 2750, 3358.
+every other page (`363_Risk…`, `response-to-fiber-concerns[1]`), at 2b as at part 4 (ADR 6821);
+`as-shown` keeps the refusal (A694 item 1). Mitigations section 4.2; ADRs 2114, 2130, 2518, 2747,
+2749, 2750, 3358, 6821.
 
 **R12 — a DeviceN colourant with no Separation to name it** (7 pdf.js documents, each alone).
 **Remedy**: write the colourant's Separation from the producer's own DeviceN space — its alternate

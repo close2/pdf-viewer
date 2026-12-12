@@ -2411,7 +2411,7 @@ pub(super) fn decide(
     // The `DeviceCMYK` row's photographed pages are half of its answer, and its own decision
     // carries them (`colour_and_graphics::cmyk_answer_under_part_four`, `doc/adr/3358`).
     if authorised.grants(Loss::PageAsImage)
-        && judgement.id != super::fenced::BLENDED
+        && !super::fenced::BLENDED.contains(&judgement.id)
         && let Ok(substitutes) = prepared.substitutes.as_ref()
         && (substitutes.fenced.contains(judgement.id) || only_photographed)
     {

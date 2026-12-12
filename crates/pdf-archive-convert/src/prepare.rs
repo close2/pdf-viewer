@@ -814,7 +814,6 @@ impl Prepared {
         // `DeviceN` default draws every mark through §10.4.2.5's formula where the source drew
         // them through the inks, so it is the answer only where no `ICCBased` default can be
         // written, and then a named loss (`doc/adr/4065`).
-        let part_four = plan.target.part() == pdf_archive::Part::Four;
         let assumed_press = Some(
             match (
                 plan.authorised.grants(Loss::PressAssumed),
@@ -863,13 +862,14 @@ impl Prepared {
         // 5.1 refuses and a photograph takes out of the file (`doc/adr/3557`).
         let photographs_repaired =
             photographs_anywhere && super::fenced::content_repaired(document, input);
-        // At part 4 a page whose `DeviceCMYK` mark is blended in four components under a
-        // non-zero overprint mode is photographed where the default is written for the rest
-        // (`super::overprint::blended_pages`, `doc/adr/3358`). Not beside a fenced row's
-        // photographs: those answer the `DeviceCMYK` row where they take its page groups (ADR
-        // 2804), and a further page this reader does not draw whole would refuse every photograph.
-        let photographs_blended =
-            photographs_anywhere && cmyk_by_supply && part_four && !photographs_fenced;
+        // A page whose `DeviceCMYK` mark is blended in four components under a non-zero overprint
+        // mode is photographed where the `ICCBased` default is written for the rest, at 2b as at
+        // part 4: the `DeviceN` default would move that page's window too (ADR 6798), and A694
+        // item 1 grants the photograph at both (`super::overprint::blended_pages`, `doc/adr/3358`,
+        // ADR 6821). Not beside a fenced row's photographs: those answer the `DeviceCMYK` row
+        // where they take its page groups (ADR 2804), and a further page this reader does not
+        // draw whole would refuse every photograph.
+        let photographs_blended = photographs_anywhere && cmyk_by_supply && !photographs_fenced;
         // A run the reader draws as a number is found in the content streams the survey reaches,
         // where the profile authorised writing it so (`doc/adr/2638`).
         let runs_drawn = plan.authorised.grants(Loss::ContentAsDrawn)
@@ -1543,10 +1543,9 @@ impl Prepared {
         // The states the `/DefaultCMYK` needs set to 0 are named the same way, in an entry of their
         // own; the default is already a condition of the record, so the entry goes with it
         // (`doc/adr/2749`).
-        let default_overprint_history = supplied_cmyk
-            .as_ref()
-            .ok()
-            .and_then(|supplied| super::overprint::default_history(&supplied.modes));
+        let default_overprint_history = supplied_cmyk.as_ref().ok().and_then(|supplied| {
+            super::overprint::default_history(&supplied.modes, plan.target.part())
+        });
         // Each run written as a number is named in the same history, a condition of the rewrite
         // as smoothing's entry is of its own (`doc/adr/2638`).
         let as_drawn_history = as_drawn.as_ref().ok().map(|drawn| {
