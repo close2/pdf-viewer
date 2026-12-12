@@ -288,6 +288,7 @@ fn checked_authority(url: &str) -> Result<(&str, Option<u16>), UrlRefusal> {
             .ok_or_else(|| UrlRefusal::Ipv6(bracketed.to_owned()))?;
         literal
             .parse::<std::net::Ipv6Addr>()
+            // `AddrParseError` holds nothing; the literal is carried.
             .map_err(|_| UrlRefusal::Ipv6(literal.to_owned()))?;
         let host = authority
             .get(..literal.len().saturating_add(2))

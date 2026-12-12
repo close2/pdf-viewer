@@ -615,6 +615,8 @@ impl Underway {
         } else {
             self.strips.iter_mut().try_for_each(draw)
         };
+        // The caller draws the list whole instead (`finish`), and that draw reports its own
+        // refusal.
         drawn.map_err(|_| "the list did not draw")
     }
 

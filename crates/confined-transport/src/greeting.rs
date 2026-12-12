@@ -98,6 +98,7 @@ pub fn parse(identity: &Identity, greeting: &[u8; LEN]) -> Result<Confinement, U
         return Err(Unlike::NotAGreeting);
     }
     let (build, rest) = rest.split_at(8);
+    // `split_at(8)` made both of these eight bytes; the conversions cannot refuse.
     let build = u64::from_be_bytes(build.try_into().map_err(|_| Unlike::NotAGreeting)?);
     let (level, rest) = rest.split_at(1);
     let landlock = match level.first() {

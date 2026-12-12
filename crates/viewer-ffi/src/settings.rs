@@ -73,6 +73,8 @@ impl Stated {
         else {
             return Err(Status::WrongKind);
         };
+        // `set` refuses only `NoLevelBetween`: a level the policy has no setting for, which a
+        // `Status` names as the kind it is not.
         self.words
             .set(policy.policy(), level.level())
             .map_err(|_| Status::WrongKind)

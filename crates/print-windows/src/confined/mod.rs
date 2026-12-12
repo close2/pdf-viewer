@@ -718,6 +718,8 @@ fn last_line(mut errors: impl Read) -> String {
 /// One call of the worker's, answered by `system`: the answer's header and payload.
 fn answer(frame: &Frame, system: &mut dyn PrintSystem) -> Result<(Value, Vec<u8>), ConfinedError> {
     let header = &frame.header;
+    // `text` refuses only a `call` that is missing or not a string, and the header the sentence
+    // prints shows which.
     let call = wire::text(header, "call").map_err(|_| {
         ConfinedError::OutOfTurn(format!(
             "a message that is neither a call nor done: {header}"

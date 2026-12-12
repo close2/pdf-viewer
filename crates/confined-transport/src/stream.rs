@@ -358,6 +358,7 @@ pub fn decode_item(payload: &[u8]) -> Result<(u32, Body<'_>), Malformed> {
             payload.len()
         )));
     };
+    // `get(..4)` answered four bytes; the conversion cannot refuse.
     let sequence: [u8; 4] = sequence.try_into().map_err(|_| {
         Malformed::WrongLength("an item's sequence number is not four bytes".to_owned())
     })?;

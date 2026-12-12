@@ -84,9 +84,9 @@ pub enum WireError {
     /// A tag or a boolean has a value no encoding uses.
     #[error("the message's {0} has a value no encoding uses")]
     Invalid(&'static str),
-    /// A string is not UTF-8.
-    #[error("a string in the message is not UTF-8")]
-    Utf8,
+    /// A string is not UTF-8; the cause says where its bytes stop being UTF-8.
+    #[error("a string in the message is not UTF-8: {0}")]
+    Utf8(std::str::Utf8Error),
     /// Bytes remain after the message.
     #[error("{0} bytes follow the message")]
     Trailing(usize),
@@ -1622,9 +1622,10 @@ impl<'a> Reader<'a> {
 
     /// A string.
     fn string(&mut self) -> Result<String, WireError> {
+        // A count past this machine's `usize` is more bytes than the message can hold.
         let length = usize::try_from(self.u32()?).map_err(|_| WireError::Truncated)?;
         let bytes = self.take(length)?;
-        String::from_utf8(bytes.to_vec()).map_err(|_| WireError::Utf8)
+        String::from_utf8(bytes.to_vec()).map_err(|error| WireError::Utf8(error.utf8_error()))
     }
 
     /// A string that may be absent.

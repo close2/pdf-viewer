@@ -482,7 +482,12 @@ fn tray_from(value: &Value) -> Result<Option<TrayAsked>, WireError> {
         if let Some(name) = value.get("queue").and_then(Value::as_str) {
             TrayAsked::Queue(name.to_owned())
         } else if let Some(bins) = value.get("offered") {
-            let [bin] = <[_; 1]>::try_from(bins_from(bins)?).map_err(|_| shape("the tray"))?;
+            let [bin] = <[_; 1]>::try_from(bins_from(bins)?).map_err(|offered: Vec<_>| {
+                WireError::Shape(format!(
+                    "the tray names {} offered bins, where it names one",
+                    offered.len()
+                ))
+            })?;
             TrayAsked::Keyword(Tray::Offered(bin))
         } else {
             TrayAsked::Keyword(
@@ -606,6 +611,21 @@ mod tests {
         let back =
             settings_from(&settings_to(&default).expect("it is written")).expect("it reads back");
         assert_eq!(format!("{back:?}"), format!("{default:?}"));
+    }
+
+    /// A tray that offers other than one bin says how many it offered.
+    #[test]
+    fn a_tray_of_two_offered_bins_says_how_many() {
+        let bin = json!({ "feature": "page", "namespace": "psk", "name": "Tray1",
+            "written": "psk:Tray1", "display_name": null });
+        let tray = json!({ "offered": [bin.clone(), bin] });
+        let Err(WireError::Shape(sentence)) = tray_from(&tray) else {
+            panic!("two bins are not a tray");
+        };
+        assert_eq!(
+            sentence,
+            "the tray names 2 offered bins, where it names one"
+        );
     }
 
     /// A step frame that is not one is refused by name, and the job is not touched.

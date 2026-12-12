@@ -156,6 +156,7 @@ unsafe fn text(wide: PWSTR, call: &'static str) -> Result<String, Error> {
     if wide.is_null() {
         return Ok(String::new());
     }
+    // `FromUtf16Error` holds nothing the sentence does not say.
     wide.to_string()
         .map_err(|_| refused(call, "a name that is not UTF-16"))
 }
@@ -399,8 +400,12 @@ unsafe fn read_capabilities(printer: &str) -> Result<String, Error> {
         }
         bytes.extend_from_slice(piece.get(..read).unwrap_or_default());
     }
-    String::from_utf8(bytes)
-        .map_err(|_| refused("PTGetPrintCapabilities", "a document that is not UTF-8"))
+    String::from_utf8(bytes).map_err(|error| {
+        refused(
+            "PTGetPrintCapabilities",
+            format!("a document that is not UTF-8: {}", error.utf8_error()),
+        )
+    })
 }
 
 /// `CoInitializeEx` for the multithreaded apartment, the job, then `CoUninitialize`.

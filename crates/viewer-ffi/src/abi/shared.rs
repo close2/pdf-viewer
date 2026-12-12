@@ -83,6 +83,8 @@ pub(super) unsafe fn owned_text(text: *const c_char) -> Result<Option<String>, (
     if text.is_null() {
         return Ok(None);
     }
+    // Every caller answers `Status::NotUtf8`, a C enumeration with a fixed sentence, so the
+    // `Utf8Error` has nowhere to cross to.
     CStr::from_ptr(text)
         .to_str()
         .map(|text| Some(text.to_owned()))

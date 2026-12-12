@@ -214,6 +214,7 @@ fn band(value: &str, number: usize) -> Result<Option<Band>, BandError> {
         ))
     };
     let (low, high) = value.split_once("..").ok_or_else(shape)?;
+    // The value's text is carried, which says everything the float parser's refusal does.
     let low: f64 = low.trim().parse().map_err(|_| shape())?;
     let high: f64 = high.trim().parse().map_err(|_| shape())?;
     if low.is_finite() && high.is_finite() && low <= high {

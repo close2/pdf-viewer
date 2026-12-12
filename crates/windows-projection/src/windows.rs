@@ -251,6 +251,7 @@ impl Running {
                 &raw const instance,
             )
         };
+        // The `HRESULT` is the whole of the error `ok` builds, and `call_failed` carries it.
         marked
             .ok()
             .map_err(|_| call_failed("PrjMarkDirectoryAsPlaceholder", marked))?;
@@ -303,6 +304,7 @@ impl Running {
                 &raw mut context,
             )
         };
+        // As above: `call_failed` carries the `HRESULT`.
         started
             .ok()
             .map_err(|_| call_failed("PrjStartVirtualizing", started))?;

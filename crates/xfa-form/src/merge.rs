@@ -840,6 +840,8 @@ impl<'t, 'd> Merge<'t, 'd> {
                 match index {
                     Some("*") => next.extend(named),
                     Some(index) => {
+                        // An index that is not a whole number is outside the grammar `refused`
+                        // names.
                         let index: usize = index.parse().map_err(|_| refused)?;
                         next.extend(named.skip(index).take(1));
                     }

@@ -45,9 +45,10 @@ pub(crate) const MAX_INSTRUCTIONS: usize = 16;
 /// Why a packet could not be read as XML.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum XmlError {
-    /// XFA 3.3 writes its packets in UTF-8, and this one is not.
-    #[error("the packet is not UTF-8")]
-    NotUtf8,
+    /// XFA 3.3 writes its packets in UTF-8, and this one is not; the cause says where its bytes
+    /// stop being UTF-8.
+    #[error("the packet is not UTF-8: {0}")]
+    NotUtf8(std::str::Utf8Error),
     /// The tokenizer refused the text, or an element was left open or closed unopened.
     #[error("the packet's XML is malformed: {0}")]
     Malformed(String),
@@ -550,7 +551,7 @@ fn rooted(bytes: &[u8]) -> Result<Option<(&str, usize)>, XmlError> {
     if bytes.len() > MAX_PACKET_BYTES {
         return Err(XmlError::TooLarge { bytes: bytes.len() });
     }
-    let text = std::str::from_utf8(bytes).map_err(|_| XmlError::NotUtf8)?;
+    let text = std::str::from_utf8(bytes).map_err(XmlError::NotUtf8)?;
     Ok(root(text)?.map(|root| (text, root)))
 }
 
@@ -711,6 +712,15 @@ mod tests {
         let c = tree.get(2).expect("c");
         assert!(c.content.is_none());
         assert_eq!(&text[c.start_end.clone()], "/>");
+    }
+
+    /// A packet that is not UTF-8 says where its bytes stop being UTF-8.
+    #[test]
+    fn a_packet_that_is_not_utf8_says_where_it_stops() {
+        let Err(XmlError::NotUtf8(cause)) = parse(b"<a>\xC0</a>") else {
+            panic!("a packet that is not UTF-8 is refused as such");
+        };
+        assert_eq!(cause.valid_up_to(), 3);
     }
 
     /// A mismatched end tag and a truncated packet are refused rather than read as a shorter one.

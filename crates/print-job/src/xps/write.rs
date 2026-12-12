@@ -212,8 +212,11 @@ pub enum WriteError {
     /// least one page).
     #[error("a job of no pages")]
     NoPages,
-    /// A command names a clip or soft mask the list does not hold.
-    #[error("page {0}: a command names a clip or mask the list does not hold")]
+    /// The writer met a command the classification that admitted the page rules out: a clip or
+    /// soft mask the list does not hold, a tiled region the table does not hold or holds as
+    /// another part, or a tiling whose brush the table admitted and the writer cannot state. Each
+    /// is the two disagreeing, never a property of the document alone.
+    #[error("page {0}: the writer disagrees with the classification that admitted a command")]
     Inconsistent(usize),
     /// The oracle could not draw a fallback.
     #[error("page {page}: the oracle could not draw a fallback: {reason}")]

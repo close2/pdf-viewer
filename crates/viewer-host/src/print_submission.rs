@@ -174,6 +174,8 @@ impl Printer {
     /// when the request is built — as the printer's refusal, naming nothing (ADR 6334).
     pub fn at(address: &str) -> Result<Self, SubmissionError> {
         let refused = || SubmissionError::Address(address.to_owned());
+        // The address is carried, and the URI parser's refusal names a class of fault the
+        // address shows.
         let uri: Uri = address.parse().map_err(|_| refused())?;
         match uri.scheme_str() {
             Some("ipp" | "http") if uri.host().is_some() => {}

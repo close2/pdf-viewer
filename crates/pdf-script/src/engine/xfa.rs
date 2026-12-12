@@ -276,6 +276,8 @@ impl FormRealm {
                 &format!("with ({SCOPE}) {{ (function () {{\n{script}\n}}).call(this) }}"),
                 &mut self.context,
             )
+            // The script as written is what its author reads; the function body is this
+            // engine's second reading, so the first refusal is the one reported.
             .map_err(|_| first)
         })
         .map_err(|error| (0, format!("the script does not parse: {error}")))?;

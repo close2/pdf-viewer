@@ -105,9 +105,9 @@ pub enum WireError {
     /// A tag has a value no encoding uses.
     #[error("the message's {0} has a value no encoding uses")]
     Invalid(&'static str),
-    /// A string is not UTF-8.
-    #[error("a string in the message is not UTF-8")]
-    Utf8,
+    /// A string is not UTF-8; the cause says where its bytes stop being UTF-8.
+    #[error("a string in the message is not UTF-8: {0}")]
+    Utf8(std::str::Utf8Error),
     /// A script is longer than [`MAX_SCRIPT_BYTES`].
     #[error("a script of {0} bytes is past the {MAX_SCRIPT_BYTES} a run carries")]
     ScriptTooLong(usize),
@@ -222,7 +222,7 @@ pub fn decode_reply(kind: u8, bytes: &[u8]) -> Result<Reply, WireError> {
                     bytes.len().saturating_sub(MAX_SENTENCE_BYTES),
                 ));
             }
-            let sentence = std::str::from_utf8(bytes).map_err(|_| WireError::Utf8)?;
+            let sentence = std::str::from_utf8(bytes).map_err(WireError::Utf8)?;
             Ok(Reply::Refused(sentence.to_owned()))
         }
         FRAME_QUESTION => Ok(Reply::Asked(decode_question(bytes)?)),
@@ -275,6 +275,8 @@ impl<'a> Reader<'a> {
 
     /// A `u32`.
     pub(crate) fn u32(&mut self) -> Result<u32, WireError> {
+        // `take(4)` answered four bytes, so this and the two conversions below cannot refuse;
+        // the error is the one `take` would have given.
         let bytes: [u8; 4] = self.take(4)?.try_into().map_err(|_| WireError::Truncated)?;
         Ok(u32::from_le_bytes(bytes))
     }
@@ -302,6 +304,7 @@ impl<'a> Reader<'a> {
 
     /// A length, as a count of bytes that must still be there.
     pub(crate) fn length(&mut self) -> Result<usize, WireError> {
+        // A count past this machine's `usize` is more bytes than the message can hold.
         usize::try_from(self.u32()?).map_err(|_| WireError::Truncated)
     }
 
@@ -309,7 +312,7 @@ impl<'a> Reader<'a> {
     pub(crate) fn string(&mut self) -> Result<String, WireError> {
         let length = self.length()?;
         let bytes = self.take(length)?;
-        String::from_utf8(bytes.to_vec()).map_err(|_| WireError::Utf8)
+        String::from_utf8(bytes.to_vec()).map_err(|error| WireError::Utf8(error.utf8_error()))
     }
 }
 
@@ -409,7 +412,15 @@ pub(crate) mod tests {
     #[test]
     fn a_kind_no_worker_answers_with_is_refused() {
         assert_eq!(decode_reply(1, &[]), Err(WireError::Kind(1)));
-        assert_eq!(decode_reply(FRAME_REFUSED, &[0xFF]), Err(WireError::Utf8));
         assert!(decode_reply(FRAME_OUTCOME, &[]).is_err());
+    }
+
+    #[test]
+    fn a_refusal_that_is_not_utf8_says_where_it_stops() {
+        // Three readable bytes, then one no UTF-8 sequence begins with.
+        let Err(WireError::Utf8(cause)) = decode_reply(FRAME_REFUSED, b"abc\xFF") else {
+            panic!("a sentence that is not UTF-8 is refused as such");
+        };
+        assert_eq!(cause.valid_up_to(), 3);
     }
 }
