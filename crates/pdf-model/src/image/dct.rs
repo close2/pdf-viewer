@@ -310,7 +310,10 @@ pub(super) fn jpeg_of(
     if let Some((width, lines)) = pdf_sandbox::jpeg::frame_header(data) {
         let samples = u64::from(width).saturating_mul(u64::from(lines));
         if samples > MAX_SAMPLES {
-            return Err(ImageError::TooLarge { samples });
+            return Err(ImageError::TooLarge {
+                samples,
+                not_reduced: None,
+            });
         }
     }
     let request = pdf_sandbox::Request::Jpeg {

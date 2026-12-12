@@ -23,7 +23,9 @@
 //! **Where it applies.** An image with nothing else to pair by position: no `/Mask` (§8.9.6.3's
 //! stencil pairs with the full grid, and §8.9.6.4's colour key is a test on each one-bit sample,
 //! which a mean no longer is) and no `/SMask` (§11.6.5.2). And a colour space whose two levels
-//! are greys, or an image mask. Everything else past the budget is refused as before.
+//! are greys, or an image mask. Everything else past the budget is refused, and the refusal says
+//! why it was not drawn reduced (ADR 6734). A `CCITTFaxDecode` image whose `/Columns` is its
+//! `/Width` padded to a byte is reduced over its `/Width` (ADR 6733).
 
 use std::sync::Arc;
 
@@ -108,6 +110,15 @@ fn between([zero, one]: [u8; 2], share: u8) -> u8 {
     u8::try_from(level).unwrap_or(u8::MAX)
 }
 
+/// Each share of `data`, 0 to 255, made the level that far along the line between `levels`.
+fn shares_to_levels(data: &mut [u8], levels: [u8; 2]) {
+    let table: Vec<u8> = (0..=u8::MAX).map(|share| between(levels, share)).collect();
+    for sample in data {
+        // not a repair: the table has an entry for every byte, so the lookup always answers.
+        *sample = table.get(usize::from(*sample)).copied().unwrap_or(*sample);
+    }
+}
+
 /// The sentence said beside a reduced drawing.
 fn reduction_sentence(
     (width, height): (u32, u32),
@@ -119,6 +130,39 @@ fn reduction_sentence(
          decoded to, so each sample drawn is the mean of a {side} x {side} square of them, \
          {across}x{down} in all; finer detail than that is not drawn at any zoom (ADR 6669)"
     )
+}
+
+/// Why an image's mask keeps a reduced decode from drawing it, by the clause that pairs the two, or
+/// `None` where it has none (ADR 6734).
+///
+/// A mean of the image's samples is drawn alone; a mask pairs with each one of them. §8.9.6.4's
+/// colour key is a test on each one-bit sample, which a mean is not. §8.9.6.3's stencil and
+/// §11.6.5.2's soft mask give each sample its own opacity, and the mean of a square drawn under a mask
+/// is the mean of the products, Σ αᵢ cᵢ ÷ Σ αᵢ over the opacity's mean Σ αᵢ ÷ n, which two separate
+/// means do not give: it needs the count of each pair of bits in each square, a decode of both
+/// streams in one pass, which the worker does not make. A mask that is absent, or overridden by
+/// §11.6.4.3's soft mask that is itself absent, pairs with nothing.
+fn paired_with(mask: &MaskEntry, soft_mask: &SoftMaskEntry) -> Option<&'static str> {
+    if !matches!(soft_mask, SoftMaskEntry::Absent) {
+        return Some(
+            "an /SMask (§11.6.5.2) gives each sample its own opacity, and a mean under it needs \
+             each square's pairs of samples (ADR 6734)",
+        );
+    }
+    match mask {
+        MaskEntry::Absent => None,
+        MaskEntry::ColourKey(_) => {
+            Some("its colour-key /Mask (§8.9.6.4) tests each one-bit sample, which a mean is not")
+        }
+        MaskEntry::Explicit(_) => Some(
+            "its /Mask (§8.9.6.3) marks each sample, and a mean under it needs each square's \
+             pairs of samples (ADR 6734)",
+        ),
+        // §11.6.4.3: only a soft mask overrides a `/Mask`, and the test above has found none, so
+        // this is `/SMaskInData`'s, which no one-bit filter carries; it is refused all the same.
+        MaskEntry::Overridden => Some("a soft mask (§11.6.4.3) overrides its /Mask"),
+        MaskEntry::Unusable(_) => Some("its /Mask (§8.9.6) is not one this reader applies"),
+    }
 }
 
 /// An image whose `width` × `height` grid is past [`MAX_SAMPLES`]: drawn from the mean of each
@@ -141,27 +185,34 @@ pub(super) fn reduced_bilevel(
         resources,
     } = at;
     let samples = u64::from(width).saturating_mul(u64::from(height));
-    let too_large = || ImageError::TooLarge { samples };
+    let too_large = |why: &'static str| ImageError::TooLarge {
+        samples,
+        not_reduced: Some(why),
+    };
     if samples > pdf_sandbox::REDUCED_BILEVEL_PIXELS {
-        return Err(too_large());
+        return Err(too_large(
+            "it is past the 1073741824 samples a reduced decode is given room for",
+        ));
     }
     let is_mask = matches!(document.get_key(dict, "ImageMask"), Object::Boolean(true));
     if let Some(detail) = inconsistent_entries(document, dict, resources, is_mask) {
         return Err(ImageError::Malformed { detail });
     }
-    let alone = matches!(mask_entry(document, stream, resources), MaskEntry::Absent)
-        && matches!(
-            soft_mask_entry(document, dict, resources, (width, height)),
-            SoftMaskEntry::Absent
-        );
-    if !alone {
-        return Err(too_large());
+    if let Some(why) = paired_with(
+        &mask_entry(document, stream, resources),
+        &soft_mask_entry(document, dict, resources, (width, height)),
+    ) {
+        return Err(too_large(why));
     }
     let source = image_source(document, stream, None)?;
     let ccitt = match source.codec.as_deref() {
         Some(b"CCITTFaxDecode" | b"CCF") => true,
         Some(b"JBIG2Decode") => false,
-        _ => return Err(too_large()),
+        _ => {
+            return Err(too_large(
+                "its filter is neither CCITTFaxDecode nor JBIG2Decode, whose samples are one bit",
+            ));
+        }
     };
     let space = if is_mask {
         ColourSpace::Mask
@@ -170,19 +221,17 @@ pub(super) fn reduced_bilevel(
     };
     let decode = Decode::read(document, dict, &space, 1);
     let Some((layout, levels)) = levels_of_the_bit(&space, &decode, (fill, into)) else {
-        return Err(too_large());
+        return Err(too_large(
+            "the two levels of its samples are neither greys nor a stencil's paint",
+        ));
     };
     let side = reduction_for((width, height), pdf_sandbox::REDUCED_BILEVEL_SAMPLES)
-        .ok_or_else(too_large)?;
+        .ok_or_else(|| too_large("no square brings its grid within the reduced budget"))?;
 
     let (bilevel, shortfall) = if ccitt {
+        // Table 11's `/Columns` may be `/Width` rounded up to a byte; the worker is told both, and
+        // its squares stop at `/Width`, so no mean takes in a padding sample (ADR 6733).
         let (bilevel, damaged_rows) = ccitt_bilevel(document, &source, (width, height), side)?;
-        // Table 11's `/Columns` may be `/Width` rounded up to a byte, and the squares are tiled
-        // over the filter's line; a square straddling `/Width` would mix samples that are not the
-        // image's into its mean, so such an image keeps its refusal.
-        if bilevel.width != width {
-            return Err(too_large());
-        }
         let shortfall = ccitt_shortfall(&bilevel, height, damaged_rows);
         (bilevel, shortfall)
     } else {
@@ -221,11 +270,7 @@ pub(super) fn reduced_bilevel(
     }
     let mut data = bilevel.rows;
     data.truncate((across as usize).saturating_mul(kept as usize));
-    let table: Vec<u8> = (0..=u8::MAX).map(|share| between(levels, share)).collect();
-    for sample in &mut data {
-        // not a repair: the table has an entry for every byte, so the lookup always answers.
-        *sample = table.get(usize::from(*sample)).copied().unwrap_or(*sample);
-    }
+    shares_to_levels(&mut data, levels);
 
     let reduced = reduction_sentence((width, height), side, (across, down));
     let image = Image {

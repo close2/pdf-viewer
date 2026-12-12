@@ -876,7 +876,10 @@ pub fn filter_samples(document: &Document, stream: &Stream) -> Result<FilterSamp
     let height = positive_integer(document, dict, "Height")?;
     let samples = u64::from(width).saturating_mul(u64::from(height));
     if samples > MAX_SAMPLES {
-        return Err(ImageError::TooLarge { samples });
+        return Err(ImageError::TooLarge {
+            samples,
+            not_reduced: None,
+        });
     }
     let source = image_source(document, stream, None)?;
     match source.codec.as_deref() {

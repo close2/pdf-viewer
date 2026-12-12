@@ -100,6 +100,8 @@ fn scanned_image(name: &str) -> Option<(Vec<u8>, CcittParameters)> {
         let parameters = CcittParameters {
             k: i32::try_from(integer("K", 0)).unwrap_or(0),
             columns: u32::try_from(integer("Columns", 1728)).unwrap_or(1728),
+            // The image's own width, which the scan states as its `/Columns`.
+            width: u32::try_from(integer("Columns", 1728)).unwrap_or(1728),
             // `/EndOfBlock` is forced true below, and Table 11 makes that flag override
             // `/Rows`, so the decode is bounded by the image's own height and not by the
             // parameter — `pdf_model::ccitt_rows` is the same derivation. The grid the raster
@@ -268,6 +270,83 @@ fn a_reduced_decode_is_the_mean_of_each_square_of_the_full_one() {
         assert!(
             reduced.rows == expected,
             "side {side}: the reduced decode is not the mean of each square of the full one"
+        );
+    }
+}
+
+/// ADR 6733: a reduced decode of an image narrower than the filter's line takes its squares over
+/// the image's samples only, so it is the mean of each square of the full decode cropped to the
+/// image's width.
+///
+/// §8.9.5.1 makes the image `/Width` samples wide, and Table 11's `/Columns` may exceed it by the
+/// filter's byte padding; the samples past `/Width` are the filter's and not the image's, so no
+/// square of the image's grid holds one, and the squares at the right edge hold what is left of
+/// `/Width`. The scan's own line is used with a narrower width stated beside it, which is what a
+/// padded `/Columns` hands the worker; the reference is counted a sample at a time from the full
+/// decode, as in the test above.
+#[test]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "test code: the reference is written as the definition reads, on one page's grid"
+)]
+fn a_reduced_decode_stops_each_line_at_the_image_width() {
+    let Some((data, parameters)) = scanned_image(SCANNED_PAGE) else {
+        println!("skipped: the doc/pdf.js submodule is not checked out");
+        return;
+    };
+    let full = decode(&data, parameters);
+    let (columns, height) = (parameters.columns, parameters.height);
+    let row_bytes = columns.div_ceil(8) as usize;
+    for (narrower, side) in [(5_u32, 2_u32), (3, 3), (7, 5), (1, 4)] {
+        let width = columns - narrower;
+        let reduced = match pdf_sandbox::decode(&Request::Ccitt {
+            data: &data,
+            parameters: CcittParameters {
+                reduction: side,
+                width,
+                ..parameters
+            },
+        }) {
+            Ok(Decoded::Bilevel(bilevel)) => bilevel,
+            other => panic!("width {width}, side {side}: {other:?}"),
+        };
+        assert_eq!(reduced.width, width);
+        assert_eq!(
+            reduced.grid(),
+            (width.div_ceil(side), height.div_ceil(side))
+        );
+        let mut expected = Vec::with_capacity(reduced.rows.len());
+        for top in (0..height).step_by(side as usize) {
+            for left in (0..width).step_by(side as usize) {
+                let (mut ones, mut held) = (0_u64, 0_u64);
+                for y in top..(top + side).min(height) {
+                    for x in left..(left + side).min(width) {
+                        let byte = full[y as usize * row_bytes + x as usize / 8];
+                        ones += u64::from((byte >> (7 - x % 8)) & 1);
+                        held += 1;
+                    }
+                }
+                expected.push(((ones * 510 + held) / (2 * held)) as u8);
+            }
+        }
+        assert!(
+            reduced.rows == expected,
+            "width {width}, side {side}: not the mean of each square of the full decode cropped"
+        );
+    }
+    // The pipe carries no invariants: a width of none, or past the line, is refused by name.
+    for width in [0, columns + 1] {
+        let refused = pdf_sandbox::decode(&Request::Ccitt {
+            data: &data,
+            parameters: CcittParameters {
+                reduction: 2,
+                width,
+                ..parameters
+            },
+        });
+        assert!(
+            matches!(&refused, Err(error) if error.to_string().contains("samples wide")),
+            "width {width}: {refused:?}"
         );
     }
 }

@@ -1411,7 +1411,10 @@ fn a_bilevel_image_the_reduction_does_not_reach_is_drawn_as_before() {
     );
     assert!(matches!(
         parts_of(&keyed),
-        Err(super::ImageError::TooLarge { .. })
+        Err(super::ImageError::TooLarge {
+            not_reduced: Some(why),
+            ..
+        }) if why.contains("colour-key /Mask (§8.9.6.4)")
     ));
     let within = image_file(
         "/Width 64 /Height 64 /ColorSpace /DeviceGray /BitsPerComponent 1 \
@@ -1425,4 +1428,82 @@ fn a_bilevel_image_the_reduction_does_not_reach_is_drawn_as_before() {
         panic!("a picture with nothing to pair")
     };
     assert_eq!((image.width, image.height), (64, 64));
+}
+
+/// ADR 6733: an image past the budget whose `/Columns` is its `/Width` rounded up to a byte, as
+/// Table 11 lets it be, is drawn reduced over its own `/Width` samples a line: ⌈16 395 ÷ 2⌉ squares
+/// across, the last of them one column wide, and none of them holding the filter's padding.
+#[test]
+fn a_padded_bilevel_image_past_the_budget_is_reduced_over_its_own_width() {
+    let (width, columns) = (PAST_THE_BUDGET - 5, PAST_THE_BUDGET);
+    let height = PAST_THE_BUDGET + 8;
+    let document = image_file(
+        &format!(
+            "/Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 1 \
+             /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns {columns} >>"
+        ),
+        &white_group_4_lines(height as usize),
+        &[],
+    );
+    let parts = parts_of(&document).expect("drawn reduced");
+    let sentence = parts.shortfall.clone().expect("the reduction is said");
+    assert!(
+        sentence.contains(&format!("its {width}x{height} samples")),
+        "{sentence}"
+    );
+    assert!(sentence.contains("8198x8204 in all"), "{sentence}");
+    let super::Picture::Complete(image) = parts.picture else {
+        panic!("a picture with nothing to pair")
+    };
+    assert_eq!((image.width, image.height), (width.div_ceil(2), height / 2));
+    assert_eq!(image.data.len(), 8198 * 8204);
+    assert!(image.data.iter().all(|&byte| byte == 255));
+}
+
+/// ADR 6734: an image past the budget paired with a stencil `/Mask` or an `/SMask` keeps its
+/// refusal, and the refusal names the entry and the clause that pairs it: a mean of the image's
+/// samples drawn under a mask needs each square's pairs of samples, which the worker does not count.
+#[test]
+fn a_bilevel_image_past_the_budget_under_a_mask_is_refused_by_name() {
+    let side = PAST_THE_BUDGET;
+    let lines = white_group_4_lines(side as usize);
+    let ccitt = format!(
+        "/Width {side} /Height {side} /ColorSpace /DeviceGray /BitsPerComponent 1 \
+         /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns {side} >>"
+    );
+    let mask = format!(
+        "/Width {side} /Height {side} /ImageMask true \
+         /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns {side} >>"
+    );
+    let soft = format!(
+        "/Width {side} /Height {side} /ColorSpace /DeviceGray /BitsPerComponent 1 \
+         /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns {side} >>"
+    );
+    for (entry, more, named) in [
+        ("/Mask 4 0 R", mask.as_str(), "its /Mask (§8.9.6.3)"),
+        ("/SMask 4 0 R", soft.as_str(), "an /SMask (§11.6.5.2)"),
+    ] {
+        let document = image_file(
+            &format!("{ccitt} {entry}"),
+            &lines,
+            &[(more, lines.as_slice())],
+        );
+        let refused = parts_of(&document).map(|_| ());
+        assert!(
+            matches!(
+                &refused,
+                Err(super::ImageError::TooLarge {
+                    not_reduced: Some(why),
+                    ..
+                }) if why.contains(named)
+            ),
+            "{entry}: {refused:?}"
+        );
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.to_string().contains(", and is not drawn reduced: ")),
+            "{entry}: {refused:?}"
+        );
+    }
 }

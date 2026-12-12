@@ -135,10 +135,17 @@ pub enum ImageError {
         bits: u32,
     },
     /// The image is larger than `MAX_SAMPLES`.
-    #[error("image of {samples} samples exceeds the limit of {MAX_SAMPLES}")]
+    #[error(
+        "image of {samples} samples exceeds the limit of {MAX_SAMPLES}{}",
+        not_reduced.map_or_else(String::new, |why| format!(", and is not drawn reduced: {why}"))
+    )]
     TooLarge {
         /// How many samples were requested.
         samples: u64,
+        /// Why the image is not drawn from the mean of each square of its samples instead, where
+        /// it is a bilevel image that reduction was asked of and refused (ADRs 6669, 6734); `None`
+        /// where no reduction applies to the route at all.
+        not_reduced: Option<&'static str>,
     },
     /// The dictionary is missing something required, or the data is short.
     #[error("malformed image: {detail}")]

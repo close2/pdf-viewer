@@ -173,7 +173,7 @@ pub(super) fn decode_ccitt(
 /// The one-bit rows a `CCITTFaxDecode` filter delivers (§7.4.6) under Table 11's parameters,
 /// read through the sandbox and held to the dictionary's grid, with the `/DamagedRowsBeforeError`
 /// its shortfall is judged by — or, at a `reduction` above 1, the mean of each square of that side
-/// (`pdf_sandbox::Bilevel::reduction`, ADR 6669).
+/// over the image's `width` samples a line (`pdf_sandbox::Bilevel::reduction`, ADRs 6669, 6733).
 pub(super) fn ccitt_bilevel(
     document: &Document,
     source: &ImageStream,
@@ -258,6 +258,7 @@ pub(super) fn ccitt_bilevel(
         // not a repair: a sign (-1, 0 or 1) that every i32 holds, not a value the file states.
         k: i32::try_from(k).unwrap_or_default(),
         columns,
+        width,
         rows: ccitt_rows(stated_rows, end_of_block, height),
         height,
         end_of_line,
@@ -280,8 +281,11 @@ pub(super) fn ccitt_bilevel(
     };
     // The raster comes back on the filter's own line width, which is `columns` — the same
     // number that went in, and the one the sentence above makes the line's extent. `unpack`
-    // below reads `width` samples from each line and both round to the same stride.
-    if (bilevel.width, bilevel.height) != (columns, height) {
+    // below reads `width` samples from each line and both round to the same stride. A reduced
+    // decode's squares stop at `width` instead, so a padded line mixes no padding into a mean
+    // (ADR 6733), and its answer states that width.
+    let line = if reduction > 1 { width } else { columns };
+    if (bilevel.width, bilevel.height) != (line, height) {
         return Err(ImageError::Malformed {
             detail: format!(
                 "CCITTFaxDecode produced {}x{} but the dictionary says {width}x{height}",

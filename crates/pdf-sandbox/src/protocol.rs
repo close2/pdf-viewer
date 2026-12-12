@@ -318,6 +318,15 @@ pub struct CcittParameters {
     pub k: i32,
     /// `/Columns`, the width of the image in pixels. Table 11's default is 1728.
     pub columns: u32,
+    /// How many of each line's samples are the image's: §8.9.5.1's `/Width`, which Table 11
+    /// lets fall short of `/Columns` by the filter's byte padding.
+    ///
+    /// Read by a reduced decode only, whose squares stop at it so that no mean takes in a
+    /// padding sample (ADR 6733); it is then the width [`Bilevel::width`] answers, and a zero
+    /// or one past `columns` is refused by name. A packed decode delivers the filter's whole
+    /// line and leaves the cropping to `pdf_model`, as it always has. The caller's to state,
+    /// like [`Self::height`].
+    pub width: u32,
     /// How many rows to decode: the bound, not the image.
     ///
     /// `/Rows` where Table 11 lets it bind — which is only where `/EndOfBlock` is false, since
@@ -366,6 +375,7 @@ impl Default for CcittParameters {
         Self {
             k: 0,
             columns: 1728,
+            width: 0,
             rows: 0,
             height: 0,
             end_of_line: false,
@@ -379,7 +389,7 @@ impl Default for CcittParameters {
 }
 
 /// How many bytes [`CcittParameters`] occupies on the wire.
-const CCITT_PARAMETERS_LEN: usize = 4 + 4 + 4 + 4 + 4 + 1 + 4;
+const CCITT_PARAMETERS_LEN: usize = 4 + 4 + 4 + 4 + 4 + 1 + 4 + 4;
 
 /// Bit positions of the four booleans, in Table 11's order.
 const CCITT_END_OF_LINE: u8 = 1 << 0;
@@ -401,8 +411,10 @@ impl CcittParameters {
         height.copy_from_slice(&self.height.to_be_bytes());
         let (damaged, rest) = rest.split_at_mut(4);
         damaged.copy_from_slice(&self.damaged_rows_before_error.to_be_bytes());
-        let (flags, reduction) = rest.split_at_mut(1);
+        let (flags, rest) = rest.split_at_mut(1);
+        let (reduction, width) = rest.split_at_mut(4);
         reduction.copy_from_slice(&self.reduction.to_be_bytes());
+        width.copy_from_slice(&self.width.to_be_bytes());
         for (set, bit) in [
             (self.end_of_line, CCITT_END_OF_LINE),
             (self.encoded_byte_align, CCITT_ENCODED_BYTE_ALIGN),
@@ -431,9 +443,11 @@ impl CcittParameters {
         let damaged_rows_before_error = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
         let flags = *bytes.get(20)?;
         let reduction = u32::from_be_bytes(bytes.get(21..25)?.try_into().ok()?);
+        let width = u32::from_be_bytes(bytes.get(25..29)?.try_into().ok()?);
         Some(Self {
             k,
             columns,
+            width,
             rows,
             height,
             end_of_line: flags & CCITT_END_OF_LINE != 0,
@@ -458,7 +472,8 @@ impl CcittParameters {
 /// a JBIG2 decoder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bilevel {
-    /// Width in pixels.
+    /// Width in pixels: the filter's line, or where [`Self::reduction`] is above 1, the samples
+    /// of each line the squares were taken over.
     pub width: u32,
     /// Height in pixels.
     pub height: u32,
@@ -486,8 +501,10 @@ pub struct Bilevel {
     /// `ceil(height / reduction)` samples of one byte each, row by row, each the share of the
     /// filter's samples in its square whose value is 1, scaled to 0–255 and rounded to nearest. A
     /// square at the right or bottom edge holds fewer samples, and its share is of those it holds.
-    /// [`Self::width`], [`Self::height`], [`Self::delivered`] and [`Self::concealed`] count the
-    /// filter's own grid whatever this is.
+    /// [`Self::height`], [`Self::delivered`] and [`Self::concealed`] count the filter's own grid
+    /// whatever this is; [`Self::width`] counts its line packed, and the image's samples a line
+    /// reduced, which a `CCITTFaxDecode` request states apart from its `/Columns`
+    /// ([`CcittParameters::width`]).
     pub reduction: u32,
     /// Packed rows, `ceil(width / 8)` bytes each, or the reduced samples [`Self::reduction`]
     /// describes.

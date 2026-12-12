@@ -94,29 +94,32 @@ pub(crate) const MAX_REDUCED_SAMPLES: u64 = 1 << 27;
 /// Refuses a bilevel grid this decoder is given no room for, by name: past [`MAX_PIXELS`] at a
 /// reduction of 1, and past [`MAX_REDUCED_PIXELS`] or with more than [`MAX_REDUCED_SAMPLES`]
 /// samples delivered above it. A reduction of zero is no square and is refused too: the pipe
-/// carries no invariants.
+/// carries no invariants. The decode is charged for the filter's `line` and the answer for the
+/// `samples` of each line the squares are taken over, which a `CCITTFaxDecode` image's `/Width`
+/// may make fewer (ADR 6733).
 fn bilevel_admitted(
     filter: &str,
-    (width, height): (u32, u32),
+    (line, height): (u32, u32),
+    samples: u32,
     reduction: u32,
 ) -> Result<(), String> {
-    let pixels = u64::from(width).saturating_mul(u64::from(height));
+    let pixels = u64::from(line).saturating_mul(u64::from(height));
     match reduction {
         0 => Err(format!("{filter}: a reduction of zero")),
         1 if pixels > MAX_PIXELS => Err(format!(
-            "{filter}: {width}x{height} exceeds {MAX_PIXELS} pixels"
+            "{filter}: {line}x{height} exceeds {MAX_PIXELS} pixels"
         )),
         1 => Ok(()),
         _ if pixels > MAX_REDUCED_PIXELS => Err(format!(
-            "{filter}: {width}x{height} exceeds the {MAX_REDUCED_PIXELS} pixels a reduced decode \
+            "{filter}: {line}x{height} exceeds the {MAX_REDUCED_PIXELS} pixels a reduced decode \
              is given room for"
         )),
         _ => {
-            let samples = u64::from(width.div_ceil(reduction))
+            let delivered = u64::from(samples.div_ceil(reduction))
                 .saturating_mul(u64::from(height.div_ceil(reduction)));
-            if samples > MAX_REDUCED_SAMPLES {
+            if delivered > MAX_REDUCED_SAMPLES {
                 return Err(format!(
-                    "{filter}: {width}x{height} reduced by {reduction} is {samples} samples, past \
+                    "{filter}: {samples}x{height} reduced by {reduction} is {delivered} samples, past \
                      the {MAX_REDUCED_SAMPLES} a reduced decode delivers"
                 ));
             }
@@ -237,9 +240,9 @@ pub(crate) fn jbig2(data: &[u8], globals: &[u8], reduction: u32) -> Result<Bilev
     };
 
     let (width, height) = (image.width(), image.height());
-    bilevel_admitted("JBIG2", (width, height), reduction)?;
+    bilevel_admitted("JBIG2", (width, height), width, reduction)?;
 
-    let mut rows = PackedRows::new("JBIG2", (width, height), reduction);
+    let mut rows = PackedRows::new("JBIG2", (width, height), width, reduction);
     if let Some(where_it_ends) = short.as_deref() {
         rows.note_damage(shortfall_sentence(where_it_ends));
     }
@@ -646,7 +649,10 @@ fn jpx_codestream(data: &[u8]) -> Option<&[u8]> {
 struct PackedRows {
     /// Which filter this is packing for, so a length complaint names it.
     filter: &'static str,
-    /// Width in pixels, which is not in general a whole number of bytes.
+    /// The filter's line in pixels, which is not in general a whole number of bytes.
+    line: u32,
+    /// The samples of each line that are the image's, at most [`Self::line`]: what
+    /// [`Self::reduced`] takes its squares over, and the width a reduced answer states.
     width: u32,
     /// Bytes in one packed row.
     row_bytes: usize,
@@ -671,9 +677,10 @@ struct PackedRows {
 }
 
 impl PackedRows {
-    /// Packs a grid of `width` by `height`, or reduces it by `reduction` where that is above 1.
-    fn new(filter: &'static str, (width, height): (u32, u32), reduction: u32) -> Self {
-        let row_bytes = (width as usize).saturating_add(7) / 8;
+    /// Packs a grid of `line` by `height`, or where `reduction` is above 1, reduces the first
+    /// `width` samples of each line by it.
+    fn new(filter: &'static str, (line, height): (u32, u32), width: u32, reduction: u32) -> Self {
+        let row_bytes = (line as usize).saturating_add(7) / 8;
         let reduced = (reduction > 1).then(|| Reduced::new((width, height), reduction));
         let held_rows = if reduced.is_some() {
             1
@@ -682,6 +689,7 @@ impl PackedRows {
         };
         Self {
             filter,
+            line,
             width,
             row_bytes,
             height,
@@ -766,7 +774,7 @@ impl PackedRows {
         };
         let delivered = self.delivered.unwrap_or(self.height as usize);
         Ok(Bilevel {
-            width: self.width,
+            width: if reduction > 1 { self.width } else { self.line },
             height: self.height,
             delivered: u32::try_from(delivered)
                 .unwrap_or(u32::MAX)
@@ -1139,12 +1147,26 @@ impl hayro_jbig2::Decoder for PackedRows {
 /// (ADR 0794). [`PackedRows::stop_short`] has the clause.
 pub(crate) fn ccitt(data: &[u8], parameters: CcittParameters) -> Result<Bilevel, String> {
     let (width, height, bound) = (parameters.columns, parameters.height, parameters.rows);
+    // A reduced decode's squares stop at the image's `/Width`, short of Table 11's byte padding,
+    // so that no mean takes in a sample that is not the image's (ADR 6733).
+    let samples = if parameters.reduction > 1 {
+        if parameters.width == 0 || parameters.width > width {
+            return Err(format!(
+                "CCITTFaxDecode: an image {} samples wide is not within lines of {width}",
+                parameters.width
+            ));
+        }
+        parameters.width
+    } else {
+        width
+    };
     // Both numbers, because either can be the larger: the decode may legitimately stop short of
     // the image (Table 11's `/Rows` under an `/EndOfBlock` of false), and a document may equally
     // state more scan lines than its `/Height`, in which case the decoder writes them here.
     bilevel_admitted(
         "CCITTFaxDecode",
         (width, height.max(bound)),
+        samples,
         parameters.reduction,
     )?;
 
@@ -1159,7 +1181,12 @@ pub(crate) fn ccitt(data: &[u8], parameters: CcittParameters) -> Result<Bilevel,
     };
 
     let mut rows = CcittRows {
-        packed: PackedRows::new("CCITTFaxDecode", (width, height), parameters.reduction),
+        packed: PackedRows::new(
+            "CCITTFaxDecode",
+            (width, height),
+            samples,
+            parameters.reduction,
+        ),
         black_is_1: parameters.black_is_1,
         columns: width,
     };
@@ -1992,11 +2019,16 @@ mod tests {
     /// The bound a reduced decode is given, refused by name past it and at a reduction of zero.
     #[test]
     fn a_reduced_decode_is_bounded_by_its_own_numbers() {
-        assert!(bilevel_admitted("CCITTFaxDecode", (21_600, 14_400), 1).is_err());
-        assert!(bilevel_admitted("CCITTFaxDecode", (21_600, 14_400), 2).is_ok());
-        assert!(bilevel_admitted("CCITTFaxDecode", (32_768, 32_768), 2).is_err());
-        assert!(bilevel_admitted("CCITTFaxDecode", (32_768, 32_768), 3).is_ok());
-        assert!(bilevel_admitted("CCITTFaxDecode", (32_768, 32_769), 3).is_err());
-        assert!(bilevel_admitted("JBIG2", (16, 16), 0).is_err());
+        assert!(bilevel_admitted("CCITTFaxDecode", (21_600, 14_400), 21_600, 1).is_err());
+        assert!(bilevel_admitted("CCITTFaxDecode", (21_600, 14_400), 21_600, 2).is_ok());
+        assert!(bilevel_admitted("CCITTFaxDecode", (32_768, 32_768), 32_768, 2).is_err());
+        assert!(bilevel_admitted("CCITTFaxDecode", (32_768, 32_768), 32_768, 3).is_ok());
+        assert!(bilevel_admitted("CCITTFaxDecode", (32_768, 32_769), 32_768, 3).is_err());
+        assert!(bilevel_admitted("JBIG2", (16, 16), 16, 0).is_err());
+        // The answer is counted over the image's samples, not the filter's padded line: 32 776
+        // columns of which 32 768 are the image's halve to 2^27 samples exactly, where the whole
+        // line would be 8 192 × 4 past it.
+        assert!(bilevel_admitted("CCITTFaxDecode", (32_776, 16_384), 32_768, 2).is_ok());
+        assert!(bilevel_admitted("CCITTFaxDecode", (32_776, 16_384), 32_776, 2).is_err());
     }
 }
