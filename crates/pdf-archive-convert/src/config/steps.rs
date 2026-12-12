@@ -65,12 +65,6 @@ pub(crate) const A_STATED_REWRITE_IS_NO_LOSS: &str = "this site's answer loses \
 pub(crate) const NO_LOSS_TO_STATE: &str = "discard at this site takes no loss the \
      decision table names, so the page that lists losses has nothing to list here";
 
-/// Why `append-statement` is passed over where the site's loss is decided by each document.
-pub(crate) const A_LOSS_DECIDED_PER_DOCUMENT: &str = "this site's loss is taken or \
-     not by what each document holds, and that is decided after the page listing losses is \
-     composed, so the page cannot say whether this document took it; discard takes the loss \
-     where the document makes it one, named in the report and in xmpMM:History";
-
 /// The sites whose loss `append-statement` states one object losing one entry at a time: the
 /// three halftone rows, one graphics state or halftone at a time (`doc/adr/2562`), and the
 /// `ActualText` row, one structure element or property list at a time (`doc/adr/2892`).
@@ -125,11 +119,14 @@ pub(crate) fn stated_by_its_records(site: &str) -> bool {
 }
 
 /// Whether `append-statement` at `site` hands every object its page could not list to the step
-/// after it: the sites [`stated_by_its_records`], and every site whose loss the page states by
-/// the places the validator found the requirement failed at
-/// (`super::stated_by_requirement`, `doc/adr/3995`).
+/// after it: the sites [`stated_by_its_records`], every site whose loss the page states by the
+/// places the validator found the requirement failed at (`super::stated_by_requirement`,
+/// `doc/adr/3995`), and every site whose loss this document's decision there takes
+/// (`super::stated_by_its_decision`, ADR 6973).
 pub(crate) fn statement_hands_on(site: &str) -> bool {
-    stated_by_its_records(site) || super::stated_by_requirement(site).is_some()
+    stated_by_its_records(site)
+        || super::stated_by_requirement(site).is_some()
+        || super::stated_by_its_decision(site).is_some()
 }
 
 /// Whether a step hands an object it could not answer to the next one, at this site.

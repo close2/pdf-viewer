@@ -1,6 +1,6 @@
 # 6949 — A loss the header takes is stated by the row that grants it
 
-Session 2843. Status: **accepted and built**. Context: ADRs 2562, 2591, 4942, 6917. Clauses: ISO
+Session 2843. Status: **accepted and built**; its last consequence is answered by ADR 6973. Context: ADRs 2562, 2591, 4942, 6917. Clauses: ISO
 32000-2 Table 57's `/HTO` "(PDF 2.0)"; ISO 19005-2 sections 6.1.2 and 6.2.4.3 (paraphrased, ADR
 0187). Code: `crates/pdf-archive-convert/src/config.rs` (`row_stating`), `src/lib.rs`
 (`lowered_at_a_loss`, `lowered_and_stated`, `header_unstated`), `src/prepare/appended_pages.rs`

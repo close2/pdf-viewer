@@ -9,7 +9,7 @@
 //! vocabulary naming a requirement and a loss, and every page laid out is bounded before any is.
 
 use super::super::ArchivePlan;
-use super::super::decision::{Because, Loss};
+use super::super::decision::{Because, Loss, Losses};
 use super::super::fonts::Substitutes;
 use super::super::preserve::{self, Composed};
 use super::super::report::{Preserved, SetIn};
@@ -73,6 +73,7 @@ pub(super) fn the_preserved_pages(
     rebuilt: Option<&super::super::parent_tree::Rebuilt>,
     information: &[super::RemovedInformation],
     raised: &[(&'static str, usize)],
+    decided: &[(&'static str, Losses)],
     spare: &mut Spare,
 ) -> Result<Composed, Because> {
     let appended = &remedies.appended;
@@ -331,7 +332,7 @@ pub(super) fn the_preserved_pages(
     }
     let graphics = stated_graphics(plan, document, input, failed);
     let fonts = stated_fonts(plan, substitutes);
-    let requirements = stated_requirements(plan, input, failed, raised);
+    let requirements = stated_requirements(plan, input, failed, raised, decided);
     let statement_text = statement_of(
         document,
         plan.target,
@@ -1237,16 +1238,21 @@ fn lowered_graphics<'a>(
     out
 }
 
-/// Every requirement the source failed whose row states its loss by the places it failed at
-/// (`super::super::config::stated_by_requirement`, `doc/adr/3995`), in the order the input's
-/// verdict names them, then each requirement `raised` names: one the input met and the file this
-/// conversion writes would fail, or the encryption a source rebuilt from its decrypted objects
-/// stated, each with the count of its places and none listed.
+/// Every requirement the source failed whose row states its loss by the places it failed at, in
+/// the order the input's verdict names them, then each requirement `raised` names: one the input
+/// met and the file this conversion writes would fail, or the encryption a source rebuilt from its
+/// decrypted objects stated, each with the count of its places and none listed.
+///
+/// A row's loss is the decision table's where the table answers it whatever the document holds
+/// (`super::super::config::stated_by_requirement`, `doc/adr/3995`), and the loss `decided` names
+/// where this document's decision took one at a row whose loss each document decides (ADR 6973):
+/// one entry for every requirement either way.
 fn stated_requirements<'a>(
     plan: &'a ArchivePlan,
     input: &'a pdf_archive::Report,
     failed: &BTreeSet<&'static str>,
     raised: &[(&'static str, usize)],
+    decided: &[(&'static str, Losses)],
 ) -> Vec<statement::RequirementStated<'a>> {
     let asked = |site: &str| {
         plan.preservations
@@ -1254,11 +1260,19 @@ fn stated_requirements<'a>(
             .find(|preservation| preservation.site == site && !preservation.by_page)
             .and_then(|preservation| preservation.statement.as_ref())
     };
+    let losses_of = |site: &str| {
+        super::super::config::stated_by_requirement(site).or_else(|| {
+            decided
+                .iter()
+                .find(|(decided, _)| *decided == site)
+                .map(|(_, losses)| *losses)
+        })
+    };
     let mut out: Vec<statement::RequirementStated<'a>> = input
         .failures()
         .filter(|judgement| failed.contains(judgement.id))
         .filter_map(|judgement| {
-            let losses = super::super::config::stated_by_requirement(judgement.id)?;
+            let losses = losses_of(judgement.id)?;
             let pdf_archive::report::Outcome::Failed { places, total } = &judgement.outcome else {
                 return None;
             };
@@ -1275,9 +1289,7 @@ fn stated_requirements<'a>(
         if out.iter().any(|stated| stated.site == *id) {
             continue;
         }
-        let (Some(losses), Some(asked)) =
-            (super::super::config::stated_by_requirement(id), asked(id))
-        else {
+        let (Some(losses), Some(asked)) = (losses_of(id), asked(id)) else {
             continue;
         };
         out.push(statement::RequirementStated {
@@ -1379,7 +1391,7 @@ type DrawnLaid = (
     String,
     usize,
     Vec<(ObjectId, Object)>,
-    super::super::Losses,
+    Losses,
 );
 
 /// The files a remedy answered before the layout: each derivation's converted PDF, and each

@@ -15,7 +15,7 @@ use pdf_archive_convert::{Configuration, StatementPage};
 
 /// The plan the shipped `state-every-loss` makes at `target`, with the authorisations its
 /// `discard` steps stand for.
-fn state_every_loss(target: Target) -> ArchivePlan {
+pub(super) fn state_every_loss(target: Target) -> ArchivePlan {
     let text = pdf_archive_convert::profiles::named("state-every-loss")
         .expect("a shipped profile")
         .text;
@@ -49,10 +49,13 @@ fn a_widget_running_a_script() -> Vec<u8> {
 
 /// A page painting in `DeviceRGB`, so that the conversion gives the file the output intent the
 /// statement page's text needs (Table 51's initial `DeviceGray`, ISO 19005-2 section 6.2.4.3).
-const PAINTS_IN_DEVICE_RGB: &[u8] = b"1 0 0 rg 10 10 50 50 re f";
+pub(super) const PAINTS_IN_DEVICE_RGB: &[u8] = b"1 0 0 rg 10 10 50 50 re f";
 
 /// The statement the report names, and the output it is a page of.
-fn converted_with_statement(source: &[u8], target: Target) -> (Converted, Vec<u8>, StatementPage) {
+pub(super) fn converted_with_statement(
+    source: &[u8],
+    target: Target,
+) -> (Converted, Vec<u8>, StatementPage) {
     let (report, output) = convert_with_plan(source, &state_every_loss(target));
     let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
     assert_eq!(
@@ -70,7 +73,13 @@ fn converted_with_statement(source: &[u8], target: Target) -> (Converted, Vec<u8
 
 /// Every fact the page owes one requirement the source fails, computed from the source's own
 /// verdict: the identifier, the loss word, and each place the verdict names.
-fn assert_requirement_stated(page: &str, source: &[u8], target: Target, id: &str, loss: &str) {
+pub(super) fn assert_requirement_stated(
+    page: &str,
+    source: &[u8],
+    target: Target,
+    id: &str,
+    loss: &str,
+) {
     assert!(
         holds_fact(page, &format!("Requirement: {id}")),
         "{target}: {id} is not on the page: {page}"

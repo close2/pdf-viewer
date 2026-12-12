@@ -400,7 +400,8 @@ per document
 - **By target** — none; both parts bind the base standard alike.
 - **From a configuration** — `[site."conformance/adheres-to-the-base-standard"]` with `remedy =
   "discard"`, which `as-shown` and `as-if-printed` carry; `state-every-loss` answers `try =
-  ["append-statement", "discard"]`, whose first step composes no page at this site.
+  ["append-statement", "discard"]`, whose first step lists the row on the appended page where this
+  document's decision takes a loss, and no entry where it takes none (ADR 6973).
 
 ### `file-structure/no-external-stream-data`
 ISO 19005-2 6.1.7.1, ISO 19005-4 6.1.6.1 · all six · **built** (ADR 1199) for the bytes a caller

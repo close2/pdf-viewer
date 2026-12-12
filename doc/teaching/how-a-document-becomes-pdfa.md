@@ -287,7 +287,11 @@ recovered (ADR 2502).
    the first of four places that has an answer: what the file itself settles
    (`decided_by_the_file`), the pages a `derive` row appended (`appended_pages`), the operator's
    answer to a requirement the table would refuse (`configured`), and last
-   `crates/pdf-archive-convert/src/decision.rs::decide`. That function takes the validator's
+   `crates/pdf-archive-convert/src/decision.rs::decide`, one chain (`decision_for`). A row whose
+   loss each document decides, at a site whose profile asked that loss stated, is decided by the
+   same chain before the rest: where its decision takes the loss, `Prepared` is made again with the
+   loss known, so the page it composes lists the row, and the walk then decides every requirement
+   over that preparation (`losses_decided_per_document`, ADR 6973). `decide` takes the validator's
    report, the failed judgement, the plan's authorisations with the operator's answers, and
    `Prepared`, so its answer depends on this document and not on the identifier alone. It first
    answers the rows a page photograph or a written repair settles, from what `Prepared` built;
@@ -370,7 +374,8 @@ flowchart TD
     RUN --> NOPAGE -->|"holds a page"| REBUILD --> CHECK
     REBUILD -->|"declined, loss not authorised"| DECLINED["Err(Refusal::Reconstructed)"]
     CHECK --> CONFORMS
-    CHECK --> PREPARED --> EACH
+    RESTATED["losses_decided_per_document: a stated per-document loss taken, Prepared::of again<br/>ADR 6973"]
+    CHECK --> PREPARED --> RESTATED --> EACH
     EACH --> FILE
     FILE -->|"None"| CONFIGURED
     FILE -->|"Some"| MET
@@ -395,7 +400,8 @@ flowchart TD
 `crates/pdf-archive-convert/src/hidden_for_good.rs`,
 `crates/pdf-archive-convert/src/prepare/annotations_and_attachments.rs`,
 `crates/pdf-archive/src/survey.rs`, ADR 0947, ADR 0816, ADR 2502, ADR 2516, ADR
-2596, ADR 2670, ADR 5725, ADR 6269, ADR 6597, ADR 6629, ADR 6653, ADR 6686, ADR 6774 and ADR 6798.
+2596, ADR 2670, ADR 5725, ADR 6269, ADR 6597, ADR 6629, ADR 6653, ADR 6686, ADR 6774, ADR 6798
+and ADR 6973.
 Redraw it when a refusal joins or leaves the routes outside the decision list, when the
 decision table stops being one answer per requirement, when a sixth kind of *no* joins `Because`,
 when the configured answer stops coming before the table's, when a fifth place answers a
@@ -457,8 +463,9 @@ The remedies come in five shapes, and they differ by what happens to the documen
    computed from the file — the object's number and name, its length and media type, the SHA-256
    of its bytes, the target and the clause — and a closed vocabulary fixed in the program, the
    requirement's identifier, the loss word and the sentences the earlier steps were refused with.
-   No profile key can put text on it. It is bounded in objects, bytes and pages, and where it
-   cannot be composed the row's objects pass to the next step; the report names it as
+   No profile key can put text on it. A row whose loss each document decides is on it only where
+   this document's decision took that loss (ADR 6973). It is bounded in objects, bytes and pages,
+   and where it cannot be composed the row's objects pass to the next step; the report names it as
    `Conversion.statement` (ADRs 2562, 2600).
 
 The invoice's free-text annotation is the case that needs the next stage. ISO 19005-2 section 6.3.3
@@ -515,7 +522,7 @@ flowchart TD
 `crates/pdf-archive-convert/src/prepare/annotations_and_attachments.rs`,
 `crates/pdf-model/src/appearance.rs`, ADR 0927, ADR 1014, ADR
 1123, ADR 1285, ADR 2130, ADR 2306, ADR 2394, ADR 2516, ADR 2518, ADR 2562, ADR 2600, ADR 3358, ADR 6629,
-ADR 6685, ADR 6686, ADR 6773, ADR 6797 and ADR 6821. Redraw it when a page stating a loss may carry text that
+ADR 6685, ADR 6686, ADR 6773, ADR 6797, ADR 6821 and ADR 6973. Redraw it when a page stating a loss may carry text that
 is neither a fact computed from the file nor the fixed vocabulary, when a remedy is carried out
 without an `xmpMM:History` entry, or when `rewrite.rs` starts deciding.
 

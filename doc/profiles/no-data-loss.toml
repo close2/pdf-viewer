@@ -13,9 +13,9 @@
 # derive:<tool>:attach row (doc/rfc/0014 section 6).
 #
 # At a presentation site the answer is try = ["append-statement", "discard"]. The page lists
-# every loss such a site takes (doc/adr/3995); a site whose loss each document decides, or whose
-# answer loses nothing (A1177), passes the first step over with its sentence, and the loss or the
-# rewrite is named in the report and in xmpMM:History. The three
+# every loss such a site takes (doc/adr/3995), a site whose loss each document decides where this
+# document's decision took it (doc/adr/6973); a site whose answer loses nothing (A1177) passes the
+# first step over with its sentence, and the rewrite is named in the report and in xmpMM:History. The three
 # transfer-function sites keep keep-everything's answer, because a transfer function decides what
 # a screen shows and no shipped profile authorises its removal (doc/adr/1964).
 

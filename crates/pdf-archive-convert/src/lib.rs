@@ -691,6 +691,8 @@ fn run_pass(
                 .as_deref()
                 .map_or(&[], lowering::Lowering::unmapped),
         },
+        // Read off the decisions, which `decide_every_failure` takes before the page (ADR 6973).
+        decided: &[],
     };
     // `A59`: a departed conversion omits the PDF/A identification by default, so the output does not
     // claim what it has not earned. `--claim-conformance` is the second, separate switch that keeps
@@ -993,11 +995,11 @@ fn decide_every_failure(
 ) -> (Conversion, Option<Version>, Prepared) {
     let mut conversion =
         conversion_before_deciding(plan, document, source, input, departures, remedies);
-    let prepared = Prepared::of(
+    let prepared = prepared_after_the_stated_decisions(
         plan,
-        document,
-        source,
+        (document, source),
         input,
+        departed_ids,
         omit_identification,
         provenance,
         remedies,
@@ -1027,13 +1029,7 @@ fn decide_every_failure(
         // reaches the embedded-file rows a derivation answers.
         // A requirement whose rewrite loses nothing in this document is no refusal, so nothing
         // configured answers it (ADR 5013).
-        let mut decision = decided_by_the_file(judgement.id, &prepared)
-            .or_else(|| appended_pages(remedies, judgement.id, &prepared))
-            .or_else(|| configured(plan, remedies, judgement.id, &prepared))
-            .unwrap_or_else(|| {
-                let operators = |id| configured(plan, remedies, id, &prepared);
-                decide(input, judgement, (plan.authorised, &operators), &prepared)
-            });
+        let mut decision = decision_for(plan, remedies, input, judgement, &prepared);
         if decision.rewrite() == Some(Rewrite::FileHeader) {
             match version_for(document, plan.target) {
                 Ok(stated) => {
@@ -1113,6 +1109,112 @@ fn decide_every_failure(
     }
     conversion.signatures = signature_decision(plan, &prepared);
     (conversion, version, prepared)
+}
+
+/// What every decision needs, worked out once more where a decision takes a loss the page lists.
+///
+/// **The page is composed after the decisions it lists** (ADR 6973). A row whose loss each document
+/// decides costs it only where this document's decision takes it, and that decision is read off the
+/// preparations; so where one takes a loss its profile asked stated, the preparations are made again
+/// with the decided losses known, and the page lists them. No decision at those rows reads the page,
+/// so the second preparation decides them as the first did. It costs a second preparation of a
+/// document that takes such a loss under a profile stating it, and nothing for any other.
+fn prepared_after_the_stated_decisions(
+    plan: &ArchivePlan,
+    (document, source): (&Document, &Document),
+    input: &pdf_archive::Report,
+    departed_ids: &BTreeSet<&'static str>,
+    omit_identification: bool,
+    provenance: Provenance<'_>,
+    remedies: &Remedies,
+) -> Prepared {
+    let prepare = |decided| {
+        Prepared::of(
+            plan,
+            document,
+            source,
+            input,
+            omit_identification,
+            Provenance {
+                decided,
+                ..provenance
+            },
+            remedies,
+        )
+    };
+    let prepared = prepare(&[]);
+    let decided = losses_decided_per_document(
+        plan,
+        (document, source),
+        input,
+        departed_ids,
+        remedies,
+        &prepared,
+    );
+    if decided.is_empty() {
+        prepared
+    } else {
+        prepare(&decided)
+    }
+}
+
+/// One failed requirement's decision: the file's own answer, a derivation's appended pages, the
+/// operator's configured answer, and the decision table, in that order.
+fn decision_for(
+    plan: &ArchivePlan,
+    remedies: &Remedies,
+    input: &pdf_archive::Report,
+    judgement: &pdf_archive::Judgement,
+    prepared: &Prepared,
+) -> Decision {
+    decided_by_the_file(judgement.id, prepared)
+        .or_else(|| appended_pages(remedies, judgement.id, prepared))
+        .or_else(|| configured(plan, remedies, judgement.id, prepared))
+        .unwrap_or_else(|| {
+            let operators = |id| configured(plan, remedies, id, prepared);
+            decide(input, judgement, (plan.authorised, &operators), prepared)
+        })
+}
+
+/// The losses this document's decisions take at the rows whose loss each document decides and
+/// whose profile asked it stated, each with its requirement (ADR 6973).
+///
+/// Each decision is [`decision_for`]'s, the one the conversion takes: before the page lists the
+/// row, [`unstated`] owes it nothing, so the decision is the row's own.
+fn losses_decided_per_document(
+    plan: &ArchivePlan,
+    (document, source): (&Document, &Document),
+    input: &pdf_archive::Report,
+    departed_ids: &BTreeSet<&'static str>,
+    remedies: &Remedies,
+    prepared: &Prepared,
+) -> Vec<(&'static str, Losses)> {
+    let (_, raised) = raised_judgements(prepared, input, document, source);
+    input
+        .failures()
+        .chain(raised.iter())
+        .filter(|judgement| {
+            !departed_ids.contains(judgement.id)
+                && config::stated_by_its_decision(judgement.id).is_some()
+                && stated_by_its_row(plan, judgement.id).is_some()
+        })
+        .filter_map(
+            |judgement| match decision_for(plan, remedies, input, judgement, prepared) {
+                Decision::Authorised { losses, .. } if !losses.is_empty() => {
+                    Some((judgement.id, losses))
+                }
+                _ => None,
+            },
+        )
+        .collect()
+}
+
+/// The row stating `id`'s loss on the appended page, where one does: `append-statement` as its
+/// own step rather than after a keeping one.
+fn stated_by_its_row<'a>(plan: &'a ArchivePlan, id: &str) -> Option<&'a Preservation> {
+    plan.preservations.iter().find(|preservation| {
+        preservation.site == id && preservation.statement.is_some() && !preservation.by_page
+    })
 }
 
 /// The requirements the source met and the file to be written would fail, as the failed judgements
@@ -1606,14 +1708,20 @@ fn statement_handed_on(
 /// does, with the step that takes them where the row hands them on.
 ///
 /// `None` where the row names no statement, or the page lists the site.
+///
+/// At a row whose loss each document decides, `None` too where this document's decision took no
+/// loss to state, which is every such row before the page is composed (ADR 6973).
 fn unstated(
     plan: &ArchivePlan,
     id: &'static str,
     prepared: &Prepared,
 ) -> Option<(Option<RemedyKind>, Because)> {
-    let preservation = plan.preservations.iter().find(|preservation| {
-        preservation.site == id && preservation.statement.is_some() && !preservation.by_page
-    })?;
+    let preservation = stated_by_its_row(plan, id)?;
+    if config::stated_by_its_decision(id).is_some()
+        && !prepared.decided_losses.iter().any(|(site, _)| *site == id)
+    {
+        return None;
+    }
     unstated_by(preservation, id, prepared)
 }
 

@@ -2362,6 +2362,22 @@ pub(crate) fn stated_by_requirement(site: &str) -> Option<Losses> {
         })
 }
 
+/// The losses `append-statement` may state at `site` from this document's own decision there, where
+/// the decision table's answer costs a loss only where the document or the configuration makes the
+/// rewrite costly ([`decision::conditional`], ADR 6973).
+///
+/// `Some` with every loss the row can incur; the page lists the site only where the decision taken
+/// for this document took one, because it is composed after the decisions. Not at the sites whose
+/// page lists records of their own ([`steps::stated_by_its_records`]).
+pub(crate) fn stated_by_its_decision(site: &str) -> Option<Losses> {
+    if steps::stated_by_its_records(site) {
+        return None;
+    }
+    decision::conditional(site)
+        .map(decision::Conditional::losses)
+        .filter(|losses| !losses.is_empty())
+}
+
 /// The two answers `doc/adr/1285` and `doc/adr/1286` refuse by name rather than read and ignore.
 ///
 /// A `preserve` that keeps the object where it is has no second mechanism, so a row naming a
@@ -2382,20 +2398,19 @@ fn check_what_moves_nothing(row: &Row) -> Result<(), ConfigError> {
     //
     // **And as a site's own first step, at every site whose `discard` takes a loss the decision
     // table names** (`doc/adr/3995`): the page lists the requirement, the loss and every place the
-    // validator found the source failing it, so every loss a profile takes can be stated. A site
-    // whose answer loses nothing is a stated rewrite, which A1177 keeps off the page, and a site
-    // whose loss each document decides is passed over until the page is composed after the
-    // decisions; both carry their sentence into the report.
+    // validator found the source failing it, so every loss a profile takes can be stated; a site
+    // whose loss each document decides is listed where this document's decision took it, the page
+    // being composed after the decisions (ADR 6973). A site whose answer loses nothing is a stated
+    // rewrite, which A1177 keeps off the page, and carries its sentence into the report.
     let site = row.site.as_str();
     let stated_here = DERIVABLE.contains(&site)
         || keeps_per_object(row)
         || steps::stated_by_its_records(site)
-        || (row.remedy == Kind::Discard && stated_by_requirement(site).is_some());
+        || (row.remedy == Kind::Discard
+            && (stated_by_requirement(site).is_some() || stated_by_its_decision(site).is_some()));
     if row.states_the_loss && !stated_here {
         let why = if row.remedy != Kind::Discard {
             steps::STATED_ONLY_PER_OBJECT
-        } else if decision::conditional(site).is_some_and(|answer| !answer.losses().is_empty()) {
-            steps::A_LOSS_DECIDED_PER_DOCUMENT
         } else if decision::answered_without_authorisation(site) {
             steps::A_STATED_REWRITE_IS_NO_LOSS
         } else {
@@ -3835,13 +3850,16 @@ mod tests {
         // that loses nothing — ADR 3913's removal of stray XMP character data among them — is
         // passed over by A1177's, never listed. The population is the decision table's.
         let mut by_requirement = 0_usize;
+        let mut by_decision = 0_usize;
         for remedy in REMEDIES {
             let site = remedy.requirement;
             let Some((config, target, why)) = stating(site) else {
                 continue;
             };
-            let per_document =
-                decision::conditional(site).is_some_and(|answer| !answer.losses().is_empty());
+            // A conditional row listing records of its own is stated by them, as the font row is.
+            let per_document = decision::conditional(site)
+                .is_some_and(|answer| !answer.losses().is_empty())
+                && !steps::stated_by_its_records(site);
             match remedy.answer {
                 Answer::Loses(loss, _) if !per_document => {
                     let own_records = steps::stated_by_its_records(site)
@@ -3865,9 +3883,18 @@ mod tests {
                         "{site}: the plan carries the statement"
                     );
                 }
-                Answer::Loses(..) => {
+                _ if per_document => {
+                    // Listed where this document's decision took the loss (ADR 6973).
                     assert_eq!(stated_by_requirement(site), None, "{site}");
-                    assert_eq!(why, Some(steps::A_LOSS_DECIDED_PER_DOCUMENT), "{site}");
+                    assert!(stated_by_its_decision(site).is_some(), "{site}");
+                    assert_eq!(why, None, "{site}: the step is admitted");
+                    assert!(
+                        config.preservations(target).iter().any(|preservation| {
+                            preservation.site == site && preservation.statement.is_some()
+                        }),
+                        "{site}: the plan carries the statement"
+                    );
+                    by_decision += 1;
                 }
                 Answer::Mechanical(_) | Answer::Stated(..) | Answer::OrStated(..) => {
                     assert_eq!(stated_by_requirement(site), None, "{site}");
@@ -3878,7 +3905,7 @@ mod tests {
                     } else {
                         steps::NO_LOSS_TO_STATE
                     };
-                    if !per_document {
+                    if !steps::stated_by_its_records(site) {
                         assert_eq!(why, Some(expected), "{site}");
                     }
                 }
@@ -3886,6 +3913,16 @@ mod tests {
             }
         }
         assert!(by_requirement > 20, "{by_requirement}");
+        // Every row `decision::conditional` answers at a cost, the stated ones apart.
+        let conditional = decision::CONDITIONAL
+            .iter()
+            .filter(|(site, answer)| {
+                !answer.losses().is_empty()
+                    && !steps::stated_by_its_records(site)
+                    && stating(site).is_some()
+            })
+            .count();
+        assert_eq!(by_decision, conditional);
         // ADR 3913's removal, named: the row whose stray character data is cut is a stated
         // rewrite, so no profile lists it on the page (A1177).
         let stray = "metadata/xmp-character-data-only-in-simple-values";

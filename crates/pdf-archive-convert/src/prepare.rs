@@ -569,6 +569,9 @@ pub(super) struct Prepared {
     /// that plays a clip the document holds as an embedded file, which `keep-media = "attach"`
     /// files (ADR 6574); empty where the row did not fail.
     pub(super) held_clips: Vec<ObjectId>,
+    /// [`Provenance::decided`]: the requirements whose loss this document's decision took and the
+    /// page was asked to list, which [`super::unstated`] reads (ADR 6973).
+    pub(super) decided_losses: Vec<(&'static str, super::decision::Losses)>,
     /// What §14.3.3's document information dictionary becomes, or why it cannot move.
     ///
     /// Prepared **after the five writers over a packet and before the packet itself**: what the
@@ -614,6 +617,10 @@ pub(super) struct Provenance<'a> {
     /// each where the profile asked for its loss to be stated on the appended page
     /// (`doc/adr/2669`, `doc/adr/2596`).
     pub(super) stated: super::recovered::Stated<'a>,
+    /// The losses this document's decisions took at the rows whose loss each document decides and
+    /// whose profile asked it stated, each with its requirement: the page is composed after those
+    /// decisions and lists them (ADR 6973).
+    pub(super) decided: &'a [(&'static str, super::decision::Losses)],
 }
 
 impl Prepared {
@@ -1421,6 +1428,7 @@ impl Prepared {
             parent_tree.as_ref().ok(),
             &stated_information,
             &stated_raised,
+            provenance.decided,
             &mut spare,
         );
         let attached = the_attached_files(
@@ -2155,6 +2163,7 @@ impl Prepared {
             attachments,
             attached,
             held_clips,
+            decided_losses: provenance.decided.to_vec(),
             information,
             recorded_provenance,
             derived_pages_need_an_intent,

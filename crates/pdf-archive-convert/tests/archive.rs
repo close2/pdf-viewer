@@ -19601,6 +19601,8 @@ mod packet_pages;
 mod packet_removed;
 #[path = "archive/pdf_ua.rs"]
 mod pdf_ua;
+#[path = "archive/per_document_losses.rs"]
+mod per_document_losses;
 #[path = "archive/photographed.rs"]
 mod photographed;
 #[path = "archive/reader_resources.rs"]
