@@ -1,11 +1,12 @@
-//! The face's two writes, asked as a projection asks them, on every platform (ADR 6749).
+//! The face's writes, asked as a projection asks them, on every platform (ADRs 6749, 6781).
 //!
 //! RFC 0003 section 5.2: a delete of `pages/NNNN.pdf` deletes the page the last listing showed
-//! under the name, and a copy into `pages/` under a new name inserts the copied document's pages.
-//! Windows reports a delete before it acts ([`Operation::Delete`]) and a copy as a new file
-//! ([`Operation::Create`]) and then a close after its bytes are written
-//! ([`Provider::written`]); these tests ask the face exactly those three questions, in that
-//! order, and read what the document says afterwards through the core.
+//! under the name, a copy into `pages/` under a new name inserts the copied document's pages, and
+//! a copy onto a name that holds a page replaces it (A1532). Windows reports a delete before it
+//! acts ([`Operation::Delete`]), a copy as a new file ([`Operation::Create`]), a copy onto a
+//! projected file as a first write into it ([`Operation::Modify`]), and either copy's close after
+//! its bytes are written ([`Provider::written`]); these tests ask the face exactly those
+//! questions, in that order, and read what the document says afterwards through the core.
 //!
 //! Every expected value is the section's or the owner's answer A1404's: the pages that remain
 //! are named by the words they draw, so no value here is the face's own say-so.
@@ -91,7 +92,7 @@ impl Drop for Copied {
 }
 
 /// What a deletion warns of and nothing else: §7.5.6 leaves the deleted page's bytes in the
-/// file, which the core says beside every page it deletes.
+/// file, which the core says beside every page it deletes or replaces.
 fn only_deletions_warned(journal: &Journal) {
     let journal = journal.lock().expect("journal");
     assert!(
@@ -105,6 +106,13 @@ fn only_deletions_warned(journal: &Journal) {
 /// A copy as Windows reports it: the new name, then the close after its bytes were written.
 fn copy(face: &Projected, path: &str, file: &Copied) -> Result<(), Refusal> {
     face.allow(path, Operation::Create)?;
+    face.written(path, &file.0)
+}
+
+/// A copy onto a projected file as Windows reports it: the first write into it, asked before it
+/// is made, then the close after its bytes were written.
+fn overwrite(face: &Projected, path: &str, file: &Copied) -> Result<(), Refusal> {
+    face.allow(path, Operation::Modify)?;
     face.written(path, &file.0)
 }
 
@@ -285,4 +293,105 @@ fn a_lookup_of_one_name_between_two_deletions_renumbers_nothing() {
     assert_eq!(face.allow("pages\\0005.pdf", Operation::Delete), Ok(()));
     assert_eq!(words(&face), ["one", "three", "four", "six"]);
     only_deletions_warned(&journal);
+}
+
+/// A1532: a copy onto `pages/NNNN.pdf` replaces the page the last listing showed under the name
+/// with the copied document's pages, bound as a deletion is, so the names after it keep their
+/// pages — here after a deletion from the same listing, so the replaced page is the one the name
+/// showed and not the one at that position now.
+#[test]
+fn a_replacement_keeps_the_names_after_it_on_their_pages() {
+    let (face, journal) = projected();
+    assert_eq!(
+        face.list("pages", Listing::Whole).expect("the pages").len(),
+        6
+    );
+    let fourth = read(&face, "pages\\0004.pdf");
+    let fifth = read(&face, "pages\\0005.pdf");
+    let sixth = read(&face, "pages\\0006.pdf");
+    assert_eq!(face.allow("pages\\0001.pdf", Operation::Delete), Ok(()));
+
+    let copied = Copied::new("replacement", &sixth);
+    assert_eq!(overwrite(&face, "PAGES\\0003.PDF", &copied), Ok(()));
+
+    assert!(
+        read(&face, "pages\\0004.pdf") == fourth,
+        "the fourth name reads the page it showed"
+    );
+    assert!(read(&face, "pages\\0005.pdf") == fifth, "and the fifth");
+    assert!(read(&face, "pages\\0006.pdf") == sixth, "and the sixth");
+    assert_eq!(words(&face), ["two", "six", "four", "five", "six"]);
+    only_deletions_warned(&journal);
+}
+
+/// RFC 0003 section 5.2's tombstone answers "`ENOENT` to every verb", a replacement's among them:
+/// the write is refused before Windows makes it, and the core's reason is in the log.
+#[test]
+fn a_replacement_of_a_deleted_name_answers_not_found() {
+    let (face, journal) = projected();
+    assert_eq!(
+        face.list("pages", Listing::Whole).expect("the pages").len(),
+        6
+    );
+    assert_eq!(face.allow("pages\\0002.pdf", Operation::Delete), Ok(()));
+    assert_eq!(
+        face.allow("pages\\0002.pdf", Operation::Modify),
+        Err(Refusal::NotFound)
+    );
+    assert_eq!(
+        words(&face),
+        ["one", "three", "four", "five", "six"],
+        "nothing was replaced"
+    );
+    assert!(
+        journal
+            .lock()
+            .expect("journal")
+            .iter()
+            .any(|line| line.starts_with("/pages/0002.pdf: write refused")),
+        "{:?}",
+        journal.lock().expect("journal")
+    );
+}
+
+/// RFC 0003 section 5.2: overwriting `meta/info.json` sets the §14.3.3 entries it states, and the
+/// file is the whole of Table 349, so what is read back is what was written.
+#[test]
+fn an_overwrite_of_the_information_dictionary_reads_back() {
+    let (face, _) = projected();
+    let copied = Copied::new(
+        "information",
+        br#"{"title": "a title the face wrote", "trapped": "False"}"#,
+    );
+    assert_eq!(overwrite(&face, "META\\INFO.JSON", &copied), Ok(()));
+    let stated = String::from_utf8(read(&face, "meta\\info.json")).expect("UTF-8");
+    assert!(
+        stated.contains("\"title\": \"a title the face wrote\""),
+        "{stated}"
+    );
+    assert!(stated.contains("\"trapped\": \"False\""), "{stated}");
+}
+
+/// An embedded file's name has no replacing verb (RFC 0003 section 5.2 gives `attachments/` an
+/// embedding and a removal), so a write into one is refused by name before Windows makes it.
+#[test]
+fn a_write_into_an_embedded_file_is_refused_by_name() {
+    let (face, journal) = projected();
+    let note = b"a note beside the pages\n";
+    let copied = Copied::new("embedded", note);
+    assert_eq!(copy(&face, "attachments\\note.txt", &copied), Ok(()));
+    assert_eq!(
+        face.allow("attachments\\note.txt", Operation::Modify),
+        Err(Refusal::Denied)
+    );
+    assert_eq!(read(&face, "attachments\\note.txt"), note);
+    assert!(
+        journal
+            .lock()
+            .expect("journal")
+            .iter()
+            .any(|line| line.starts_with("/attachments/note.txt: write refused")),
+        "{:?}",
+        journal.lock().expect("journal")
+    );
 }

@@ -1,6 +1,6 @@
 # 6749 — The Windows face deletes and copies in through the core's verbs
 
-Session 2818. Status: **accepted and built** (`crates/pdf-projfs`, `crates/windows-projection`,
+Session 2818. Status: **accepted and built**; point 6's refusal of a first write into a projected file is superseded by ADR 6781 (`crates/pdf-projfs`, `crates/windows-projection`,
 `Vfs::names` in `crates/pdf-vfs/src/directory.rs`). Supersedes ADR 5477's point 6 for the writes
 it names. RFC 0003 section 5.2; A1404, A1532; ADRs 4052, 4232, 4240, 5477; `doc/todo/35`.
 

@@ -206,7 +206,8 @@ fn every_write_the_face_does_not_make_is_refused_and_its_sentence_logged() {
     let path = |number: u32| page(number).display().to_string();
 
     elsewhere(&format!("ren \"{}\" first.pdf", path(2)));
-    elsewhere(&format!("echo x>>\"{}\"", path(3)));
+    let text = root.join("text").join("0003.txt");
+    elsewhere(&format!("echo x>>\"{}\"", text.display()));
     elsewhere(&format!("echo x>\"{}\"", path(6)));
     // Windows reports a new file's close after the fact, so the refusal is waited for.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -225,7 +226,8 @@ fn every_write_the_face_does_not_make_is_refused_and_its_sentence_logged() {
     {
         wrong.push("rename");
     }
-    if std::fs::read(page(3)).ok() != Some(core(3)) || !logged("write refused") {
+    let derived = face.vfs().open("/text/0003.txt").expect("the core's text");
+    if std::fs::read(&text).ok().as_deref() != Some(derived.bytes()) || !logged("write refused") {
         wrong.push("write");
     }
     // What is not a document stays in the folder, outside the document, until the projection is
@@ -353,6 +355,77 @@ fn a_delete_and_a_copy_through_the_file_system_reach_the_document() {
     let journal = journal.lock().expect("journal").clone();
     stopped(&root, &face, projection);
     // A deletion's warning and an insertion's are the core's to say; a refusal is not expected.
+    assert!(
+        !journal
+            .iter()
+            .any(|line| line.contains("refused") || line.contains("not written")),
+        "{journal:?}"
+    );
+}
+
+/// A1532's replacement and the information dictionary's overwrite, made by another program
+/// through the file system: `copy` onto `pages/0002.pdf` replaces the second page with the copied
+/// one, and `copy` onto `meta/info.json` sets the entries it states. Windows asks each as a first
+/// write into a projected file, and reports its close after it is made, so the generation is
+/// waited for, and a deadline turns its absence into a failure.
+#[test]
+fn a_copy_onto_a_page_replaces_it_and_one_onto_the_information_sets_it() {
+    let (root, face, projection, journal) =
+        started_over("replaces", support::six_pages(), Box::new(InProcessWorkers));
+    assert_eq!(
+        words_through(&root),
+        ["one", "two", "three", "four", "five", "six"]
+    );
+    let sixth = core_bytes(&face, "/pages/0006.pdf");
+    let source =
+        std::env::temp_dir().join(format!("quorrafs-replacing-{}.pdf", std::process::id()));
+    std::fs::write(&source, &sixth).expect("the copy's source");
+    let information =
+        std::env::temp_dir().join(format!("quorrafs-information-{}.json", std::process::id()));
+    std::fs::write(&information, br#"{"title": "a title the face wrote"}"#)
+        .expect("the information's source");
+
+    for (from, onto) in [
+        (&source, root.join("pages").join("0002.pdf")),
+        (&information, root.join("meta").join("info.json")),
+    ] {
+        let before = face.generation();
+        elsewhere(&format!(
+            "copy /B /Y \"{}\" \"{}\"",
+            from.display(),
+            onto.display()
+        ));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while face.generation() == before {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{} never reached the document: {:?}",
+                onto.display(),
+                journal.lock().expect("journal")
+            );
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        // What the binary's watching thread does when the generation moves.
+        face.forget_all(&projection)
+            .expect("every name is forgotten");
+    }
+    let _ = std::fs::remove_file(&source);
+    let _ = std::fs::remove_file(&information);
+
+    assert_eq!(
+        words_through(&root),
+        ["one", "six", "three", "four", "five", "six"],
+        "the journal {:?}",
+        journal.lock().expect("journal")
+    );
+    let stated = std::fs::read_to_string(root.join("meta").join("info.json"))
+        .expect("the information reads");
+    let journal = journal.lock().expect("journal").clone();
+    stopped(&root, &face, projection);
+    assert!(
+        stated.contains("\"title\": \"a title the face wrote\""),
+        "{stated}"
+    );
     assert!(
         !journal
             .iter()

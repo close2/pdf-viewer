@@ -136,24 +136,31 @@ fn a_read_past_the_file_is_refused_by_name_rather_than_cut_short() {
     );
 }
 
-/// RFC 0003 section 5.3 refuses a rename, and a write over a projected file is A1532's
-/// replacement, which this face does not make: each is refused before Windows acts, with its
-/// sentence (ADR 6749).
+/// RFC 0003 section 5.3 refuses a rename and a link, and a write over a derived file replaces
+/// nothing (section 5.2 gives `text/` no write): each is refused before Windows acts, with its
+/// sentence (ADRs 6749, 6781).
 #[test]
 fn every_write_this_face_does_not_make_is_refused_with_its_sentence() {
     let (face, journal) = projected();
-    for operation in [Operation::Rename, Operation::HardLink, Operation::Modify] {
+    for operation in [Operation::Rename, Operation::HardLink] {
         assert_eq!(
             face.allow("pages\\0001.pdf", operation),
             Err(Refusal::Denied)
         );
     }
+    assert_eq!(
+        face.allow("text\\0001.txt", Operation::Modify),
+        Err(Refusal::Denied)
+    );
     let journal = journal.lock().expect("journal");
     assert_eq!(journal.len(), 3);
     assert!(
         journal
             .iter()
-            .all(|line| line.starts_with("/pages/0001.pdf: ") && line.contains("refused"))
+            .all(|line| (line.starts_with("/pages/0001.pdf: ")
+                || line.starts_with("/text/0001.txt: "))
+                && line.contains("refused")),
+        "{journal:?}"
     );
 }
 
