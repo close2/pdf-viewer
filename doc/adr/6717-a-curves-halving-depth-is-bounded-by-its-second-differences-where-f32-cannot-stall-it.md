@@ -1,6 +1,6 @@
 # 6717 — A curve's halving depth is bounded by its second differences where `f32` cannot stall it
 
-Session 2814. Status: **accepted**. Builds ADR 6518's owed first answer. `CLAUDE.md` principle 2 and its
+Session 2814. Status: **accepted**; the per-outline bound it left is ADR 6861. Builds ADR 6518's owed first answer. `CLAUDE.md` principle 2 and its
 rule that an optimisation carries its benchmark; ADRs 6317, 6469, 6518; trap 13.
 Code: `raster/crates/raster-gpu/src/raster/flatten.rs` (`flattens_within`, `edges_at_most`,
 `halving_depth_bound`, `tolerance_squared_at_least`). Callers: `encode/fill.rs`'s `processor_would_flatten`

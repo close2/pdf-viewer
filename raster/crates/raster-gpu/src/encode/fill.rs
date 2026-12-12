@@ -787,7 +787,8 @@ impl<'a> Encoder<'a> {
     /// (ADR 6317). [`raster::flattens_within`] answers by the cheapest of its bounds that can
     /// (ADR 6518), and counts only where none does.
     fn processor_would_flatten(&self, fill: &SolidFill<'a>) -> bool {
-        raster::flattens_within(&fill.stored.segments, fill.to_device, self.max_path_edges)
+        fill.stored
+            .flattens_within(fill.to_device, self.max_path_edges)
     }
 
     /// Whether the reroute is the lane to take on time (ADR 6469): its tile predicted inside the
@@ -798,38 +799,38 @@ impl<'a> Encoder<'a> {
         let Some((_, _, width, height)) = self.visible_tile(fill.bounds, resolved) else {
             return true;
         };
-        self.tile_within_time(&fill.stored.segments, &fill.to_device, width, height)
+        self.tile_within_time(fill.stored, &fill.to_device, width, height)
             || !self.tile_price.processor_sooner_past(width, height)
     }
 
-    /// Whether the compute lane's tile of `width` × `height` for `segments` under `to_device` is
+    /// Whether the compute lane's tile of `width` × `height` for `stored` under `to_device` is
     /// predicted inside the bound on one tile's time (ADR 6469): its flattening's edges held to the
-    /// most the bound leaves the tile by [`raster::flattens_within`] — the depth cap's bound, each
-    /// curve's halving depth, and the count, the first that answers (ADR 6518).
+    /// most the bound leaves the tile by [`raster::flattens_within`] — the outline's own figures,
+    /// each curve's halving depth, and the count, the first that answers (ADRs 6518, 6861).
     fn tile_within_time(
         &self,
-        segments: &[raster_scene::Segment],
+        stored: &crate::resources::StoredOutline,
         to_device: &DeviceTransform,
         width: u32,
         height: u32,
     ) -> bool {
         let most = self.tile_price.most_edges(width, height);
-        raster::flattens_within(segments, *to_device, most)
+        stored.flattens_within(*to_device, most)
     }
 
-    /// Under [`Coverage::Compute`], the refusal of a frame whose tile for `segments` is predicted
+    /// Under [`Coverage::Compute`], the refusal of a frame whose tile for `stored` is predicted
     /// past the bound on one tile's time (ADR 6469) — before the tile is seated, so that no device
     /// time is spent on a frame the caller draws elsewhere. A tile the view culls costs nothing.
     pub(super) fn refuse_past_time(
         &self,
-        segments: &[raster_scene::Segment],
+        stored: &crate::resources::StoredOutline,
         to_device: &DeviceTransform,
         bounds: (f32, f32, f32, f32),
         resolved: &ResolvedClip,
     ) -> Result<(), RenderError> {
         match self.visible_tile(bounds, resolved) {
             Some((_, _, width, height))
-                if !self.tile_within_time(segments, to_device, width, height) =>
+                if !self.tile_within_time(stored, to_device, width, height) =>
             {
                 Err(RenderError::TileTime {
                     bound: self.tile_price.bound(),
@@ -856,12 +857,7 @@ impl<'a> Encoder<'a> {
         fill: &SolidFill<'a>,
         resolved: &ResolvedClip,
     ) -> Result<(), RenderError> {
-        self.refuse_past_time(
-            &fill.stored.segments,
-            &fill.to_device,
-            fill.bounds,
-            resolved,
-        )?;
+        self.refuse_past_time(fill.stored, &fill.to_device, fill.bounds, resolved)?;
         self.fill_on_compute(fill, resolved)
     }
 

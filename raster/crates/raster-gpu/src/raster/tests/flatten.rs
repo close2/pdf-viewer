@@ -8,8 +8,8 @@
 use raster_scene::{Point, Segment};
 
 use crate::raster::flatten::{
-    DeviceTransform, FLATTEN_TOLERANCE, cubic_tolerance, edges_at_most, flatten_cubic,
-    halving_depth_bound,
+    DeviceTransform, FLATTEN_TOLERANCE, OutlineHalving, cubic_tolerance, edges_at_most,
+    flatten_cubic, halving_depth_bound,
 };
 use crate::raster::{
     PathEdges, Rule, edges_within, fill_mask, flatten, flatten_within, flattens_within,
@@ -548,10 +548,198 @@ fn the_cheaper_answers_decide_as_the_count_does() {
         let count = edges_within(path, IDENTITY, u64::MAX).expect("a count");
         for most in [count - 1, count, count + 1, count.saturating_mul(3)] {
             assert_eq!(
-                flattens_within(path, IDENTITY, most),
+                flattens_within(&OutlineHalving::of(path), path, IDENTITY, most),
                 edges_within(path, IDENTITY, most).is_some(),
                 "at most {most} edges, against a count of {count}"
             );
         }
     }
+}
+
+/// A view of `scale`, turned by `turn` radians and sheared by `shear`, then moved by `(at, at)`.
+fn view(scale: f32, turn: f32, shear: f32, at: f32) -> DeviceTransform {
+    let (sin, cos) = turn.sin_cos();
+    DeviceTransform {
+        a: scale * cos,
+        b: scale * sin,
+        c: scale * (shear * cos - sin),
+        d: scale * (shear * sin + cos),
+        e: at,
+        f: at * 0.75,
+    }
+}
+
+/// An outline of a few curves about the origin, `size` across, of the shapes the halving-depth
+/// sweep reads — open, looped, cusped, collinear — with a line, a close and a curve whose controls
+/// are one point among them.
+fn sweep_outline(stream: &mut Stream, size: f32) -> Vec<Segment> {
+    let mut point = || Point::new(size * (stream.next() - 0.5), size * (stream.next() - 0.5));
+    let start = point();
+    let mut path = vec![Segment::MoveTo(start)];
+    let mut from = start;
+    for curve in 0..6 {
+        let (mut c1, c2, mut to) = (point(), point(), point());
+        match curve % 6 {
+            1 => to = from,
+            2 => c1 = c2,
+            3 => {
+                c1 = Point::new(f32::midpoint(from.x, c2.x), f32::midpoint(from.y, c2.y));
+                to = Point::new(2.0 * c2.x - c1.x, 2.0 * c2.y - c1.y);
+            }
+            4 => {
+                path.push(Segment::LineTo(to));
+                from = to;
+                path.push(Segment::CubicTo {
+                    c1: from,
+                    c2: from,
+                    to: from,
+                });
+                continue;
+            }
+            _ => {}
+        }
+        path.push(Segment::CubicTo { c1, c2, to });
+        from = to;
+    }
+    path.push(Segment::Close);
+    path
+}
+
+/// **An outline's own figures bound every curve's depth at every view** (ADR 6861): over outlines
+/// from a thousandth of a unit to a thousand units across, under views that scale, turn, shear and
+/// move them from the origin to past `f32`'s whole-pixel spacing, wherever
+/// [`OutlineHalving::depth_at`] answers below the cap, every curve's own [`halving_depth_bound`]
+/// answers at or below it, and [`OutlineHalving::edges_at_most`] is never below the count. The
+/// sweep also states that the figures answer on most outlines a page draws, and decline at the far
+/// views, so the property is not true merely because it is never asked.
+#[test]
+fn the_outline_bound_is_never_below_the_count() {
+    let mut stream = Stream(0x2832);
+    let (mut answered_near, mut asked_near, mut declined_far) = (0_u32, 0_u32, 0_u32);
+    for &size in &[1e-3_f32, 0.7, 1.0, 12.0, 1_000.0] {
+        for _ in 0..12 {
+            let path = sweep_outline(&mut stream, size);
+            let halving = OutlineHalving::of(&path);
+            for &scale in &[1e-3_f32, 0.012, 0.25, 2.08, 9.0, 300.0] {
+                for &(turn, shear) in &[(0.0_f32, 0.0_f32), (0.4, 0.0), (2.5, 0.3), (1.0, -1.7)] {
+                    for &at in &[0.0_f32, 412.0, 1_900.0, 6e4, 2e6, 8.4e6] {
+                        let device = view(scale, turn, shear, at);
+                        let counted = edges_within(&path, device, u64::MAX).expect("a count");
+                        let bounded = halving.edges_at_most(device);
+                        assert!(
+                            bounded >= counted,
+                            "the outline's bound {bounded} is below the count {counted} \
+                             under {device:?}: {path:?}"
+                        );
+                        let depth = halving.depth_at(device);
+                        if let Some(depth) = depth.filter(|&depth| depth < 16) {
+                            each_curve_within(&path, device, depth);
+                        }
+                        let across = size * scale;
+                        if at <= 1_900.0 && (1.0..=400.0).contains(&across) {
+                            asked_near += 1;
+                            answered_near += u32::from(depth.is_some_and(|depth| depth < 16));
+                        }
+                        if at >= 2e6 && across <= 10.0 {
+                            declined_far += u32::from(depth.is_none());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        answered_near * 10 >= asked_near * 9,
+        "the figures answer {answered_near} of {asked_near} outlines at a page's coordinates"
+    );
+    assert!(
+        declined_far > 0,
+        "and decline where the spacing passes the tolerance"
+    );
+}
+
+/// Every curve of `path` under `device`, as the walk transforms it, bounded by its own
+/// [`halving_depth_bound`] at or below `depth`, or its controls one point and its two points made.
+fn each_curve_within(path: &[Segment], device: DeviceTransform, depth: u8) {
+    let apply = |p: Point| {
+        Point::new(
+            device.a * p.x + device.c * p.y + device.e,
+            device.b * p.x + device.d * p.y + device.f,
+        )
+    };
+    let mut last = None;
+    for segment in path {
+        match *segment {
+            Segment::MoveTo(p) => last = Some(p),
+            Segment::LineTo(p) => last = last.map(|_| p),
+            Segment::CubicTo { c1, c2, to } => {
+                if let Some(from) = last {
+                    let one_point = [c1, c2, to].iter().all(|&q| q == from);
+                    let own = halving_depth_bound(apply(from), apply(c1), apply(c2), apply(to));
+                    assert!(
+                        one_point || own.is_some_and(|own| own <= depth),
+                        "a curve's own depth {own:?} against the outline's {depth} under \
+                         {device:?}: {from:?} {c1:?} {c2:?} {to:?}"
+                    );
+                    last = Some(to);
+                }
+            }
+            Segment::Close => last = None,
+        }
+    }
+}
+
+/// **A glyph moved to large coordinates by its view is counted** (ADR 6861, ADR 6469's reason): the
+/// planted curve's controls stored about the origin and placed at `2^23` by the view's translation,
+/// where `f32`'s spacing is a pixel. The guard is read from the stored extent and the view's
+/// transform, so the figures decline, the outline's bound is the cap's, and the verdict at the
+/// count and one edge below it is the count's.
+#[test]
+fn a_glyph_moved_far_by_its_view_reaches_the_count() {
+    let far = 8_388_608.0;
+    let [p0, p1, p2, p3] = planted_far_curve().map(|p| Point::new(p.x - far, p.y - far));
+    let path = [
+        Segment::MoveTo(p0),
+        Segment::CubicTo {
+            c1: p1,
+            c2: p2,
+            to: p3,
+        },
+        Segment::Close,
+    ];
+    let device = DeviceTransform {
+        e: far,
+        f: far,
+        ..IDENTITY
+    };
+    let halving = OutlineHalving::of(&path);
+    let own = halving_depth_bound(p0, p1, p2, p3).expect("about the origin the curve answers");
+    assert!(
+        halving.depth_at(IDENTITY).is_some_and(|depth| depth >= own),
+        "and so do the outline's figures"
+    );
+    assert_eq!(halving.depth_at(device), None, "at 2^23 it declines");
+    assert_eq!(halving.edges_at_most(device), most_edges_of(&path));
+    let count = edges_within(&path, device, u64::MAX).expect("a count");
+    assert_eq!(count, 129, "the planted curve's 128 points and its close");
+    for most in [count - 1, count] {
+        assert_eq!(
+            flattens_within(&halving, &path, device, most),
+            edges_within(&path, device, most).is_some(),
+            "at most {most} edges, against a count of {count}"
+        );
+    }
+    let stored_far = [
+        Segment::MoveTo(planted_far_curve()[0]),
+        Segment::CubicTo {
+            c1: planted_far_curve()[1],
+            c2: planted_far_curve()[2],
+            to: planted_far_curve()[3],
+        },
+    ];
+    assert_eq!(
+        OutlineHalving::of(&stored_far).depth_at(IDENTITY),
+        None,
+        "stored at 2^23 and drawn where it is, it declines too"
+    );
 }

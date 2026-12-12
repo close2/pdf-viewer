@@ -118,6 +118,10 @@ pub(crate) struct StoredOutline {
     /// winding, which is the set's area only then, and an outline that can wind more is
     /// drawn by the CPU lane, which asks the set.
     two_values: OnceLock<bool>,
+    /// What the curves state about their halving in the outline's own space, read by the first
+    /// frame that prices the outline's flattening (ADR 6861): a replay at every later view answers
+    /// the bound on its edges from these figures without transforming a control.
+    halving: OnceLock<crate::raster::OutlineHalving>,
 }
 
 impl StoredOutline {
@@ -198,6 +202,20 @@ impl StoredOutline {
                 .and_then(|polylines| crate::raster::winds_two_values(&polylines))
                 .unwrap_or(true)
         })
+    }
+
+    /// Whether the outline flattens under `to_device` into at most `most` edges — the count's
+    /// verdict, asked of [`raster::flattens_within`](crate::raster::flattens_within) with this
+    /// outline's halving figures, read on the first ask and kept (ADR 6861).
+    pub(crate) fn flattens_within(
+        &self,
+        to_device: crate::raster::DeviceTransform,
+        most: u64,
+    ) -> bool {
+        let halving = self
+            .halving
+            .get_or_init(|| crate::raster::OutlineHalving::of(&self.segments));
+        crate::raster::flattens_within(halving, &self.segments, to_device, most)
     }
 
     /// Whether the converted form is resident, for the tests that state *when* it is.
@@ -627,6 +645,7 @@ impl ResourceStore {
                 bytes,
                 quad_bytes: AtomicU64::new(0),
                 two_values: OnceLock::new(),
+                halving: OnceLock::new(),
             },
         );
         Ok(OutlineId(id))

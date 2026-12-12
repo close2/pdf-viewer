@@ -68,8 +68,8 @@ pub(crate) use fill::{
     CoverageMask, RowIndex, Rule, clip_mask, fill_mask, fill_mask_settled, winds_two_values,
 };
 pub(crate) use flatten::{
-    DeviceTransform, PathEdges, Polyline, flatten_stroke_within, flatten_within, flattens_within,
-    polyline_bounds,
+    DeviceTransform, OutlineHalving, PathEdges, Polyline, flatten_stroke_within, flatten_within,
+    flattens_within, polyline_bounds,
 };
 #[cfg(test)]
 pub(crate) use flatten::{edges_within, flatten, flatten_stroke, most_edges_of};

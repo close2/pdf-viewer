@@ -355,7 +355,9 @@ fn edges_of(points: u64, closed: bool) -> u64 {
 
 /// The most edges `segments` can flatten into under any transform: a curve is halved at most
 /// [`MOST_DEPTH`] times and each flat piece leaves two points, a line leaves one, and a close adds
-/// its edge. Exact as a bound because the cap is, so a path under it needs no counting at all.
+/// its edge. Exact as a bound because the cap is; [`OutlineHalving::edges_at_most`] answers it
+/// for a stored outline without the walk.
+#[cfg(test)]
 pub(crate) fn most_edges_of(segments: &[Segment]) -> u64 {
     let a_curve = 2u64 << MOST_DEPTH;
     segments.iter().fold(0u64, |most, segment| {
@@ -369,14 +371,247 @@ pub(crate) fn most_edges_of(segments: &[Segment]) -> u64 {
 
 /// Whether `segments` flatten under `transform` into at most `most` edges: the question both
 /// edge bounds ask (below), answered by three figures in turn, each a bound on the next — the
-/// depth cap's ([`most_edges_of`]), each curve's halving depth ([`edges_at_most`]), and the count
-/// ([`edges_within`]). The first two only ever answer yes, and only where the count would, so the
-/// verdict is the count's on every path; they decide what it costs (ADR 6518).
-pub(crate) fn flattens_within(segments: &[Segment], transform: DeviceTransform, most: u64) -> bool {
-    most_edges_of(segments) <= most
+/// outline's own ([`OutlineHalving::edges_at_most`], which `halving` holds for these segments), each
+/// curve's halving depth ([`edges_at_most`]), and the count ([`edges_within`]). The first two only
+/// ever answer yes, and only where the count would, so the verdict is the count's on every path;
+/// they decide what it costs (ADRs 6518, 6861).
+pub(crate) fn flattens_within(
+    halving: &OutlineHalving,
+    segments: &[Segment],
+    transform: DeviceTransform,
+    most: u64,
+) -> bool {
+    halving.edges_at_most(transform) <= most
         || edges_at_most(segments, transform, most).is_some()
         || edges_within(segments, transform, most).is_some()
 }
+
+/// What one outline's curves state about their halving, read once in the outline's own space, so
+/// that a view answers [`halving_depth_bound`]'s question for all of them without transforming a
+/// control (ADR 6861).
+///
+/// **Why it is kept.** A glyph is uploaded once and replayed at every view, and the walk that
+/// bounds each curve's depth at a view is the transform of every control of every glyph: what was
+/// left of the count's cost on a zoom step after ADR 6717. Second differences are linear in the
+/// controls, so under a view they lengthen by at most the transform's norm, and the translation
+/// drops out of them. Four figures over the curves bound what the walk would read at any view:
+/// the longest second difference, the shortest span (the largest distance between one curve's
+/// controls), the largest ratio of the two within one curve, and the largest coordinate on each
+/// axis, from which the guard of `f32`'s spacing is taken.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct OutlineHalving {
+    /// The curves that have a current point, which are the ones a flattening halves.
+    curves: u64,
+    /// The lines and closes, each at most one edge.
+    straight: u64,
+    /// The longest second difference of any curve, `max(|D1|, |D2|)`, in outline units.
+    reach: f64,
+    /// The least span of a curve whose controls are not one point: the largest distance between
+    /// two of its controls. Infinite where every curve's controls are one point.
+    least_span: f64,
+    /// The largest ratio of a curve's longest second difference to its span.
+    bend: f64,
+    /// The largest `|x|` and `|y|` of any point of the outline.
+    extent: (f64, f64),
+}
+
+impl OutlineHalving {
+    /// The figures of `segments`, walked once as [`walk_edges`] walks them: a curve with no current
+    /// point makes no points there, and is not read here either.
+    pub(crate) fn of(segments: &[Segment]) -> Self {
+        let mut halving = Self {
+            curves: 0,
+            straight: 0,
+            reach: 0.0,
+            least_span: f64::INFINITY,
+            bend: 0.0,
+            extent: (0.0, 0.0),
+        };
+        // Kept as squares while the curves are read, so that a root is taken three times an
+        // outline rather than three times a curve.
+        let (mut reach_squared, mut span_squared, mut bend_squared) =
+            (0.0_f64, f64::INFINITY, 0.0_f64);
+        let mut last: Option<Point> = None;
+        for segment in segments {
+            match *segment {
+                Segment::MoveTo(p) => {
+                    extend(p, &mut halving.extent);
+                    last = Some(p);
+                }
+                Segment::LineTo(p) => {
+                    extend(p, &mut halving.extent);
+                    halving.straight = halving.straight.saturating_add(1);
+                    if last.is_some() {
+                        last = Some(p);
+                    }
+                }
+                Segment::CubicTo { c1, c2, to } => {
+                    for p in [c1, c2, to] {
+                        extend(p, &mut halving.extent);
+                    }
+                    if let Some(from) = last {
+                        halving.curves = halving.curves.saturating_add(1);
+                        let controls = [from, c1, c2, to];
+                        let span = spread_squared(controls);
+                        // A curve whose controls are one point is one flat piece of two points at
+                        // any view, inside every depth's bound: it asks nothing of the figures.
+                        if span > 0.0 {
+                            let reach = second_difference_squared(from, c1, c2)
+                                .max(second_difference_squared(c1, c2, to));
+                            reach_squared = reach_squared.max(reach);
+                            span_squared = span_squared.min(span);
+                            bend_squared = bend_squared.max(reach / span);
+                        }
+                        last = Some(to);
+                    }
+                }
+                Segment::Close => {
+                    halving.straight = halving.straight.saturating_add(1);
+                    last = None;
+                }
+            }
+        }
+        halving.reach = reach_squared.sqrt();
+        halving.least_span = span_squared.sqrt();
+        halving.bend = bend_squared.sqrt();
+        halving
+    }
+
+    /// A bound on the edges the outline flattens into under `transform`, never below
+    /// [`edges_at_most`]'s and so never below the count: every curve's points bounded by one depth,
+    /// [`Self::depth_at`]'s, where the figures answer, and by the depth cap where they do not.
+    pub(crate) fn edges_at_most(&self, transform: DeviceTransform) -> u64 {
+        let depth = self
+            .depth_at(transform)
+            .map_or(MOST_DEPTH, |depth| depth.min(MOST_DEPTH));
+        // Each flat piece writes two points, and there are at most 2^depth pieces of a curve.
+        self.curves
+            .saturating_mul(2_u64 << depth)
+            .saturating_add(self.straight)
+    }
+
+    /// A depth at or above every depth [`halving_depth_bound`] returns for this outline's curves
+    /// under `transform`, with that bound answering for each of them — or `None` where the figures
+    /// cannot show it, and the caller walks.
+    ///
+    /// **The view's figures.** With `F` the linear part's largest singular value, rounded up, and
+    /// `|det| / F` its smallest, rounded down, an exact second difference lengthens by at most `F`
+    /// and a span shortens by at most `|det| / F`. Each device coordinate is computed by
+    /// [`DeviceTransform::apply`] in three roundings, so it errs by at most `η = 2^-22·L` per axis,
+    /// with `L` the largest `|a·x| + |c·y| + |e|` (or its `y` row) the extent allows. A second
+    /// difference, weighed one, two and one, then errs by at most `4√2·η < 6η` as a length; a
+    /// distance between two controls by `2√2·η < 3η`. A curve's box diagonal, which its tolerance
+    /// reads, is at least its span. So under the view every curve's second difference is at most
+    /// `R = F·reach + 6η`, its tolerance at least `T = min(¼, 2^-5·(least_span·|det|/F − 3η))`, and
+    /// its second difference over its diagonal at most `(F·bend·least_span + 6η) / (least_span·|det|/F
+    /// − 3η)` (the ratio falls as the span grows, so the least span is its worst) — or 2, because
+    /// a second difference is two differences of controls.
+    ///
+    /// **The depth.** [`halving_depth_bound`] returns the first depth at which a curve's second
+    /// difference is at most its tolerance times `4^(d−1)`. Its tolerance is the least of a quarter
+    /// pixel and `2^-5` of its diagonal, so the depth below asks both: `R ≤ ¼·4^(d−1)` and the
+    /// ratio `≤ 2^-5·4^(d−1)`. Its guard, `18·d·s ≤ tolerance` with `s` the spacing at twice the
+    /// curve's largest coordinate and the tolerance at least `2^-10`, is asked here at the largest
+    /// coordinate the extent allows and at `T`: a guard that holds there holds at every curve's own
+    /// smaller depth, spacing and larger tolerance. Every product here rounds in `f64`, a few parts
+    /// in `2^53`; [`HALVING_SLACK`] takes `2^-16` off every figure's favour to cover them and the
+    /// `2^-20` that [`tolerance_squared_at_least`] takes away.
+    pub(crate) fn depth_at(&self, transform: DeviceTransform) -> Option<u8> {
+        if self.least_span.is_infinite() {
+            return Some(0);
+        }
+        let [m11, m12, m21, m22, dx, dy] = [
+            transform.a,
+            transform.b,
+            transform.c,
+            transform.d,
+            transform.e,
+            transform.f,
+        ]
+        .map(f64::from);
+        let up = 1.0 + HALVING_SLACK;
+        let down = 1.0 - HALVING_SLACK;
+        // The linear part's singular values, from the sum of its squares and its determinant. Near
+        // a conformal view the root of the discriminant cancels, and errs by `√ε` of the sum: a
+        // part in `2^26`, inside the slack.
+        let sum = m11 * m11 + m12 * m12 + m21 * m21 + m22 * m22;
+        let determinant = (m11 * m22 - m12 * m21).abs();
+        let discriminant = (sum * sum - 4.0 * determinant * determinant).max(0.0);
+        let stretch = (f64::midpoint(sum, discriminant.sqrt()).sqrt() * up).max(f64::MIN_POSITIVE);
+        let shrink = determinant / stretch * down;
+        let (far_x, far_y) = self.extent;
+        let largest = (m11.abs() * far_x + m21.abs() * far_y + dx.abs())
+            .max(m12.abs() * far_x + m22.abs() * far_y + dy.abs())
+            * up
+            + f64::MIN_POSITIVE;
+        if !largest.is_finite() || largest >= f64::from(f32::MAX) / 4.0 {
+            return None;
+        }
+        let error = largest * COORDINATE_ROUNDING + f64::MIN_POSITIVE;
+        let span = self.least_span * shrink - 3.0 * error;
+        let absolute = f64::from(FLATTEN_TOLERANCE);
+        let relative = f64::from(RELATIVE_FLATTEN_TOLERANCE);
+        let tolerance = absolute.min(relative * span) * down;
+        if tolerance.is_nan() || tolerance < LEAST_BOUNDED_TOLERANCE {
+            return None;
+        }
+        let reach = (stretch * self.reach + 6.0 * error) * up;
+        let bend = ((stretch * self.bend * self.least_span + 6.0 * error) / span).min(2.0) * up;
+        // Both sides at `4^(d−1)`, written as the targets times `4^d`: a quarter of a quarter pixel,
+        // and a quarter of `2^-5`.
+        let (mut reach_target, mut bend_target) = (absolute / 4.0 * down, relative / 4.0 * down);
+        let mut depth = 0_u8;
+        while reach > reach_target || bend > bend_target {
+            if depth >= MOST_DEPTH {
+                return Some(MOST_DEPTH);
+            }
+            reach_target *= 4.0;
+            bend_target *= 4.0;
+            depth = depth.saturating_add(1);
+        }
+        // The spacing of `f32` at twice the largest coordinate, rounded up to an `f32` at or past it
+        // so that the spacing read is never below the one any curve's own guard reads.
+        #[expect(clippy::cast_possible_truncation)] // below `f32::MAX / 2`, checked above
+        let twice = ((2.0 * (largest + error)) as f32).next_up();
+        let rounding = ROUNDING_PER_LEVEL * f64::from(depth) * f64::from(twice.next_up() - twice);
+        (rounding <= tolerance).then_some(depth)
+    }
+}
+
+/// `extent` widened to hold `p`'s `|x|` and `|y|`.
+fn extend(p: Point, extent: &mut (f64, f64)) {
+    extent.0 = extent.0.max(f64::from(p.x.abs()));
+    extent.1 = extent.1.max(f64::from(p.y.abs()));
+}
+
+/// The square of the largest distance between two of `controls`.
+fn spread_squared(controls: [Point; 4]) -> f64 {
+    let mut largest = 0.0_f64;
+    for (i, p) in controls.iter().enumerate() {
+        for q in controls.iter().skip(i.saturating_add(1)) {
+            let x = f64::from(p.x) - f64::from(q.x);
+            let y = f64::from(p.y) - f64::from(q.y);
+            largest = largest.max(x * x + y * y);
+        }
+    }
+    largest
+}
+
+/// The square of the second difference `a − 2b + c`'s length, as [`halving_depth_bound`] reads it.
+fn second_difference_squared(a: Point, b: Point, c: Point) -> f64 {
+    let along_x = f64::from(a.x) - 2.0 * f64::from(b.x) + f64::from(c.x);
+    let along_y = f64::from(a.y) - 2.0 * f64::from(b.y) + f64::from(c.y);
+    along_x * along_x + along_y * along_y
+}
+
+/// What [`OutlineHalving::depth_at`] takes off each figure's favour: `2^-16`, against the few parts
+/// in `2^53` its own `f64` products round by, the `2^-20` [`tolerance_squared_at_least`] takes
+/// away, and the part in `2^23` an `f32` box width rounds by.
+const HALVING_SLACK: f64 = 1.0 / 65_536.0;
+
+/// The most a device coordinate [`DeviceTransform::apply`] computes errs by, as a fraction of the
+/// largest `|a·x| + |c·y| + |e|`: three roundings of half a part in `2^23` each, taken as `2^-22`.
+const COORDINATE_ROUNDING: f64 = 1.0 / 4_194_304.0;
 
 /// The edges `segments` flatten into under `transform`, counted as [`flatten_within`] counts them
 /// without keeping the path's points — `None` once the count passes `most`, where it stops.
@@ -523,12 +758,8 @@ pub(super) fn halving_depth_bound(p0: Point, p1: Point, p2: Point, p3: Point) ->
     if tolerance_squared < LEAST_BOUNDED_TOLERANCE * LEAST_BOUNDED_TOLERANCE {
         return None;
     }
-    let reach_squared = |a: Point, b: Point, c: Point| {
-        let x = f64::from(a.x) - 2.0 * f64::from(b.x) + f64::from(c.x);
-        let y = f64::from(a.y) - 2.0 * f64::from(b.y) + f64::from(c.y);
-        x * x + y * y
-    };
-    let mut reach_squared = reach_squared(p0, p1, p2).max(reach_squared(p1, p2, p3));
+    let mut reach_squared =
+        second_difference_squared(p0, p1, p2).max(second_difference_squared(p1, p2, p3));
     // `M` falls by four a level, so its square by sixteen; the target is a quarter of the
     // tolerance, so a sixteenth of its square.
     let target = tolerance_squared / 16.0;
@@ -711,7 +942,7 @@ pub(super) fn flatten_cubic(
 }
 
 /// The deepest [`flatten_cubic`] halves a curve: `2^MOST_DEPTH` pieces at most, each leaving two
-/// points, which is what [`most_edges_of`] reads.
+/// points, which is what [`OutlineHalving::edges_at_most`] reads where its figures decline.
 const MOST_DEPTH: u8 = 16;
 
 /// The integer-pixel bounding box of a set of polylines, or `None` when empty.

@@ -200,7 +200,7 @@ impl Encoder<'_> {
         // The walk priced this tile under its own view, and a replay's is another: a zoom step is
         // where a tile's edges grow past the bound on its time (ADR 6469).
         if let Some(stored) = self.resources.outline(raster_scene::OutlineId(outline)) {
-            self.refuse_past_time(&stored.segments, &to_device, bounds, &resolved)?;
+            self.refuse_past_time(stored, &to_device, bounds, &resolved)?;
         }
         self.fill_compute(
             raster_scene::OutlineId(outline),

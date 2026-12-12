@@ -284,7 +284,7 @@ how-a-page-lands-on-the-screen.md	Stage 5	crates/viewer-device/src/renderer/shar
 how-a-page-lands-on-the-screen.md	Stage 5	doc/oracle-and-corpus.md	0a351048f2671eb2
 how-a-page-lands-on-the-screen.md	Stage 5	raster/crates/raster-gpu/src/compute/price.rs	e6b9fb8f3a825b5d
 how-a-page-lands-on-the-screen.md	Stage 5	raster/crates/raster-gpu/src/device/render.rs	bcce20564ae8c49f
-how-a-page-lands-on-the-screen.md	Stage 5	raster/crates/raster-gpu/src/raster.rs	75e98ecd3ec92df5
+how-a-page-lands-on-the-screen.md	Stage 5	raster/crates/raster-gpu/src/raster.rs	a375fe3677ebb860
 how-a-page-lands-on-the-screen.md	Stage 5	raster/crates/raster-gpu/src/shaders/rect.wgsl	efe2a38a26447462
 how-a-page-lands-on-the-screen.md	Stage 5	raster/crates/raster-gpu/src/startup.rs	c7fb37e57dc17ef6
 how-a-page-lands-on-the-screen.md	Stage 5	raster/crates/raster-scene/src/scene/builder.rs	7328e95cc45065c5
