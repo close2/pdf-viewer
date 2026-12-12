@@ -447,15 +447,31 @@ fn still_named(held: &std::fs::File, path: &Path) -> io::Result<bool> {
     Ok(locked.dev() == named.dev() && locked.ino() == named.ino())
 }
 
-/// Whether `path` still names the file `held` has open — which a system without inode numbers
-/// cannot say, so the generation key, read next, is the whole of the answer there.
+/// Whether `path` still names the file `held` has open, where the standard library states no
+/// file identity: the length, modification time and creation time of the file the path names
+/// now against those of the held one.
+///
+/// The held key alone cannot answer it. Windows lets a rename replace a file another handle has
+/// open, and the replaced file keeps the key it had, so a mount that waited on the lock of the
+/// file a first commit replaced reads that file's key, finds it equal to the generation it
+/// computed from, and would rename its own update over the first one (ADR 6813). Every update
+/// this program commits appends a §7.5.6 section and so changes the length, which makes the two
+/// differ for every commit of its own; a foreign replacement of the same length and the same
+/// times is the key's stated limit.
+///
+/// Attributes rather than a second key, because `LockFileEx`'s lock belongs to the handle that
+/// took it: a read of the locked file's tail through a handle the path opens fresh is refused
+/// with a lock violation, and a query of its attributes is not.
 #[cfg(not(unix))]
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "the signature is Unix's, whose answer reads the file system"
-)]
-fn still_named(_held: &std::fs::File, _path: &Path) -> io::Result<bool> {
-    Ok(true)
+fn still_named(held: &std::fs::File, path: &Path) -> io::Result<bool> {
+    let marks = |metadata: &std::fs::Metadata| {
+        (
+            metadata.len(),
+            modified_nanos(metadata),
+            metadata.created().ok(),
+        )
+    };
+    Ok(marks(&held.metadata()?) == marks(&std::fs::metadata(path)?))
 }
 
 /// The offset the last `startxref` in `tail` states.
@@ -593,7 +609,7 @@ impl Backing for MemoryBacking {
 
 #[cfg(test)]
 mod tests {
-    use super::{Backing as _, MemoryBacking, startxref_in};
+    use super::{Backing as _, MemoryBacking, startxref_in, still_named};
 
     #[test]
     fn the_last_startxref_is_the_one_read() {
@@ -615,5 +631,31 @@ mod tests {
         let after = backing.generation().expect("keyed");
         assert_ne!(before, after);
         assert_eq!(after.startxref, Some(77));
+    }
+
+    /// The exclusion a waiting commit rests on: once a rename has given the path an update of the
+    /// file a handle holds open, the held file is not the one the path names, on every platform
+    /// (ADR 6813).
+    #[test]
+    fn a_file_renamed_over_the_held_one_is_no_longer_named() {
+        let directory =
+            std::env::temp_dir().join(format!("pdf-vfs-still-named-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("a directory");
+        let document = directory.join("held.pdf");
+        let revision = b"%PDF-1.7\nstartxref\n9\n%%EOF\n";
+        std::fs::write(&document, revision).expect("written");
+        let held = std::fs::File::open(&document).expect("opened");
+        assert!(still_named(&held, &document).expect("compared"));
+
+        let update = directory.join("update.pdf");
+        let mut appended = revision.to_vec();
+        appended.extend_from_slice(b"1 0 obj\nnull\nendobj\nstartxref\n31\n%%EOF\n");
+        std::fs::write(&update, &appended).expect("written");
+        std::fs::rename(&update, &document).expect("renamed over the open file");
+
+        let named = still_named(&held, &document).expect("compared");
+        drop(held);
+        let _ = std::fs::remove_dir_all(&directory);
+        assert!(!named, "the replaced file still counts as the document");
     }
 }

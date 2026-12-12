@@ -114,9 +114,11 @@ is started under `Profile::Interpreter` (ADR 5477). What is left:
    off, which the notebook is not to be left as, has not run `--install` end to end; nor has a
    token without elevation, which `runas /trustlevel:0x20000` from the notebook's session does
    not give (it keeps the High label).
-3. **`pdf-vfs`'s `a_identity` on Windows**: `two_mounts_committing_at_once_lose_no_edit` fails
-   on the notebook every run, both commits answered `Ok` from one generation and one embedded
-   file lost (F02); CI's Windows job does not run that test. A lost edit, to be found first.
+3. **`pdf-vfs`'s `a_identity` on Windows** passes: a commit that waited on the lock of a file a
+   first commit renamed away compares that file's length and times with the file the path names
+   now, and is `ESTALE` where they differ (ADR 6813); CI's Windows job runs `a_identity`. Left:
+   a file identity (volume and file index) in place of the attributes, which needs a Windows call
+   the standard library does not yet state and `pdf-vfs` may not make.
 
 **Windows.** A *job object* gives the ceiling (`JOB_OBJECT_LIMIT_PROCESS_MEMORY`), and the
 AppContainer, win32k's refusal and a restricted token give the rest. `#![forbid(unsafe_code)]` was

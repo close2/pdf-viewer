@@ -515,10 +515,12 @@ jobs:
       # page worker, the transform suite's, `pdf-vfs`'s, the media worker's pictures, and the
       # projection's worker under a real projection. They open the specifications checked out
       # above, and each worker starts in the build directory granted above, as an install starts
-      # it. One `cargo test` over the five, so that one feature set builds their graph.
+      # it. One `cargo test` over the five, so that one feature set builds their graph. `pdf-vfs`'s
+      # `a_identity` rides with them: two mounts committing at once is a question of how a rename
+      # and a lock behave on this file system, which Linux's answer does not settle (ADR 6813).
       - name: The confined workers' tests, run on Windows
         if: runner.os == 'Windows'
-        run: cargo test --no-fail-fast -p viewer-confined -p quorra-transform -p pdf-vfs -p pdf-media-worker -p pdf-projfs --test confined --test video --test projected --test provider
+        run: cargo test --no-fail-fast -p viewer-confined -p quorra-transform -p pdf-vfs -p pdf-media-worker -p pdf-projfs --test confined --test video --test projected --test provider --test a_identity
 
   # The .NET interop layer for a Windows-native host (RFC 0010 step N0, ADR 2054): compiled, because
   # no gate of the tree compiles it -- the machine the gates run on has no .NET SDK -- and
