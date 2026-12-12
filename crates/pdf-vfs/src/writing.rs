@@ -201,6 +201,7 @@ impl Vfs {
             .staged
             .get_mut(&id.0)
             .ok_or(VfsError::NoSuchWrite(id.0))?;
+        // Past a `usize`'s width is the one refusal, and such an offset is past every ceiling.
         let from = usize::try_from(offset).map_err(|_| VfsError::TooLarge {
             path: staged.path.clone(),
             reached: usize::MAX,

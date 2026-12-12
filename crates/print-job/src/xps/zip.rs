@@ -44,6 +44,13 @@ pub enum ZipError {
     /// Deflating a part failed.
     #[error("deflating a part failed: {0}")]
     Deflate(String),
+    /// A part name that is not UTF-8, which every name the writer writes is.
+    #[error("the archive is not one this writer makes: a part name that is not UTF-8: {0}")]
+    NameNotText(std::str::Utf8Error),
+    /// A part's deflate stream did not inflate: the decoder's words, kept as a sentence because
+    /// `io::Error` is neither `Clone` nor `Eq`, exactly as [`Self::Deflate`] keeps them.
+    #[error("the archive is not one this writer makes: a deflate stream that does not decode: {0}")]
+    Inflate(String),
 }
 
 const LOCAL_HEADER: u32 = 0x0403_4b50;
@@ -60,6 +67,8 @@ const DEFLATED: u16 = 8;
 pub(crate) fn write(entries: &[(Entry, bool)]) -> Result<Vec<u8>, ZipError> {
     let mut out = Vec::new();
     let mut directory = Vec::new();
+    // Each `try_from` in this function refuses for one reason, a value past its field's width,
+    // which is what `TooLarge` names.
     let count = u16::try_from(entries.len()).map_err(|_| ZipError::TooLarge)?;
     for (entry, stored) in entries {
         let offset = u32::try_from(out.len()).map_err(|_| ZipError::TooLarge)?;
@@ -133,6 +142,8 @@ fn deflate(data: &[u8]) -> Result<Vec<u8>, ZipError> {
 /// Reads every part of an archive, inflating no more than `budget` bytes in all.
 pub(crate) fn read(bytes: &[u8], budget: u64) -> Result<Vec<Entry>, ZipError> {
     let end = find_end(bytes)?;
+    // A `u32` offset into `bytes` fails to be a `usize` only on a target narrower than 32 bits,
+    // where no slice could hold it either; the variant names the field.
     let count = usize::from(get16(bytes, end.saturating_add(10))?);
     let mut at = usize::try_from(get32(bytes, end.saturating_add(16))?)
         .map_err(|_| ZipError::Malformed("directory offset"))?;
@@ -149,11 +160,12 @@ pub(crate) fn read(bytes: &[u8], budget: u64) -> Result<Vec<Entry>, ZipError> {
         let name_length = usize::from(get16(bytes, at.saturating_add(28))?);
         let extra_length = usize::from(get16(bytes, at.saturating_add(30))?);
         let comment_length = usize::from(get16(bytes, at.saturating_add(32))?);
+        // As the directory offset: refused only on a target narrower than 32 bits.
         let local = usize::try_from(get32(bytes, at.saturating_add(42))?)
             .map_err(|_| ZipError::Malformed("local offset"))?;
         let name = slice(bytes, at.saturating_add(46), name_length)?;
         let name = std::str::from_utf8(name)
-            .map_err(|_| ZipError::Malformed("a part name that is not UTF-8"))?
+            .map_err(ZipError::NameNotText)?
             .to_owned();
         if flags != 0 {
             return Err(ZipError::Malformed("encryption or a data descriptor"));
@@ -227,6 +239,7 @@ fn local_body(bytes: &[u8], at: usize, central: usize) -> Result<&[u8], ZipError
         .saturating_add(30)
         .saturating_add(name_length)
         .saturating_add(extra_length);
+    // A `u32` is a `usize` everywhere but a target narrower than 32 bits.
     let length = usize::try_from(compressed).map_err(|_| ZipError::Malformed("compressed size"))?;
     slice(bytes, start, length)
 }
@@ -238,7 +251,7 @@ fn inflate(body: &[u8], size: u32) -> Result<Vec<u8>, ZipError> {
     flate2::read::DeflateDecoder::new(body)
         .take(expected.saturating_add(1))
         .read_to_end(&mut data)
-        .map_err(|_| ZipError::Malformed("a deflate stream that does not decode"))?;
+        .map_err(|error| ZipError::Inflate(error.to_string()))?;
     if u64::try_from(data.len()).ok() != Some(expected) {
         return Err(ZipError::Malformed(
             "a part whose size is not the one stated",
@@ -310,5 +323,54 @@ mod tests {
         )];
         let bytes = write(&parts).unwrap_or_default();
         assert_eq!(read(&bytes, 9_999), Err(ZipError::OverBudget(9_999)));
+    }
+
+    /// A name byte that is not UTF-8 is refused with the decoder's position, not as a record of
+    /// the wrong kind.
+    #[test]
+    fn a_part_name_that_is_not_utf8_says_where_it_stops() {
+        let parts = vec![(
+            Entry {
+                name: "ab".into(),
+                data: vec![1],
+            },
+            true,
+        )];
+        let mut bytes = write(&parts).unwrap_or_default();
+        // The directory's copy of the name is the last "ab" in the archive; its second byte
+        // becomes a lone continuation byte.
+        let at = bytes
+            .windows(2)
+            .rposition(|pair| pair == b"ab")
+            .map_or(0, |at| at.saturating_add(1));
+        if let Some(byte) = bytes.get_mut(at) {
+            *byte = 0x80;
+        }
+        match read(&bytes, 1 << 20) {
+            Err(ZipError::NameNotText(cause)) => assert_eq!(cause.valid_up_to(), 1),
+            other => panic!("expected NameNotText, read {other:?}"),
+        }
+    }
+
+    /// A deflate stream that does not decode carries the decoder's words.
+    #[test]
+    fn a_deflate_stream_that_does_not_decode_carries_the_decoders_words() {
+        let parts = vec![(
+            Entry {
+                name: "x".into(),
+                data: b"<x/>".repeat(10),
+            },
+            false,
+        )];
+        let mut bytes = write(&parts).unwrap_or_default();
+        // The first byte of the body, after the 30-byte local header and the one-byte name:
+        // `BFINAL` set and `BTYPE` 11, the block type RFC 1951 section 3.2.3 reserves.
+        if let Some(byte) = bytes.get_mut(31) {
+            *byte = 0xFF;
+        }
+        match read(&bytes, 1 << 20) {
+            Err(ZipError::Inflate(words)) => assert_ne!(words, ""),
+            other => panic!("expected Inflate, read {other:?}"),
+        }
     }
 }

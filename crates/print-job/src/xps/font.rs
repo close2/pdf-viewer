@@ -848,6 +848,8 @@ pub(crate) fn read(data: &[u8], most_points: usize) -> Result<ReadFont, FontErro
     for _ in 0..count {
         let tag = bytes.take(4)?;
         bytes.u32()?;
+        // A `u32` fails to be a `usize` only on a target narrower than 32 bits; the field is
+        // the whole of what there is to say.
         let offset = usize::try_from(bytes.u32()?).map_err(|_| FontError("an offset"))?;
         let length = usize::try_from(bytes.u32()?).map_err(|_| FontError("a length"))?;
         let table = data
@@ -920,6 +922,7 @@ fn top_dict_charstrings(dict: &[u8], units: u16) -> Result<usize, FontError> {
             }
             17 => {
                 let offset = operands.pop().ok_or(FontError("a CharStrings offset"))?;
+                // An `i32` fails to be a `usize` only where it is negative, which no offset is.
                 return usize::try_from(offset).map_err(|_| FontError("a CharStrings offset"));
             }
             15 | 18 => operands.clear(),

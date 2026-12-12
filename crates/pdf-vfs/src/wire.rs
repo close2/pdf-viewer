@@ -144,10 +144,12 @@ pub(crate) enum WireError {
         remaining: usize,
     },
     /// A text field that is not UTF-8.
-    #[error("{what}: not UTF-8")]
+    #[error("{what}: not UTF-8: {cause}")]
     NotText {
         /// Which field.
         what: &'static str,
+        /// Where the decoder stopped.
+        cause: std::str::Utf8Error,
     },
     /// Bytes after a whole message, which no encoder of this build writes.
     #[error("{what}: {left} bytes after its end")]
@@ -265,6 +267,7 @@ impl<'a> Reader<'a> {
             .rest
             .split_at_checked(8)
             .ok_or(WireError::Truncated { what })?;
+        // `split_at_checked(8)` answered eight bytes, so this refuses only for another length.
         let bytes: [u8; 8] = head.try_into().map_err(|_| WireError::Truncated { what })?;
         self.rest = rest;
         Ok(u64::from_be_bytes(bytes))
@@ -284,6 +287,7 @@ impl<'a> Reader<'a> {
     /// A count, checked against what remains before anything is reserved from it.
     pub(crate) fn count(&mut self, what: &'static str) -> Result<usize, WireError> {
         let stated = self.u64(what)?;
+        // Past a `usize`'s width is the one refusal; the stated value is carried.
         let count = usize::try_from(stated).map_err(|_| WireError::Overlong {
             what,
             stated,
@@ -329,7 +333,9 @@ impl<'a> Reader<'a> {
     /// A length-prefixed run of text.
     pub(crate) fn text(&mut self, what: &'static str) -> Result<String, WireError> {
         let bytes = self.bytes(what)?;
-        String::from_utf8(bytes.to_vec()).map_err(|_| WireError::NotText { what })
+        std::str::from_utf8(bytes)
+            .map(str::to_owned)
+            .map_err(|cause| WireError::NotText { what, cause })
     }
 
     /// A presence byte and, where there is one, the text.
@@ -440,14 +446,17 @@ pub(crate) fn decode_query(bytes: &[u8]) -> Result<Query, WireError> {
         k::EXTRACT_PAGE => Query::ExtractPage {
             page: reader.count("a page ordinal")?,
         },
-        k::RENDER_PAGE => Query::RenderPage {
-            page: reader.count("a page ordinal")?,
-            dpi: u32::try_from(reader.u64("a resolution")?).map_err(|_| WireError::Overlong {
+        k::RENDER_PAGE => {
+            let page = reader.count("a page ordinal")?;
+            let stated = reader.u64("a resolution")?;
+            // Past a `u32`'s width is the one refusal; the stated value is carried.
+            let dpi = u32::try_from(stated).map_err(|_| WireError::Overlong {
                 what: "a resolution",
-                stated: 0,
+                stated,
                 remaining: reader.remaining(),
-            })?,
-        },
+            })?;
+            Query::RenderPage { page, dpi }
+        }
         k::EXTRACT_IMAGES => Query::ExtractImages {
             page: reader.count("a page ordinal")?,
         },
@@ -1198,6 +1207,27 @@ mod tests {
             matches!(error, super::WireError::Trailing { .. }),
             "{error}"
         );
+    }
+
+    /// A resolution past a `u32` is refused with the value the message stated, and a text field
+    /// that is not UTF-8 with where the decoder stopped.
+    #[test]
+    fn a_refused_field_carries_what_the_message_stated() {
+        let mut query = encode_query(&Query::RenderPage { page: 3, dpi: 300 });
+        let at = query.len().saturating_sub(8);
+        query.truncate(at);
+        query.extend_from_slice(&(1_u64 << 32).to_be_bytes());
+        match decode_query(&query) {
+            Err(super::WireError::Overlong { stated, .. }) => assert_eq!(stated, 1 << 32),
+            other => panic!("expected Overlong, read {other:?}"),
+        }
+        let mut writer = super::Writer::new();
+        writer.bytes(b"a\xFFb");
+        let bytes = writer.finish();
+        match super::Reader::new(&bytes).text("a name") {
+            Err(super::WireError::NotText { cause, .. }) => assert_eq!(cause.valid_up_to(), 1),
+            other => panic!("expected NotText, read {other:?}"),
+        }
     }
 
     /// The budget's allowance of nested content streams crosses as the host stated it — none, zero

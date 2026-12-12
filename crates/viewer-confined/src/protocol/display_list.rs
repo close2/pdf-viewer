@@ -869,10 +869,12 @@ fn table<T>(
 ) -> Result<Vec<T>, ProtocolError> {
     let claimed = count(reader, what, least)?;
     let mut out = Vec::new();
+    // The reservation is bounded by `RESERVE` elements, so the capacity cannot overflow: the
+    // allocator's refusal is the one left, which `NoRoom` names in bytes.
     out.try_reserve(claimed.min(super::RESERVE))
         .map_err(|_| ProtocolError::NoRoom {
             what,
-            bytes: claimed.min(super::RESERVE),
+            bytes: claimed.min(super::RESERVE).saturating_mul(size_of::<T>()),
         })?;
     for _ in 0..claimed {
         out.push(element(reader)?);
@@ -927,6 +929,7 @@ fn at_least(index: u32) -> usize {
 /// [`Uncodable::TooMany`] where a table has grown past what an identifier can address, which
 /// [`DisplayList::add_clip`] and [`DisplayList::add_soft_mask`] both already refuse to do.
 fn identifier(what: &'static str, index: usize) -> Result<u32, Uncodable> {
+    // Past a `u32`'s width is the one refusal, which `TooMany` names.
     u32::try_from(index).map_err(|_| Uncodable::TooMany { what })
 }
 
@@ -977,6 +980,7 @@ impl<T: ?Sized> Interned<T> {
         if let Some(existing) = self.at.get(&identity) {
             return Ok(*existing);
         }
+        // Past a `u32`'s width is the one refusal, which `TooMany` names.
         let next = u32::try_from(self.order.len()).map_err(|_| Uncodable::TooMany { what })?;
         self.order.push(Arc::clone(value));
         self.at.insert(identity, next);
@@ -2266,6 +2270,7 @@ fn read_list_tables(
     let masks = count(reader, "a display list's soft masks", least::SOFT_MASK)?;
     for _ in 0..masks {
         let mask = read_soft_mask(reader, &paths, &samples, &shadings, clips, masks)?;
+        // `add_soft_mask` refuses only `TooManySoftMasks`, which `why` names.
         list.add_soft_mask(mask)
             .map_err(|_| ProtocolError::Unbuildable {
                 what: "a display list's soft masks",
@@ -2430,6 +2435,7 @@ fn read_clips(reader: &mut Reader<'_>, list: &mut DisplayList) -> Result<(), Pro
             fill_rule,
             parent: parent.map(ClipId::new),
         };
+        // `add_clip` refuses only `TooManyClips`, which `why` names.
         let rebuilt = list
             .add_clip(clip)
             .map_err(|_| ProtocolError::Unbuildable {
@@ -2464,10 +2470,13 @@ fn read_commands(
     }
     let claimed = count(reader, "a display list's commands", least::COMMAND)?;
     let mut out = Vec::new();
+    // As `table`'s: the allocator's refusal is the one left, named in bytes.
     out.try_reserve(claimed.min(super::RESERVE))
         .map_err(|_| ProtocolError::NoRoom {
             what: "a display list's commands",
-            bytes: claimed.min(super::RESERVE),
+            bytes: claimed
+                .min(super::RESERVE)
+                .saturating_mul(size_of::<Command>()),
         })?;
     for _ in 0..claimed {
         out.push(read_command(

@@ -2055,6 +2055,8 @@ impl<'a> PageWriter<'a> {
             .get(place)
             .cloned()
             .ok_or_else(inconsistent)?;
+        // The table took this region only where `brush` accepted it at this transform, so a
+        // refusal here is the table and the writer disagreeing, which is what `Inconsistent` names.
         let brush = tiles::brush(&tiled, self.target.transform).map_err(|_| inconsistent())?;
         // A fill's tiles are inside the region's clip, which the element's geometry states; a
         // stroke's are inside the clip in force, which its element is written inside.
@@ -2189,6 +2191,8 @@ impl<'a> PageWriter<'a> {
             transform,
             ..tiled.clone()
         };
+        // As a fill's: the table accepted this region's brush, and the pen's space places the same
+        // copies, so a refusal is the table and the writer disagreeing.
         let brush =
             tiles::brush(&in_pen_space, self.target.transform).map_err(|_| inconsistent())?;
         if classify::mitre(pen_path, stroke) == Mitre::Mixed {
@@ -2574,6 +2578,8 @@ impl<'a> PageWriter<'a> {
                 let brush = super::markup::in_element_space(shading, *transform)
                     .ok_or(WriteError::Inconsistent(self.index))
                     .and_then(|placed| {
+                        // The classification admitted this brush, so a refusal is the two
+                        // disagreeing, which is what `Inconsistent` names.
                         super::gradient::brush(&placed, *transform, self.target.transform)
                             .map_err(|_| WriteError::Inconsistent(self.index))
                     })?;

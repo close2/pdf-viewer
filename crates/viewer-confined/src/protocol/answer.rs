@@ -442,13 +442,14 @@ pub(crate) fn encode_answer(answer: &Answer<'_>, marks: &Marks) -> Result<Vec<u8
                 tiled_fills: page.tiled_fills.to_vec(),
             };
             let bytes =
-                display_list::encode_marked(&page.list, &marked).map_err(|_| Uncarried {
+                display_list::encode_marked(&page.list, &marked).map_err(|cause| Uncarried {
                     message: "Answer::PrintPage",
-                    reason: "the page's marks are one of the four `display_list::Uncodable` names \
-                         this format does not carry, and a print page has no pixel arm to fall \
+                    reason: "the page's marks are a list this format does not carry, which the \
+                         cause names, and a print page has no pixel arm to fall \
                          back to: a frame that cannot cross as marks crosses as the raster the \
                          confined process already drew, and a page at the printer's resolution \
                          is not drawn there at all",
+                    cause: Some(cause),
                 })?;
             writer.u8(k::PRINT_PAGE).usize(page.page);
             match page.target {

@@ -40,6 +40,7 @@ pub(super) fn decode_page_target(reader: &mut Reader<'_>) -> Result<PageTarget, 
         2 => PageTarget::Last,
         3 => PageTarget::Next,
         4 => PageTarget::Previous,
+        // Past an `isize`'s width is the one refusal, and no such value fits the field's `u32`.
         5 => PageTarget::Relative(isize::try_from(reader.i64("a relative page")?).map_err(
             |_| ProtocolError::Unrecognised {
                 what: "a relative page",

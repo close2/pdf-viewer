@@ -470,6 +470,7 @@ pub(super) fn encode_event(event: &Event) -> Result<Vec<u8>, Uncarried> {
                 message: "Event::NeedsRender",
                 reason: "the confined process rasterises what it interprets, so the host is sent \
                          the pixels rather than the display list",
+                cause: None,
             });
         }
     }
@@ -615,6 +616,7 @@ pub(super) fn decode_event(bytes: &[u8]) -> Result<Event, ProtocolError> {
                 0 => None,
                 1 => {
                     let bits = reader.u32("an RC4 key's length")?;
+                    // Past a `u16`'s width is the one refusal; the value is carried.
                     let key_bits =
                         u16::try_from(bits).map_err(|_| ProtocolError::Unrecognised {
                             what: "an RC4 key's length",
@@ -1261,6 +1263,7 @@ fn read_window(reader: &mut Reader<'_>) -> Result<Option<pdf_model::media::Windo
         value: u32::from(value),
     };
     // An offset the core wrote from an `i32`; a wider one is not its message.
+    // Past an `i32`'s width is the one refusal, and no such value fits the field's `u32`.
     let offset = |value: i64| {
         i32::try_from(value).map_err(|_| ProtocolError::Unrecognised {
             what: "a floating window's offset",
@@ -1444,6 +1447,7 @@ fn read_sound(
     }
     let rate = reader.u32("a sound's rate")?;
     let channels = reader.u32("a sound's channels")?;
+    // Past a `u16`'s width is the one refusal; the value is carried.
     let channels = u16::try_from(channels).map_err(|_| ProtocolError::Unrecognised {
         what: "a sound's channels",
         value: channels,

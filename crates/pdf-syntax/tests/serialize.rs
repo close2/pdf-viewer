@@ -24,6 +24,7 @@
 
 use std::fmt::Write as _;
 
+use pdf_syntax::linearize::{LinearizeError, Plan, serialize_linearized};
 use pdf_syntax::object::{Dictionary, Name, Object, ObjectId};
 use pdf_syntax::serialize::{
     Assembly, AssemblyError, Form, ObjectStreams, Options, SerializeError, Streams, serialize,
@@ -901,5 +902,106 @@ fn a_new_files_identifier_pair_is_equal_and_distinct_from_its_source() {
             &[3, 4],
             "the source's changing ID is not the new file ID"
         );
+    }
+}
+
+/// The one-page fixture's tree, page and content copied, under a catalog this test writes whose
+/// `/Scale` holds `value`: an assembly whose one written-by-hand object carries the real.
+fn with_a_real_in_the_catalog(source: &Document, value: f64) -> (Assembly<'_>, ObjectId) {
+    let mut assembly = Assembly::new(vec![source]);
+    let tree = assembly
+        .copy(0, ObjectId::new(2, 0))
+        .expect("source 0 exists");
+    let page = assembly
+        .copy(0, ObjectId::new(3, 0))
+        .expect("source 0 exists");
+    assembly
+        .copy(0, ObjectId::new(4, 0))
+        .expect("source 0 exists");
+    let root = assembly.reserve().expect("a number is free");
+    let mut catalog = Dictionary::new();
+    catalog.insert(
+        Name::new(&b"Type"[..]),
+        Object::Name(Name::new(&b"Catalog"[..])),
+    );
+    catalog.insert(Name::new(&b"Pages"[..]), Object::Reference(tree));
+    catalog.insert(
+        Name::new(&b"Scale"[..]),
+        Object::Array(vec![Object::Integer(1), Object::Real(value)].into()),
+    );
+    assembly
+        .place(root, Object::Dictionary(catalog))
+        .expect("the slot was reserved");
+    assembly.set_root(root);
+    (assembly, page)
+}
+
+/// §7.3.3 writes a real as "one or more decimal digits with an optional sign and a leading,
+/// trailing, or embedded PERIOD", which no infinity and no NaN is: an assembly holding one is
+/// refused by name, in either cross-reference form and inside an object stream alike, rather
+/// than written as a number nobody stated (ADR 6925).
+#[test]
+fn an_assembly_holding_a_real_section_7_3_3_cannot_spell_is_refused() {
+    let source = open(one_page());
+    for value in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+        for (form, object_streams) in [
+            (Form::Table, ObjectStreams::Disable),
+            (Form::Stream, ObjectStreams::Disable),
+            (Form::Stream, ObjectStreams::DEFAULT),
+        ] {
+            let (assembly, _) = with_a_real_in_the_catalog(&source, value);
+            let options = Options {
+                object_streams,
+                ..Options::new(form)
+            };
+            let mut bytes = Vec::new();
+            let refused = serialize(
+                &assembly,
+                Version { major: 1, minor: 7 },
+                options,
+                &mut bytes,
+            )
+            .expect_err("§7.3.3 has no spelling for the value");
+            assert!(
+                matches!(
+                    refused,
+                    SerializeError::NonFinite(pdf_syntax::write::NonFinite { value: stated })
+                        if stated.to_bits() == value.to_bits()
+                ),
+                "{value} {form:?}: {refused:?}"
+            );
+        }
+    }
+}
+
+/// Annex F's writer makes the same refusal: a linearised file is §7.3.3's syntax too (ADR 6925).
+#[test]
+fn a_linearised_assembly_holding_a_real_section_7_3_3_cannot_spell_is_refused() {
+    let source = open(one_page());
+    for value in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+        for form in [Form::Table, Form::Stream] {
+            let (assembly, page) = with_a_real_in_the_catalog(&source, value);
+            let plan = Plan {
+                pages: vec![page],
+                first_page: 0,
+            };
+            let mut bytes = Vec::new();
+            let refused = serialize_linearized(
+                &assembly,
+                Version { major: 1, minor: 7 },
+                Options::new(form),
+                &plan,
+                &mut bytes,
+            )
+            .expect_err("§7.3.3 has no spelling for the value");
+            assert!(
+                matches!(
+                    refused,
+                    LinearizeError::NonFinite(pdf_syntax::write::NonFinite { value: stated })
+                        if stated.to_bits() == value.to_bits()
+                ),
+                "{value} {form:?}: {refused:?}"
+            );
+        }
     }
 }

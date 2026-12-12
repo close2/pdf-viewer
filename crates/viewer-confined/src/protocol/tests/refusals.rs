@@ -288,3 +288,41 @@ fn a_frame_header_names_its_kind_and_length() {
     absurd[1..].copy_from_slice(&(confined_transport::frame::MAX_MESSAGE + 1).to_be_bytes());
     assert_eq!(parse_frame_header(absurd), None);
 }
+
+/// A string field that is not UTF-8 is refused with where the decoder stopped, and a generation
+/// number past a `u16` with the value the message stated.
+#[test]
+fn a_refused_field_carries_what_the_message_stated() {
+    let mut writer = Writer::new();
+    writer.bytes(b"a\xFFb");
+    let bytes = writer.finish();
+    match Reader::new(&bytes).string("a title") {
+        Err(ProtocolError::NotText { what, cause }) => {
+            assert_eq!(what, "a title");
+            assert_eq!(cause.valid_up_to(), 1);
+        }
+        other => panic!("expected NotText, read {other:?}"),
+    }
+    let mut writer = Writer::new();
+    writer.u32(7).u32(70_000);
+    let bytes = writer.finish();
+    assert_eq!(
+        Reader::new(&bytes).object("an object"),
+        Err(ProtocolError::Unrecognised {
+            what: "a generation number",
+            value: 70_000,
+        })
+    );
+}
+
+/// A page whose marks do not cross says which of the display list's refusals stopped it.
+#[test]
+fn an_uncarried_list_names_the_display_lists_refusal() {
+    let refused = Uncarried {
+        message: "Answer::PrintPage",
+        reason: "the page's marks are a list this format does not carry",
+        cause: Some(display_list::Uncodable::TransferChannel),
+    };
+    let sentence = refused.to_string();
+    assert!(sentence.contains("transfer channel"), "{sentence}");
+}

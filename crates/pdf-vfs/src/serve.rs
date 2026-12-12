@@ -485,6 +485,7 @@ fn open(
             // The first, because a frame carries one document and the sender attaches it to the
             // header; anything after it is nobody's and the caller closes it.
             let descriptor = descriptors.remove(0);
+            // `from_handle` refuses only a length this process cannot address (its `# Errors`).
             FileBytes::from_handle(std::fs::File::from(descriptor), length).map_err(|_| {
                 WorkerError::Refused(String::from(
                     "the document's stated length is more than this process can address",

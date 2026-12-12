@@ -684,9 +684,9 @@ impl InProcess {
 
     /// One page as a `Selection`, refused where the document does not have it.
     fn one_page(page: usize) -> Result<Selection, WorkerError> {
-        page.to_string()
-            .parse()
-            .map_err(|_| WorkerError::NotPresent(format!("page {page} is not a page number")))
+        page.to_string().parse().map_err(|error| {
+            WorkerError::NotPresent(format!("page {page} is not a page number: {error}"))
+        })
     }
 }
 
@@ -1216,7 +1216,7 @@ const INFORMATION_NAMES: [(&str, &str); 9] = [
 /// so this file is not the place it would be deleted from.
 fn information_entries(json: &[u8]) -> Result<Vec<update::InfoEntry>, WorkerError> {
     let text = std::str::from_utf8(json)
-        .map_err(|_| WorkerError::Refused(String::from("meta/info.json: not UTF-8")))?;
+        .map_err(|error| WorkerError::Refused(format!("meta/info.json: not UTF-8: {error}")))?;
     let stated = read_flat_object(text).map_err(WorkerError::Refused)?;
     let mut entries = Vec::with_capacity(INFORMATION_NAMES.len());
     for (name, _) in &stated {
@@ -1356,6 +1356,8 @@ fn read_string(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Result<S
                                 String::from("meta/info.json: a \\u escape is cut short")
                             })?);
                         }
+                        // Four characters neither overflow a `u32` nor are empty, so a refusal is
+                        // a character that is not a hexadecimal digit, which the sentence names.
                         let code = u32::from_str_radix(&digits, 16).map_err(|_| {
                             format!("meta/info.json: \\u{digits} is not four hexadecimal digits")
                         })?;
@@ -1372,6 +1374,22 @@ fn read_string(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Result<S
                 }
             }
             other => out.push(other),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{InProcess, WorkerError};
+
+    /// Page zero is refused with the selection grammar's own reason, not only as "not a page".
+    #[test]
+    fn page_zero_says_why_it_is_no_page() {
+        match InProcess::one_page(0) {
+            Err(WorkerError::NotPresent(sentence)) => {
+                assert!(sentence.contains("count from 1"), "{sentence}");
+            }
+            other => panic!("expected NotPresent, read {other:?}"),
         }
     }
 }

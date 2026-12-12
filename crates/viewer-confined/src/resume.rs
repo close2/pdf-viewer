@@ -300,6 +300,7 @@ mod tests {
             ConfinedError::Uncarried(crate::Uncarried {
                 message: "Command::RenderReady",
                 reason: "the confined process answers it itself",
+                cause: None,
             }),
             ConfinedError::Cancelled,
         ];

@@ -1054,6 +1054,7 @@ fn encode_collection_data(writer: &mut Writer, data: &Object) -> Result<(), Unca
                 message: "Answer::Collection",
                 reason: "a collection subitem's /D is not the text string, date or number \
                          Table 47 describes",
+                cause: None,
             });
         }
     }
@@ -1322,6 +1323,7 @@ fn encode_xmp_error(writer: &mut Writer, error: &XmpError) -> Result<(), Uncarri
             return Err(Uncarried {
                 message: "Answer::Properties",
                 reason: "the metadata stream failed in a way this build does not name",
+                cause: None,
             });
         }
     }
@@ -1854,6 +1856,7 @@ fn decode_rich(
         };
         let what = "a rich paragraph's list level";
         let level = reader.u32(what)?;
+        // Past a `u16`'s width is the one refusal; the value is carried.
         let level =
             u16::try_from(level).map_err(|_| ProtocolError::Unrecognised { what, value: level })?;
         let tag = if reader.bool("a list item's tag")? {

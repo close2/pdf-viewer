@@ -183,3 +183,23 @@ fn an_image_that_does_not_qualify_is_png_and_says_why() {
     masked[3] = 128;
     assert_eq!(reason(&masked.into(), true), [(0, ImageAsPng::Masked, 1)]);
 }
+
+/// A codestream whose frame is not the image's grid is PNG for that reason, not as a codestream
+/// the sandbox did not decode: the two reasons are told apart.
+#[test]
+fn a_codestream_of_another_grid_says_so_rather_than_undecoded() {
+    let (_, samples) = codestream(64, 48, 3);
+    let (other_grid, _) = codestream(32, 48, 3);
+    let list = page_with(&samples, (64, 48));
+    let marks = [ImageMark {
+        samples: Arc::clone(&samples),
+        codestream: Arc::clone(&other_grid),
+    }];
+    let (written, difference) = write(&list, &marks, true);
+    assert!(difference <= check::LEVEL_BOUND);
+    assert_eq!(written.images.as_jpeg, 0);
+    assert_eq!(
+        written.images.as_png,
+        [(0, ImageAsPng::NotTheImagesGrid, 1)]
+    );
+}

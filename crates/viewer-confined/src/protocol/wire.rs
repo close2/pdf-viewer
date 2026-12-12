@@ -260,6 +260,8 @@ impl<'a> Reader<'a> {
             .ok_or(ProtocolError::Truncated { what })
     }
 
+    // `take` answers exactly the width asked for, so each `try_into` below refuses only for a
+    // slice of another length, which it never is.
     pub(super) fn u32(&mut self, what: &'static str) -> Result<u32, ProtocolError> {
         let bytes: [u8; 4] = self
             .take(4, what)?
@@ -287,6 +289,7 @@ impl<'a> Reader<'a> {
     /// A count, refused where this machine cannot hold it.
     pub(super) fn usize(&mut self, what: &'static str) -> Result<usize, ProtocolError> {
         let value = self.u64(what)?;
+        // Past a `usize`'s width is the one refusal; no message holds that many bytes.
         usize::try_from(value).map_err(|_| ProtocolError::Overlong {
             what,
             claimed: usize::MAX,
@@ -336,6 +339,8 @@ impl<'a> Reader<'a> {
     pub(super) fn owned_bytes(&mut self, what: &'static str) -> Result<Vec<u8>, ProtocolError> {
         let bytes = self.bytes(what)?;
         let mut out = Vec::new();
+        // The length is the message's own, so the capacity cannot overflow: the allocator's
+        // refusal is the one left, which `NoRoom` names.
         out.try_reserve_exact(bytes.len())
             .map_err(|_| ProtocolError::NoRoom {
                 what,
@@ -347,7 +352,10 @@ impl<'a> Reader<'a> {
 
     pub(super) fn string(&mut self, what: &'static str) -> Result<String, ProtocolError> {
         let bytes = self.owned_bytes(what)?;
-        String::from_utf8(bytes).map_err(|_| ProtocolError::NotText { what })
+        String::from_utf8(bytes).map_err(|error| ProtocolError::NotText {
+            what,
+            cause: error.utf8_error(),
+        })
     }
 
     pub(super) fn option_string(
@@ -515,11 +523,11 @@ impl<'a> Reader<'a> {
 
     pub(super) fn object(&mut self, what: &'static str) -> Result<ObjectId, ProtocolError> {
         let number = self.u32(what)?;
-        let generation =
-            u16::try_from(self.u32(what)?).map_err(|_| ProtocolError::Unrecognised {
-                what: "a generation number",
-                value: u32::MAX,
-            })?;
+        let stated = self.u32(what)?;
+        let generation = u16::try_from(stated).map_err(|_| ProtocolError::Unrecognised {
+            what: "a generation number",
+            value: stated,
+        })?;
         Ok(ObjectId::new(number, generation))
     }
 }

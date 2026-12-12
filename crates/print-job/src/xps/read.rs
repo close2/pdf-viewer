@@ -94,9 +94,9 @@ pub enum ReadError {
         /// What the decoder said.
         reason: String,
     },
-    /// A page's clip or soft mask table is full.
-    #[error("a page's clip or mask table is full")]
-    Table,
+    /// A page's clip or soft mask table is full: the display list's refusal.
+    #[error("a page's clip or mask table is full: {0}")]
+    Table(pdf_render::DisplayListError),
     /// A font part (ADR 4422).
     #[error("the font {part} does not read: {reason}")]
     Font {
@@ -602,10 +602,12 @@ impl<'a> PageReader<'a> {
             return Err(ReadError::Unexpected(page.name.clone()));
         }
         let points = |name: &str| -> Result<f32, ReadError> {
-            let units: f64 = page
-                .required(name)?
+            let stated = page.required(name)?;
+            // The value's text is carried, and it is all `ParseFloatError` knows: empty, or not
+            // a number's spelling.
+            let units: f64 = stated
                 .parse()
-                .map_err(|_| markup::syntax("a page size", name))?;
+                .map_err(|_| markup::syntax("a page size", stated))?;
             // The writer stated the list's `f32` times 4/3 in `f64`; the quotient rounds back.
             #[expect(
                 clippy::cast_possible_truncation,
@@ -639,12 +641,13 @@ impl<'a> PageReader<'a> {
         let mut pages = Vec::new();
         for root in roots {
             root.only(&["RenderTransform"])?;
-            let stated: Vec<f64> = root
-                .required("RenderTransform")?
+            let text = root.required("RenderTransform")?;
+            // The value's text is carried, which says everything the float parser's refusal does.
+            let stated: Vec<f64> = text
                 .split(',')
                 .map(str::parse::<f64>)
                 .collect::<Result<_, _>>()
-                .map_err(|_| markup::syntax("the root transform", "RenderTransform"))?;
+                .map_err(|_| markup::syntax("the root transform", text))?;
             // The page's flip into page units, scaled by the page's own scale and moved to its
             // place on the sheet (ADR 4869): `a,0,0,-a,left,top` with `a` above zero.
             let [scale, 0.0, 0.0, flipped, left, top] = stated[..] else {
@@ -866,10 +869,11 @@ impl<'a> PageReader<'a> {
             ));
         }
         let font = (self.fonts)(element.required("FontUri")?)?;
-        let em: f64 = element
-            .required("FontRenderingEmSize")?
+        let em_text = element.required("FontRenderingEmSize")?;
+        // The value's text is carried, which says everything the float parser's refusal does.
+        let em: f64 = em_text
             .parse()
-            .map_err(|_| markup::syntax("an em size", "FontRenderingEmSize"))?;
+            .map_err(|_| markup::syntax("an em size", em_text))?;
         if !em.is_normal() || em < 0.0 {
             return Err(ReadError::Syntax(markup::syntax(
                 "an em size",
@@ -904,6 +908,7 @@ impl<'a> PageReader<'a> {
                     if taken.len() != code_units {
                         return Err(bad());
                     }
+                    // `FromUtf16Error` holds nothing; the entry `bad` carries is the cause.
                     text = String::from_utf16(&taken).map_err(|_| bad())?;
                 }
                 left_in_cluster = glyphs;
@@ -919,6 +924,7 @@ impl<'a> PageReader<'a> {
                 self.paint_glyph(&fill, (outline, transform), clip, out)?;
             }
             if !advance.is_empty() {
+                // The entry `bad` carries holds the advance's text, all the parser's refusal knows.
                 let step: f64 = advance.parse().map_err(|_| bad())?;
                 if !step.is_finite() || step < 0.0 {
                     return Err(bad());
@@ -1029,7 +1035,7 @@ impl<'a> PageReader<'a> {
                     luminance: None,
                     black: None,
                 })
-                .map_err(|_| ReadError::Table)?;
+                .map_err(ReadError::Table)?;
             return Ok((Some(id), rest));
         }
         let visual = mask
@@ -1048,7 +1054,7 @@ impl<'a> PageReader<'a> {
                 luminance: None,
                 black: None,
             })
-            .map_err(|_| ReadError::Table)?;
+            .map_err(ReadError::Table)?;
         Ok((Some(id), rest))
     }
 
@@ -1119,7 +1125,7 @@ impl<'a> PageReader<'a> {
                 fill_rule: markup::parse_fill_rule(geometry.required("FillRule")?)?,
                 parent,
             })
-            .map_err(|_| ReadError::Table)
+            .map_err(ReadError::Table)
     }
 
     /// A `<Path>`: a fill, a stroke, or an image over the unit square.
@@ -1381,7 +1387,7 @@ impl<'a> PageReader<'a> {
                         fill_rule: rule,
                         parent: clip,
                     })
-                    .map_err(|_| ReadError::Table)?;
+                    .map_err(ReadError::Table)?;
                 (Some(region), path.hull().map(|hull| hull.mapped(to_list)))
             }
             Area::Stroke(path, to_list, stroke) => {
@@ -1467,7 +1473,7 @@ impl<'a> PageReader<'a> {
                 luminance: None,
                 black: None,
             })
-            .map_err(|_| ReadError::Table)?;
+            .map_err(ReadError::Table)?;
         out.push(Command::Group {
             commands: shaped,
             alpha: 1.0,
@@ -1550,7 +1556,7 @@ impl<'a> PageReader<'a> {
                             fill_rule: FillRule::NonZero,
                             parent: region,
                         })
-                        .map_err(|_| ReadError::Table)?
+                        .map_err(ReadError::Table)?
                         .into()
                 } else {
                     region
@@ -1914,6 +1920,7 @@ fn gradient_stops(brush: &Element, alpha: f32) -> Result<Ramp, ReadError> {
 }
 
 fn number(text: &str) -> Result<f32, ReadError> {
+    // The text is carried, which says everything the float parser's refusal does.
     text.parse::<f32>()
         .map_err(|_| ReadError::Syntax(markup::syntax("a number", text)))
 }
@@ -1952,6 +1959,7 @@ fn pen(element: &Element) -> Result<Stroke, ReadError> {
         .map_or(Ok(10.0), number)?;
     let thickness = f64::from(width);
     let multiple = |text: &str| -> Result<f32, ReadError> {
+        // The text is carried, which says everything the float parser's refusal does.
         let value: f64 = text.parse().map_err(|_| markup::syntax("a dash", text))?;
         // The writer divided the list's `f32` by the width in `f64`; the product rounds back.
         #[expect(

@@ -44,8 +44,10 @@ pub enum ImageAsPng {
     Masked,
     /// Its codestream's markers keep it PNG.
     Markers(MarkersRefused),
-    /// `pdf-sandbox` did not decode the codestream, or its frame is not the image's grid.
+    /// `pdf-sandbox` did not decode the codestream.
     Undecoded,
+    /// The codestream's frame, as its markers state it or as it decoded, is not the image's grid.
+    NotTheImagesGrid,
     /// The decode is not the oracle's samples: a colour space, a `/Decode` array or a stated
     /// `/ColorTransform` made them something the codestream alone does not say.
     NotTheOraclesSamples,
@@ -109,12 +111,14 @@ fn decide(image: &Image, marks: &[ImageMark]) -> Result<Passed, ImageAsPng> {
     }
     let facts = jpeg::facts(&mark.codestream).map_err(ImageAsPng::Markers)?;
     if (facts.width, facts.height) != (image.width, image.height) {
-        return Err(ImageAsPng::Undecoded);
+        return Err(ImageAsPng::NotTheImagesGrid);
     }
+    // The sandbox's words are not kept: a reason is a tally a job reports by kind, and a sentence
+    // would split one kind into as many rows as the decoder has words.
     let (width, height, samples) =
         jpeg::decode_confined(&mark.codestream).map_err(|_| ImageAsPng::Undecoded)?;
     if (width, height) != (image.width, image.height) {
-        return Err(ImageAsPng::Undecoded);
+        return Err(ImageAsPng::NotTheImagesGrid);
     }
     // A one-byte image is compared as the four bytes it stands for, which is what the decode
     // answers in (ADR 6453).

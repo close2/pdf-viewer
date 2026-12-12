@@ -8,12 +8,17 @@
 /// side of the boundary. It is an error rather than a silent skip because a host that asked for
 /// something and got nothing back would have no way to tell that from an answer of nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("{message} does not cross this boundary: {reason}")]
+#[error(
+    "{message} does not cross this boundary: {reason}{}",
+    .cause.map_or_else(String::new, |cause| format!(" ({cause})"))
+)]
 pub struct Uncarried {
     /// The variant's name, as `viewer-core` spells it.
     pub message: &'static str,
     /// Why it stays where it is.
     pub reason: &'static str,
+    /// The display list's refusal, where a list's marks are what did not cross.
+    pub cause: Option<super::display_list::Uncodable>,
 }
 
 /// Why a message could not be read.
@@ -42,10 +47,12 @@ pub enum ProtocolError {
     /// Every string crossing this boundary has already been decoded from the document's own
     /// encoding by `pdf-syntax`, so one that is not UTF-8 here is a transport fault rather than
     /// a document's.
-    #[error("{what} was not UTF-8")]
+    #[error("{what} was not UTF-8: {cause}")]
     NotText {
         /// Which field.
         what: &'static str,
+        /// Where the decoder stopped.
+        cause: std::str::Utf8Error,
     },
     /// A length field describes more bytes than the message holds.
     #[error("{what} claims {claimed} bytes and the message holds {available}")]

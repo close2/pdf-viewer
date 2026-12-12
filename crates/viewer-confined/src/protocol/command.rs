@@ -223,8 +223,8 @@ pub(crate) type ReceivedDescriptor = confined_transport::link::ReceivedDescripto
 ///
 /// One predicate for the two halves of the encoder — [`encode_command`]'s tag and
 /// [`command_descriptor`]'s answer — so that they cannot disagree. A file on disk crosses as a
-/// descriptor wherever the platform can pass one; elsewhere it does not cross at all, and
-/// [`encode_command`] says so by name.
+/// descriptor wherever the platform can pass one; elsewhere it crosses whole, read into memory,
+/// and [`encode_command`] says so by name where there is no room to read it.
 fn crosses_as_descriptor(bytes: &pdf_syntax::FileBytes) -> bool {
     cfg!(unix) && bytes.is_on_disk()
 }
@@ -256,6 +256,7 @@ fn document_from_descriptor(
     // The first, because a frame carries one document and the sender attaches it to the
     // header; anything after it is nobody's and the caller closes it.
     let descriptor = descriptors.remove(0);
+    // `from_handle` refuses only a length this process cannot address (its `# Errors`).
     pdf_syntax::FileBytes::from_handle(std::fs::File::from(descriptor), length).map_err(|_| {
         ProtocolError::Unbuildable {
             what: "a document on disk",
@@ -309,10 +310,14 @@ pub(crate) fn encode_command(command: &Command) -> Result<Vec<u8>, Uncarried> {
             if crosses_as_descriptor(bytes) {
                 writer.u8(open_kind::ON_DISK).u64(as_u64(bytes.len()));
             } else {
+                // `whole` refuses only `NoRoom`, which this reason names; its length is not
+                // carried because `Uncarried`'s words are static.
                 let whole = bytes.whole().map_err(|_| Uncarried {
                     message: "Command::Open",
-                    reason: "the document is on disk, which crosses as a descriptor on a \
-                             platform that passes one, and this is not that platform",
+                    reason: "the document is on disk on a platform that passes no descriptor, \
+                             so it crosses whole, and this process could not find room to read \
+                             it whole",
+                    cause: None,
                 })?;
                 writer.u8(open_kind::BYTES).bytes(whole);
             }
@@ -866,6 +871,7 @@ pub(crate) fn encode_command(command: &Command) -> Result<Vec<u8>, Uncarried> {
                 message: "Command::RenderReady",
                 reason: "the confined process holds the rasteriser, so a render request never \
                          leaves it and the answer to one never comes back in",
+                cause: None,
             });
         }
     }
@@ -1069,6 +1075,8 @@ pub(crate) fn decode_command_holding(
         k::CLOCK => {
             let stated = reader.bool("whether a modification date was stated")?;
             let year = reader.i64("a modification date's year")?;
+            // An `i64` fails to be an `i32` one way, past its width; the value's magnitude is
+            // carried where the field's `u32` holds it.
             let year = i32::try_from(year).map_err(|_| ProtocolError::Unrecognised {
                 what: "a modification date's year",
                 value: u32::try_from(year.unsigned_abs()).unwrap_or(u32::MAX),
@@ -1080,6 +1088,7 @@ pub(crate) fn decode_command_holding(
             let second = reader.u8("a modification date's second")?;
             let zoned = reader.bool("whether a modification date states a zone")?;
             let offset = reader.i64("a modification date's zone offset")?;
+            // As the year: past an `i16`'s width is the one refusal.
             let offset = i16::try_from(offset).map_err(|_| ProtocolError::Unrecognised {
                 what: "a modification date's zone offset",
                 value: u32::try_from(offset.unsigned_abs()).unwrap_or(u32::MAX),
@@ -1101,6 +1110,7 @@ pub(crate) fn decode_command_holding(
         }
         // The empty text is §14.9.2.2's own "language is unknown", which is stating none; a tag of
         // the wrong shape is no host's preference and refused as the value it is not.
+        // `NotALanguageTag` has one cause, which `why` names; its text is the host's own.
         k::TYPING_LANGUAGE => Command::TypingLanguage(
             pdf_model::view::LanguageTag::stated(&reader.string("the typing language")?).map_err(
                 |_| ProtocolError::Unbuildable {
