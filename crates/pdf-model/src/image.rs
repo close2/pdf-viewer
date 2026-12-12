@@ -67,6 +67,7 @@ mod space;
 #[cfg(test)]
 mod tests;
 mod unpack;
+mod visible;
 
 pub(crate) use ahead::{AHEAD_FLOOR, DecodesAhead};
 pub use cache::{MaskCache, NamedStream, RasterCache, ShapeMasks, StreamIdentity};
@@ -80,6 +81,7 @@ pub use mask::{
 };
 pub(crate) use mask::{decode_reporting_frame, decode_stencil_reporting_frame};
 pub use pdf_sandbox::jpeg::{BandedDecodes, banded_decodes};
+pub(crate) use visible::window as visible_window;
 
 /// [`ImageError::Malformed`]'s detail for a stream whose bytes a filter this reader runs found not
 /// to be in its format: the stream's own fault, which

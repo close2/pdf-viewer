@@ -240,6 +240,11 @@ const READ: &[(&str, &str, &str)] = &[
         "length: pack_bits: width*height of a decoded raster in memory (sole caller jpx.rs:652)",
     ),
     (
+        "pdf-model/src/image/visible.rs",
+        "to.checked_sub(from)?.checked_mul(bottom.checked_sub(top)?)?",
+        "length: a window of rows and columns inside a decoded raster already in memory, at most half its length (visible.rs window)",
+    ),
+    (
         "pdf-model/src/jpeg2000.rs",
         "usize::from(image.components)",
         "bounded: image.components is a u16 from the codestream: at most 65 535 entries by type",

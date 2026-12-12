@@ -200,7 +200,7 @@ impl ShapeMasks {
 /// §10.5's transfer does not break that sharing: it rides on the mark and a backend applies it
 /// over the finished raster (ADR 1125), so no transferred copy of the samples is made for this
 /// budget to bound.
-const RASTER_BUDGET: usize = 64 << 20;
+pub(super) const RASTER_BUDGET: usize = 64 << 20;
 
 /// Base rasters already decoded, keyed by everything the decode depends on.
 ///

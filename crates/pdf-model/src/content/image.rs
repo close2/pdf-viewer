@@ -464,6 +464,9 @@ impl Interpreter<'_> {
                 // what makes the image's own antialiased edge take the clause's value rather than
                 // the composite of an already-transferred colour.
                 let image = picture.source(|image| image);
+                // §14.11.2.1: what the page's boundary cannot show of a large raster is not kept
+                // (ADR 6757); before the account below, which pins what it charges.
+                let (image, transform) = self.within_the_page(image, transform);
                 if !stencil && self.view.purpose() == crate::optional_content::Purpose::Print {
                     self.note_image_mark(stream, &image);
                 }
@@ -501,6 +504,35 @@ impl Interpreter<'_> {
             Err(error) => self.note(Unsupported::Image {
                 name: format!("{name}: {error}"),
             }),
+        }
+    }
+
+    /// The part of `image` the page's boundary can show, placed where it lay, in place of the
+    /// whole: `image::visible_window` says which rasters, and why that is every sample shown.
+    ///
+    /// Asked only where the list is a page's and the marks stay where they are made: not inside a
+    /// tiling pattern's cell, whose commands are copied to every other site after this (ADR 0430),
+    /// and not under `Purpose::Print`, where a job may pass a `DCTDecode` image's codestream
+    /// through and match it to these samples by identity (ADR 4493).
+    fn within_the_page(
+        &self,
+        image: pdf_render::ImageSource,
+        transform: Transform,
+    ) -> (pdf_render::ImageSource, Transform) {
+        let pdf_render::ImageSource::Decoded(decoded) = &image else {
+            return (image, transform);
+        };
+        if self.tiling_cells_running > 0
+            || self.view.purpose() == crate::optional_content::Purpose::Print
+        {
+            return (image, transform);
+        }
+        let Some(region) = self.list.content_clip() else {
+            return (image, transform);
+        };
+        match crate::image::visible_window(decoded, transform, region) {
+            Some((kept, placed)) => (pdf_render::ImageSource::Decoded(kept), placed),
+            None => (image, transform),
         }
     }
 

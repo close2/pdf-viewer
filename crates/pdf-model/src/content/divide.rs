@@ -1461,6 +1461,27 @@ impl Interpreter<'_> {
     }
 }
 
+/// An interpreter for one piece of `inputs`'s page, its list stating the page's boundary as
+/// `interpret_into` states it on the page's own: what a mark reads of it — a large image's window
+/// (ADR 6757), a dash pattern's count — is then the same in a piece as in the page read whole.
+fn piece_interpreter<'i>(inputs: &Inputs<'i>) -> Interpreter<'i> {
+    let mut interpreter = Interpreter::for_page(
+        inputs.document,
+        inputs.page,
+        inputs.state,
+        Compositing::Device,
+        inputs.presses,
+        inputs.fonts,
+        inputs.references,
+        None,
+    );
+    interpreter.list.set_content_clip(super::content_clip(
+        inputs.page,
+        super::base_transform(inputs.page),
+    ));
+    interpreter
+}
+
 /// Reads one piece on a thread of its own: its state composed from the spine, then its bytes.
 fn run_piece(
     inputs: &Inputs<'_>,
@@ -1471,23 +1492,11 @@ fn run_piece(
     count: usize,
     last: bool,
 ) -> Result<PieceRun, Declined> {
-    let fresh = || {
-        Interpreter::for_page(
-            inputs.document,
-            inputs.page,
-            inputs.state,
-            Compositing::Device,
-            inputs.presses,
-            inputs.fonts,
-            inputs.references,
-            None,
-        )
-    };
     let resources: &Dictionary = &inputs.page.resources;
     // The page's own initial state, made here rather than handed over: a graphics state holds a
     // pattern by `Rc` and stays on the thread that made it.
     let initial = &GraphicsState::initial(super::base_transform(inputs.page));
-    let mut scratch = fresh();
+    let mut scratch = piece_interpreter(inputs);
     let composed = if spine.is_empty() {
         Composed::fresh(initial)
     } else {
@@ -1505,7 +1514,7 @@ fn run_piece(
     if scratch.list.soft_mask_count() > 0 {
         return Err(Declined("a spine set a soft mask"));
     }
-    let mut piece = fresh();
+    let mut piece = piece_interpreter(inputs);
     // What the spine's statements reported is the page's to say: they are the producer's own, run
     // in the page's order, and a font they loaded first reports its defect here or nowhere, since
     // the cache across pieces loads it once. The notes are a set, so a report an earlier piece made
