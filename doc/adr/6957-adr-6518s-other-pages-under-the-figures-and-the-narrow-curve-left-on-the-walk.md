@@ -1,6 +1,6 @@
 # 6957 — ADR 6518's other pages under the figures, and the narrow curve left on the walk
 
-Session 2844. Status: **accepted** (the measurement); the bound in *The decision* §3 is designed, not built.
+Session 2844. Status: **accepted** (the measurement); the bound in *The decision* §3 was built, measured and withdrawn by ADR 6981, which corrects the premise of *What the figures leave on the walk*.
 Measures what ADR 6861 left: the zoom step's priced encode on the pages ADR 6518 named that round 2832 did
 not re-measure. `CLAUDE.md` principle 2 and its rule that an optimisation carries its benchmark; ADRs 6518,
 6717, 6766, 6861; trap 13.
