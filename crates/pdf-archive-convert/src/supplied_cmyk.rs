@@ -322,6 +322,28 @@ fn zeroed_with_the_icc_marks(survey: &Survey, mark: &ProcessCmykOverprint) -> bo
             .is_some_and(|id| survey.icc_overprint_mode_sources().contains(&Some(id)))
 }
 
+/// Why no `/DefaultCMYK` was prepared.
+#[derive(Debug)]
+pub(super) struct NotPrepared {
+    /// The refusal the report gives where nothing decides the row otherwise.
+    pub(super) because: Because,
+    /// Whose press the default would have stated, where the loss `overprint-mode` alone stood in
+    /// the way: every graphics state setting mode 1 for a `DeviceCMYK` mark can be written 0
+    /// beside the default, and no page has to be photographed. The row is then that loss
+    /// unauthorised rather than a refusal, so the report names the flag that writes the file
+    /// (`doc/adr/6774`).
+    pub(super) unauthorised: Option<Press>,
+}
+
+impl From<Because> for NotPrepared {
+    fn from(because: Because) -> Self {
+        Self {
+            because,
+            unauthorised: None,
+        }
+    }
+}
+
 /// Prepares the `/DefaultCMYK`: the operator's profile as a stream, and the `ICCBased` array.
 ///
 /// `assumed` is what stands in for a supply, and whose statement it is: the operator's configured
@@ -344,9 +366,9 @@ pub(super) fn prepare(
     survey: Option<&Survey>,
     reach: Reach,
     spare: &mut Spare,
-) -> Result<SuppliedCmyk, Because> {
+) -> Result<SuppliedCmyk, NotPrepared> {
     if intent.family == DeviceFamily::Cmyk {
-        return Err(Because::NotBuiltYet(BY_THE_INTENT));
+        return Err(Because::NotBuiltYet(BY_THE_INTENT).into());
     }
     // The profile before the survey, so that a conversion nobody supplied a press for walks no
     // content stream to be told so: part 4's `DeviceCMYK` row, the one that reads this sentence as
@@ -354,11 +376,11 @@ pub(super) fn prepare(
     let (press, profile) = match (supplied, assumed) {
         (Some(profile), _) => (Press::Supplied, profile),
         (None, Some(assumed)) => assumed,
-        (None, None) => return Err(Because::NotBuiltYet(NO_PRESS_SUPPLIED)),
+        (None, None) => return Err(Because::NotBuiltYet(NO_PRESS_SUPPLIED).into()),
     };
     let cmyk = Identification::read(profile).is_some_and(|stated| stated.space == *b"CMYK");
     if !cmyk {
-        return Err(Because::NotBuiltYet(SUPPLIED_NOT_CMYK));
+        return Err(Because::NotBuiltYet(SUPPLIED_NOT_CMYK).into());
     }
     let Reach {
         zero_modes,
@@ -369,7 +391,7 @@ pub(super) fn prepare(
         _ => BTreeSet::new(),
     };
     if !survey.is_some_and(draws_in_cmyk) {
-        return Err(Because::NotBuiltYet(NOTHING_IN_CMYK));
+        return Err(Because::NotBuiltYet(NOTHING_IN_CMYK).into());
     }
     // A `DefaultCMYK` turns every `DeviceCMYK` mark under the mode into an `ICCBased` one, which
     // section 6.2.4.2 forbids the mode for. The default is written where each such mark's mode is
@@ -378,7 +400,7 @@ pub(super) fn prepare(
     // sets to 0 beside it; never past a walk a bound stopped before it could say there is no
     // other (`doc/adr/2518`, `doc/adr/2541`, `doc/adr/2749`).
     let modes = match survey {
-        Some(s) if s.stopped_short() => return Err(Because::NotBuiltYet(OVERPRINT_MODE_ONE)),
+        Some(s) if s.stopped_short() => return Err(Because::NotBuiltYet(OVERPRINT_MODE_ONE).into()),
         Some(s)
             if !s.process_cmyk_overprints().iter().all(|mark| {
                 photographed.contains(&mark.page) || zeroed_with_the_icc_marks(s, mark)
@@ -388,8 +410,17 @@ pub(super) fn prepare(
             // so that the refusal says which of the two stands in the way (`doc/adr/6741`).
             match super::overprint::under_a_default(document, s, &photographed) {
                 Some(modes) if zero_modes => modes,
-                Some(_) => return Err(Because::NotBuiltYet(OVERPRINT_MODE_NOT_AUTHORISED)),
-                None => return Err(Because::NotBuiltYet(OVERPRINT_MODE_ONE)),
+                // Only the loss stands in the way, and the row is decided as that loss; a page
+                // to photograph keeps the refusal, since its losses are known only once it is
+                // photographed (`doc/adr/6774`).
+                Some(_) if photographed.is_empty() => {
+                    return Err(NotPrepared {
+                        because: Because::NotBuiltYet(OVERPRINT_MODE_NOT_AUTHORISED),
+                        unauthorised: Some(press),
+                    });
+                }
+                Some(_) => return Err(Because::NotBuiltYet(OVERPRINT_MODE_NOT_AUTHORISED).into()),
+                None => return Err(Because::NotBuiltYet(OVERPRINT_MODE_ONE).into()),
             }
         }
         _ => super::overprint::OverprintModes::default(),

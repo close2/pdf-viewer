@@ -1171,6 +1171,24 @@ pub(super) fn cmyk_answer_under_part_four(
                 _ => super::super::supplied_cmyk::REINTERPRETS,
             },
         },
+        // Every graphics state the default needs at mode 0 can be written so, and only the loss
+        // `overprint-mode` stands in the way: the row is that loss unauthorised, beside the
+        // press's own, so the report names the flag that writes the file (`doc/adr/6774`).
+        (Ok(_), Err(_)) if prepared.cmyk_modes_unauthorised.is_some() => {
+            let assumed = prepared
+                .cmyk_modes_unauthorised
+                .is_some_and(super::super::supplied_cmyk::Press::is_assumed);
+            let losses = Losses::one(Loss::OverprintMode);
+            losing(
+                if assumed {
+                    losses.with(Loss::PressAssumed)
+                } else {
+                    losses
+                },
+                Rewrite::SuppliedDefaultCmyk,
+                authorised,
+            )
+        }
         (Err(because), _) | (Ok(_), Err(because)) => Decision::Refused(because.clone()),
     }
 }

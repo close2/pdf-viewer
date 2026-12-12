@@ -111,37 +111,46 @@ fn the_default_is_written_with_the_mode_zeroed_as_the_named_loss_under_both_ship
 }
 
 #[test]
-fn a_profile_that_does_not_accept_the_loss_keeps_the_refusal() {
-    // `no-data-loss` authorises no `overprint-mode`, so the mode stays and so does the reason no
-    // default is written: the refusal names the mode rather than a loss nobody accepted.
+fn a_profile_that_does_not_accept_the_loss_leaves_it_unauthorised() {
+    // `no-data-loss` authorises no `overprint-mode`, so the mode stays and nothing is written. The
+    // one state can be written 0, so what stands in the way is the loss and not the state: the row
+    // is that loss unauthorised, which the report gives with its flag (ADR 6774).
     let target = Target::Four(Flavour::Plain);
     let (report, output) = convert_with_plan(
         &source(Conforming::default(), ""),
         &planned(NO_DATA_LOSS, target),
     );
     assert!(output.is_none(), "nothing is written");
-    let sentence = not_built_sentence(&report, ROW);
-    assert!(sentence.contains("overprint mode 1"), "{sentence}");
+    assert_eq!(
+        decision(&report, ROW),
+        Decision::Unauthorised {
+            losses: Losses::one(Loss::OverprintMode),
+            rewrite: Rewrite::SuppliedDefaultCmyk,
+        }
+    );
+    let rendered = conversion(&report).render();
     assert!(
-        sentence.contains("nobody authorised") && sentence.contains("--authorise overprint-mode"),
-        "the state is reachable, so the refusal is the loss's: {sentence}"
+        rendered.contains("--authorise overprint-mode"),
+        "the report names the flag: {rendered}"
     );
 }
 
 #[test]
-fn with_no_profile_the_refusal_names_the_loss_and_the_loss_alone_writes_the_file() {
+fn with_no_profile_the_loss_is_unauthorised_and_the_loss_alone_writes_the_file() {
     // The default run authorises nothing, and the one graphics state is an object stating /OPM
-    // outside any group, so writing it 0 is possible and only the loss stands in the way: the
-    // refusal says so and names the flag, and authorising `overprint-mode` alone writes a file
-    // that conforms, under the assumed inks' default, which costs nothing (ADRs 2747, 6741).
+    // outside any group, so writing it 0 is possible and only the loss stands in the way: the row
+    // is that loss unauthorised, and authorising `overprint-mode` alone writes a file that
+    // conforms, under the assumed inks' default, which costs nothing (ADRs 2747, 6741, 6774).
     let target = Target::Four(Flavour::Plain);
     let source = source(Conforming::default(), "");
     let (report, output) = convert_with_plan(&source, &plan_from("", target));
     assert!(output.is_none(), "nothing is written by default");
-    let sentence = not_built_sentence(&report, ROW);
-    assert!(
-        sentence.contains("--authorise overprint-mode") && !sentence.contains("not possible"),
-        "{sentence}"
+    assert_eq!(
+        decision(&report, ROW),
+        Decision::Unauthorised {
+            losses: Losses::one(Loss::OverprintMode),
+            rewrite: Rewrite::SuppliedDefaultCmyk,
+        }
     );
     let mut authorised = Authorisations::default();
     authorised.authorise(Loss::OverprintMode);
@@ -241,4 +250,44 @@ fn part_two_writes_a_supplied_press_and_the_mode_zero_where_the_mode_is_authoris
     let held = holds(&output, target);
     assert_eq!(held.verdict(), Verdict::Conforms, "{}", held.render());
     assert!(!outside_the_packet(&output).contains("/OPM 1"));
+}
+
+#[test]
+fn an_assumed_press_is_named_beside_the_unauthorised_mode() {
+    // With `press-assumed` authorised and nothing supplied, the default is the shipped press, a
+    // loss of its own (ADR 2518); the decision is authorised whole or not at all (ADR 2262), so the
+    // unauthorised row names both losses, and authorising the mode as well writes the file.
+    let target = Target::Four(Flavour::Plain);
+    let source = source(Conforming::default(), "");
+    let mut authorised = Authorisations::default();
+    authorised.authorise(Loss::PressAssumed);
+    let plan = ArchivePlan {
+        authorised,
+        ..plan_from("", target)
+    };
+    let (report, output) = convert_with_plan(&source, &plan);
+    assert!(output.is_none(), "nothing is written");
+    let both = Losses::one(Loss::OverprintMode).with(Loss::PressAssumed);
+    assert_eq!(
+        decision(&report, ROW),
+        Decision::Unauthorised {
+            losses: both,
+            rewrite: Rewrite::SuppliedDefaultCmyk,
+        }
+    );
+    authorised.authorise(Loss::OverprintMode);
+    let plan = ArchivePlan {
+        authorised,
+        ..plan_from("", target)
+    };
+    let (report, output) = convert_with_plan(&source, &plan);
+    assert_eq!(
+        decision(&report, ROW),
+        Decision::Authorised {
+            losses: both,
+            rewrite: Rewrite::SuppliedDefaultCmyk,
+        }
+    );
+    let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
+    assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
 }

@@ -2212,21 +2212,49 @@ fn embed_pass(
         // never written for. A font made symbolic, or given empty glyphs by name, was proved
         // as written above; a pack's face by its own code table; one drawn as nothing by
         // `drawn_as_nothing`.
+        let mut shown_names_stated = false;
         if restated.is_none() && made.is_none() && named_empty.is_empty() && !emptied {
             match (&face, drawn) {
                 (Face::Shipped(shipped), Some(drawn)) => {
-                    match described::same_kind_face_proved(
-                        document,
-                        reading,
-                        (&font, shipped, drawn),
-                        row,
-                        (&entries, &descriptor_gains),
-                        (
-                            &program,
-                            fitting_written.as_ref().map(|(_, stretch)| *stretch),
-                        ),
-                    ) {
+                    let proved = |entries: &Dictionary| {
+                        described::same_kind_face_proved(
+                            document,
+                            reading,
+                            (&font, shipped, drawn),
+                            row,
+                            (entries, &descriptor_gains),
+                            (
+                                &program,
+                                fitting_written.as_ref().map(|(_, stretch)| *stretch),
+                            ),
+                        )
+                    };
+                    match proved(&entries) {
                         Ok(()) => {}
+                        // A `Type1` dictionary stating no `/Encoding` over a face with no encoding
+                        // of its own: §9.6.5.2 hands a reader the program's standard built-in
+                        // encoding where the window drew by the font's own. The names the window
+                        // drew each shown code from are stated, and the font is written only if
+                        // the read-back then reaches those glyphs (`doc/adr/6773`).
+                        Err(refusal)
+                            if described::drew_differently(&refusal)
+                                && row.key != "FontFile2"
+                                && entries.get("Encoding").is_none() =>
+                        {
+                            let mut stated = entries.clone();
+                            let Some(encoding) =
+                                described::shown_names_stated(document, reading, &font)
+                            else {
+                                return Err(refusal);
+                            };
+                            stated
+                                .insert(Name::new(&b"Encoding"[..]), Object::Dictionary(encoding));
+                            if proved(&stated).is_err() {
+                                return Err(refusal);
+                            }
+                            entries = stated;
+                            shown_names_stated = true;
+                        }
                         // A `TrueType` dictionary over a `glyf` face: §9.6.5.4's route is the
                         // `cmap`'s, which the restatement of `truetype_cmap` restates to the
                         // shipped face's own code table, so the difference is owed to it.
@@ -2277,6 +2305,8 @@ fn embed_pass(
             route,
             described: if made.is_some() {
                 Some(Described::MadeSymbolic)
+            } else if shown_names_stated {
+                Some(Described::ShownNamesStated)
             } else {
                 restated.as_ref().map(|restatement| restatement.described)
             },

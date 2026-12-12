@@ -100,6 +100,11 @@ pub enum Described {
     /// dictionary states no `/Encoding`, the program's `cmap` sends each code to the glyph this
     /// reader drew and each such code to a glyph drawing nothing (`doc/adr/3125`).
     MadeSymbolic,
+    /// The file's own descriptor received a Compact Font Format face with no encoding of its own,
+    /// and the `Type1` dictionary, which stated no `/Encoding`, states one whose `/Differences`
+    /// name the glyph the window drew each shown code from, so that ISO 32000-2 §9.6.5.2's route
+    /// reaches the same glyphs in the embedded program (`doc/adr/6773`).
+    ShownNamesStated,
 }
 
 impl Described {
@@ -128,6 +133,7 @@ impl Described {
             Self::RestatedAsType1 => "restated-type1",
             Self::RestatedAsTrueType => "restated-truetype",
             Self::MadeSymbolic => "made-symbolic",
+            Self::ShownNamesStated => "shown-names-stated",
         }
     }
 
@@ -170,6 +176,11 @@ impl Described {
                  /Encoding is removed, its descriptor states the Symbolic flag, and its program's \
                  cmap sends each code to the glyph this reader drew for it under the encoding the \
                  file stated, whose characters a /ToUnicode CMap keeps where the file stated none"
+            }
+            Self::ShownNamesStated => {
+                "the font stated no /Encoding and the face has none of its own, so the font states \
+                 one whose /Differences name the glyph this reader drew each shown code from, \
+                 which ISO 32000-2 \u{a7}9.6.5.2 then reaches in the embedded program"
             }
         }
     }
@@ -343,6 +354,64 @@ pub(super) fn same_kind_face_proved(
         row,
         program,
     )
+}
+
+/// The `/Encoding` a `Type1` dictionary that states none is given where the face embedded under it
+/// would select other glyphs than the window drew: `/Differences` naming, for each code the page
+/// shows, the glyph the window drew that code from, and nothing else.
+///
+/// With no `/Encoding`, ISO 32000-2 §9.6.5.2 hands a reader the embedded program's built-in
+/// encoding. The window drew a symbolic standard font by the encoding its own metrics state, while
+/// a shipped Compact Font Format program carrying no encoding of its own has the standard encoding
+/// as its built-in one, so a shown code would reach another name, or one the face lacks. Naming
+/// each shown code's glyph restates the selection the producer's font made rather than inventing a
+/// mark, and [`same_kind_face_proved`], asked again over the dictionary with this entry, decides
+/// whether those names reach the glyphs the window drew (`doc/adr/6773`). An unshown code is named
+/// by nothing, so the output states no name that no mark needs.
+///
+/// `None` where the dictionary states an encoding, where a shown code is wider than one byte, or
+/// where the window drew a shown code from no named glyph: there the read-back's refusal stands.
+pub(super) fn shown_names_stated(
+    document: &Document,
+    used: &SelectedFont,
+    source: &LoadedFont,
+) -> Option<Dictionary> {
+    if !document.get_key(&used.dict, "Encoding").is_null() {
+        return None;
+    }
+    let mut named = BTreeMap::new();
+    for text in used.shown.keys() {
+        for code in source.decode(text) {
+            let byte = u8::try_from(code.value()).ok()?;
+            let name = source
+                .selected_glyph_name(code)
+                .filter(|name| *name != ".notdef")?;
+            named.insert(byte, name);
+        }
+    }
+    let mut differences = Vec::new();
+    let mut run: Option<u8> = None;
+    for (code, name) in named {
+        // `/Differences` restarts its count at each integer; consecutive codes share one.
+        if run.and_then(|last| last.checked_add(1)) != Some(code) {
+            differences.push(Object::Integer(code.into()));
+        }
+        differences.push(Object::Name(Name::new(name.as_bytes())));
+        run = Some(code);
+    }
+    if differences.is_empty() {
+        return None;
+    }
+    let mut encoding = Dictionary::new();
+    encoding.insert(
+        Name::new(&b"Type"[..]),
+        Object::Name(Name::new(&b"Encoding"[..])),
+    );
+    encoding.insert(
+        Name::new(&b"Differences"[..]),
+        Object::Array(differences.into()),
+    );
+    Some(encoding)
 }
 
 /// Holds an operator's face, embedded under the file's own dictionary with nothing restated, to

@@ -199,3 +199,147 @@ fn a_face_whose_stated_route_reaches_other_glyphs_is_written_beside_its_restated
         );
     }
 }
+
+/// A page showing `shown` in an unembedded `Type1` standard font named `base`, its descriptor
+/// symbolic (`/Flags 4`), its dictionary stating no `/Encoding` and no `/Widths`: Isartor
+/// `6-3-4-t01-fail-f`'s font, on one page.
+fn a_symbolic_standard_font_with_no_encoding(base: &str, shown: &[u8]) -> Vec<u8> {
+    let mut text = String::new();
+    for code in shown {
+        let _ = write!(text, "\\{code:03o}");
+    }
+    Conforming {
+        resources: "/Font << /F1 6 0 R >> /ColorSpace << /CS0 [/CalGray << /WhitePoint \
+                    [0.9505 1.0 1.089] >>] >>"
+            .to_owned(),
+        contents: Some((
+            String::new(),
+            format!("/CS0 cs 0 sc BT /F1 40 Tf 10 100 Td ({text}) Tj ET").into_bytes(),
+        )),
+        objects: vec![
+            format!("<< /Type /Font /Subtype /Type1 /BaseFont /{base} /FontDescriptor 7 0 R >>"),
+            format!(
+                "<< /Type /FontDescriptor /FontName /{base} /Flags 4 /FontBBox [-1 -143 981 820] \
+                 /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 90 >>"
+            ),
+        ],
+        ..Conforming::part_two()
+    }
+    .build()
+}
+
+/// Converts `source` to both targets, the losses of embedding a shipped face authorised, and
+/// holds each code of `shown` to the window's drawing of it; returns each target's output.
+///
+/// Only the shown codes, because only they are drawn: an unshown code is named by no
+/// `/Differences` entry and reaches whatever the program's built-in encoding gives it, which no
+/// mark on the page asks about.
+fn shown_codes_as_drawn(source: &[u8], shown: &[u8]) -> Vec<Vec<u8>> {
+    let (before, substituted) = loaded(source);
+    assert!(substituted, "the source embeds no program");
+    let mut outputs = Vec::new();
+    for target in [Target::Two(Level::B), Target::Four(Flavour::Plain)] {
+        let (report, output) = convert(source, target, the_face_losses_authorised());
+        let output = written(&report, output);
+        assert_eq!(
+            holds(&output, target).verdict(),
+            Verdict::Conforms,
+            "{target}"
+        );
+        let font = conversion(&report).substituted.first().expect("one font");
+        assert_eq!(
+            font.described,
+            Some(pdf_archive_convert::Described::ShownNamesStated),
+            "{target}"
+        );
+        let (after, substituted) = loaded(&output);
+        assert!(!substituted, "{target}: the face is embedded");
+        for code in shown.iter().copied() {
+            let (was, is) = (
+                wound(&before, code, before.stretch()),
+                wound(&after, code, after.stretch()),
+            );
+            assert!(was.is_some(), "{target}: the window drew code {code}");
+            assert!(
+                same_shape(was.as_deref(), is.as_deref()),
+                "{target}: code {code} draws another glyph once embedded: {was:?} became {is:?}"
+            );
+        }
+        outputs.push(output);
+    }
+    outputs
+}
+
+/// The `/Differences` the written font `F1` states, as (code, name) pairs.
+fn stated_differences(output: &[u8]) -> Vec<(u8, String)> {
+    let document = Document::open_with_limits(output.to_vec(), Limits::DEFAULT).expect("it opens");
+    let font = document.get(ObjectId::new(6, 0));
+    let font = font.as_dict().expect("object 6 is the font");
+    let encoding = document.get_key(font, "Encoding");
+    let encoding = encoding
+        .as_dict()
+        .expect("an encoding dictionary is stated");
+    assert!(
+        document.get_key(encoding, "BaseEncoding").is_null(),
+        "no base encoding is stated"
+    );
+    let differences = document.get_key(encoding, "Differences");
+    let mut pairs = Vec::new();
+    let mut code = 0_u8;
+    for item in differences.as_array().expect("an array") {
+        match item {
+            pdf_syntax::object::Object::Integer(at) => code = u8::try_from(*at).expect("a code"),
+            pdf_syntax::object::Object::Name(name) => {
+                pairs.push((code, String::from_utf8_lossy(name.as_bytes()).into_owned()));
+                code = code.wrapping_add(1);
+            }
+            other => panic!("not a code or a name: {other:?}"),
+        }
+    }
+    pairs
+}
+
+/// `ZapfDingbats` symbolic with no `/Encoding`, showing six check-box marks (a check, a cross, a
+/// circle, a square, a diamond, a star; ISO 32000-2 Annex D.6 gives their codes): the shipped
+/// face is a Compact Font Format program with no encoding of its own, so §9.6.5.2 would reach
+/// `four` for code 52 where the window drew `a20`. The font states the names the window drew each
+/// shown code from, and those alone, and is written (`doc/adr/6773`).
+#[test]
+fn a_symbolic_standard_font_with_no_encoding_states_the_names_it_was_drawn_by() {
+    let shown = b"48lnuH";
+    let source = a_symbolic_standard_font_with_no_encoding("ZapfDingbats", shown);
+    let (before, _) = loaded(&source);
+    let mut expected: Vec<(u8, String)> = shown
+        .iter()
+        .map(|code| {
+            let name = before
+                .selected_glyph_name(pdf_font::Code::single_byte(*code))
+                .expect("the window drew a named glyph");
+            (*code, name.to_owned())
+        })
+        .collect();
+    expected.sort_unstable();
+    assert_eq!(
+        expected.first().map(|(_, name)| name.as_str()),
+        Some("a20"),
+        "§9.6.5.2 over ZapfDingbats' own encoding: code 52 is the check mark"
+    );
+    for output in shown_codes_as_drawn(&source, shown) {
+        assert_eq!(stated_differences(&output), expected);
+    }
+}
+
+/// The same for Symbol, whose shipped face's built-in standard encoding would reach `a`, `b` and
+/// `g` where the window drew `alpha`, `beta` and `gamma`.
+#[test]
+fn a_symbolic_symbol_font_with_no_encoding_states_the_names_it_was_drawn_by() {
+    let shown = b"abg\xd6";
+    let source = a_symbolic_standard_font_with_no_encoding("Symbol", shown);
+    for output in shown_codes_as_drawn(&source, shown) {
+        let names: Vec<String> = stated_differences(&output)
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect();
+        assert_eq!(names, ["alpha", "beta", "gamma", "radical"]);
+    }
+}

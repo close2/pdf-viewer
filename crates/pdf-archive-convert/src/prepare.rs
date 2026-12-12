@@ -338,6 +338,9 @@ pub(super) struct Prepared {
     /// named the press has said what the four numbers mean, and the file records one statement
     /// about them rather than two.
     pub(super) supplied_cmyk: Result<super::supplied_cmyk::SuppliedCmyk, Because>,
+    /// Whose press the `/DefaultCMYK` would have stated, where only the unauthorised loss
+    /// `overprint-mode` kept [`Self::supplied_cmyk`] from being prepared (`doc/adr/6774`).
+    pub(super) cmyk_modes_unauthorised: Option<super::supplied_cmyk::Press>,
     /// The metadata stream to write, or why one cannot be.
     pub(super) metadata: Result<Metadata, Because>,
     /// The `/ToUnicode` `CMaps` to write, or why none can be.
@@ -934,22 +937,26 @@ impl Prepared {
         let hexadecimal = asked(odd_digits, || {
             super::hexadecimal::complete(document, survey.as_ref())
         });
-        let supplied_cmyk = match (wanted(Rewrite::SuppliedDefaultCmyk), intent.as_ref()) {
-            (true, Ok(intent)) => super::supplied_cmyk::prepare(
-                document,
-                intent,
-                plan.profile.as_deref(),
-                assumed_press,
-                survey.as_ref(),
-                super::supplied_cmyk::Reach {
-                    zero_modes: plan.authorised.grants(Loss::OverprintMode),
-                    photographed: photographs_blended,
+        let (supplied_cmyk, cmyk_modes_unauthorised) =
+            match (wanted(Rewrite::SuppliedDefaultCmyk), intent.as_ref()) {
+                (true, Ok(intent)) => match super::supplied_cmyk::prepare(
+                    document,
+                    intent,
+                    plan.profile.as_deref(),
+                    assumed_press,
+                    survey.as_ref(),
+                    super::supplied_cmyk::Reach {
+                        zero_modes: plan.authorised.grants(Loss::OverprintMode),
+                        photographed: photographs_blended,
+                    },
+                    &mut spare,
+                ) {
+                    Ok(supplied) => (Ok(supplied), None),
+                    Err(not) => (Err(not.because), not.unauthorised),
                 },
-                &mut spare,
-            ),
-            (true, Err(because)) => Err(because.clone()),
-            (false, _) => Err(Because::NotBuiltYet(NOT_ASKED_FOR)),
-        };
+                (true, Err(because)) => (Err(because.clone()), None),
+                (false, _) => (Err(Because::NotBuiltYet(NOT_ASKED_FOR)), None),
+            };
         let default_cmyk = match (
             wanted(Rewrite::DefaultCmyk) && !by_intent && supplied_cmyk.is_err(),
             intent.as_ref(),
@@ -2093,6 +2100,7 @@ impl Prepared {
             default_gray,
             shown_alternates,
             supplied_cmyk,
+            cmyk_modes_unauthorised,
             metadata,
             to_unicode,
             appearances,

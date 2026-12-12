@@ -928,10 +928,13 @@ ISO 19005-2 6.2.4.3, ISO 19005-4 6.2.4.3 · all six · today **built**: the outp
   blended in four components (ADR 2750) — except under a profile granting `page-as-image`
   (`as-if-printed`), which photographs that page as drawn and writes the default for the rest
   (ADR 3358, part 4 only).
-- **Which refusal** (ADR 6741) — where every state setting mode 1 could be written 0 but nothing
-  authorised `overprint-mode`, the refusal names that loss and `--authorise overprint-mode`; where
-  no rewrite reaches a state (the walk stopped short, the state sits inside a resource dictionary,
-  or the mark is blended in four components), it says the rewrite is not possible.
+- **Unauthorised or refused** (ADRs 6741 and 6774) — where every state setting mode 1 could be
+  written 0 but nothing authorised `overprint-mode`, the part 4 row is decided as that loss
+  unauthorised, beside `press-assumed` where the press is assumed, and the report names
+  `--authorise overprint-mode`; a page that would be photographed keeps the refusal naming the loss.
+  Where no rewrite reaches a state (the walk stopped short, the state sits inside a resource
+  dictionary, or the mark is blended in four components), the refusal says the rewrite is not
+  possible.
 - **The formula, the loss `cmyk-by-formula`** (ADR 4065) — part 2's other licence, the `DeviceN`
   `/DefaultCMYK` whose tint transform is ISO 32000-2 10.4.2.5's conversion, is written only where
   neither route above can be (a mark overprinting under mode 1 whose mode may not be written 0, a
@@ -1617,6 +1620,12 @@ widths are the viewer's, **built** (`doc/questions/A47`, `A566`, `A687`, ADRs 12
   serif) is restated as the face's kind, on the same proof (ADR 2147). A `Type1` dictionary restated
   as `TrueType` has its descriptor copy flagged Nonsymbolic and not Symbolic, since its encoding is
   a Latin one over a Latin face and section 6.2.11.6 gives a symbolic TrueType font none (ADR 2278).
+- **A `Type1` font stating no `/Encoding` given a face with none of its own** (Symbol or
+  ZapfDingbats, whose shipped CFF program's built-in encoding is the standard one) states an
+  `/Encoding` whose `/Differences` name the glyph the window drew each shown code from, and no
+  other code: ISO 32000-2 9.6.5.2 would otherwise reach other names in the embedded program. The
+  font is written only where the read-back then reaches the glyphs the window drew (ADRs 6685 and
+  6773), and the report says `shown-names-stated`.
 - **A code ISO 32000-2 Annex D encodes twice, shown at a width other than its twin's** (code 173
   beside the hyphen) is named for the character ISO 32000-1's Annex D says it means, `softhyphen`,
   and reaches a copy of the twin's glyph at its own width, so section 6.2.11.5 asks each glyph's

@@ -263,6 +263,9 @@ recovered (ADR 2502).
    construction the decisions may call for — the output intent and which shipped profile it embeds
    (`shipped_for`), the XMP packet, the substitute faces, the appearance streams, the pages
    preserved — so that **a decision that cannot be carried out is a refusal rather than a plan**.
+   Where a construction was held back only by a loss nobody authorised, `Prepared` says so beside
+   its refusal, and the row is that loss unauthorised rather than a refusal: the `/DefaultCMYK`
+   that would have its overprint mode written 0 is the case (`cmyk_modes_unauthorised`, ADR 6774).
    Each is made for its own rows whatever another row decides: a refusal elsewhere neither
    withholds a row's construction nor answers for it, so a row's decision is the same under every
    target that binds it the same way (ADR 6597). The substitute faces are prepared from a survey
@@ -388,7 +391,7 @@ flowchart TD
 `crates/pdf-archive-convert/src/hidden_for_good.rs`,
 `crates/pdf-archive-convert/src/prepare/annotations_and_attachments.rs`,
 `crates/pdf-archive/src/survey.rs`, ADR 0947, ADR 0816, ADR 2502, ADR 2516, ADR
-2596, ADR 2670, ADR 5725, ADR 6269, ADR 6597, ADR 6629, ADR 6653 and ADR 6686.
+2596, ADR 2670, ADR 5725, ADR 6269, ADR 6597, ADR 6629, ADR 6653, ADR 6686 and ADR 6774.
 Redraw it when a refusal joins or leaves the routes outside the decision list, when the
 decision table stops being one answer per requirement, when a sixth kind of *no* joins `Because`,
 when the configured answer stops coming before the table's, when a fifth place answers a
@@ -417,7 +420,9 @@ The remedies come in five shapes, and they differ by what happens to the documen
    window's drawing code by code, because the file's own encoding and flags now choose the glyphs
    in a program they were never written for; where that route reaches another glyph in a
    `TrueType` font, the face is written only beside the restated `cmap` that sends each code back
-   (ADR 6685). The `Stated` ones carry ADR 0927's condition: what was written is reported.
+   (ADR 6685), and in a `Type1` font stating no `/Encoding` over a face with none of its own, only
+   beside an `/Encoding` naming the glyph the window drew each shown code from (ADR 6773). The
+   `Stated` ones carry ADR 0927's condition: what was written is reported.
 2. **A removal**, authorised as a `Loss`. The image's `/Interpolate` is written false
    (`crates/pdf-archive-convert/src/smoothing.rs` records it); transfer functions, page
    boundaries, actions and annotations a target forbids leave by the same route, each in its own
@@ -500,7 +505,7 @@ flowchart TD
 `crates/pdf-archive-convert/src/report.rs`,
 `crates/pdf-archive-convert/src/prepare/annotations_and_attachments.rs`, ADR 0927, ADR 1014, ADR
 1123, ADR 1285, ADR 2130, ADR 2306, ADR 2394, ADR 2516, ADR 2518, ADR 2562, ADR 2600, ADR 6629,
-ADR 6685 and ADR 6686. Redraw it when a page stating a loss may carry text that
+ADR 6685, ADR 6686 and ADR 6773. Redraw it when a page stating a loss may carry text that
 is neither a fact computed from the file nor the fixed vocabulary, when a remedy is carried out
 without an `xmpMM:History` entry, or when `rewrite.rs` starts deciding.
 
