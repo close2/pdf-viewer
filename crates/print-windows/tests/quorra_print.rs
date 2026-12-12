@@ -218,6 +218,35 @@ fn a_silent_job_refuses_a_loss_unless_the_reader_states_a_level() {
     assert_eq!(status, 0, "{report}");
 }
 
+/// ADR 7045: a loss's level is `--restrictions`' `losses` key, and no operation's level lifts it.
+#[test]
+fn a_loss_is_answered_by_the_losses_key_and_by_no_operation() {
+    let directory = scratch("stamp-losses");
+    let stamp = file(&directory, "stamp.pdf", &fixtures::unprintable_stamp());
+    let out = directory.join("stamp.xps").to_string_lossy().into_owned();
+    let status = |list: &str| {
+        let (status, report, _) =
+            run(&["--dry-run", &out, &format!("--restrictions={list}"), &stamp]);
+        (status, report)
+    };
+    let (code, report) = status("print:off,print-quality:off");
+    assert_eq!(code, 5, "{report}");
+    assert!(report.contains("refused: page 1: "), "{report}");
+    let (code, report) = status("losses:warn");
+    assert_eq!(code, 1, "{report}");
+    assert!(report.contains("printed with a loss: page 1: "), "{report}");
+    assert_eq!(status("losses:off").0, 0);
+    assert_eq!(status("losses:on").0, 4);
+    assert_eq!(status("losses:ask").0, 5, "a silent job cannot ask");
+    assert_eq!(
+        status("on,losses:off").0,
+        0,
+        "the document's /P asserts nothing here"
+    );
+    assert_eq!(status("losses:on,warn").0, 1);
+    assert_eq!(status("losses:sometimes").0, 2);
+}
+
 #[test]
 fn each_status_is_rfc_0017s() {
     let directory = scratch("statuses");

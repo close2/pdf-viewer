@@ -255,8 +255,8 @@ pub(super) fn prepare(
     } else {
         Mode::Silent
     };
-    if let Some(level) = settings.level {
-        restrict(&mut viewer, level);
+    if !settings.operations.is_empty() {
+        restrict(&mut viewer, &settings.operations);
     }
     let Started {
         pages: page_count_started,
@@ -307,7 +307,7 @@ pub(super) fn prepare(
         by_route(&pages, &sheets, &ticket, &plan, settings, system, record)?;
     let mut losses = losses_of(&pages);
     losses.extend(written_losses);
-    let question = decide(losses, &asked, settings.level, mode, record)?;
+    let question = decide(losses, &asked, settings.losses, mode, record)?;
     viewer
         .handle(Command::Print(Printing::Finish))
         .for_each(drop);
@@ -519,13 +519,14 @@ fn say_plan(
     }
 }
 
-/// Table 22's bits 3 and 12 at the reader's level (RFC 0017 section 4.2's `--restrictions`), set
-/// on the window before the print job starts, which is where the viewer asks them.
-fn restrict(viewer: &mut Viewer, level: Level) {
-    let level = restriction_level(level);
-    let policy = RestrictionPolicy::default()
-        .with(Operation::Print, level)
-        .with(Operation::PrintFaithfully, level);
+/// The reader's level per operation (RFC 0017 section 4.2's `--restrictions`), set on the window
+/// before the print job starts, which is where the viewer asks Table 22's bits 3 and 12; a later
+/// pair over an earlier one, as every window folds the list.
+fn restrict(viewer: &mut Viewer, operations: &[(Operation, Level)]) {
+    let policy = operations.iter().fold(
+        RestrictionPolicy::default(),
+        |policy, &(operation, level)| policy.with(operation, restriction_level(level)),
+    );
     let events: Vec<Event> = viewer
         .handle(Command::Restrict(RestrictionScope::Window(policy)))
         .collect();
@@ -1572,9 +1573,10 @@ fn within_budget(
     ))
 }
 
-/// ADR 4512's one decision for the job: printed, or the question it puts, or the stop. A silent
-/// job never asks; one with a person to ask turns an `ask` — or no level stated — into one question,
-/// every loss in it (ADR 4542), and every Table 22 restriction [`start`] held for it (ADR 4569).
+/// ADR 4512's one decision for the job at the losses' `level` (ADR 7045): printed, or the question
+/// it puts, or the stop. A silent job never asks; one with a person to ask turns an `ask` — or no
+/// level stated — into one question, every loss in it (ADR 4542), and every Table 22 restriction
+/// [`start`] held for it (ADR 4569).
 fn decide(
     losses: Vec<Loss>,
     asked: &[String],
@@ -1608,7 +1610,7 @@ fn decide(
                 record,
                 status,
                 "a silent job refuses a page that would print without a mark; \
-                 --restrictions=warn prints it and says each, and --choose asks",
+                 --restrictions=losses:warn prints it and says each, and --choose asks",
             ))
         }
     }

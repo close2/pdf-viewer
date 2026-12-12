@@ -24,6 +24,7 @@ use crate::confined::wire::{
 };
 use crate::system::PrintSystem;
 use crate::{Duplex, Paper};
+use pdf_model::restriction::Operation;
 use print_job::job::Level;
 
 /// A step the broker asks the worker's job to take.
@@ -309,7 +310,8 @@ fn settings_to(settings: &Settings) -> Result<Value, WireError> {
         context_colour_in_runs,
         tiled_brush_in_runs,
         tiled_paths_as_brushes,
-        level,
+        operations,
+        losses,
         wait,
         output,
         interactive,
@@ -339,12 +341,11 @@ fn settings_to(settings: &Settings) -> Result<Value, WireError> {
         "context_colour_in_runs": context_colour_in_runs,
         "tiled_brush_in_runs": tiled_brush_in_runs,
         "tiled_paths_as_brushes": tiled_paths_as_brushes,
-        "level": level.map(|level| match level {
-            Level::Off => "off",
-            Level::Warn => "warn",
-            Level::Ask => "ask",
-            Level::On => "on",
-        }),
+        "operations": operations
+            .iter()
+            .map(|&(operation, level)| [operation.word(), level_word(level)])
+            .collect::<Vec<_>>(),
+        "losses": losses.map(level_word),
         "wait": wait.map(|wait| [wait.as_secs(), u64::from(wait.subsec_nanos())]),
         "output": match output {
             Output::Queue => "queue",
@@ -413,13 +414,16 @@ fn settings_from(value: &Value) -> Result<Settings, WireError> {
         context_colour_in_runs: flag("context_colour_in_runs")?,
         tiled_brush_in_runs: flag("tiled_brush_in_runs")?,
         tiled_paths_as_brushes: flag("tiled_paths_as_brushes")?,
-        level: named(value, "level", |word| match word {
-            "off" => Some(Level::Off),
-            "warn" => Some(Level::Warn),
-            "ask" => Some(Level::Ask),
-            "on" => Some(Level::On),
-            _ => None,
+        operations: list(&value["operations"], "the operations", |pair| {
+            match pair.as_array().map(Vec::as_slice) {
+                Some([Value::String(operation), Value::String(level)]) => Ok((
+                    Operation::named(operation).ok_or_else(|| shape("an operation"))?,
+                    level_named(level).ok_or_else(|| shape("an operation's level"))?,
+                )),
+                _ => Err(shape("an operation and its level")),
+            }
         })?,
+        losses: named(value, "losses", level_named)?,
         wait: wait_from(&value["wait"])?,
         output: match text(value, "output")? {
             "queue" => Output::Queue,
@@ -510,6 +514,27 @@ fn named<T>(
     }
 }
 
+/// `--restrictions`' word for a level.
+fn level_word(level: Level) -> &'static str {
+    match level {
+        Level::Off => "off",
+        Level::Warn => "warn",
+        Level::Ask => "ask",
+        Level::On => "on",
+    }
+}
+
+/// [`level_word`]'s level.
+fn level_named(word: &str) -> Option<Level> {
+    match word {
+        "off" => Some(Level::Off),
+        "warn" => Some(Level::Warn),
+        "ask" => Some(Level::Ask),
+        "on" => Some(Level::On),
+        _ => None,
+    }
+}
+
 fn paper_word(paper: Paper) -> &'static str {
     match paper {
         Paper::A3 => "a3",
@@ -590,7 +615,12 @@ mod tests {
             context_colour_in_runs: true,
             tiled_brush_in_runs: false,
             tiled_paths_as_brushes: true,
-            level: Some(Level::Ask),
+            operations: vec![
+                (Operation::Print, Level::Off),
+                (Operation::PrintFaithfully, Level::Warn),
+                (Operation::Print, Level::On),
+            ],
+            losses: Some(Level::Ask),
             wait: Some(Duration::new(90, 250)),
             output: Output::Package,
             interactive: true,

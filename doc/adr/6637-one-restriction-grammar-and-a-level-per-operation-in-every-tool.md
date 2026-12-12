@@ -52,6 +52,8 @@ warn, not \"copy:on,assemble:off\"", where 4 was wanted.
 - `quorra-print` (`print-windows`) still takes one level for Table 22's bits 3 and 12 and ADR 4337's
   losses. Its bare level means what the grammar's bare level means; a pair is refused there. Taking
   the list needs what this decision does not make — which operation's level answers a loss, which is
-  not one of Table 22's subjects — and is left by name.
+  not one of Table 22's subjects — and is left by name. **Answered by ADR 7045** (`doc/questions/A2312`):
+  `quorra-print` takes the list, and a loss's level is a key of its own, `losses:<level>`, which
+  no other host accepts; absent, a silent job refuses a loss.
 - `Refusal::Restricted` still says "--restrictions is on": under a list, the level that is on is the
   refused operation's, which the sentence's operation names.

@@ -37,6 +37,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::time::Duration;
 
 pub use carried::drive;
+use pdf_model::restriction::Operation;
 pub use print_job::job::{Level, Loss};
 pub use report::REPORT_SCHEMA;
 use viewer_core::Secret;
@@ -61,7 +62,7 @@ pub enum Status {
     Usage,
     /// 3: the document cannot be opened, or needs a password.
     Unopened,
-    /// 4: refused by a restriction: Table 22's, or the level `on` over a loss.
+    /// 4: refused by a restriction: Table 22's, or the losses' level `on` over a loss.
     Restricted,
     /// 5: refused for losses, each named, or, under [`PrintJob::set_no_fallback`], for the
     /// regions the oracle would have drawn as a raster, each named (RFC 0017 section 3.8).
@@ -273,7 +274,8 @@ pub(crate) struct Settings {
     context_colour_in_runs: bool,
     tiled_brush_in_runs: bool,
     tiled_paths_as_brushes: bool,
-    level: Option<Level>,
+    operations: Vec<(Operation, Level)>,
+    losses: Option<Level>,
     wait: Option<Duration>,
     output: Output,
     interactive: bool,
@@ -598,10 +600,30 @@ impl PrintJob {
         self.settings.tiled_paths_as_brushes = probe;
     }
 
-    /// The reader's level for Table 22's bits 3 and 12 and for ADR 4337's losses; `None` where
-    /// the reader stated none, which a silent job refuses a loss under (ADR 4512).
+    /// One level for every restriction a document asserts and for ADR 4337's losses: a bare level
+    /// of `--restrictions`, the grammar's meaning (ADR 6637). `None` states none, which a silent
+    /// job refuses a loss under (ADR 4512) and which leaves each operation at the viewer's default.
     pub fn set_restrictions(&mut self, level: Option<Level>) {
-        self.settings.level = level;
+        self.settings.operations = level.map_or_else(Vec::new, |level| {
+            Operation::ALL.map(|operation| (operation, level)).to_vec()
+        });
+        self.settings.losses = level;
+    }
+
+    /// The reader's level per operation, in the order given — a later pair over an earlier one —
+    /// set on the window before the print job starts, which asks Table 22's bits 3 and 12
+    /// (`print`, `print-quality`); and the level for ADR 4337's losses apart from them, `None`
+    /// where the reader stated none, which a silent job refuses a loss under (ADR 4512).
+    ///
+    /// A loss is not one of Table 22's subjects: it is the reader's guard against a page printed
+    /// without a mark, so no operation's level lifts it (ADR 7045).
+    pub fn set_restriction_list(
+        &mut self,
+        operations: &[(Operation, Level)],
+        losses: Option<Level>,
+    ) {
+        self.settings.operations = operations.to_vec();
+        self.settings.losses = losses;
     }
 
     /// Follow the spooled job until it leaves the queue, fails, or `ceiling` passes (ADR 4543);

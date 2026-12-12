@@ -507,7 +507,7 @@ A fallback is not a loss of content, because the oracle drew it, so it does not 
 | `--no-fallback` | refuse (status 5) rather than draw any region as a raster, naming each |
 | `--route auto/xps/gdi/ipp/raw` and `--uri`, `--pdl` | section 3.8; `auto` is native XPS |
 | `--max-spool SIZE` | section 3.8 |
-| `--restrictions off/warn/ask/on` | the reader's level for Table 22 bits 3 and 12 *and* for ADR 4337's losses; `ask` refuses without `--choose` |
+| `--restrictions LIST` | ADR 6637's list: a bare `off/warn/ask/on` for every operation and for ADR 4337's losses, or `operation:level` pairs — `print` and `print-quality` are Table 22 bits 3 and 12 — and `losses:level`, this tool's key alone (ADR 7045); with no level for losses a silent job refuses one, and `ask` refuses without `--choose` |
 | `--password-stdin` | §7.6's user password, never on the command line |
 | `--report json/text` | the job's report on standard output: printer, route, DPI, pages, predicted and sent bytes, every loss and repair by name, and every fallback region with its page, rectangle, construct and cost; `json` is one object a document, ADR 4711's schema |
 | `--dry-run OUT` | writes the transport's bytes to a file instead of a queue (ADR 4340 check 3 reads it) |

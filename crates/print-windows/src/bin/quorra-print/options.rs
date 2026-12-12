@@ -3,6 +3,7 @@
 use std::num::NonZeroU64;
 use std::time::Duration;
 
+use pdf_model::restriction::Operation;
 use print_windows::job::RASTER_REFUSES_NOTHING;
 use print_windows::job::{
     DPI_RANGE, Level, PagesPerSheet, Route, Scaling, TrayAsked, page_ranges, pages_per_sheet,
@@ -16,11 +17,14 @@ pub(crate) const USAGE: &str = "usage: quorra-print [--printer NAME] [--choose] 
      [--collate] [--duplex none|long|short] [--pages 1-3,7] \
      [--paper A3|A4|A5|Letter|Legal|Tabloid|auto] [--tray auto|manual|cassette|tractor|sheet-feeder|NAME] \
      [--scale fit|actual|shrink] [--n-up 1|2|4] \
-     [--dpi N] [--jpeg-passthrough] [--native-colour] [--restrictions off|warn|ask|on] [--wait[=SECONDS]] \
+     [--dpi N] [--jpeg-passthrough] [--native-colour] [--restrictions LIST] [--wait[=SECONDS]] \
      [--max-spool SIZE] [--no-fallback] [--raster] [--route auto|xps|gdi] [--password-stdin] [--confined|--unconfined] [--dry-run OUT] [--report text|json] \
      FILE.pdf...\n\
      SIZE is a number of bytes, or one followed by kB, MB, GB (powers of 1000) or KiB, MiB, GiB \
      (powers of 1024); the default is 512MB.\n\
+     LIST is a LEVEL (off, warn, ask or on) for every operation and for losses, or comma-separated \
+     OPERATION:LEVEL pairs and losses:LEVEL, the level for a page that would print without a \
+     mark; with no level for losses a job without --choose refuses such a page.\n\
      On Windows each document is read in a confined worker unless --unconfined is given; \
      `quorra-print --install` grants the worker's AppContainer its program, once, after unpacking.";
 
@@ -57,9 +61,11 @@ pub(crate) struct Options {
     pub(crate) jpeg_passthrough: bool,
     /// `--native-colour` (ADRs 4618 and 4619).
     pub(crate) native_colour: bool,
-    /// `--restrictions`: the reader's level for Table 22's bits 3 and 12 and for ADR 4337's
-    /// losses; `None` where the reader stated none.
-    pub(crate) level: Option<Level>,
+    /// `--restrictions`' pairs: the reader's level per operation, in the order given (ADR 6637).
+    pub(crate) operations: Vec<(Operation, Level)>,
+    /// `--restrictions`' [`LOSSES`] key, or its bare level: the reader's level for ADR 4337's
+    /// losses; `None` where the reader stated none (ADR 7045).
+    pub(crate) losses: Option<Level>,
     /// `--dry-run OUT`: the package to a file instead of a queue.
     pub(crate) dry_run: Option<String>,
     /// `--choose`: the system's print dialog first (RFC 0017 section 4.3, ADR 4541).
@@ -213,15 +219,8 @@ pub(crate) fn parse(arguments: &[String]) -> Result<Options, Refusal> {
                         .ok_or_else(bad)?,
                 );
             }
-            "--restrictions" => {
-                options.level = Some(match value.as_str() {
-                    "off" => Level::Off,
-                    "warn" => Level::Warn,
-                    "ask" => Level::Ask,
-                    "on" => Level::On,
-                    _ => return Err(bad()),
-                });
-            }
+            "--restrictions" => restrictions(&value, &mut options)
+                .map_err(|refused| Refusal::Usage(format!("--restrictions: {refused}")))?,
             "--dry-run" => options.dry_run = Some(value),
             "--route" => options.route = route_named(&value).ok_or_else(bad)?,
             "--max-spool" => options.max_spool = Some(spool_size(&value).ok_or_else(bad)?),
@@ -236,6 +235,74 @@ pub(crate) fn parse(arguments: &[String]) -> Result<Options, Refusal> {
         }
     }
     consistent(options)
+}
+
+/// The key `--restrictions`' list sets a loss's level under: an annotation a printed page would
+/// leave out (ADR 4337 point 5).
+///
+/// It is not one of Table 22's operations — a loss is not something the document asserts over its
+/// reader but the reader's own guard against a page printed without a mark — so
+/// `pdf_model::restriction::read_levels` does not know the word, every other host refuses it as
+/// one it does not know, and this tool reads it before handing the rest to the grammar (ADR 7045).
+const LOSSES: &str = "losses";
+
+/// Reads `--restrictions`' list onto `options`, a later entry over an earlier one: each
+/// operation's pair as `pdf_model::restriction::read_levels` reads it, [`LOSSES`]'s pair, and a
+/// bare level, which sets every operation and the losses with them (ADR 6637's grammar, ADR 7045's
+/// key).
+///
+/// # Errors
+///
+/// The sentence for the wrong word, which names the words that would have been right.
+fn restrictions(list: &str, options: &mut Options) -> Result<(), String> {
+    use pdf_model::restriction::{ListError, read_levels};
+
+    if list.is_empty() {
+        return Err(ListError::Empty.to_string());
+    }
+    for entry in list.split(',') {
+        if let Some(word) = entry
+            .split_once(':')
+            .and_then(|(key, word)| (key == LOSSES).then_some(word))
+        {
+            let level = pdf_model::restriction::Level::parse(word).ok_or_else(|| {
+                ListError::NotALevel {
+                    word: word.to_owned(),
+                }
+                .to_string()
+            })?;
+            options.losses = Some(job_level(level));
+            continue;
+        }
+        // An empty entry between two commas is a missing level, as the grammar reads it in a list.
+        let levels = read_levels(entry).map_err(|refused| match refused {
+            ListError::Empty => ListError::NotALevel {
+                word: String::new(),
+            }
+            .to_string(),
+            ListError::NotAnOperation { .. } => format!("{refused}, or {LOSSES}"),
+            ListError::NotALevel { .. } => refused.to_string(),
+        })?;
+        if let Some(bare) = pdf_model::restriction::Level::parse(entry) {
+            options.losses = Some(job_level(bare));
+        }
+        options.operations.extend(
+            levels
+                .into_iter()
+                .map(|(operation, level)| (operation, job_level(level))),
+        );
+    }
+    Ok(())
+}
+
+/// The grammar's level as the job's: `CLAUDE.md`'s four, in both.
+fn job_level(level: pdf_model::restriction::Level) -> Level {
+    match level {
+        pdf_model::restriction::Level::Off => Level::Off,
+        pdf_model::restriction::Level::Warn => Level::Warn,
+        pdf_model::restriction::Level::Ask => Level::Ask,
+        pdf_model::restriction::Level::On => Level::On,
+    }
 }
 
 /// `options` where they make one job, else the usage error that says why not.
@@ -371,7 +438,11 @@ mod tests {
         assert_eq!(options.duplex, Some(Duplex::FlipLongEdge));
         assert_eq!(options.pages, Some(vec![(1, 3), (7, 7)]));
         assert_eq!(options.paper, Some(Paper::A4));
-        assert_eq!(options.level, Some(Level::Warn));
+        assert_eq!(options.losses, Some(Level::Warn));
+        assert_eq!(
+            options.operations,
+            Operation::ALL.map(|operation| (operation, Level::Warn))
+        );
         assert_eq!(options.dry_run.as_deref(), Some("out.xps"));
         assert_eq!(options.files, vec!["a.pdf".to_owned()]);
     }
@@ -539,6 +610,108 @@ mod tests {
                 "{line}"
             );
         }
+    }
+
+    /// ADR 7045: `losses:<level>` sets a loss's level at each of the four levels and leaves every
+    /// operation where it was; absent, nothing is stated, which a silent job refuses a loss under.
+    #[test]
+    fn the_losses_key_sets_a_losses_level_and_no_operations() {
+        let read =
+            |line: &str| parse(&words(line)).map(|options| (options.operations, options.losses));
+        for (word, level) in [
+            ("off", Level::Off),
+            ("warn", Level::Warn),
+            ("ask", Level::Ask),
+            ("on", Level::On),
+        ] {
+            assert_eq!(
+                read(&format!("--restrictions=losses:{word} a.pdf")),
+                Ok((Vec::new(), Some(level))),
+                "{word}"
+            );
+        }
+        assert_eq!(read("a.pdf"), Ok((Vec::new(), None)));
+        assert_eq!(
+            read("--restrictions=print:off,print-quality:warn a.pdf"),
+            Ok((
+                vec![
+                    (Operation::Print, Level::Off),
+                    (Operation::PrintFaithfully, Level::Warn)
+                ],
+                None
+            ))
+        );
+    }
+
+    /// A bare level is every operation's and the losses' (ADR 6637's grammar); a later entry is
+    /// over an earlier one, whether it is the key, a bare level or a repeated key.
+    #[test]
+    fn a_bare_level_sets_the_losses_with_the_rest_and_a_later_entry_wins() {
+        let losses = |line: &str| parse(&words(line)).map(|options| options.losses);
+        assert_eq!(losses("--restrictions off a.pdf"), Ok(Some(Level::Off)));
+        assert_eq!(
+            losses("--restrictions=losses:warn,losses:on a.pdf"),
+            Ok(Some(Level::On))
+        );
+        assert_eq!(
+            losses("--restrictions=losses:warn --restrictions=losses:ask a.pdf"),
+            Ok(Some(Level::Ask))
+        );
+        assert_eq!(
+            losses("--restrictions=off,losses:on a.pdf"),
+            Ok(Some(Level::On))
+        );
+        assert_eq!(
+            losses("--restrictions=losses:on,off a.pdf"),
+            Ok(Some(Level::Off))
+        );
+        let Ok(options) = parse(&words("--restrictions=on,losses:warn,print:off a.pdf")) else {
+            panic!("the list is well formed");
+        };
+        assert_eq!(options.losses, Some(Level::Warn));
+        assert_eq!(options.operations.len(), Operation::ALL.len() + 1);
+        assert_eq!(
+            options.operations.last(),
+            Some(&(Operation::Print, Level::Off))
+        );
+    }
+
+    /// A wrong word is a usage error naming it; the key is this tool's alone, so the grammar every
+    /// other host reads refuses it as an operation it does not know (ADR 7045).
+    #[test]
+    fn a_wrong_restriction_word_is_named_and_the_grammar_does_not_know_losses() {
+        let refused = |line: &str| match parse(&words(line)) {
+            Err(Refusal::Usage(sentence)) => sentence,
+            other => format!("not a usage error: {other:?}"),
+        };
+        assert_eq!(
+            refused("--restrictions=losses:maybe a.pdf"),
+            "--restrictions: \"maybe\" is not off, on, ask or warn"
+        );
+        assert!(
+            refused("--restrictions=loss:off a.pdf").ends_with(", or losses"),
+            "{}",
+            refused("--restrictions=loss:off a.pdf")
+        );
+        assert_eq!(
+            refused("--restrictions=off,,on a.pdf"),
+            "--restrictions: \"\" is not off, on, ask or warn"
+        );
+        assert!(refused("--restrictions= a.pdf").starts_with("--restrictions: nothing is listed"));
+        assert_eq!(
+            pdf_model::restriction::read_levels("losses:off"),
+            Err(pdf_model::restriction::ListError::NotAnOperation {
+                word: LOSSES.to_owned()
+            })
+        );
+    }
+
+    /// The usage line names the list and the key, and what an absent key does.
+    #[test]
+    fn the_usage_names_the_restriction_list_and_the_losses_key() {
+        assert!(USAGE.contains("[--restrictions LIST]"));
+        assert!(USAGE.contains("losses:LEVEL"));
+        assert!(USAGE.contains("without --choose refuses"));
     }
 
     #[test]

@@ -59,7 +59,7 @@ pub(crate) fn run(
     }
     job.set_jpeg_passthrough(options.jpeg_passthrough);
     job.set_native_colour(options.native_colour);
-    job.set_restrictions(options.level);
+    job.set_restriction_list(&options.operations, options.losses);
     job.set_wait(options.wait);
     job.set_max_spool(options.max_spool);
     job.set_no_fallback(options.no_fallback);

@@ -44,12 +44,15 @@ use crate::{Decoded, SandboxError, decode};
 /// other images from decoding, and few enough that a document of hostile images costs two cores
 /// rather than one per image.
 ///
-/// **It bounds what starts, not what was already running** (ADR 6696). The check is made as a
-/// decode starts and the count as one overruns, so decodes started together — a page's images on
-/// `rayon`'s pool — may all overrun and all be abandoned: the most left running is this plus the
-/// callers that were waiting at once, less one, and every decode after them is refused. Reserving
-/// a slot before each decode would make the bound exact and would also cap every in-process
-/// decode, a page's ordinary JPEGs among them, at two at a time and refuse the third.
+/// **It bounds what starts, not what was already running** (ADR 6696, ADR 7046). The check is made
+/// as a decode starts and the count as one overruns, so decodes started together — a page's images
+/// on `rayon`'s pool — may all overrun and all be abandoned: the most left running is this, less
+/// one, plus the callers that were waiting at once — on the pool, at most its width — and every
+/// decode after them is refused. The excess is bounded by the machine, not by the document.
+/// Reserving a slot before each decode would make the bound exact and would also cap every
+/// in-process decode, a page's ordinary JPEGs among them, at two at a time and refuse the third;
+/// the exact bound is the sandboxed path's, which kills its worker, until a decoder here can be
+/// asked to stop.
 pub const MAX_ABANDONED: usize = 2;
 
 /// Abandoned decodes whose threads have not yet returned, process-wide.
