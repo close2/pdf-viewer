@@ -19,6 +19,8 @@
 //!   is reported as missing rather than assumed (ADR 5079).
 //! - The probes a test asks of a started process: `enables_privilege` and
 //!   `opens_device_context`.
+//! - `token_is_elevated`: whether this process holds an administrator's full token, which a
+//!   one-time install step that turns on a Windows feature asks before it asks Windows (ADR 6790).
 //! - `container_may_run`: whether a program's own access-control list lets a container run it
 //!   (ADR 5197).
 //! - `SharedSection` and `SharedView`: a stream's ring on Windows, an unnamed section the host
@@ -42,7 +44,7 @@ mod windows;
 pub use windows::{
     Job, Layers, NotStarted, SharedSection, SharedView, Started, container_may_run,
     enables_privilege, exit, exited, in_app_container, job_memory_ceiling, opens_device_context,
-    peak, process_id, start, token_is_restricted, win32k_refused,
+    peak, process_id, start, token_is_elevated, token_is_restricted, win32k_refused,
 };
 
 /// A Windows call that failed, with its `HRESULT` and the system's message for it, or a call

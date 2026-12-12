@@ -227,6 +227,51 @@ fn the_name_after_the_listings_last_appends_and_answers_to_its_page() {
     assert!(read(&vfs, "/pages/0006.pdf") == appended);
 }
 
+/// `Vfs::names` reads a directory for a name's spelling, so while a listing's names are bound it
+/// names exactly the names that answer: not a tombstone, and a bound name past the pages the
+/// document now holds, an append's among them (A1404, ADR 4240). Read as positions, `0006.pdf`
+/// after a deletion would be missing from it, and a face looking that name up without regard to
+/// case would not find a page the name still reads (ADR 6749's cost).
+#[test]
+fn the_names_a_lookup_reads_are_the_bound_names() {
+    let vfs = mounted(six_pages());
+    assert_eq!(names(&vfs, "/pages").len(), 6);
+    let second = read(&vfs, "/pages/0002.pdf");
+    let sixth = read(&vfs, "/pages/0006.pdf");
+    let looked_up = |vfs: &Vfs| -> Vec<String> {
+        let mut out: Vec<String> = vfs
+            .names("/pages")
+            .expect("the names")
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+        out.sort();
+        out
+    };
+    vfs.remove("/pages/0002.pdf")
+        .expect("the second page deleted");
+    assert_eq!(
+        looked_up(&vfs),
+        ["0001.pdf", "0003.pdf", "0004.pdf", "0005.pdf", "0006.pdf"]
+    );
+    vfs.write("/pages/0007.pdf", &second)
+        .expect("appended under the name after the listing's last");
+    assert_eq!(
+        looked_up(&vfs),
+        [
+            "0001.pdf", "0003.pdf", "0004.pdf", "0005.pdf", "0006.pdf", "0007.pdf"
+        ]
+    );
+    for name in looked_up(&vfs) {
+        vfs.stat(&format!("/pages/{name}"))
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
+    assert!(
+        read(&vfs, "/pages/0006.pdf") == sixth,
+        "a lookup renumbers nothing"
+    );
+}
+
 /// F03's other half: an insertion is positional (RFC 0003 section 5.2), and the listed names
 /// follow the pages it moved.
 #[test]

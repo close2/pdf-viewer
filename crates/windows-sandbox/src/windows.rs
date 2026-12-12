@@ -92,9 +92,9 @@ use windows::Win32::Security::{
     DISABLE_MAX_PRIVILEGE, EqualSid, FreeSid, GetAce, GetAclInformation, GetTokenInformation,
     INHERIT_ONLY_ACE, LUID_AND_ATTRIBUTES, PSECURITY_DESCRIPTOR, PSID, SE_PRIVILEGE_ENABLED,
     SECURITY_CAPABILITIES, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES, TOKEN_ACCESS_MASK,
-    TOKEN_ADJUST_PRIVILEGES, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_GROUPS,
-    TOKEN_INFORMATION_CLASS, TOKEN_PRIVILEGES, TOKEN_QUERY, TokenGroups, TokenIsAppContainer,
-    TokenPrivileges, WinBuiltinAdministratorsSid, WinBuiltinAnyPackageSid,
+    TOKEN_ADJUST_PRIVILEGES, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_GROUPS,
+    TOKEN_INFORMATION_CLASS, TOKEN_PRIVILEGES, TOKEN_QUERY, TokenElevation, TokenGroups,
+    TokenIsAppContainer, TokenPrivileges, WinBuiltinAdministratorsSid, WinBuiltinAnyPackageSid,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::JobObjects::{
@@ -287,6 +287,18 @@ pub fn in_app_container() -> Result<bool, Error> {
     // SAFETY: the token's handle is owned and closed by the call; the answer is a local of the
     // size passed with it.
     unsafe { token_in_container() }
+}
+
+/// `token_elevated`'s safe face: whether this process runs with an administrator's full token,
+/// which is what a change to Windows' own installed features asks for.
+///
+/// # Errors
+///
+/// The [`CallError`](crate::CallError) of the call that failed.
+pub fn token_is_elevated() -> Result<bool, Error> {
+    // SAFETY: the token's handle is owned and closed by the call; the answer is a local of the
+    // size passed with it.
+    unsafe { token_elevated() }
 }
 
 /// `token_restricted`'s safe face: whether this process's token holds no privilege but
@@ -797,6 +809,22 @@ unsafe fn token_in_container() -> Result<bool, Error> {
     )
     .map_err(failed("GetTokenInformation"))?;
     Ok(answer != 0)
+}
+
+/// `TokenElevation` read from this process's own token.
+unsafe fn token_elevated() -> Result<bool, Error> {
+    let token = own_token(TOKEN_QUERY)?;
+    let mut answer = TOKEN_ELEVATION::default();
+    let mut written = 0_u32;
+    GetTokenInformation(
+        HANDLE(token.as_raw_handle()),
+        TokenElevation,
+        Some((&raw mut answer).cast()),
+        u32::try_from(size_of::<TOKEN_ELEVATION>()).unwrap_or(u32::MAX),
+        &raw mut written,
+    )
+    .map_err(failed("GetTokenInformation"))?;
+    Ok(answer.TokenIsElevated != 0)
 }
 
 /// One class of this process's token information, in a buffer aligned for the records it holds.

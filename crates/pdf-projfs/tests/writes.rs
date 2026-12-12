@@ -295,6 +295,41 @@ fn a_lookup_of_one_name_between_two_deletions_renumbers_nothing() {
     only_deletions_warned(&journal);
 }
 
+/// Windows resolves a name without regard to case, and a person may type one in any: after a
+/// deletion the listing's names stay bound (A1404), so `0006.pdf` still reads the page it showed
+/// though the document now holds five, and so does `0006.PDF`. A lookup of one name lists it too,
+/// and lists no tombstone.
+#[test]
+fn a_name_in_another_case_past_the_pages_held_reads_its_page() {
+    let (face, journal) = projected();
+    assert_eq!(
+        face.list("pages", Listing::Whole).expect("the pages").len(),
+        6
+    );
+    let sixth = read(&face, "pages\\0006.pdf");
+    assert_eq!(face.allow("pages\\0002.pdf", Operation::Delete), Ok(()));
+
+    assert!(read(&face, "PAGES\\0006.PDF") == sixth);
+    let looked_up: Vec<String> = face
+        .list("Pages", Listing::OneName)
+        .expect("a lookup")
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect();
+    assert!(
+        looked_up.iter().any(|name| name == "0006.pdf"),
+        "{looked_up:?}"
+    );
+    assert!(
+        !looked_up.iter().any(|name| name == "0002.pdf"),
+        "{looked_up:?}"
+    );
+    assert_eq!(face.entry("pages\\0002.PDF"), Err(Refusal::NotFound));
+    assert_eq!(face.allow("pages\\0006.PDF", Operation::Delete), Ok(()));
+    assert_eq!(words(&face), ["one", "three", "four", "five"]);
+    only_deletions_warned(&journal);
+}
+
 /// A1532: a copy onto `pages/NNNN.pdf` replaces the page the last listing showed under the name
 /// with the copied document's pages, bound as a deletion is, so the names after it keep their
 /// pages — here after a deletion from the same listing, so the replaced page is the one the name

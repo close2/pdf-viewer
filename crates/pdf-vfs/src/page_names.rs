@@ -24,8 +24,9 @@ use std::sync::Arc;
 
 use crate::error::VfsError;
 use crate::inventory::width;
+use crate::layout::Kind;
 use crate::layout::{Generator, Route, Write};
-use crate::{Current, Serving, Vfs, path};
+use crate::{Current, DirEntry, Serving, Vfs, path};
 
 /// What a create of a listed name means while the binding is in force.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +114,20 @@ impl PageNames {
             .copied()
             .flatten()
     }
+
+    /// The names that answer to a page: every listed name but a tombstone, and the name of each
+    /// page appended since, at the width the listing spelled them.
+    fn bound(&self) -> Vec<DirEntry> {
+        self.positions
+            .iter()
+            .zip(1_usize..)
+            .filter(|(position, _)| position.is_some())
+            .map(|(_, listed)| DirEntry {
+                name: path::page_name(listed, self.width, "pdf"),
+                kind: Kind::File,
+            })
+            .collect()
+    }
 }
 
 impl Serving {
@@ -137,6 +152,12 @@ impl Serving {
         }
         self.page_names
             .get_or_insert_with(|| PageNames::listed(current, foreign_edits))
+    }
+
+    /// The names under `pages/` that answer while a binding is in force, or `None` where the
+    /// names are positions.
+    pub(crate) fn bound_page_names(&self) -> Option<Vec<DirEntry>> {
+        self.page_names_in_force().map(PageNames::bound)
     }
 
     /// `pages/` was listed: its names are the positions again.

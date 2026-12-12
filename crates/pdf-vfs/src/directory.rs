@@ -23,13 +23,17 @@ impl Vfs {
         self.listed(path, true)
     }
 
-    /// What is in a directory, asked to resolve a name rather than shown to anybody: the same
-    /// entries as [`Vfs::list`], and **not a listing of `pages/` in A1404's sense**, so the names
-    /// this mount's last listing bound stay bound.
+    /// What is in a directory, asked to resolve a name rather than shown to anybody: the entries
+    /// [`Vfs::list`] shows but for `pages/` while names are bound, and **not a listing of `pages/`
+    /// in A1404's sense**, so the names this mount's last listing bound stay bound.
     ///
     /// A face that resolves a name without regard to case reads the directory to find its
     /// spelling. Were that read a listing, looking a name up would renumber the pages under it,
     /// and a name a deletion left a tombstone would answer to the page after it (ADR 6749).
+    ///
+    /// So while a listing's names are bound, `pages/` here is the names that answer: the listing's
+    /// names but a tombstone, and the name each append took, at the width the listing spelled
+    /// them, however many pages the document now holds (ADR 6789).
     ///
     /// # Errors
     ///
@@ -47,6 +51,15 @@ impl Vfs {
             return Err(VfsError::NotADirectory(path.to_owned()));
         }
         let mut entries = self.entries_of(&current, path, route, &captures)?;
+        // Read for a name rather than shown, `pages/` names what answers while a listing's names
+        // are bound: a tombstone is no name, and a bound name past the pages the document now
+        // holds still reads its page (A1404, ADR 6789).
+        if !renumbers
+            && route.generator == Generator::PageOrdinals
+            && let Some(bound) = self.held().bound_page_names()
+        {
+            entries = bound;
+        }
         // A listing of `pages/` is the moment its names are renumbered (A1404): from here they
         // are this generation's positions again, whatever this mount deleted before.
         // Only where the generation listed is still the one served: a commit that landed in

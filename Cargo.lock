@@ -4191,6 +4191,7 @@ dependencies = [
  "pdf-transform",
  "pdf-vfs",
  "windows-projection",
+ "windows-sandbox",
 ]
 
 [[package]]

@@ -1,6 +1,6 @@
 # 5477 — The Windows face is a projection
 
-Session 2659. Status: **accepted and built** (`crates/windows-projection`, `crates/pdf-projfs`).
+Session 2659. Status: **accepted and built** (`crates/windows-projection`, `crates/pdf-projfs`); the first cost's question is answered by A2160, and the step is ADR 6790's `--install`.
 RFC 0003 sections 5.3 to 5.5, 6 and 7; ADRs 5285, 5389, 5438; `doc/todo/35`; record 2654.
 
 ## Context

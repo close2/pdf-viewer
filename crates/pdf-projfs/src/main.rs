@@ -1,5 +1,9 @@
 //! `quorrafs-projected <document.pdf> <root>`: a document as a folder on Windows (ADR 5477).
 //!
+//! `quorrafs-projected --install`, once, as an administrator, turns on Windows' optional feature
+//! the projection stands on (ADR 6790); a Windows without it is refused at the first run with that
+//! step and the PowerShell line that does the same.
+//!
 //! The root must not exist; the program makes it, projects the document's tree into it, and when
 //! its standard input ends — Enter, or the end of a pipe — stops and removes it, placeholders and
 //! hydrated files with it, so that no answer outlives the projection that gave it. A run killed
@@ -18,17 +22,24 @@ use std::time::Duration;
 
 use pdf_projfs::Projected;
 use pdf_vfs::{ConfinedWorkers, FileBacking, Vfs};
-use windows_projection::Projection;
+use windows_projection::{Projection, ProjectionError};
+
+mod install;
 
 /// How often the document's generation is asked, as the FUSE face's invalidation thread asks.
 const POLL: Duration = Duration::from_secs(1);
 
 fn main() -> std::process::ExitCode {
     let mut arguments = std::env::args_os().skip(1);
-    let (Some(document), Some(root), None) = (arguments.next(), arguments.next(), arguments.next())
+    let (Some(document), root, None) = (arguments.next(), arguments.next(), arguments.next())
     else {
-        eprintln!("usage: quorrafs-projected <document.pdf> <root>");
-        return std::process::ExitCode::from(2);
+        return usage();
+    };
+    let Some(root) = root else {
+        if document == "--install" {
+            return std::process::ExitCode::from(install::install());
+        }
+        return usage();
     };
     match run(&PathBuf::from(document), &PathBuf::from(root)) {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -39,11 +50,29 @@ fn main() -> std::process::ExitCode {
     }
 }
 
+fn usage() -> std::process::ExitCode {
+    eprintln!(
+        "usage: quorrafs-projected <document.pdf> <root>\n       quorrafs-projected --install"
+    );
+    std::process::ExitCode::from(2)
+}
+
+/// A projection's error in words, a missing Projected File System with this program's own step
+/// for it beside Windows' (ADR 6790).
+fn refused(error: &ProjectionError) -> String {
+    match error {
+        ProjectionError::Unavailable => format!(
+            "{error}; `quorrafs-projected --install`, run once as an administrator, does the same"
+        ),
+        ProjectionError::Call { .. } | ProjectionError::Root { .. } => error.to_string(),
+    }
+}
+
 fn run(document: &std::path::Path, root: &std::path::Path) -> Result<(), String> {
     if !document.is_file() {
         return Err(format!("{} is not a file", document.display()));
     }
-    windows_projection::available().map_err(|why| why.to_string())?;
+    windows_projection::available().map_err(|why| refused(&why))?;
     let named = document.display().to_string();
     let vfs = Vfs::new(
         Box::new(FileBacking::new(document.to_path_buf())),
@@ -56,11 +85,6 @@ fn run(document: &std::path::Path, root: &std::path::Path) -> Result<(), String>
             shortfall.pattern, shortfall.detail
         );
     }
-    eprintln!(
-        "quorrafs-projected: not done: of RFC 0003 section 5.2's writes this face makes a page's \
-         delete and a copy into pages/ under a new name; a copy onto a page's name (A1532), into \
-         attachments/ and onto meta/info.json are the FUSE face's (ADR 6749)"
-    );
     let face = Arc::new(Projected::new(
         vfs,
         Box::new(move |sentence: &str| eprintln!("quorrafs-projected: {named}: {sentence}")),
@@ -70,7 +94,7 @@ fn run(document: &std::path::Path, root: &std::path::Path) -> Result<(), String>
             root,
             Arc::clone(&face) as Arc<dyn windows_projection::Provider>,
         )
-        .map_err(|why| why.to_string())?,
+        .map_err(|why| refused(&why))?,
     );
     eprintln!(
         "quorrafs-projected: {} is projected; press Enter to stop",
@@ -118,4 +142,19 @@ fn run(document: &std::path::Path, root: &std::path::Path) -> Result<(), String>
     waited
         .map(|_| ())
         .map_err(|why| format!("standard input could not be read: {why}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use windows_projection::ProjectionError;
+
+    /// The first run's refusal on a Windows without the feature names the feature, Windows' own
+    /// line and this program's step (A2160).
+    #[test]
+    fn the_first_run_refusal_names_both_ways_to_turn_the_feature_on() {
+        let said = super::refused(&ProjectionError::Unavailable);
+        assert!(said.contains("Client-ProjFS"), "{said}");
+        assert!(said.contains(super::install::POWERSHELL), "{said}");
+        assert!(said.contains("quorrafs-projected --install"), "{said}");
+    }
 }

@@ -497,13 +497,15 @@ jobs:
 
       # Windows' Projected File System, which `pdf-projfs`'s face stands on (ADR 5477), is an
       # optional feature the hosted image leaves off; it turns on without a restart, as on the
-      # notebook, so the projection's tests below run against a real one (ADR 5527).
+      # notebook, so the projection's tests below run against a real one (ADR 5527). It is turned
+      # on by the program's own `--install`, so the step CI takes and the step a person takes are
+      # one (ADR 6790); the runner is an administrator, and status 0 is "on, no restart needed".
       - name: Windows' Projected File System, turned on
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $feature = Enable-WindowsOptionalFeature -Online -FeatureName Client-ProjFS -NoRestart
-          "restart needed: $($feature.RestartNeeded)"
+          cargo run -p pdf-projfs --bin quorrafs-projected -- --install
+          if ($LASTEXITCODE -ne 0) { throw "quorrafs-projected --install exited $LASTEXITCODE" }
           $state = (Get-WindowsOptionalFeature -Online -FeatureName Client-ProjFS).State
           "state: $state"
           if ("$state" -ne 'Enabled') { throw "Client-ProjFS is $state" }
@@ -1327,19 +1329,16 @@ jobs:
             exe: ''
             archive: tar.gz
             bins: quorra quorra-confined quorra-transform quorra-transform-worker quorra-retrieve pdf-sandbox-worker pdf-view-worker pdf-vfs-worker
-          # No `pdf-vfs-worker` either, and that one is the code's rather than a package's:
-          # `pdf-vfs` hands an open document to its worker as a *descriptor* over a Unix socket,
-          # so `FileBytes::descriptor` and `File: From<ReceivedDescriptor>` do not exist on
-          # Windows and the crate does not compile there. RFC 0003's file-system faces are both
-          # absent on this platform in consequence.
           # `quorra-print` and its worker are Windows' alone: the print system they speak is
           # Windows', and the README below says the one step their confinement asks of a person
-          # who unpacks them (ADR 5197).
+          # who unpacks them (ADR 5197). So is `quorrafs-projected`, RFC 0003's Windows face over
+          # the Projected File System, with `pdf-vfs-worker` beside it, whose document crosses the
+          # pipe as bytes (ADR 5477); the README says its one step too (A2160, ADR 6790).
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             exe: '.exe'
             archive: zip
-            bins: quorra quorra-confined quorra-transform quorra-retrieve quorra-print quorra-print-worker pdf-sandbox-worker pdf-view-worker
+            bins: quorra quorra-confined quorra-transform quorra-retrieve quorra-print quorra-print-worker quorrafs-projected pdf-vfs-worker pdf-sandbox-worker pdf-view-worker
     runs-on: ${{ matrix.os }}
     name: snapshot (${{ matrix.target }})
     # Twice the longest of the fifteen green legs of 2026-10-20 to 22, 2016 s, rounded up: that leg
@@ -1488,7 +1487,14 @@ jobs:
           AppContainer runs only a program ALL APPLICATION PACKAGES may read and execute, which
           a folder you unpacked into does not grant: run quorra-print.exe --install once in this
           folder. Until then quorra-print refuses to start the worker and says so, and
-          --unconfined reads the document in its own process instead."
+          --unconfined reads the document in its own process instead.
+
+          quorrafs-projected shows a PDF as a folder through Windows' Projected File System,
+          the optional feature Client-ProjFS, which Windows leaves off. Turn it on once: open a
+          terminal with \"Run as administrator\" and run quorrafs-projected.exe --install in
+          this folder (or Enable-WindowsOptionalFeature -Online -FeatureName Client-ProjFS in an
+          administrator's PowerShell). It says whether Windows needs a restart first. Until then
+          quorrafs-projected refuses to start and says how."
           fi
           # What each file is, in one line. A name with no answer here gets an empty one
           # rather than being left out, so an added binary shows up as an undescribed row
@@ -1502,6 +1508,7 @@ jobs:
             quorra-transform)   echo "render, split, merge, optimise, redact, attachments, and 'archive' -- the PDF/A conversion" ;;
             quorra-retrieve)    echo "a document's text, outline, structure and annotations as JSON; 'archive-check' is the PDF/A validation" ;;
             quorrafs)           echo "mounts a PDF as a directory over FUSE (needs pdf-vfs-worker beside it)" ;;
+            quorrafs-projected) echo "projects a PDF as a folder on Windows (needs pdf-vfs-worker beside it); run 'quorrafs-projected --install' once as an administrator first" ;;
             pdf-sandbox-worker) echo "worker: decodes JBIG2 and JPEG 2000 out of process" ;;
             pdf-view-worker)    echo "worker: the confined viewer that quorra-confined spawns" ;;
             pdf-vfs-worker)     echo "worker: the confined generator the file-system faces spawn" ;;

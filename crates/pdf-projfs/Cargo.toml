@@ -18,6 +18,12 @@ path = "src/main.rs"
 pdf-vfs.workspace = true
 windows-projection.workspace = true
 
+# `--install` asks whether this process holds an administrator's full token before it asks
+# Windows to turn a feature on (ADR 6790); the token's read-back is that crate's, which holds the
+# `unsafe` calls the confined workers' read-backs already make.
+[target.'cfg(windows)'.dependencies]
+windows-sandbox.workspace = true
+
 # The confined test reads the worker's layers back, which are `pdf-sandbox`'s types, and starts
 # one directly, which takes `pdf-transform`'s policy and budget.
 [dev-dependencies]

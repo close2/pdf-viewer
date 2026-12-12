@@ -103,12 +103,20 @@ is started under `Profile::Interpreter` (ADR 5477). What is left:
 1. **The Windows face's remaining writes.** A page's delete, a copy into `pages/` under a new
    name, and a copy into `attachments/` and its delete reach the core (ADR 6749), and so do a copy
    onto an existing page's name, A1532's replacement, and an overwrite of `meta/info.json`
-   (ADR 6781). Left: a name spelled in another case past the pages the document now holds, which
-   `Vfs::names` cannot see while a binding is in force.
-2. **Q2160**: whether the face may need Windows' optional `Client-ProjFS` feature, or moves to the
-   Cloud Files API, which is on in every Windows without an administrator. Until it is answered,
-   a machine without the feature is told the command that turns it on, and CI's Windows job turns
-   it on before it runs `pdf-projfs`'s `projected` tests with the other workers' (ADR 5526).
+   (ADR 6781), and a name spelled in another case past the pages the document now holds is
+   found, `Vfs::names` naming what a binding holds (ADR 6789). Left: whether a refused
+   replacement's full file should be discarded rather than shadow the page until `clear` (ADR
+   6781's cost).
+2. **`Client-ProjFS` is the face's one install step** (A2160): `quorrafs-projected --install`
+   turns it on as an administrator, the first run's refusal names it, the Windows snapshot ships
+   the program with `pdf-vfs-worker` and its README says the step, and CI's Windows job takes the
+   same step before `pdf-projfs`'s `projected` tests (ADR 6790). Left: a Windows with the feature
+   off, which the notebook is not to be left as, has not run `--install` end to end; nor has a
+   token without elevation, which `runas /trustlevel:0x20000` from the notebook's session does
+   not give (it keeps the High label).
+3. **`pdf-vfs`'s `a_identity` on Windows**: `two_mounts_committing_at_once_lose_no_edit` fails
+   on the notebook every run, both commits answered `Ok` from one generation and one embedded
+   file lost (F02); CI's Windows job does not run that test. A lost edit, to be found first.
 
 **Windows.** A *job object* gives the ceiling (`JOB_OBJECT_LIMIT_PROCESS_MEMORY`), and the
 AppContainer, win32k's refusal and a restricted token give the rest. `#![forbid(unsafe_code)]` was
