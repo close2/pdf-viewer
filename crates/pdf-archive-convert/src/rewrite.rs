@@ -620,7 +620,9 @@ pub enum Rewrite {
     /// button's single stream is written as one holding it alone, under a state its new `/AS`
     /// selects: §12.5.5 draws a single stream whatever the state, and the subdictionary's one
     /// entry is that stream (`doc/adr/2319`). A check box's or a radio button's single stream
-    /// is not, because there the state's name is the field's value.
+    /// is written the same way under the state the widget states — its `/AS`, or the `/V` of a
+    /// field that is the widget alone — because there the state's name is the field's value and
+    /// only the file may name it (ADR 6797).
     NormalAppearanceFromState,
     /// Every optional content configuration whose `/Order` omits a group the file states has the
     /// missing groups appended to it, in the order `/OCGs` lists them.

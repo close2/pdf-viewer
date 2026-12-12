@@ -918,11 +918,13 @@ impl Loss {
                  no halftoning on a device that shows continuous tone"
             }
             Self::OverprintMode => {
-                "a graphics state's overprint mode 1 is set to 0, so a DeviceCMYK mark painted \
-                 with overprinting on paints its zero components instead of leaving what was \
-                 under them: on a press, black text knocks out the colour beneath it where it \
-                 overprinted. Nothing in this viewer's window moves, and the report names every \
-                 graphics state changed and the pages whose DeviceCMYK marks it governed"
+                "a DeviceCMYK mark painted with overprinting on under overprint mode 1 paints its \
+                 zero components instead of leaving what was under them - its graphics state's \
+                 mode is set to 0, or the mark is read through a DeviceN DefaultCMYK, to which \
+                 ISO 32000-2 8.6.7 does not apply the mode: on a press, black text knocks out the \
+                 colour beneath it where it overprinted. Nothing in this viewer's window moves, \
+                 and the report names every graphics state changed and the pages whose \
+                 DeviceCMYK marks it governed"
             }
             Self::LanguageIdentifier => {
                 "a Lang entry that is not a language identifier - on the catalog, a structure \

@@ -453,11 +453,12 @@ const NO_NUMBER_FOR_THE_APPEARANCE: &str = "this annotation's normal appearance 
 /// Why a check box's or a radio button's single normal appearance stream is not wrapped.
 const A_STATE_WOULD_BE_A_VALUE: &str = "this widget belongs to a check box or a radio button \
      field and its normal appearance is a single stream, where ISO 19005 requires a button \
-     widget's N to be a subdictionary of appearance states. §12.7.5.2.3 makes a check box's \
-     states Off and the name of its on state, and a radio button's the same, so the one name \
-     such a subdictionary would hold says which value the field has — and the file states no \
-     appearance for that value. A push button has no value, and its single stream is written as \
-     a subdictionary holding it alone (doc/adr/2319)";
+     widget's N to be a subdictionary of appearance states, and the widget states no state of its \
+     own: no AS, and no V of a field that is this widget alone. §12.7.5.2.3 makes such a field's \
+     states Off and the name of its on state, so the one name the subdictionary would hold says \
+     which value the field has, and choosing it would be this conversion's choice. Where the \
+     widget states its state, its single stream is written under that name (doc/adr/6797), and a \
+     push button's under a name nothing reads (doc/adr/2319)";
 
 /// The appearance state a push button's single normal appearance is written under.
 ///
@@ -481,6 +482,30 @@ pub(super) fn push_button(document: &Document, widget: &Dictionary) -> bool {
     inherited_field_entry(document, widget, "Ff")
         .as_integer()
         .is_some_and(|flags| flags & PUSH_BUTTON_FLAG != 0)
+}
+
+/// The appearance state a check box's or a radio button's widget states it is in, where it states
+/// one.
+///
+/// ISO 32000-2 §12.7.5.2.3 makes the field's `/V` the name that selects the appearance and adds:
+///
+/// > The value of the V key shall also be the value of the AS key. If they are not equal, then the
+/// > value of the AS key shall be used instead of the V key to determine which appearance to use.
+///
+/// So the widget's own `/AS` names its state first. Where it states none, a `/V` the widget holds
+/// itself is the value of a field that is this widget alone (§12.7.4.1), and names its state as
+/// well. A `/V` inherited from a parent does not: §12.7.5.2.4 gives each of a radio button's
+/// widgets an on state of its own and the parent's value names one of them, so it says nothing of
+/// which state this widget is in. A single stream written under the state found draws what it drew,
+/// since §12.5.5 draws a single stream whatever the state (ADR 6797).
+fn toggle_state(document: &Document, widget: &Dictionary) -> Option<Vec<u8>> {
+    let state = document.get_key(widget, "AS");
+    let state = if matches!(state, Object::Null) {
+        document.get_key(widget, "V")
+    } else {
+        state
+    };
+    state.as_name().map(|name| name.as_bytes().to_vec())
 }
 
 /// A field entry on this dictionary or inherited up its `/Parent` chain (§12.7.4.1), or `Null`.
@@ -509,10 +534,11 @@ pub(super) struct AppearanceStates {
     pub(super) at: BTreeMap<ObjectId, ObjectId>,
     /// The streams this conversion copies out of a subdictionary that held them directly.
     pub(super) written: Vec<(ObjectId, Object)>,
-    /// The push buttons whose single normal appearance stream is written as a subdictionary
-    /// holding it alone under [`PUSH_BUTTON_STATE`], each with that stream, in the source's
-    /// numbering.
-    pub(super) wrapped: BTreeMap<ObjectId, ObjectId>,
+    /// The button widgets whose single normal appearance stream is written as a subdictionary
+    /// holding it alone, each with that stream, in the source's numbering, and the state it is
+    /// written under: [`PUSH_BUTTON_STATE`] for a push button (`doc/adr/2319`), and for a check
+    /// box or a radio button the state the widget states ([`toggle_state`], ADR 6797).
+    pub(super) wrapped: BTreeMap<ObjectId, (ObjectId, Vec<u8>)>,
     /// The annotations whose `/AP` is a dictionary stating no entry, which loses the key.
     ///
     /// §12.5.5's Table 170 names the three entries an appearance dictionary holds and requires
@@ -577,9 +603,12 @@ pub(super) fn appearance_states(
             continue;
         }
         if button && matches!(document.resolve(&normal), Object::Stream(_)) {
-            if !push_button(document, annotation) {
-                return Err(Because::NotBuiltYet(A_STATE_WOULD_BE_A_VALUE));
-            }
+            let state = if push_button(document, annotation) {
+                PUSH_BUTTON_STATE.to_vec()
+            } else {
+                toggle_state(document, annotation)
+                    .ok_or(Because::NotBuiltYet(A_STATE_WOULD_BE_A_VALUE))?
+            };
             let stream = match &normal {
                 Object::Reference(at) => *at,
                 direct => {
@@ -590,7 +619,7 @@ pub(super) fn appearance_states(
                     at
                 }
             };
-            found.wrapped.insert(id, stream);
+            found.wrapped.insert(id, (stream, state));
             continue;
         }
         let states = document.resolve(&normal);

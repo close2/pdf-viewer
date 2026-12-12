@@ -399,7 +399,8 @@ pub(super) const SHAPES: &[(&str, &[Shape])] = &[
     // selects the applicable stream, so an appearance subdictionary with one collapses to the
     // stream the file was saved showing; with none, nothing in the file says which state the
     // producer meant. A push button's single stream becomes a subdictionary holding it alone
-    // (`doc/adr/2319`), and a button's states naming no stream are each written drawing nothing
+    // (`doc/adr/2319`), a check box's or a radio button's the same under the state the widget
+    // states (ADR 6797), and a button's states naming no stream are each written drawing nothing
     // (ADR 3461).
     (
         "annotations/normal-appearance-shape",

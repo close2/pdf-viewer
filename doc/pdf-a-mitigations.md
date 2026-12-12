@@ -937,11 +937,15 @@ ISO 19005-2 6.2.4.3, ISO 19005-4 6.2.4.3 · all six · today **built**: the outp
   possible.
 - **The formula, the loss `cmyk-by-formula`** (ADR 4065) — part 2's other licence, the `DeviceN`
   `/DefaultCMYK` whose tint transform is ISO 32000-2 10.4.2.5's conversion, is written only where
-  neither route above can be (a mark overprinting under mode 1 whose mode may not be written 0, a
-  walk a bound stopped): ISO 32000-2 8.6.5.6 has the default used for every `DeviceCMYK` mark, which
-  then draws through that formula, up to 115 levels of 255 from the inks the window drew it
-  through. A loss by name, which `state-every-loss` takes and states on its appended page and
-  every other shipped profile refuses.
+  neither route above can be (a mark overprinting under mode 1 whose mode may not be written 0):
+  ISO 32000-2 8.6.5.6 has the default used for every `DeviceCMYK` mark, which then draws through
+  that formula, up to 115 levels of 255 from the inks the window drew it through. A loss by name,
+  which `state-every-loss` takes and states on its appended page and every other shipped profile
+  refuses. **Where a mark it answers is painted under mode 1 it is `overprint-mode` too** (ADR
+  6798): the mark is then painted in the `DeviceN` space, and 8.6.7 applies non-zero overprint
+  mode only where the current space is `DeviceCMYK`, so the decision names both flags. Inside a
+  group blending in four components, where this reader composites by the mode (11.7.4.3), and past
+  a walk a bound stopped, it is refused rather than written.
 - **The neutral grey, `/DefaultGray`** (ADR 4066) — beside a CMYK intent this conversion adds,
   section 6.2.4.3 of both parts has `DeviceGray` drawn as the press's black ink alone; where the
   file paints grey, an `ICCBased` `/DefaultGray` over `data/icc/quorra-srgb-grey.icc` (sRGB's tone
@@ -2516,8 +2520,9 @@ ISO 19005-2 6.3.3, ISO 19005-4 6.3.3 · all six · **the `discard` built** (ADR 
 #### `annotations/normal-appearance-shape`
 ISO 19005-2 6.3.3, ISO 19005-4 6.3.3 · all six · **`/AS` half built in session 957** (`Stated`);
 **a push button's single stream built** (`Stated`, ADR 2319); **an appearance dictionary stating
-no entry taken away** (`Stated`, ADR 2752); the half with no `/AS`, and a check box's or a radio
-button's single stream, stay `not-built-yet`
+no entry taken away** (`Stated`, ADR 2752); **a check box's or a radio button's single stream
+under the state the widget states built** (`Stated`, ADR 6797); the half with no `/AS`, and a
+toggle's single stream stating no state, stay `not-built-yet`
 
 - **Mitigation** — split, as ADR 0955 found. Where the annotation states an `/AS` entry, §12.5.5
   already says which stream a reader draws, so collapsing the subdictionary to that one is `Stated`
@@ -2526,8 +2531,13 @@ button's single stream, stay `not-built-yet`
   `N` must be a subdictionary (TechNote 0010's A012 reads a push button in, even with one entry):
   a push button's single stream is written as the one entry of a subdictionary its new `/AS`
   selects, which §12.5.5 draws as it drew the stream, under a state name nothing else reads
-  (`Normal`, ADR 2319). A check box's or a radio button's single stream is not, because
-  §12.7.5.2.3 makes the state's name the field's value.
+  (`Normal`, ADR 2319). A check box's or a radio button's single stream is written the same way
+  under the state the widget states — its own `/AS`, which §12.7.5.2.3 makes what selects the
+  appearance, or else the `/V` of a field that is this widget alone — since §12.5.5 draws a single
+  stream whatever the state and §12.7.5.2.3 makes the off appearance optional (ADR 6797). A toggle
+  stating neither is not: the state's name is the field's value, and choosing it is `A48`'s
+  forbidden half. A `/V` inherited from a parent names no state of this widget's, since
+  §12.7.5.2.4 gives each radio button widget an on state of its own.
 - **An appearance dictionary stating no entry** — none at all, or only entries whose value is
   null, which §7.3.7 treats as absent — describes no appearance, as an absent `/AP` does, so the key
   is taken away (ADR 2752). `pdf_archive::states_an_appearance` is the one reading both appearance

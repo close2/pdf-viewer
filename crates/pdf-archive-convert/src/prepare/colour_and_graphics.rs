@@ -9,7 +9,7 @@
 use super::super::decision::{Because, Loss};
 use super::super::{ArchivePlan, COMPRESSION_LEVEL};
 use super::{NO_SPARE_OBJECT, Spare};
-use pdf_archive::survey::DeviceFamily;
+use pdf_archive::survey::{DeviceFamily, Survey};
 use pdf_model::icc::Identification;
 use pdf_syntax::Document;
 use pdf_syntax::object::{Dictionary, Name, Object, ObjectId, Stream};
@@ -53,6 +53,19 @@ pub(crate) const ASSUMED_INKS: &[u8] =
 /// §10.4.2.5's transform produces `DeviceRGB`, so the alternate space this construction needs is
 /// an **RGB** ICC profile: writing the transform's three numbers into a space of any other family
 /// would be asserting an arithmetic the clause does not state.
+/// Why the `DeviceN` default is not written where the content could not be read to the end.
+const DEVICE_N_UNREAD: &str = "the content of this file could not be read to the end, so it \
+     cannot be said whether a DeviceCMYK mark is painted with overprinting on under overprint mode \
+     1 inside a group blending in four components, where a DeviceN DefaultCMYK would move what \
+     this reader's window draws (ISO 32000-2 11.7.4.3, doc/adr/6798)";
+
+/// Why the `DeviceN` default is not written over a mark blended in four components under mode 1.
+const DEVICE_N_BLENDED: &str = "this file paints in DeviceCMYK with overprinting on and overprint \
+     mode 1 inside a page or group blending in four components, where this reader composites the \
+     mark by the mode. A DeviceN DefaultCMYK makes the current colour space DeviceN, where every \
+     component it names replaces the backdrop's, so the window would move (ISO 32000-2 11.7.4.3, \
+     doc/adr/6798)";
+
 const NO_RGB_ALTERNATE: &str = "the DeviceN DefaultCMYK this file needs states ISO 32000-2 \
      §10.4.2.5's transform, whose result is RGB, so its alternate space has to be an RGB ICC \
      profile — and the profile this conversion has is of another colour family. Supply the \
@@ -178,6 +191,10 @@ pub(crate) struct DefaultCmyk {
     pub(crate) space: ObjectId,
     /// The two objects this conversion adds for it.
     pub(crate) written: [(ObjectId, Object); 2],
+    /// Whether a `DeviceCMYK` mark the file paints with overprinting on under mode 1 is drawn
+    /// through the default, which then costs the loss `overprint-mode` beside `cmyk-by-formula`
+    /// ([`modes_under_device_n`], ADR 6798).
+    pub(crate) modes_lost: bool,
 }
 
 /// The two rows that say a page drew in `DeviceRGB` where nothing licensed it.
@@ -696,11 +713,13 @@ const CMYK_TO_RGB: &[u8] = b"{ 4 3 roll 1 index add dup 1 gt { pop 1 } if 1 exch
 pub(super) fn prepare_default_cmyk(
     document: &Document,
     intent: &Intent,
+    survey: Option<&Survey>,
     spare: &mut Spare,
 ) -> Result<DefaultCmyk, Because> {
     if intent.family != DeviceFamily::Rgb {
         return Err(Because::NotBuiltYet(NO_RGB_ALTERNATE));
     }
+    let modes_lost = modes_under_device_n(survey)?;
     let missing = Because::NotBuiltYet(NO_SPARE_OBJECT);
     let tint = spare.take(document).ok_or(missing.clone())?;
     let colour_space = spare.take(document).ok_or(missing)?;
@@ -710,7 +729,42 @@ pub(super) fn prepare_default_cmyk(
             (tint, tint_transform()),
             (colour_space, device_n(tint, intent.destination)),
         ],
+        modes_lost,
     })
+}
+
+/// Whether the `DeviceN` default costs the producer's overprint mode, or why it cannot be written.
+///
+/// ISO 32000-2 §8.6.5.6 has a default colour space "used instead of the device colour space", so
+/// under the default a `DeviceCMYK` mark is painted in the `DeviceN` space, and §8.6.7 confines the
+/// mode to the other:
+///
+/// > Non-zero overprint mode shall apply only to painting operations that use the current colour
+/// > in the graphics state when the current colour space is DeviceCMYK
+///
+/// The default names all four process colourants, so on a press a mark's zero components paint
+/// out the inks beneath it, which mode 1 left: the loss `overprint-mode`, as under the `ICCBased`
+/// default where the state is written 0 (`doc/adr/2749`). A mark whose state the file's own
+/// `ICCBased` marks already have written 0 is under mode 0 whichever default answers it, and is
+/// that other row's loss. Inside a group blending in four components §11.7.4.3's special blend
+/// mode composites by the mode, which this reader draws, so there the window would move and the
+/// default is refused; so is a walk a bound stopped before it could say there is no such mark
+/// (ADR 6798).
+fn modes_under_device_n(survey: Option<&Survey>) -> Result<bool, Because> {
+    let survey = survey
+        .filter(|survey| !survey.stopped_short())
+        .ok_or(Because::NotBuiltYet(DEVICE_N_UNREAD))?;
+    let mut lost = false;
+    for mark in survey.process_cmyk_overprints() {
+        if super::super::supplied_cmyk::zeroed_with_the_icc_marks(survey, mark) {
+            continue;
+        }
+        if mark.in_four_components {
+            return Err(Because::NotBuiltYet(DEVICE_N_BLENDED));
+        }
+        lost = true;
+    }
+    Ok(lost)
 }
 
 /// The tint transform stream: §7.10.5's type 4 function over §10.4.2.5's arithmetic.

@@ -231,9 +231,9 @@ fn a_mark_blended_in_four_components_keeps_the_refusal_under_as_shown() {
 
 #[test]
 fn part_two_writes_a_supplied_press_and_the_mode_zero_where_the_mode_is_authorised() {
-    // ISO 19005-2 section 6.2.4.3 admits a DeviceN-based DefaultCMYK, which leaves the mark a
-    // DeviceCMYK one under mode 1, but draws it through §10.4.2.5's formula rather than through
-    // the press the operator stated, so the supplied press is the default at part 2 as at part 4,
+    // ISO 19005-2 section 6.2.4.3 admits a DeviceN-based DefaultCMYK, which draws the mark through
+    // §10.4.2.5's formula rather than through the press the operator stated and loses the mode as
+    // well (ADR 6798), so the supplied press is the default at part 2 as at part 4,
     // and the mode 1 its ICCBased marks may not keep (section 6.2.4.2) is written 0 as the loss
     // `overprint-mode` the profile authorised (ADRs 2749, 4065).
     let target = Target::Two(Level::B);
@@ -290,4 +290,84 @@ fn an_assumed_press_is_named_beside_the_unauthorised_mode() {
     );
     let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
     assert_eq!(holds(&output, target).verdict(), Verdict::Conforms);
+}
+
+#[test]
+fn part_two_names_both_losses_where_the_device_n_default_answers_a_mark_under_mode_one() {
+    // With nothing authorised the ICCBased default is refused for the loss `overprint-mode`, and
+    // the DeviceN default answers instead. §8.6.5.6 makes that DeviceN the space the mark is
+    // painted in and §8.6.7 applies non-zero overprint mode only where the current space is
+    // DeviceCMYK, so the DeviceN default loses the mode too: the decision names both losses, and
+    // `overprint-mode` alone, which lets the ICCBased default be written, writes the file
+    // (ADR 6798).
+    let target = Target::Two(Level::B);
+    let source = source(Conforming::part_two(), "");
+    let (report, output) = convert_with_plan(&source, &plan_from("", target));
+    assert!(output.is_none(), "nothing is written by default");
+    assert_eq!(
+        decision(&report, ROW_PART_TWO),
+        Decision::Unauthorised {
+            losses: Losses::one(Loss::CmykByFormula).with(Loss::OverprintMode),
+            rewrite: Rewrite::DefaultCmyk,
+        }
+    );
+    let rendered = conversion(&report).render();
+    assert!(
+        rendered.contains("--authorise overprint-mode")
+            && rendered.contains("--authorise cmyk-by-formula"),
+        "the report names both flags: {rendered}"
+    );
+    let mut authorised = Authorisations::default();
+    authorised.authorise(Loss::CmykByFormula);
+    let plan = ArchivePlan {
+        authorised,
+        ..plan_from("", target)
+    };
+    let (report, output) = convert_with_plan(&source, &plan);
+    assert!(
+        output.is_none(),
+        "the formula alone is not the whole decision"
+    );
+    assert!(matches!(
+        decision(&report, ROW_PART_TWO),
+        Decision::Unauthorised { .. }
+    ));
+    let mut authorised = Authorisations::default();
+    authorised.authorise(Loss::OverprintMode);
+    let plan = ArchivePlan {
+        authorised,
+        ..plan_from("", target)
+    };
+    let (report, output) = convert_with_plan(&source, &plan);
+    assert_eq!(
+        decision(&report, ROW_PART_TWO),
+        Decision::Authorised {
+            losses: Losses::one(Loss::OverprintMode),
+            rewrite: Rewrite::SuppliedDefaultCmyk,
+        }
+    );
+    let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
+    let held = holds(&output, target);
+    assert_eq!(held.verdict(), Verdict::Conforms, "{}", held.render());
+}
+
+#[test]
+fn part_two_refuses_the_device_n_default_over_a_mark_blended_in_four_components() {
+    // §11.7.4.3: in a page group blending in DeviceCMYK this reader composites a DeviceCMYK mark
+    // by the mode, and a DeviceN mark with every component it names, so the DeviceN default would
+    // move the window as writing the mode 0 would (ADR 6798).
+    let target = Target::Two(Level::B);
+    let (report, output) = convert_with_plan(
+        &source(
+            Conforming::part_two(),
+            "/Group << /S /Transparency /CS /DeviceCMYK >>",
+        ),
+        &plan_from("", target),
+    );
+    assert!(output.is_none(), "nothing is written");
+    let sentence = not_built_sentence(&report, ROW_PART_TWO);
+    assert!(
+        sentence.contains("DeviceN DefaultCMYK makes the current colour space DeviceN"),
+        "{sentence}"
+    );
 }

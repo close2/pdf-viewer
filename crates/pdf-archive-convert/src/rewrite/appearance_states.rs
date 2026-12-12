@@ -4,14 +4,13 @@ use std::collections::BTreeMap;
 
 use pdf_syntax::object::{Dictionary, Name, Object, ObjectId};
 
-use super::super::sites::PUSH_BUTTON_STATE;
 use super::{Rewrite, Rewriter, count};
 
 impl Rewriter<'_> {
-    /// The one appearance stream an annotation's `/AS` selects, written as its `/N` — or a push
+    /// The one appearance stream an annotation's `/AS` selects, written as its `/N` — or a
     /// button's single stream written as a subdictionary holding it alone, with the `/AS` that
-    /// selects it (`doc/adr/2319`), or an `/AP` stating no entry at all taken away
-    /// (`doc/adr/2752`).
+    /// selects it (a push button's `doc/adr/2319`, a check box's or a radio button's ADR 6797), or
+    /// an `/AP` stating no entry at all taken away (`doc/adr/2752`).
     ///
     /// The `/AP` dictionary is written **direct** whatever the source stated it as, for the
     /// reason [`Rewrite::OutputIntent`]'s array is: the value is the annotation's own and this
@@ -38,8 +37,8 @@ impl Rewriter<'_> {
         }
         let normal = if let Some(stream) = states.at.get(&id) {
             Object::Reference(*stream)
-        } else if let Some(stream) = states.wrapped.get(&id) {
-            let state = Name::new(PUSH_BUTTON_STATE);
+        } else if let Some((stream, state)) = states.wrapped.get(&id) {
+            let state = Name::new(state.clone());
             let mut subdictionary = Dictionary::new();
             subdictionary.insert(state.clone(), Object::Reference(*stream));
             out.insert(Name::new(&b"AS"[..]), Object::Name(state));

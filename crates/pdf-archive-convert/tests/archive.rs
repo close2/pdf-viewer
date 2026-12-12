@@ -3993,7 +3993,9 @@ fn a_device_cmyk_page_under_part_two_gets_the_devicen_default() {
     //
     // It is the answer only where the inks' `ICCBased` default cannot be written, and §8.6.5.6
     // then draws every mark through §10.4.2.5's formula, so it is the loss `cmyk-by-formula` a
-    // caller authorises (`doc/adr/4065`).
+    // caller authorises (`doc/adr/4065`). The page's mark overprints under mode 1, which §8.6.7
+    // does not apply to the `DeviceN` space it is then painted in: `overprint-mode` beside it
+    // (ADR 6798).
     let (report, output) = converted_cmyk_page();
     let decided = decision(
         &report,
@@ -4003,7 +4005,10 @@ fn a_device_cmyk_page_under_part_two_gets_the_devicen_default() {
         panic!("the DeviceN default is the loss cmyk-by-formula: {decided:?}");
     };
     assert_eq!(rewrite, Rewrite::DefaultCmyk);
-    assert_eq!(losses, Losses::one(Loss::CmykByFormula));
+    assert_eq!(
+        losses,
+        Losses::one(Loss::CmykByFormula).with(Loss::OverprintMode)
+    );
     assert!(
         Loss::CmykByFormula
             .describe()
@@ -4085,14 +4090,16 @@ fn a_device_cmyk_page_under_part_two_gets_the_devicen_default() {
 }
 
 /// A part-2 document whose one page paints in **both** device spaces, its `DeviceCMYK` mark
-/// overprinting under mode 1, converted with `cmyk-by-formula` authorised.
+/// overprinting under mode 1, converted with `cmyk-by-formula` and `overprint-mode` authorised.
 ///
 /// The `DeviceN` `/DefaultCMYK` is the second licence ISO 19005-2 section 6.2.4.3 offers, and
 /// this is a document that needs it: the one destination profile section 6.2.3 allows goes to
 /// the RGB row (`doc/adr/1153`), and the inks' `ICCBased` default would make the overprinting
-/// mark one section 6.2.4.2 forbids mode 1 for, which nothing here authorises writing 0
-/// (`doc/adr/2749`, `doc/adr/4065`). A page painting in CMYK *alone* gets the CMYK intent
-/// instead, which is the ranking `prepare::Prepared::of` states and the test above asserts.
+/// mark one section 6.2.4.2 forbids mode 1 for, and the mode is set by a graphics state written
+/// inside the resource dictionary, which no rewrite sets to 0 (`doc/adr/2749`, `doc/adr/4065`,
+/// `doc/adr/6741`). The `DeviceN` default paints the mark in a space §8.6.7 does not apply the mode
+/// to, so it costs `overprint-mode` too (ADR 6798). A page painting in CMYK *alone* gets the CMYK
+/// intent instead, which is the ranking `prepare::Prepared::of` states and the test above asserts.
 fn converted_cmyk_page() -> (Converted, Vec<u8>) {
     let source = Conforming {
         resources: "/ExtGState << /O << /Type /ExtGState /OP true /op true /OPM 1 >> >>".to_owned(),
@@ -4103,10 +4110,11 @@ fn converted_cmyk_page() -> (Converted, Vec<u8>) {
         ..Conforming::part_two()
     }
     .build();
-    let authorised = Authorisations {
+    let mut authorised = Authorisations {
         cmyk_by_formula: true,
         ..Authorisations::default()
     };
+    authorised.authorise(Loss::OverprintMode);
     let (report, output) = convert(&source, Target::Two(Level::B), authorised);
     let output = output.unwrap_or_else(|| panic!("{}", conversion(&report).render()));
     (report, output)
@@ -6302,32 +6310,6 @@ fn a_push_buttons_single_stream_becomes_a_subdictionary_its_state_selects() {
         ),
         "and the entry is the stream"
     );
-}
-
-#[test]
-fn a_check_boxs_single_stream_stays_refused_because_its_state_would_be_its_value() {
-    // §12.7.5.2.3 names a check box's states Off and the name of its on state, so the one name a
-    // subdictionary would hold says which value the field has (`doc/adr/2319`).
-    let source = Conforming {
-        page: "/Annots [6 0 R]".to_owned(),
-        objects: vec![
-            "<< /Type /Annot /Subtype /Widget /FT /Btn /T (Box) /Rect [10 10 90 90] \
-             /F 4 /AP << /N 7 0 R >> >>"
-                .to_owned(),
-            "<< /Type /XObject /Subtype /Form /BBox [0 0 80 80] /Length 0 >>\nstream\n\nendstream"
-                .to_owned(),
-        ],
-        ..Conforming::default()
-    }
-    .build();
-    let (report, output) = to_part_four(&source);
-    let Decision::Refused(Because::NotBuiltYet(why)) =
-        decision(&report, "annotations/normal-appearance-shape")
-    else {
-        panic!("the check box's half keeps its refusal");
-    };
-    assert!(why.contains("check box"), "{why}");
-    assert!(output.is_none(), "and no file is written");
 }
 
 #[test]
@@ -19945,5 +19927,7 @@ mod relocated_by_default;
 mod reset_of_no_form;
 #[path = "archive/states_drawn_as_normal.rs"]
 mod states_drawn_as_normal;
+#[path = "archive/toggle_streams.rs"]
+mod toggle_streams;
 #[path = "archive/triggers_that_never_fire.rs"]
 mod triggers_that_never_fire;

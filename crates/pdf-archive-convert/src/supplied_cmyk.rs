@@ -315,7 +315,7 @@ pub(super) fn draws_in_cmyk(survey: &Survey) -> bool {
 /// a group blending in four components, so a mark governed by one of those states and blended
 /// in three is one a written default leaves under mode 0; any other keeps mode 1 once the
 /// default makes it an `ICCBased` mark.
-fn zeroed_with_the_icc_marks(survey: &Survey, mark: &ProcessCmykOverprint) -> bool {
+pub(super) fn zeroed_with_the_icc_marks(survey: &Survey, mark: &ProcessCmykOverprint) -> bool {
     !mark.in_four_components
         && mark
             .mode_set_by

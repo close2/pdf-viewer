@@ -961,7 +961,9 @@ impl Prepared {
             wanted(Rewrite::DefaultCmyk) && !by_intent && supplied_cmyk.is_err(),
             intent.as_ref(),
         ) {
-            (true, Ok(intent)) => prepare_default_cmyk(document, intent, &mut spare),
+            (true, Ok(intent)) => {
+                prepare_default_cmyk(document, intent, survey.as_ref(), &mut spare)
+            }
             (true, Err(because)) => Err(because.clone()),
             (false, _) => Err(Because::NotBuiltYet(NOT_ASKED_FOR)),
         };

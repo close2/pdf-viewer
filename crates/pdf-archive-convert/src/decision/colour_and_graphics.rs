@@ -1063,7 +1063,8 @@ pub(super) fn rgb_answer(
 ///
 /// The `DeviceN` default NOTE 2 leaves answers only where that `ICCBased` one could not be
 /// written, and draws every mark through §10.4.2.5's formula, so it is the loss `cmyk-by-formula`
-/// and not a statement (`doc/adr/4065`).
+/// and not a statement (`doc/adr/4065`), and `overprint-mode` beside it where a mark it answers is
+/// painted under mode 1 (ADR 6798).
 pub(super) fn cmyk_answer_under_part_two(
     prepared: &Prepared,
     authorised: Authorisations,
@@ -1079,8 +1080,15 @@ pub(super) fn cmyk_answer_under_part_two(
         // The `DeviceN` default, where no `ICCBased` one could be written: §8.6.5.6 has it "shall
         // be used", so every mark draws through §10.4.2.5's formula and not through the inks the
         // source was drawn with, which is the loss `cmyk-by-formula` (`doc/adr/4065`).
-        (_, Ok(_)) => losing(
-            Losses::one(Loss::CmykByFormula),
+        // Where a mark is painted under overprint mode 1 the `DeviceN` space is what it is painted
+        // in, which §8.6.7 does not apply the mode to, so the decision names that loss as well:
+        // one decision is authorised whole or not at all (ADR 6798).
+        (_, Ok(default)) => losing(
+            if default.modes_lost {
+                Losses::one(Loss::CmykByFormula).with(Loss::OverprintMode)
+            } else {
+                Losses::one(Loss::CmykByFormula)
+            },
             Rewrite::DefaultCmyk,
             authorised,
         ),
