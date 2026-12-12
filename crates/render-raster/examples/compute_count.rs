@@ -12,7 +12,9 @@
 //! [`UNCOUNTED`]**, under which the cap's bound keeps every fill inside and nothing is counted. Under
 //! this lane nothing else reads that option, so the two arms differ by the count alone. Each frame's
 //! bytes are hashed, and the two arms' hashes at one view must be equal: that says the count decided
-//! nothing that draws on the page.
+//! nothing that draws on the page. The priced arm's hashes are folded into one digest and printed, so
+//! that two builds — the library with a cheaper first answer and without it — can be shown to draw
+//! the same bytes.
 //!
 //! **Each sample is a device of its own, and the arms alternate**, so that the machine's load falls
 //! on both alike. A device draws the page at 1×, then the turn gate's step at 2×, then [`STEPS`] more
@@ -188,7 +190,7 @@ fn main() {
         before.map_or_else(|| "?".to_owned(), |load| format!("{load:.1}"))
     );
     println!(
-        "page\tcommands\tframe priced least\tmedian\tframe uncounted least\tmedian\tdifference\tshare\tencode priced least\tencode uncounted least\tdifference\tbytes"
+        "page\tcommands\tframe priced least\tmedian\tframe uncounted least\tmedian\tdifference\tshare\tencode priced least\tencode uncounted least\tdifference\tbytes\tdigest"
     );
     for pair in arguments.chunks(2) {
         let path = &pair[0];
@@ -202,6 +204,7 @@ fn main() {
         let mut figures: [Vec<Figure>; 2] = [Vec::new(), Vec::new()];
         let mut equal = true;
         let mut refused: Option<String> = None;
+        let mut digest: Option<u64> = None;
         for at in 0..samples {
             // The arm that goes first alternates, so neither is always the one drawn after the other.
             let order = if at.is_multiple_of(2) {
@@ -220,6 +223,13 @@ fn main() {
                 }
             }
             equal &= hashes[0] == hashes[1];
+            let folded = hashes[0]
+                .iter()
+                .fold(0xcbf2_9ce4_8422_2325_u64, |h, &frame| {
+                    (h ^ frame).wrapping_mul(0x0100_0000_01b3)
+                });
+            equal &= digest.is_none_or(|first| first == folded);
+            digest.get_or_insert(folded);
         }
         if let Some(refusal) = refused {
             println!("{path} p{index}\t{refusal}");
@@ -234,11 +244,12 @@ fn main() {
         let (encode_uncounted, _) = least_and_median(uncounted.iter().map(|f| f.encode).collect());
         let difference = frame_priced - frame_uncounted;
         println!(
-            "{path} p{index}\t{}\t{frame_priced:.3}\t{frame_priced_median:.3}\t{frame_uncounted:.3}\t{frame_uncounted_median:.3}\t{difference:+.3}\t{:+.1}%\t{encode_priced:.3}\t{encode_uncounted:.3}\t{:+.3}\t{}",
+            "{path} p{index}\t{}\t{frame_priced:.3}\t{frame_priced_median:.3}\t{frame_uncounted:.3}\t{frame_uncounted_median:.3}\t{difference:+.3}\t{:+.1}%\t{encode_priced:.3}\t{encode_uncounted:.3}\t{:+.3}\t{}\t{:016x}",
             list.command_count(),
             100.0 * difference / frame_uncounted,
             encode_priced - encode_uncounted,
-            if equal { "equal" } else { "DIFFER" }
+            if equal { "equal" } else { "DIFFER" },
+            digest.unwrap_or_default()
         );
     }
     println!(

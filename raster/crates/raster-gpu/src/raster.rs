@@ -68,11 +68,11 @@ pub(crate) use fill::{
     CoverageMask, RowIndex, Rule, clip_mask, fill_mask, fill_mask_settled, winds_two_values,
 };
 pub(crate) use flatten::{
-    DeviceTransform, PathEdges, Polyline, edges_within, flatten_stroke_within, flatten_within,
-    most_edges_of, polyline_bounds,
+    DeviceTransform, PathEdges, Polyline, flatten_stroke_within, flatten_within, flattens_within,
+    polyline_bounds,
 };
 #[cfg(test)]
-pub(crate) use flatten::{flatten, flatten_stroke};
+pub(crate) use flatten::{edges_within, flatten, flatten_stroke, most_edges_of};
 pub(crate) use grid_fit::{ALIKE, ALONG_AN_AXIS, fitted_centre, fitted_width, grid_fit};
 pub(crate) use meet::{RowEdges, Work as MeetWork, area_in_pixel};
 #[cfg(test)]

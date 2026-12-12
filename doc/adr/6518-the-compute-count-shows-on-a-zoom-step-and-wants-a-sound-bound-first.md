@@ -1,6 +1,6 @@
 # 6518 — The compute count shows on a zoom step, and wants a sound bound first
 
-Session 2789. Status: **accepted**; the cheaper first answer is **owed**, designed below and not built.
+Session 2789. Status: **accepted**; the cheaper first answer is built in ADR 6717 (the text page's count 3.2 → 1.85 ms).
 Measures what ADR 6469 left unmeasured: the host cost of `edges_within` under `Coverage::Compute` on the
 turn and launch gates' pages. `CLAUDE.md` principle 2; ADRs 6317, 6469; habits 52 and 87; trap 13.
 

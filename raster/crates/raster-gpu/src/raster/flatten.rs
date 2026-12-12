@@ -367,6 +367,17 @@ pub(crate) fn most_edges_of(segments: &[Segment]) -> u64 {
     })
 }
 
+/// Whether `segments` flatten under `transform` into at most `most` edges: the question both
+/// edge bounds ask (below), answered by three figures in turn, each a bound on the next — the
+/// depth cap's ([`most_edges_of`]), each curve's halving depth ([`edges_at_most`]), and the count
+/// ([`edges_within`]). The first two only ever answer yes, and only where the count would, so the
+/// verdict is the count's on every path; they decide what it costs (ADR 6518).
+pub(crate) fn flattens_within(segments: &[Segment], transform: DeviceTransform, most: u64) -> bool {
+    most_edges_of(segments) <= most
+        || edges_at_most(segments, transform, most).is_some()
+        || edges_within(segments, transform, most).is_some()
+}
+
 /// The edges `segments` flatten into under `transform`, counted as [`flatten_within`] counts them
 /// without keeping the path's points — `None` once the count passes `most`, where it stops.
 ///
@@ -375,20 +386,68 @@ pub(crate) fn most_edges_of(segments: &[Segment]) -> u64 {
 /// changes a frame's time and never its verdict (ADR 0090), so a fill whose flattening
 /// [`flatten_within`] would refuse stays on the processor and is refused there by name, on every
 /// adapter (ADR 6317). The compute lane's price asks it with the most edges one tile may hold
-/// inside the bound on its time (ADR 6469). The segment walk is [`flatten_keeping`]'s with its polylines kept as
-/// two numbers, and one curve at a time is cut into a buffer that is reused, so the question costs
-/// the halving and one curve's points, never the path's.
+/// inside the bound on its time (ADR 6469). Both ask through [`flattens_within`], where a
+/// cheaper bound answers first. The segment walk is [`flatten_keeping`]'s with its polylines kept
+/// as two numbers, and one curve at a time is cut into a buffer that is reused, so the question
+/// costs the halving and one curve's points, never the path's.
 pub(crate) fn edges_within(
     segments: &[Segment],
     transform: DeviceTransform,
     most: u64,
+) -> Option<u64> {
+    let mut curve: Vec<Point> = Vec::new();
+    walk_edges(segments, transform, most, |p0, p1, p2, p3| {
+        curve.clear();
+        flatten_cubic(
+            p0,
+            p1,
+            p2,
+            p3,
+            cubic_tolerance(p0, p1, p2, p3),
+            0,
+            &mut curve,
+        );
+        curve.len() as u64
+    })
+}
+
+/// A bound on the edges `segments` flatten into under `transform`, never below
+/// [`edges_within`]'s count — `None` once it passes `most`. Each curve's points are bounded by
+/// [`halving_depth_bound`] where that bound is sound, and counted as [`edges_within`] counts them
+/// where it is not, so a path pays the halving only for the curves the bound cannot answer.
+pub(crate) fn edges_at_most(
+    segments: &[Segment],
+    transform: DeviceTransform,
+    most: u64,
+) -> Option<u64> {
+    let mut curve: Vec<Point> = Vec::new();
+    walk_edges(segments, transform, most, |p0, p1, p2, p3| {
+        if let Some(depth) = halving_depth_bound(p0, p1, p2, p3) {
+            // Each flat piece writes two points, and there are at most 2^depth pieces.
+            2_u64 << depth
+        } else {
+            curve.clear();
+            let tolerance = cubic_tolerance(p0, p1, p2, p3);
+            flatten_cubic(p0, p1, p2, p3, tolerance, 0, &mut curve);
+            curve.len() as u64
+        }
+    })
+}
+
+/// [`flatten_keeping`]'s segment walk with its polylines kept as two counts, each curve's points
+/// supplied by `curve_points` from its four device-space controls — `None` once the edges pass
+/// `most`, where the walk stops.
+fn walk_edges(
+    segments: &[Segment],
+    transform: DeviceTransform,
+    most: u64,
+    mut curve_points: impl FnMut(Point, Point, Point, Point) -> u64,
 ) -> Option<u64> {
     // `flatten_keeping`'s `Made::edges` and `current`, as counts: the edges of the polylines
     // finished, the points of the one being made, and its last point, where a curve starts.
     let mut finished = 0u64;
     let mut points = 0u64;
     let mut last: Option<Point> = None;
-    let mut curve: Vec<Point> = Vec::new();
     for segment in segments {
         match *segment {
             Segment::MoveTo(p) => {
@@ -404,15 +463,9 @@ pub(crate) fn edges_within(
             }
             Segment::CubicTo { c1, c2, to } => {
                 if let Some(from) = last {
-                    let (c1, c2, to) = (
-                        transform.apply(c1),
-                        transform.apply(c2),
-                        transform.apply(to),
-                    );
-                    curve.clear();
-                    let tolerance = cubic_tolerance(from, c1, c2, to);
-                    flatten_cubic(from, c1, c2, to, tolerance, 0, &mut curve);
-                    points = points.saturating_add(curve.len() as u64);
+                    let to = transform.apply(to);
+                    let made = curve_points(from, transform.apply(c1), transform.apply(c2), to);
+                    points = points.saturating_add(made);
                     // The last half keeps the curve's end unhalved, so the last point is `to`.
                     last = Some(to);
                 }
@@ -429,6 +482,98 @@ pub(crate) fn edges_within(
     }
     Some(finished.saturating_add(edges_of(points, false))).filter(|&edges| edges <= most)
 }
+
+/// A depth by which [`flatten_cubic`] has found every piece of this curve flat under
+/// [`cubic_tolerance`], read from its controls without halving it — or `None` where `f32`'s spacing
+/// at the curve's coordinates could stall the halving, and only the count is sound (ADR 6518).
+/// Every tolerance below is [`tolerance_squared_at_least`]'s, never above the one the halving
+/// tests against, so each inequality that holds for it holds for that one.
+///
+/// **The arithmetic.** With the second differences `D1 = p0 − 2p1 + p2` and `D2 = p1 − 2p2 + p3`,
+/// each inner control stands from the chord by at most `|2D1 + D2| / 3` and `|D1 + 2D2| / 3`
+/// (`p1 − (2p0 + p3)/3 = −(2D1 + D2)/3`), so by at most `M = max(|D1|, |D2|)`. A halving at
+/// `t = ½` gives the left half `D1/4` and `(D1 + D2)/8`, and the right half their mirror, so `M`
+/// falls by four a level. The depth returned is the first at which `M` has fallen to a quarter of
+/// the tolerance: one level of slack, which leaves three quarters of the tolerance for rounding.
+/// At the depth cap the cap's own bound holds whatever the curve, and is returned as it is.
+///
+/// **Where it is sound in `f32`.** Every coordinate a halving makes lies in the controls' hull,
+/// and a midpoint rounds by at most half the spacing `s` of `f32` there (taken at twice the largest
+/// coordinate, so that a coordinate rounded past a power of two is still covered). Three nested
+/// midpoints make a level, and an average never grows an error it is handed, so a control at depth
+/// `d` is within `1.5·d·s` of its exact place on each axis; a second difference, weighed one, two
+/// and one, within `6·d·s`, or `8.5·d·s` as a length. Asking `18·d·s` to stay within the tolerance
+/// keeps that under half of it, and a computed piece's own `M` under three quarters. The test of a
+/// piece whose chord is shorter than `√ε` reads the inner controls' distance from its start,
+/// which adds a third of that chord, `1.2·10⁻⁴`: an eighth of the tolerance where the tolerance is
+/// at least [`LEAST_BOUNDED_TOLERANCE`]. The eighth left over is far more than the flat test's own
+/// rounding, which is relative to the quantities it compares. Past these conditions — a tiny curve
+/// at large coordinates, whose midpoints round to the spacing so that its pieces stay bent past
+/// the depth its second differences promise (ADR 6469) — the answer is `None`, and the caller
+/// counts.
+pub(super) fn halving_depth_bound(p0: Point, p1: Point, p2: Point, p3: Point) -> Option<u8> {
+    let controls = [p0, p1, p2, p3];
+    let largest = controls
+        .iter()
+        .fold(0.0_f32, |largest, p| largest.max(p.x.abs()).max(p.y.abs()));
+    if !largest.is_finite() {
+        return None;
+    }
+    let tolerance_squared = tolerance_squared_at_least(p0, p1, p2, p3);
+    if tolerance_squared < LEAST_BOUNDED_TOLERANCE * LEAST_BOUNDED_TOLERANCE {
+        return None;
+    }
+    let reach_squared = |a: Point, b: Point, c: Point| {
+        let x = f64::from(a.x) - 2.0 * f64::from(b.x) + f64::from(c.x);
+        let y = f64::from(a.y) - 2.0 * f64::from(b.y) + f64::from(c.y);
+        x * x + y * y
+    };
+    let mut reach_squared = reach_squared(p0, p1, p2).max(reach_squared(p1, p2, p3));
+    // `M` falls by four a level, so its square by sixteen; the target is a quarter of the
+    // tolerance, so a sixteenth of its square.
+    let target = tolerance_squared / 16.0;
+    let mut depth = 0_u8;
+    while reach_squared > target {
+        if depth >= MOST_DEPTH {
+            return Some(MOST_DEPTH);
+        }
+        reach_squared /= 16.0;
+        depth = depth.saturating_add(1);
+    }
+    let twice = 2.0 * largest;
+    let rounding = ROUNDING_PER_LEVEL * f64::from(depth) * f64::from(twice.next_up() - twice);
+    (rounding * rounding <= tolerance_squared).then_some(depth)
+}
+
+/// The square of a figure never above [`cubic_tolerance`] for the same controls, without its
+/// square root. `cubic_tolerance` is the least of a quarter pixel and `2^-5` of a length that
+/// `f32`'s `hypot` rounds by a unit or two in its last place, a few parts in `2^24`. Taking `2^-20`
+/// of the square away allows eight such parts in the length.
+///
+/// **Why no root.** Under the turn gate's text page, the halving at a glyph's size is one to three
+/// levels, and the libm `hypot` of the tolerance and of two second differences per curve weighed
+/// more in a profile than the walk round them. A bound that took them cost as much as the count it
+/// replaces. Compared as squares, the bound is a few multiplications.
+fn tolerance_squared_at_least(p0: Point, p1: Point, p2: Point, p3: Point) -> f64 {
+    let width = f64::from(p0.x.max(p1.x).max(p2.x).max(p3.x) - p0.x.min(p1.x).min(p2.x).min(p3.x));
+    let height = f64::from(p0.y.max(p1.y).max(p2.y).max(p3.y) - p0.y.min(p1.y).min(p2.y).min(p3.y));
+    let absolute = f64::from(FLATTEN_TOLERANCE);
+    let relative = f64::from(RELATIVE_FLATTEN_TOLERANCE);
+    let squared =
+        (absolute * absolute).min(relative * relative * (width * width + height * height));
+    squared * (1.0 - 1.0 / f64::from(1_u32 << 20))
+}
+
+/// The multiple of `f32`'s spacing that each level of halving may cost [`halving_depth_bound`]'s
+/// reading of a piece's second differences: `8.5` as derived there, doubled so that the rounding
+/// keeps under half the tolerance, and rounded up.
+const ROUNDING_PER_LEVEL: f64 = 18.0;
+
+/// The least tolerance [`halving_depth_bound`] answers for: `2^-10` pixels, eight times the third of
+/// a chord `√ε` long that [`flatten_cubic`]'s test of a degenerate chord adds to a control's
+/// distance. A curve whose tolerance is smaller is a few thousandths of a pixel across, and its
+/// count costs three or four levels.
+const LEAST_BOUNDED_TOLERANCE: f64 = 0.000_976_562_5;
 
 /// Whether a closed polyline's `points` are convex and go round once: every turn the same
 /// way (or straight on), and each coordinate changing direction at most twice round the
@@ -517,7 +662,7 @@ pub(super) fn cubic_tolerance(p0: Point, p1: Point, p2: Point, p3: Point) -> f32
 /// `β·c` along it they miss it by `|c|·((3α − 1)·b − (3β − 2)·a)/20` — a second-order term
 /// that each halving shrinks. The point is a halving of a sum, so it is
 /// the same bits on every adapter, and it costs no division.
-fn flatten_cubic(
+pub(super) fn flatten_cubic(
     p0: Point,
     p1: Point,
     p2: Point,

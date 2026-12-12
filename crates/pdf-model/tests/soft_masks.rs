@@ -730,11 +730,11 @@ fn half_covered_artwork_over_registration_black_is_clamped_after_the_compositing
 /// **Cyan rather than process black, and the reason is worth the sentence.** Both routes send
 /// process black to a mask of zero — this tree renders it as `(28, 27, 26)`, whose §10.4.2.2
 /// grey is 27, and a `DeviceCMYK` group's scaled channel then crushes 27 to nothing — so it
-/// would pass whichever route drew it. Cyan separates them: the RGB this tree renders it as
-/// has a grey level of 0.516 against the clause's 0.7, and putting the old route back draws
-/// this fixture's left half at 254 instead of 76 — the scaled channel then crushing what is
-/// left of the difference, which is why the check is worth having on a colour that survives
-/// both steps.
+/// would pass whichever route drew it. Cyan separates them: this tree renders it as the
+/// press's `(0, 159, 228)` (ADR 6517), whose §10.4.2.2 grey,
+/// `0.3 × 0 + 0.59 × 0.624 + 0.11 × 0.894`, is 0.466 against §10.4.2.3's 0.7, and that
+/// difference survives the scaled channel, which is why the check is worth having on this
+/// colour.
 #[test]
 fn a_cmyk_image_in_a_mask_group_is_decoded_into_the_groups_own_components() {
     let mut image = b"7 0 obj\n<< /Type /XObject /Subtype /Image /Width 2 /Height 1 \
@@ -784,8 +784,10 @@ fn a_cmyk_image_in_a_mask_group_is_decoded_into_the_groups_own_components() {
 /// the three columns below are that arithmetic at `t = 0.025`, `0.525` and `0.975`.
 ///
 /// **The old route is far away rather than nearby**, which is what makes this a measurement:
-/// cyan renders as `(0.025, 0.687, 0.939)` at full tint, whose §10.4.2.2 grey is 0.516
-/// against the clause's 0.7, and putting it back draws the middle column at 66 instead of 40.
+/// cyan renders as the press's `(0, 159, 228)` at full tint (ADR 6517), whose §10.4.2.2 grey is
+/// 0.466 against §10.4.2.3's 0.7. Between paper and that corner the table is linear, so the old
+/// route's grey is `1 − 0.534 t`, and it would draw the middle column at `255 × 0.534 × 0.525`,
+/// about 71, instead of 40.
 #[test]
 fn a_cmyk_shading_in_a_grey_mask_group_is_sampled_into_the_groups_own_components() {
     let extra = vec![

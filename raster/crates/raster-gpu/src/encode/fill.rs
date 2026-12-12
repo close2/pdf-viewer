@@ -784,12 +784,10 @@ impl<'a> Encoder<'a> {
     /// edges. The reroute is invisible except in time (ADR 0090), and a refusal is not a time:
     /// a fill the processor would refuse by [`RenderError::PathEdges`] is left to it, so a frame
     /// on [`Coverage::Cpu`] has one verdict whether or not the adapter takes the reroute
-    /// (ADR 6317). A path too short to reach the bound at the flattening's depth cap is not
-    /// counted at all.
+    /// (ADR 6317). [`raster::flattens_within`] answers by the cheapest of its bounds that can
+    /// (ADR 6518), and counts only where none does.
     fn processor_would_flatten(&self, fill: &SolidFill<'a>) -> bool {
-        let segments = &fill.stored.segments;
-        raster::most_edges_of(segments) <= self.max_path_edges
-            || raster::edges_within(segments, fill.to_device, self.max_path_edges).is_some()
+        raster::flattens_within(&fill.stored.segments, fill.to_device, self.max_path_edges)
     }
 
     /// Whether the reroute is the lane to take on time (ADR 6469): its tile predicted inside the
@@ -805,10 +803,9 @@ impl<'a> Encoder<'a> {
     }
 
     /// Whether the compute lane's tile of `width` × `height` for `segments` under `to_device` is
-    /// predicted inside the bound on one tile's time (ADR 6469): by the depth cap's bound on its
-    /// edges where that alone keeps it inside, otherwise by counting its flattening against the
-    /// most edges the bound leaves the tile — [`raster::edges_within`]'s count, which stops where
-    /// it passes them.
+    /// predicted inside the bound on one tile's time (ADR 6469): its flattening's edges held to the
+    /// most the bound leaves the tile by [`raster::flattens_within`] — the depth cap's bound, each
+    /// curve's halving depth, and the count, the first that answers (ADR 6518).
     fn tile_within_time(
         &self,
         segments: &[raster_scene::Segment],
@@ -817,8 +814,7 @@ impl<'a> Encoder<'a> {
         height: u32,
     ) -> bool {
         let most = self.tile_price.most_edges(width, height);
-        raster::most_edges_of(segments) <= most
-            || raster::edges_within(segments, *to_device, most).is_some()
+        raster::flattens_within(segments, *to_device, most)
     }
 
     /// Under [`Coverage::Compute`], the refusal of a frame whose tile for `segments` is predicted

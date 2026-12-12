@@ -7,9 +7,13 @@
 
 use raster_scene::{Point, Segment};
 
-use crate::raster::flatten::{DeviceTransform, FLATTEN_TOLERANCE, cubic_tolerance};
+use crate::raster::flatten::{
+    DeviceTransform, FLATTEN_TOLERANCE, cubic_tolerance, edges_at_most, flatten_cubic,
+    halving_depth_bound,
+};
 use crate::raster::{
-    PathEdges, Rule, edges_within, fill_mask, flatten, flatten_within, most_edges_of,
+    PathEdges, Rule, edges_within, fill_mask, flatten, flatten_within, flattens_within,
+    most_edges_of,
 };
 
 use super::IDENTITY;
@@ -372,4 +376,182 @@ fn the_edge_count_without_the_points_is_the_flattening_s_own() {
         "the flattening refuses where the count says no"
     );
     assert!(most_edges_of(&path) >= edges, "the cap's bound is a bound");
+}
+
+/// The points [`flatten_cubic`] writes for one curve, and the points its halving-depth bound
+/// promises at most, where the bound answers.
+fn counted_and_bounded(p0: Point, p1: Point, p2: Point, p3: Point) -> (u64, Option<u64>) {
+    let tolerance = cubic_tolerance(p0, p1, p2, p3);
+    let mut out = Vec::new();
+    flatten_cubic(p0, p1, p2, p3, tolerance, 0, &mut out);
+    let bound = halving_depth_bound(p0, p1, p2, p3).map(|depth| 2_u64 << depth);
+    (out.len() as u64, bound)
+}
+
+/// A deterministic stream of numbers in `[0, 1)`: the property sweep below needs many curves and
+/// the same ones on every run, and a 64-bit linear congruential generator is enough for that.
+struct Stream(u64);
+
+impl Stream {
+    #[expect(clippy::cast_precision_loss)] // 24 bits, exact in f32
+    fn next(&mut self) -> f32 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 40) as f32 / (1_u64 << 24) as f32
+    }
+}
+
+/// **The halving-depth bound is never below the count** (ADR 6518's point 2): over curves of every
+/// shape — open, looped (`p3 = p0`), cusped and collinear — at sizes from a thousandth of a pixel to
+/// a million pixels and placed from the origin to past `f32`'s whole-pixel spacing, wherever the
+/// bound answers, `flatten_cubic`'s own points are at most the ones it promises. The sweep also
+/// states that the bound answers on most curves at a page's coordinates and declines at the far
+/// ones, so the property is not true merely because it is never asked.
+#[test]
+fn the_halving_depth_bound_is_never_below_the_count() {
+    let mut stream = Stream(0x2814);
+    let (mut answered_near, mut asked_near, mut declined_far) = (0_u32, 0_u32, 0_u32);
+    for &scale in &[1e-3_f32, 0.03, 0.3, 1.0, 4.0, 17.0, 100.0, 1e3, 1e4, 1e6] {
+        for &offset in &[0.0_f32, 3.0, 700.0, 1_900.0, 8_000.0, 6e4, 1e6, 2e7] {
+            for shape in 0..240 {
+                let mut point = || {
+                    Point::new(
+                        offset + scale * (stream.next() - 0.5),
+                        offset + scale * (stream.next() - 0.5),
+                    )
+                };
+                let (p0, mut p1, p2, mut p3) = (point(), point(), point(), point());
+                match shape % 4 {
+                    1 => p3 = p0,
+                    2 => p1 = p2,
+                    3 => {
+                        p1 = Point::new(f32::midpoint(p0.x, p2.x), f32::midpoint(p0.y, p2.y));
+                        p3 = Point::new(2.0 * p2.x - p1.x, 2.0 * p2.y - p1.y);
+                    }
+                    _ => {}
+                }
+                let (counted, bound) = counted_and_bounded(p0, p1, p2, p3);
+                if let Some(bound) = bound {
+                    assert!(
+                        bound >= counted,
+                        "the bound {bound} is below the count {counted}: \
+                         {p0:?} {p1:?} {p2:?} {p3:?}"
+                    );
+                }
+                if offset <= 1_900.0 && (0.3..=100.0).contains(&scale) {
+                    asked_near += 1;
+                    answered_near += u32::from(bound.is_some());
+                }
+                if offset >= 1e6 && scale <= 1.0 {
+                    declined_far += u32::from(bound.is_none());
+                }
+            }
+        }
+    }
+    assert!(
+        answered_near * 10 >= asked_near * 9,
+        "the bound answers {answered_near} of {asked_near} curves at a page's coordinates"
+    );
+    assert!(
+        declined_far > 0,
+        "and declines where the spacing passes the tolerance"
+    );
+}
+
+/// **A tiny curve at large coordinates is counted** (ADR 6469's reason, ADR 6518's planted case).
+/// At `2^23` the spacing of `f32` is one pixel, four times the tolerance. This curve's second
+/// differences, a few pixels long, promise 32 points with the bound's level of slack. But its
+/// midpoints round to the spacing, the pieces stay bent, and `flatten_cubic` writes 128. The bound
+/// declines it, and the edges bounded for a path of it are the count's.
+#[test]
+fn a_tiny_curve_at_large_coordinates_is_counted() {
+    let [p0, p1, p2, p3] = planted_far_curve();
+    let (counted, bound) = counted_and_bounded(p0, p1, p2, p3);
+    assert_eq!(
+        counted, 128,
+        "the midpoints round to the spacing and the halving goes on"
+    );
+    assert_eq!(
+        bound, None,
+        "the bound declines a curve whose spacing passes its tolerance"
+    );
+    let path = [
+        Segment::MoveTo(p0),
+        Segment::CubicTo {
+            c1: p1,
+            c2: p2,
+            to: p3,
+        },
+        Segment::Close,
+    ];
+    let edges = edges_within(&path, IDENTITY, u64::MAX).expect("a count");
+    assert_eq!(edges_at_most(&path, IDENTITY, u64::MAX), Some(edges));
+}
+
+/// The planted curve: four controls a few pixels apart at `2^23`, where `f32`'s spacing is a pixel.
+fn planted_far_curve() -> [Point; 4] {
+    let at = |dx: f32, dy: f32| Point::new(8_388_608.0 + dx, 8_388_608.0 + dy);
+    [at(1.0, -3.0), at(-3.0, 4.0), at(4.0, 0.0), at(-1.0, -2.0)]
+}
+
+/// **The arches 9e8 units across still reach the cap** (ADR 6518): each curve's second
+/// differences ask for more levels than the cap allows, so its bound is the cap's, and the path's
+/// bounded edges are never below its counted ones.
+#[test]
+fn the_wide_arches_are_bounded_at_the_cap() {
+    let path = wide_curves(4);
+    let counted = edges_within(&path, IDENTITY, u64::MAX).expect("a count");
+    let bounded = edges_at_most(&path, IDENTITY, u64::MAX).expect("a bound");
+    assert!(
+        bounded >= counted,
+        "bounded {bounded} against counted {counted}"
+    );
+    assert!(
+        bounded <= most_edges_of(&path),
+        "and never past the cap's own bound"
+    );
+}
+
+/// **The three answers decide as the count alone does** (ADR 6518's point 2): over glyph-sized
+/// circles at a page's coordinates, a looped curve, a far tiny one and the arches, each asked one
+/// edge below its count, at it and past it, [`flattens_within`] says yes exactly where
+/// [`edges_within`] does — the cheaper answers only ever answer yes, and only where the count would.
+#[test]
+fn the_cheaper_answers_decide_as_the_count_does() {
+    let [p0, p1, p2, p3] = planted_far_curve();
+    let mut paths = vec![
+        circle_path(812.0, 1_430.0, 6.0),
+        circle_path(40.0, 40.0, 0.4),
+        circle_path(1_500.0, 900.0, 300.0),
+        wide_curves(2),
+        vec![
+            Segment::MoveTo(p0),
+            Segment::CubicTo {
+                c1: p1,
+                c2: p2,
+                to: p3,
+            },
+        ],
+    ];
+    paths.push(vec![
+        Segment::MoveTo(Point::new(100.0, 100.0)),
+        Segment::CubicTo {
+            c1: Point::new(140.0, 60.0),
+            c2: Point::new(60.0, 60.0),
+            to: Point::new(100.0, 100.0),
+        },
+        Segment::Close,
+    ]);
+    for path in &paths {
+        let count = edges_within(path, IDENTITY, u64::MAX).expect("a count");
+        for most in [count - 1, count, count + 1, count.saturating_mul(3)] {
+            assert_eq!(
+                flattens_within(path, IDENTITY, most),
+                edges_within(path, IDENTITY, most).is_some(),
+                "at most {most} edges, against a count of {count}"
+            );
+        }
+    }
 }
